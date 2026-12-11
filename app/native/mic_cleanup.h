@@ -110,6 +110,22 @@ class MicCleanup {
     for (int i = 0; i < n; i++) x[i] = Run(low_cut_, low_cut_state_, x[i]);
     // 1b. Strong: the declicker.
     if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
+#ifdef DESTINOVA_DFN
+    // 1c. Too quiet for the gate: while it's closed and the voice's range of what goes into the noise removal stays
+    // well under the level that opens it (6 dB, for [kQuietBlocks] blocks in a row), DeepFilterNet only listens
+    // (DfnFilter): whatever it gave couldn't be heard. A louder block is cleaned in full straight away.
+    if (dfn_box_ != nullptr && !open_) {
+      double in_voice = 0;
+      for (int i = 0; i < n; i++) {
+        const float v = Run(voice_high_, in_high_state_, Run(voice_low_, in_low_state_, x[i]));
+        in_voice += static_cast<double>(v) * v;
+      }
+      const bool quiet = std::sqrt(static_cast<float>(in_voice / n)) < open_level_ * kQuietShare;
+      quiet_blocks_ = quiet ? quiet_blocks_ + 1 : 0;
+    } else {
+      quiet_blocks_ = 0;
+    }
+#endif
     // 2. The noise removal.
     const bool denoised = mic_denoise_process(&denoise_, x, n) != 0;
     if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
@@ -160,6 +176,7 @@ class MicCleanup {
     kDelayBlocks = 2, // held back 20 ms
     kNeedBlocks = 3,  // 30 ms of voice in a row opens the gate
     kHoldBlocks = 30, // closes 300 ms after the voice stops
+    kQuietBlocks = 10, // 100 ms too quiet for the gate (closed) before DeepFilterNet only listens
   };
   // The voice's range, in dB below a full-scale 16-bit signal (see the top).
   static constexpr float kOpenDb = -54, kCloseDb = -62;
@@ -167,6 +184,7 @@ class MicCleanup {
   // How sure RNNoise must be that a block is voice before the gate opens, for each strength (light: not asked).
   static constexpr float kVoiceChance[4] = {0, 0, 0.3f, 0.5f};
   static constexpr float kVoiceShare = 0.4f; // of the sound's energy that must be in the voice's range to open
+  static constexpr float kQuietShare = 0.5f; // under the gate's opening level by 6 dB counts as quiet (1c)
 
   struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
@@ -210,6 +228,11 @@ class MicCleanup {
     low_cut_state_ = BiquadState();
     voice_low_state_ = BiquadState();
     voice_high_state_ = BiquadState();
+#ifdef DESTINOVA_DFN
+    in_low_state_ = BiquadState();
+    in_high_state_ = BiquadState();
+    quiet_blocks_ = 0;
+#endif
     std::memset(ring_, 0, sizeof(ring_));
     write_ = 0;
     above_ = 0;
@@ -243,6 +266,7 @@ class MicCleanup {
   struct Box {
     Dfn* dfn;
     int model;
+    bool quiet = false; // told dfn_set_quiet
   };
   struct Shared {
     std::atomic<Box*> ready{nullptr}; // made, waiting for the audio thread to take it
@@ -342,6 +366,18 @@ class MicCleanup {
     MicCleanup* self = static_cast<MicCleanup*>(ctx);
     Box* box = self->dfn_box_;
     if (box == nullptr || box->model != self->dfn_wanted_) return 0;
+    const bool quiet = self->quiet_blocks_ > kQuietBlocks;
+    if (quiet != box->quiet) {
+      dfn_set_quiet(box->dfn, quiet ? 1 : 0);
+      box->quiet = quiet;
+    }
+    if (quiet) {
+      // Only listening: it keeps up with the sound, but RNNoise cleans the frame (0), so what decides whether the gate
+      // opens keeps hearing the room as before, not a silence that made it slow to notice the next word.
+      for (int i = 0; i < 480; i++) self->listen_[i] = frame[i] * (1.0f / 32768);
+      dfn_process(box->dfn, self->listen_, self->listen_);
+      return 0;
+    }
     for (int i = 0; i < 480; i++) frame[i] *= 1.0f / 32768;
     const float snr = dfn_process(box->dfn, frame, frame);
     for (int i = 0; i < 480; i++) frame[i] *= 32768;
@@ -351,6 +387,9 @@ class MicCleanup {
   Box* dfn_box_ = nullptr; // in use (on the audio thread)
   int dfn_wanted_ = -1;    // the model the engine wants (-1: none)
   float dfn_atten_ = -1;   // how far it was last told it may turn noise down, in dB
+  BiquadState in_low_state_, in_high_state_; // the voice's range of what goes into the noise removal (1c)
+  int quiet_blocks_ = 0;                      // blocks in a row too quiet to open the gate
+  float listen_[480];                         // a quiet frame for DeepFilterNet to listen to
 #else
   static std::atomic<FileReader>& Reader() {
     static std::atomic<FileReader> reader{nullptr};

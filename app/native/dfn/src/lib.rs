@@ -18,6 +18,10 @@ static STANDARD: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilt
 #[cfg(feature = "embedded-models")]
 static LOW_LATENCY: &[u8] = include_bytes!("../vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz");
 
+// Below this local SNR (dB) a frame counts as noise only and gets a zero mask without the decoders running; above it
+// both decoders run (up to 35 dB, where the voice is left as it is).
+const MIN_DB: f32 = -15.0;
+
 pub struct Dfn {
     m: DfTract,
     scratch_in: Vec<f32>,
@@ -28,7 +32,7 @@ fn create(bytes: &[u8], atten_lim_db: f32) -> Option<Box<Dfn>> {
     let params = DfParams::from_bytes(bytes).ok()?;
     let rp = RuntimeParams::default_with_ch(1)
         .with_atten_lim(atten_lim_db)
-        .with_thresholds(-15.0, 35.0, 35.0)
+        .with_thresholds(MIN_DB, 35.0, 35.0)
         .with_post_filter(0.0);
     let m = DfTract::new(params, &rp).ok()?;
     let n = m.hop_size;
@@ -113,6 +117,16 @@ pub extern "C" fn dfn_process(d: *mut Dfn, input: *const f32, output: *mut f32) 
 pub extern "C" fn dfn_set_atten_lim(d: *mut Dfn, atten_lim_db: f32) {
     if let Some(d) = unsafe { d.as_mut() } {
         let _ = catch_unwind(AssertUnwindSafe(|| d.m.set_atten_lim(atten_lim_db)));
+    }
+}
+
+/// Quiet (nonzero): only the encoder runs (it keeps following the sound, so nothing has to catch up), and each frame
+/// gets the noise-only mask without the two decoders, about three quarters of the work. For while nothing it gives
+/// could be heard (mic_cleanup.h: the gate is closed and the sound too quiet to open it). 0: back to normal at once.
+#[no_mangle]
+pub extern "C" fn dfn_set_quiet(d: *mut Dfn, quiet: c_int) {
+    if let Some(d) = unsafe { d.as_mut() } {
+        d.m.min_db_thresh = if quiet != 0 { f32::INFINITY } else { MIN_DB };
     }
 }
 

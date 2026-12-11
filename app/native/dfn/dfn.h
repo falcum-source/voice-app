@@ -18,6 +18,7 @@ size_t dfn_frame_length(const Dfn *d);
 size_t dfn_sample_rate(const Dfn *d);
 float dfn_process(Dfn *d, const float *input, float *output);
 void dfn_set_atten_lim(Dfn *d, float atten_lim_db);
+void dfn_set_quiet(Dfn *d, int quiet);
 void dfn_free(Dfn *d);
 
 #ifdef __cplusplus
