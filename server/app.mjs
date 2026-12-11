@@ -100,7 +100,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5.5 * 60e3, aloneCheckMs = 15e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -3211,7 +3211,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     groupChanged(group.id);
   }));
 
-  // Alone in a room's voice for longer than the app allows (5 minutes, see alone.mjs): taken out by the server, for
+  // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
   // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
   const alone = aloneWatch({
     liveKit, limitMs: aloneMs, now,

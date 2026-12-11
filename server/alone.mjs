@@ -1,7 +1,7 @@
 // Alone in a server's voice room for too long: taken out by the server. The app does this itself after 5 minutes,
 // with a "Still there?" popup a minute before (VoiceController.aloneLimit); this catches everyone the app can't:
 // apps from before that (not updated yet, a website tab opened earlier) and copies of someone left behind by a closed
-// or crashed app. It waits a little longer than the app, so an app that does it shows its own popup first.
+// or crashed app. It looks once a minute, so it never comes before the app, which shows its own popup first.
 // "Stay" in that popup tells the server (stay), and the time starts again here too. DM and group calls aren't checked.
 
 /// [liveKit]: rooms() (names of running rooms) and participants(room) and removeParticipant(room, id).
