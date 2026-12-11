@@ -735,6 +735,7 @@ class GroupSummary {
     this.tags = 0,
     this.updates = 0,
     this.voice = 0,
+    this.voicePeople = const [],
     this.icon,
     this.latestFrom,
     this.latestFromName,
@@ -766,6 +767,9 @@ class GroupSummary {
 
   /// How many people are in its voice rooms right now (that you can see).
   final int voice;
+
+  /// The usernames of the first few of [voice], for their pictures when you hover the server.
+  final List<String> voicePeople;
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
@@ -775,6 +779,7 @@ class GroupSummary {
     tags: (json['tags'] as num?)?.toInt() ?? 0,
     updates: (json['updates'] as num?)?.toInt() ?? 0,
     voice: (json['voice'] as num?)?.toInt() ?? 0,
+    voicePeople: [for (final u in (json['voicePeople'] as List? ?? [])) u as String],
     icon: json['icon'] as String?,
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
@@ -893,6 +898,7 @@ class Ticket {
     this.editedAt,
     this.channelId,
     this.pictureCount = 0,
+    this.videoCount = 0,
     this.pictures = const [],
     this.kindName,
     this.kindIcon,
@@ -917,7 +923,8 @@ class Ticket {
     editedAt: json['editedAt'] is num ? DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()) : null,
     channelId: json['channelId'] as String?,
     pictureCount: (json['pictureCount'] as num?)?.toInt() ?? 0,
-    pictures: _ticketPictures(json['pictures']),
+    videoCount: (json['videoCount'] as num?)?.toInt() ?? 0,
+    pictures: _ticketPictures(json['pictures'], json['videos']),
     kindName: json['kindName'] as String?,
     kindIcon: json['kindIcon'] as String?,
   );
@@ -955,15 +962,20 @@ class Ticket {
   /// The tickets channel it's in (null from servers before pictures).
   final String? channelId;
 
-  /// How many pictures it has, and (only when the ticket itself was asked for) the pictures.
+  /// How many pictures and videos it has, and (only when the ticket itself was asked for) the pictures, then the
+  /// videos ([ChatPicture.video]).
   final int pictureCount;
+  final int videoCount;
   final List<ChatPicture> pictures;
 }
 
-List<ChatPicture> _ticketPictures(Object? json) => [
-  if (json is List)
-    for (final p in json)
+List<ChatPicture> _ticketPictures(Object? pictures, Object? videos) => [
+  if (pictures is List)
+    for (final p in pictures)
       if (p is Map<String, dynamic>) ChatPicture.fromJson(p),
+  if (videos is List)
+    for (final v in videos)
+      if (v is Map<String, dynamic>) ChatPicture.fromJson(v, video: true),
 ];
 
 /// One type of ticket in a tickets channel: its name, icon (one of [TicketSettings.icons]) and what to write.
@@ -1090,7 +1102,7 @@ class TicketReply {
     text: json['text'] as String,
     at: DateTime.fromMillisecondsSinceEpoch((json['createdAt'] as num).toInt()),
     kind: json['kind'] as String?,
-    pictures: _ticketPictures(json['pictures']),
+    pictures: _ticketPictures(json['pictures'], json['videos']),
   );
   final String id;
   final String authorId;
@@ -1099,7 +1111,7 @@ class TicketReply {
   final DateTime at;
   final String? kind;
 
-  /// Pictures sent with it (screenshots); its text may be empty when it has some.
+  /// Pictures and videos sent with it (screenshots, recordings); its text may be empty when it has some.
   final List<ChatPicture> pictures;
 }
 
@@ -2400,6 +2412,29 @@ class Api {
     (await _send('PUT', '/api/me/card-style', {'style': style}))['profile'] as Map<String, dynamic>,
   );
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
+
+  /// The shop (see shop_view.dart), or null when it doesn't show for you (it's hidden from all but admins for now).
+  Future<ShopInfo?> shop() async => ShopInfo.maybe(await _send('GET', '/api/shop'));
+
+  /// Claims a seasonal card while its season lasts (free).
+  Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
+
+  /// A pretend purchase (test site only): [kind] 'style', 'bundle' or 'membership'.
+  Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
+      ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
+
+  /// Purchases made with Apple (see apple_store.dart): the JWS Apple signed for each.
+  Future<ShopInfo?> applePurchases(List<String> proofs) async =>
+      ShopInfo.maybe(await _send('POST', '/api/shop/apple', {'transactions': proofs}));
+
+  /// Test site: ends your test membership now.
+  Future<ShopInfo?> testEndMembership() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-membership'));
+
+  /// Test site: forgets your test purchases and claims.
+  Future<ShopInfo?> testResetShop() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-reset'));
+
+  /// Admins: whom you see the shop as: 'me', 'trial' (a new account, its trial starting now) or 'expired'.
+  Future<ShopInfo?> previewShopAs(String as) async => ShopInfo.maybe(await _send('PUT', '/api/shop/preview', {'as': as}));
   ProfileLook _lookFrom(Uint8List? body) {
     try {
       return ProfileLook.fromJson(
@@ -3105,6 +3140,7 @@ class Api {
     String? appVersion,
     String? platform,
     List<String> pictureIds = const [],
+    List<String> videoIds = const [],
   }) async => Ticket.fromJson(
     (await _send('POST', '/api/channels/$channelId/tickets', {
           'kind': kind,
@@ -3113,6 +3149,7 @@ class Api {
           'appVersion': ?appVersion,
           'platform': ?platform,
           if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
+          if (videoIds.isNotEmpty) 'videoIds': videoIds,
         }))['ticket']
         as Map<String, dynamic>,
   );
@@ -3138,13 +3175,19 @@ class Api {
   );
   Future<TicketDetail> ticket(String ticketId) async =>
       TicketDetail.fromJson(await _send('GET', '/api/tickets/$ticketId'));
-  Future<void> replyToTicket(String ticketId, String text, {List<String> pictureIds = const []}) =>
-      _send('POST', '/api/tickets/$ticketId/replies', {
-        'text': text,
-        if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
-      });
+  Future<void> replyToTicket(
+    String ticketId,
+    String text, {
+    List<String> pictureIds = const [],
+    List<String> videoIds = const [],
+  }) => _send('POST', '/api/tickets/$ticketId/replies', {
+    'text': text,
+    if (pictureIds.isNotEmpty) 'pictureIds': pictureIds,
+    if (videoIds.isNotEmpty) 'videoIds': videoIds,
+  });
 
-  /// [pictureIds], when given, are all the pictures it keeps (ones it has, and new ones uploaded for it).
+  /// [pictureIds] and [videoIds], when given, are all the pictures (and videos) it keeps (ones it has, and new ones
+  /// uploaded for it).
   Future<Ticket> changeTicket(
     String ticketId, {
     String? status,
@@ -3152,6 +3195,7 @@ class Api {
     String? title,
     String? body,
     List<String>? pictureIds,
+    List<String>? videoIds,
   }) async => Ticket.fromJson(
         (await _send('PATCH', '/api/tickets/$ticketId', {
               'status': ?status,
@@ -3159,6 +3203,7 @@ class Api {
               'title': ?title,
               'body': ?body,
               'pictureIds': ?pictureIds,
+              'videoIds': ?videoIds,
             }))['ticket']
             as Map<String, dynamic>,
       );
@@ -3487,9 +3532,15 @@ class Api {
   /// Adds a GIF sent as a picture ([bytes], as the chat shows it) to your favourites: the server keeps a copy at a
   /// link of its own (given with them), which is sent like any GIF link.
   Future<(FavouriteGifs, String)> favouriteGifFile(Uint8List bytes) async {
-    final json =
-        jsonDecode(utf8.decode((await _bytes('POST', '/api/me/gif-favourites/file', body: bytes, type: 'image/gif'))!))
-            as Map<String, dynamic>;
+    // Up to 25 MB goes up: given longer than a small picture.
+    final sent = await _bytes(
+      'POST',
+      '/api/me/gif-favourites/file',
+      body: bytes,
+      type: 'image/gif',
+      timeout: const Duration(minutes: 3),
+    );
+    final json = jsonDecode(utf8.decode(sent!)) as Map<String, dynamic>;
     return (FavouriteGifs.fromJson(json), json['added'] as String);
   }
 
@@ -3660,6 +3711,108 @@ class RemovedPicture {
     json['outcome'] as String,
     canAppeal: json['canAppeal'] == true,
   );
+}
+
+/// A style in the shop: 'free', 'owned', 'for-sale', a seasonal card's 'claimable', 'claimed' or 'gone' (its season is
+/// over), and whether you may use it now ([usable]: a trial or a membership opens paid ones too).
+class ShopStyle {
+  const ShopStyle({required this.id, required this.state, required this.usable, this.price, this.seasonName, this.until, this.apple});
+  final String id;
+  final String? apple; // its App Store product id
+  final String state;
+  final bool usable;
+  final int? price; // euro cents
+  final String? seasonName;
+  final DateTime? until; // a seasonal card's last moment to claim
+
+  factory ShopStyle.fromJson(Map<String, dynamic> j) => ShopStyle(
+    id: j['id'] as String,
+    state: j['state'] as String? ?? 'free',
+    usable: j['usable'] == true,
+    price: (j['price'] as num?)?.toInt(),
+    seasonName: j['seasonName'] as String?,
+    until: j['until'] is num ? DateTime.fromMillisecondsSinceEpoch((j['until'] as num).toInt()) : null,
+    apple: j['apple'] as String?,
+  );
+}
+
+class ShopBundle {
+  const ShopBundle({required this.id, required this.name, required this.styles, required this.price, required this.owned, this.apple});
+  final String id;
+  final String? apple; // its App Store product id
+  final String name;
+  final List<String> styles;
+  final int price;
+  final bool owned;
+
+  factory ShopBundle.fromJson(Map<String, dynamic> j) => ShopBundle(
+    id: j['id'] as String,
+    name: j['name'] as String? ?? '',
+    styles: [for (final s in (j['styles'] as List?) ?? const []) s as String],
+    price: (j['price'] as num?)?.toInt() ?? 0,
+    owned: j['owned'] == true,
+    apple: j['apple'] as String?,
+  );
+}
+
+/// The shop as it stands for you (GET /api/shop). [status]: 'open' (nothing is held back: a tester), 'trial', 'member'
+/// or 'basic'.
+class ShopInfo {
+  const ShopInfo({
+    required this.test,
+    required this.admin,
+    required this.preview,
+    required this.status,
+    required this.trialUntil,
+    required this.memberUntil,
+    required this.stream1440,
+    required this.styles,
+    required this.bundles,
+    required this.membershipPrice,
+    required this.membershipPerks,
+    required this.stylePrice,
+    this.membershipApple,
+  });
+  final String? membershipApple; // the membership's App Store product id
+  final bool test; // purchases are pretend (the test site)
+  final bool admin;
+  final String? preview; // whom an admin sees it as: null (themselves), 'trial' or 'expired'
+  final String status;
+  final DateTime? trialUntil;
+  final DateTime? memberUntil;
+  final bool stream1440;
+  final List<ShopStyle> styles;
+  final List<ShopBundle> bundles;
+  final int membershipPrice;
+  final List<String> membershipPerks;
+  final int stylePrice;
+
+  static ShopInfo? maybe(Map<String, dynamic> j) => j['shown'] == true ? ShopInfo.fromJson(j) : null;
+
+  factory ShopInfo.fromJson(Map<String, dynamic> j) {
+    DateTime? at(Object? v) => v is num ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
+    final membership = j['membership'] as Map<String, dynamic>? ?? const {};
+    return ShopInfo(
+      test: j['test'] == true,
+      admin: j['admin'] == true,
+      preview: j['preview'] as String?,
+      status: j['status'] as String? ?? 'open',
+      trialUntil: at(j['trialUntil']),
+      memberUntil: at(j['memberUntil']),
+      stream1440: j['stream1440'] != false,
+      styles: [for (final s in (j['styles'] as List?) ?? const []) ShopStyle.fromJson(s as Map<String, dynamic>)],
+      bundles: [for (final b in (j['bundles'] as List?) ?? const []) ShopBundle.fromJson(b as Map<String, dynamic>)],
+      membershipPrice: (membership['price'] as num?)?.toInt() ?? 0,
+      membershipPerks: [for (final p in (membership['perks'] as List?) ?? const []) p as String],
+      stylePrice: ((j['prices'] as Map?)?['style'] as num?)?.toInt() ?? 0,
+      membershipApple: membership['apple'] as String?,
+    );
+  }
+
+  ShopStyle? style(String id) => styles.where((s) => s.id == id).firstOrNull;
+
+  /// Whether a style the shop knows may be used now (one it doesn't know, from a newer app, may).
+  bool usable(String id) => style(id)?.usable ?? true;
 }
 
 /// How someone's profile card looks: their bio, banner colour, and banner picture (its version; null without one).

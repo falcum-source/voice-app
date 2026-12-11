@@ -1,7 +1,7 @@
 {
     "name": "Destinova",
     "short_name": "Destinova",
-    "start_url": ".",
+    "start_url": "/app",
     "display": "standalone",
     "background_color": "#111215",
     "theme_color": "#121316",

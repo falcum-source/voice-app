@@ -319,7 +319,7 @@ class DestinovaApp extends StatelessWidget {
     replaceWebAddress('/download');
     _navigator.currentState
         ?.push(MaterialPageRoute<void>(builder: (_) => const DownloadScreen()))
-        .whenComplete(() => replaceWebAddress('/'));
+        .whenComplete(() => replaceWebAddress('/app'));
   }
 
   // Over every page: the stream you watch while you're away from the call (draggable), and "… is calling".

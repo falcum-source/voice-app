@@ -24,9 +24,11 @@ import '../sounds.dart';
 import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
+import '../stream_out.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
 import 'card_customiser.dart';
+import 'shop_view.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
 import 'crash_reports_view.dart';
@@ -41,6 +43,7 @@ import 'profile_banner.dart';
 import 'profile_card.dart' show adminBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
+import 'stream_out_view.dart';
 import 'dialogs.dart';
 import 'game_overlay.dart';
 import 'font_choices.dart';
@@ -69,6 +72,9 @@ class SettingsScreen extends StatelessWidget {
           SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
           SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+          // Only shows for those the server shows the shop to (Destinova's admins, for now).
+          if (state.shop != null)
+            SettingsNavRow(icon: Icons.storefront_outlined, title: 'Shop', onTap: () => open(const ShopScreen())),
         ]),
         if (state.admin)
           SettingsSection('Admin', [
@@ -85,6 +91,12 @@ class SettingsScreen extends StatelessWidget {
             onTap: () => open(const NotificationSettings()),
           ),
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
+          if (StreamOut.available)
+            SettingsNavRow(
+              icon: Icons.sensors_rounded,
+              title: 'Stream to Twitch or YouTube',
+              onTap: () => open(const StreamOutScreen()),
+            ),
           if (canStartWithWindows) const _StartWithWindowsTile(),
           // Not the Microsoft Store's copy: Windows starts that one itself, its own way.
           if (Desktop.available && !storeApp) const _RunAsAdminTile(),

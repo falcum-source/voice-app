@@ -458,6 +458,12 @@ class _TicketRow extends StatelessWidget {
                   const SizedBox(width: 4),
                   Text('${ticket.pictureCount}', style: const TextStyle(color: mutedText)),
                 ],
+                if (ticket.videoCount > 0) ...[
+                  const SizedBox(width: 8),
+                  const Icon(Icons.videocam_outlined, size: 16, color: mutedText),
+                  const SizedBox(width: 4),
+                  Text('${ticket.videoCount}', style: const TextStyle(color: mutedText)),
+                ],
                 if (ticket.replies > 0) ...[
                   const SizedBox(width: 8),
                   const Icon(Icons.chat_bubble_outline_rounded, size: 16, color: mutedText),
@@ -473,7 +479,7 @@ class _TicketRow extends StatelessWidget {
   }
 }
 
-/// "New ticket": its type (one of the channel's), a title, a description and pictures (screenshots). The app's version
+/// "New ticket": its type (one of the channel's), a title, a description and pictures or videos (screenshots, recordings). The app's version
 /// and platform go with it on their own, if the channel takes them. With [editing]: the same form, filled in, to
 /// change that ticket.
 Future<Ticket?> openTicketDialog(
@@ -501,17 +507,20 @@ Future<Ticket?> openTicketDialog(
             if (sending) return;
             if (title.text.trim().length < 3) return showMessage(context, 'Give it a title (at least 3 characters).');
             if (body.text.trim().isEmpty) return showMessage(context, 'Add a description.');
-            if (pictures.adding) return showMessage(context, 'Wait a moment: the pictures are still being added.');
+            if (pictures.adding) {
+              return showMessage(context, 'Wait a moment: the pictures and videos are still being added.');
+            }
             setState(() => sending = true);
             try {
-              final pictureIds = channel.isEmpty ? null : await pictures.upload(state.api, channel);
+              final uploaded = channel.isEmpty ? null : await pictures.upload(state.api, channel);
               final ticket = editing != null
                   ? await state.api.changeTicket(
                       editing.id,
                       kind: chosen,
                       title: title.text.trim(),
                       body: body.text.trim(),
-                      pictureIds: pictureIds,
+                      pictureIds: uploaded?.pictures,
+                      videoIds: uploaded?.videos,
                     )
                   : await state.api.openTicket(
                       channelId,
@@ -520,7 +529,8 @@ Future<Ticket?> openTicketDialog(
                       body: body.text.trim(),
                       appVersion: settings.appInfo ? (appVersion.isEmpty ? 'dev' : appVersion) : null,
                       platform: settings.appInfo ? _platform : null,
-                      pictureIds: pictureIds ?? const [],
+                      pictureIds: uploaded?.pictures ?? const [],
+                      videoIds: uploaded?.videos ?? const [],
                     );
               if (context.mounted) Navigator.pop(context, ticket);
             } catch (e) {
@@ -758,12 +768,19 @@ class _TicketScreenState extends State<TicketScreen> {
   Future<void> _send() async {
     final words = reply.text.trim();
     if ((words.isEmpty && replyPictures.isEmpty) || sending) return;
-    if (replyPictures.adding) return showMessage(context, 'Wait a moment: the pictures are still being added.');
+    if (replyPictures.adding) {
+      return showMessage(context, 'Wait a moment: the pictures and videos are still being added.');
+    }
     final channel = detail?.ticket.channelId;
     setState(() => sending = true);
     try {
-      final pictureIds = channel == null ? const <String>[] : await replyPictures.upload(api, channel);
-      await api.replyToTicket(widget.ticketId, words, pictureIds: pictureIds);
+      final uploaded = channel == null ? null : await replyPictures.upload(api, channel);
+      await api.replyToTicket(
+        widget.ticketId,
+        words,
+        pictureIds: uploaded?.pictures ?? const [],
+        videoIds: uploaded?.videos ?? const [],
+      );
       reply.clear();
       replyPictures.clear();
       _changes++;
@@ -1062,8 +1079,8 @@ class _TicketScreenState extends State<TicketScreen> {
                   ListenableBuilder(
                     listenable: replyPictures,
                     builder: (context, _) => IconButton(
-                      tooltip: 'Add pictures',
-                      onPressed: replyPictures.adding || replyPictures.count >= maxTicketPictures
+                      tooltip: 'Add pictures or videos',
+                      onPressed: replyPictures.adding || replyPictures.full
                           ? null
                           : () => replyPictures.pick(context),
                       icon: const Icon(Icons.add_photo_alternate_outlined),

@@ -3,16 +3,20 @@
 // and friends you share, and what you can do: message them, add them as a friend, block or report them. A server's
 // owner can also remove or ban them from that server, and a group chat's owner can remove them from it. While they're
 // in your call: mute them for you and set how loud they are for you. On a PC, a bar at the bottom sends them a DM
-// (Enter) without leaving where you are.
+// (Enter) without leaving where you are; a picture, GIF or video pasted there (Ctrl+V) goes with it.
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, Uint8List, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:material_ui/material_ui.dart';
+import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../browser_pictures.dart';
+import '../pictures.dart';
 import '../state.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
@@ -26,6 +30,7 @@ import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
+import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
@@ -73,8 +78,13 @@ Future<void> showProfile(
   if (!context.mounted || next == null) return;
   try {
     switch (next) {
-      case _OpenDm():
+      case _OpenDm(:final text, :final pictures):
         await state.messageUser(person.id);
+        // Pictures and videos from the message bar go from the DM itself, so they show there while they upload.
+        final chat = state.chat;
+        if (pictures.isNotEmpty && chat != null) {
+          unawaited(chat.send(text, picture: pictures.first, morePictures: pictures.sublist(1)));
+        }
         if (!wide && context.mounted && state.chat != null) {
           // On a phone the DM opens as its own page, from the main screen.
           final navigator = Navigator.of(context);
@@ -237,7 +247,11 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
 /// What to do once the card has closed.
 sealed class _After {}
 
-class _OpenDm extends _After {}
+class _OpenDm extends _After {
+  _OpenDm({this.text = '', this.pictures = const []});
+  final String text;
+  final List<OutgoingPicture> pictures;
+}
 
 class _OpenProfile extends _After {
   _OpenProfile(this.user);
@@ -489,11 +503,20 @@ class _ProfileCardState extends State<_ProfileCard> {
     super.initState();
     _load();
     state.addListener(_changed);
+    HardwareKeyboard.instance.addHandler(_pasteKey);
+    // The website gets pastes from the browser; the chat under the card leaves them while the card is open.
+    _stopBrowserPictures = listenForBrowserPictures(
+      wanted: () => _canQuickMessage && !_sending && (ModalRoute.of(context)?.isCurrent ?? true),
+      onPictures: _addPictures,
+      onDrop: () {},
+    );
   }
 
   @override
   void dispose() {
     state.removeListener(_changed);
+    HardwareKeyboard.instance.removeHandler(_pasteKey);
+    _stopBrowserPictures?.call();
     _message.dispose();
     _messageFocus.dispose();
     super.dispose();
@@ -992,10 +1015,83 @@ class _ProfileCardState extends State<_ProfileCard> {
     decoration: BoxDecoration(
       border: Border(top: BorderSide(color: Colors.white.withValues(alpha: .06))),
     ),
-    child: ListenableBuilder(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_attached.isNotEmpty || _preparing) _attachedStrip(),
+        _messageField(name),
+      ],
+    ),
+  );
+
+  /// What's been pasted, to go with the message: each can be taken off again.
+  Widget _attachedStrip() => SizedBox(
+    height: 66,
+    child: ListView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.only(top: 6, bottom: 8),
+      children: [
+        for (final (i, picture) in _attached.indexed)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: picture.video
+                      ? Container(
+                          width: 52,
+                          height: 52,
+                          color: Colors.black,
+                          child: const Icon(Icons.play_circle_outline, color: Colors.white, size: 24),
+                        )
+                      : Image.memory(
+                          picture.bytes,
+                          width: 52,
+                          height: 52,
+                          fit: BoxFit.cover,
+                          cacheWidth: (52 * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                        ),
+                ),
+                if (!_sending)
+                  Positioned(
+                    top: -6,
+                    right: -6,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _attached.removeAt(i)),
+                      child: Tooltip(
+                        message: 'Remove',
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: panelColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white.withValues(alpha: .15)),
+                          ),
+                          child: const Icon(Icons.close, size: 12),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (_preparing)
+          const SizedBox(
+            width: 52,
+            height: 52,
+            child: Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+          ),
+      ],
+    ),
+  );
+
+  Widget _messageField(String name) => ListenableBuilder(
       listenable: _message,
       builder: (context, _) {
-        final hasText = _message.text.trim().isNotEmpty;
+        final hasText = _message.text.trim().isNotEmpty || (_attached.isNotEmpty && !_preparing);
         return TextField(
           controller: _message,
           focusNode: _messageFocus,
@@ -1038,8 +1134,7 @@ class _ProfileCardState extends State<_ProfileCard> {
           onSubmitted: (_) => _sendMessage(name),
         );
       },
-    ),
-  );
+    );
 
   /// A key typed on the card while the message bar isn't focused: put it in the bar and focus it.
   KeyEventResult _typeIntoMessage(FocusNode _, KeyEvent event) {
@@ -1055,10 +1150,16 @@ class _ProfileCardState extends State<_ProfileCard> {
     return KeyEventResult.handled;
   }
 
-  /// Enter: sends what's typed to them as a DM, then opens that DM.
+  /// Enter: sends what's typed to them as a DM, then opens that DM. With pictures or videos, the DM opens and sends
+  /// them (and the words) from there.
   Future<void> _sendMessage(String name) async {
     final text = _message.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (_sending || _preparing) return;
+    if (_attached.isNotEmpty) {
+      Navigator.pop(context, _OpenDm(text: text, pictures: [..._attached]));
+      return;
+    }
+    if (text.isEmpty) return;
     setState(() => _sending = true);
     try {
       await state.sendDm(widget.person.id, text);
@@ -1070,6 +1171,89 @@ class _ProfileCardState extends State<_ProfileCard> {
         showError(context, e);
       }
     }
+  }
+
+  // ---------- Pasted pictures, GIFs and videos ----------
+  static const _maxAttached = 10;
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm)$', caseSensitive: false);
+  final _attached = <OutgoingPicture>[];
+  bool _preparing = false;
+  void Function()? _stopBrowserPictures;
+
+  /// Ctrl+V anywhere on the card, in the apps (copied words still paste as words).
+  bool _pasteKey(KeyEvent event) {
+    if (kIsWeb || event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.keyV) return false;
+    final keys = HardwareKeyboard.instance;
+    if (!(keys.isControlPressed || keys.isMetaPressed) || keys.isAltPressed) return false;
+    if (!mounted || !_canQuickMessage || _sending || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    unawaited(_pasteClipboard());
+    return false;
+  }
+
+  /// A copied picture, or copied picture and video files, added to the message (as in a chat).
+  Future<void> _pasteClipboard() async {
+    try {
+      final desktop =
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.linux;
+      final files = desktop ? await Pasteboard.files() : const <String>[];
+      if (files.isNotEmpty) {
+        final pictures = files.where(_pictureFile.hasMatch).toList();
+        return await _addPictures([for (final path in pictures) _read(XFile(path))], files.length - pictures.length);
+      }
+      final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      if (words.trim().isNotEmpty) return;
+      final image = await Pasteboard.image;
+      if (image != null && image.isNotEmpty) await _addPictures([Future.value(image)], 0);
+    } catch (_) {
+      // Nothing that can be read as a picture: the paste stays what it was.
+    }
+  }
+
+  /// A pasted file's bytes; refused straight away when it's bigger than anything that can be sent.
+  static Future<Uint8List> _read(XFile file) async {
+    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
+    return file.readAsBytes();
+  }
+
+  /// Pasted pictures and videos, added to the message (up to [_maxAttached]); [others] is how many other files came.
+  Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
+    if (!mounted || (pictures.isEmpty && others == 0)) return;
+    if (pictures.isEmpty) {
+      return showMessage(context, 'Only pictures, GIFs and videos can be sent from here. Open the DM for other files.');
+    }
+    setState(() => _preparing = true);
+    var tooMany = false;
+    for (final bytes in pictures) {
+      if (_attached.length >= _maxAttached) {
+        tooMany = true;
+        break;
+      }
+      try {
+        final read = await bytes;
+        final videoType = videoTypeOf(read);
+        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
+        final (w, h) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
+        final picture = videoType != null ? OutgoingPicture(read, videoType, w, h) : await preparePicture(read);
+        if (!mounted) return;
+        if (_attached.length >= _maxAttached) {
+          tooMany = true;
+          break;
+        }
+        setState(() => _attached.add(picture));
+      } catch (e) {
+        if (mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
+      }
+    }
+    if (!mounted) return;
+    setState(() => _preparing = false);
+    if (tooMany) {
+      showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
+    } else if (others > 0) {
+      showMessage(context, 'Only the pictures and videos were added.');
+    }
+    _messageFocus.requestFocus();
   }
 
   /// The boxes' colour in the card's style.

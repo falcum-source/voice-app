@@ -1,6 +1,7 @@
 // The website's download bar (top of every page, can be closed) and the download page it opens.
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -89,7 +90,8 @@ class _DownloadBarState extends State<DownloadBar> {
   }
 }
 
-/// One card per device, with the download button and how to install.
+/// One card per device, with the download button and how to install. Opened on Windows, Android or an iPhone/iPad, only
+/// that device's card shows, with "Other platforms" for the rest; anywhere else (a Mac, Linux…), all of them.
 class DownloadScreen extends StatefulWidget {
   const DownloadScreen({super.key});
   @override
@@ -102,6 +104,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
   // in Russia), else this site.
   String windowsUrl = '/downloads/DestinovaSetup.exe';
   String androidUrl = '/downloads/Destinova.apk';
+
+  /// "Other platforms" was pressed: every card shows.
+  bool showAll = false;
 
   @override
   void initState() {
@@ -126,6 +131,53 @@ class _DownloadScreenState extends State<DownloadScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final windows = _PlatformCard(
+      icon: Icons.desktop_windows_outlined,
+      name: 'Windows',
+      detail: 'Windows 10 and 11. Updates itself.',
+      button: 'Download for Windows',
+      onDownload: () => open(windowsUrl),
+      secondButton: 'Get it from the Microsoft Store',
+      onSecond: () => launchUrl(Uri.parse(microsoftStoreUrl)),
+      secondNote: 'The Microsoft Store version gets updates later than the download above.',
+      steps: const [
+        'Open DestinovaSetup.exe from your downloads.',
+        'If Windows says “Windows protected your PC”, click More info, then Run anyway.',
+        'Destinova opens and keeps itself up to date from then on.',
+      ],
+    );
+    final android = _PlatformCard(
+      icon: Icons.android,
+      name: 'Android',
+      detail: 'Android 7 and newer. Keeps your game sound on.',
+      button: 'Download for Android',
+      onDownload: () => open(androidUrl),
+      steps: const [
+        'Open this page on your phone and tap the button.',
+        'Open Destinova.apk. If asked, allow your browser to install apps.',
+        'Tap Install, then Open.',
+      ],
+    );
+    final ios = _PlatformCard(
+      icon: Icons.phone_iphone,
+      name: 'iOS',
+      detail: 'Beta, through Apple’s TestFlight app.',
+      button: 'Join the iOS beta',
+      onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
+      steps: const [
+        'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
+        'Open this page on your iPhone and tap Join the iOS beta.',
+        'In TestFlight, tap Accept, then Install.',
+        'Open Destinova from your home screen and sign in.',
+        'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
+      ],
+    );
+    final mine = switch (defaultTargetPlatform) {
+      TargetPlatform.windows => windows,
+      TargetPlatform.android => android,
+      TargetPlatform.iOS => ios,
+      _ => null,
+    };
     return Scaffold(
       backgroundColor: railColor,
       appBar: AppBar(backgroundColor: railColor, title: const Text('Download $appName')),
@@ -154,50 +206,12 @@ class _DownloadScreenState extends State<DownloadScreen> {
                   spacing: 16,
                   runSpacing: 16,
                   alignment: WrapAlignment.center,
-                  children: [
-                    _PlatformCard(
-                      icon: Icons.desktop_windows_outlined,
-                      name: 'Windows',
-                      detail: 'Windows 10 and 11. Updates itself.',
-                      button: 'Download for Windows',
-                      onDownload: () => open(windowsUrl),
-                      secondButton: 'Get it from the Microsoft Store',
-                      onSecond: () => launchUrl(Uri.parse(microsoftStoreUrl)),
-                      secondNote: 'The Microsoft Store version gets updates later than the download above.',
-                      steps: const [
-                        'Open DestinovaSetup.exe from your downloads.',
-                        'If Windows says “Windows protected your PC”, click More info, then Run anyway.',
-                        'Destinova opens and keeps itself up to date from then on.',
-                      ],
-                    ),
-                    _PlatformCard(
-                      icon: Icons.android,
-                      name: 'Android',
-                      detail: 'Android 7 and newer. Keeps your game sound on.',
-                      button: 'Download for Android',
-                      onDownload: () => open(androidUrl),
-                      steps: const [
-                        'Open this page on your phone and tap the button.',
-                        'Open Destinova.apk. If asked, allow your browser to install apps.',
-                        'Tap Install, then Open.',
-                      ],
-                    ),
-                    _PlatformCard(
-                      icon: Icons.phone_iphone,
-                      name: 'iOS',
-                      detail: 'Beta, through Apple’s TestFlight app.',
-                      button: 'Join the iOS beta',
-                      onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
-                      steps: const [
-                        'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
-                        'Open this page on your iPhone and tap Join the iOS beta.',
-                        'In TestFlight, tap Accept, then Install.',
-                        'Open Destinova from your home screen and sign in.',
-                        'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
-                      ],
-                    ),
-                  ],
+                  children: mine == null || showAll ? [windows, android, ios] : [mine],
                 ),
+                if (mine != null && !showAll) ...[
+                  const SizedBox(height: 16),
+                  TextButton(onPressed: () => setState(() => showAll = true), child: const Text('Other platforms')),
+                ],
               ],
             ),
           ),

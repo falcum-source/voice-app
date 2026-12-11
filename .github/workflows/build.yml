@@ -217,6 +217,8 @@ jobs:
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
+          # Apple's root certificate, which in-app purchases are checked against (server/apple-store.mjs).
+          cp server/*.pem out/
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
           if [ -d server/update-notes ]; then cp -r server/update-notes out/; fi
           # The font the picture of a shared invite link is drawn with (server/invite-card.mjs).

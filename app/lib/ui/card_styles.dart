@@ -18,6 +18,23 @@ enum CardDecor {
   lights,
   lightning,
   smoke,
+  inksmoke,
+  voidorb,
+  blaze,
+  waterdragon,
+  firedragon,
+  thunderdragon,
+  glowpurple,
+  glowblue,
+  glowpink,
+  glowgold,
+  glowgreen,
+  sadrain,
+  darkflame,
+  darkflamered,
+  darkflamepurple,
+  darkflameblue,
+  redglare,
   fire,
   water,
   dice,
@@ -36,6 +53,16 @@ enum CardDecor {
     _ => null,
   };
 
+  /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
+  bool get behind => const {
+        fire, water, voidorb, blaze, waterdragon, firedragon, thunderdragon, //
+        glowpurple, glowblue, glowpink, glowgold, glowgreen, darkflame, darkflamered, darkflamepurple, darkflameblue,
+        redglare,
+      }.contains(this);
+
+  /// The effect whose styles also unlock this one (a hand-drawn take on an effect comes with that effect).
+  CardDecor get unlockedBy => this == inksmoke ? smoke : this;
+
   /// Its name in the Customise menu.
   String get label => switch (this) {
     none => 'None',
@@ -43,6 +70,23 @@ enum CardDecor {
     lights => 'Fairy lights',
     lightning => 'Lightning',
     smoke => 'Smoke',
+    inksmoke => 'Hand-drawn smoke',
+    voidorb => 'Purple orb',
+    blaze => 'Blazing fire',
+    waterdragon => 'Water dragon',
+    firedragon => 'Fire dragon',
+    thunderdragon => 'Lightning dragon',
+    glowpurple => 'Purple glow',
+    glowblue => 'Blue glow',
+    glowpink => 'Pink glow',
+    glowgold => 'Gold glow',
+    glowgreen => 'Green glow',
+    sadrain => 'Sad rain',
+    darkflame => 'Dark flames',
+    darkflamered => 'Red dark flames',
+    darkflamepurple => 'Purple dark flames',
+    darkflameblue => 'Blue dark flames',
+    redglare => 'Red glare',
     fire => 'Flames',
     water => 'Waves',
     dice => 'Rolling die',
@@ -389,6 +433,12 @@ class CardParts {
   /// The Effect step of the menu, section by section.
   static const effectGroups = [
     ('Nature', [CardDecor.none, CardDecor.snow, CardDecor.lightning, CardDecor.smoke, CardDecor.fire, CardDecor.water]),
+    ('Hand-drawn', [CardDecor.inksmoke]),
+    ('Energy', [CardDecor.voidorb, CardDecor.blaze]),
+    ('Dragons', [CardDecor.waterdragon, CardDecor.firedragon, CardDecor.thunderdragon]),
+    ('Glow', [CardDecor.glowpurple, CardDecor.glowblue, CardDecor.glowpink, CardDecor.glowgold, CardDecor.glowgreen]),
+    ('Dark flames', [CardDecor.darkflame, CardDecor.darkflamered, CardDecor.darkflamepurple, CardDecor.darkflameblue]),
+    ('Mood', [CardDecor.sadrain, CardDecor.redglare]),
     (
       'Fun and games',
       [CardDecor.lights, CardDecor.dice, CardDecor.slots, CardDecor.cards, CardDecor.roulette, CardDecor.bullets, CardDecor.pixels],
@@ -600,6 +650,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final style = widget.style;
     final colors = style.background(widget.banner);
+    final behind = style.decor.behind;
     final box = DecoratedBox(
       decoration: BoxDecoration(
         color: colors == null ? panelColor : null,
@@ -607,7 +658,18 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             ? null
             : LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors),
       ),
-      child: widget.child,
+      child: behind
+          ? RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: Listenable.merge([if (_onScreen) _turn]),
+                builder: (context, child) => CustomPaint(
+                  painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: style.decor, time: _turn.value),
+                  child: child,
+                ),
+                child: widget.child,
+              ),
+            )
+          : widget.child,
     );
     // With a see-through theme the card's colours let what's behind show through: blur it, so text under the card
     // can't be read through it.
@@ -627,7 +689,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             glow: style.glow,
             blocky: style.blocky,
             radius: widget.radius,
-            decor: style.decor,
+            decor: behind ? CardDecor.none : style.decor,
             time: _turn.value,
             roll: _roll.value,
             face: _face,
@@ -640,6 +702,8 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     );
   }
 }
+
+enum _DragonKind { water, fire, lightning }
 
 class _Frame extends CustomPainter {
   _Frame(
@@ -687,6 +751,40 @@ class _Frame extends CustomPainter {
         _lightning(canvas, size);
       case CardDecor.smoke:
         _smoke(canvas, size);
+      case CardDecor.inksmoke:
+        _inkSmoke(canvas, size);
+      case CardDecor.voidorb:
+        _voidOrb(canvas, size);
+      case CardDecor.blaze:
+        _blaze(canvas, size);
+      case CardDecor.waterdragon:
+        _dragon(canvas, size, _DragonKind.water);
+      case CardDecor.firedragon:
+        _dragon(canvas, size, _DragonKind.fire);
+      case CardDecor.thunderdragon:
+        _dragon(canvas, size, _DragonKind.lightning);
+      case CardDecor.glowpurple:
+        _glowPetals(canvas, size, const Color(0xFFB57BFF));
+      case CardDecor.glowblue:
+        _glowPetals(canvas, size, const Color(0xFF5AA8FF));
+      case CardDecor.glowpink:
+        _glowPetals(canvas, size, const Color(0xFFFF6FC8));
+      case CardDecor.glowgold:
+        _glowPetals(canvas, size, const Color(0xFFFFC94A));
+      case CardDecor.glowgreen:
+        _glowPetals(canvas, size, const Color(0xFF5CF0A0));
+      case CardDecor.sadrain:
+        _sadRain(canvas, size);
+      case CardDecor.darkflame:
+        _darkFlames(canvas, size, const Color(0xFFEDE8DE));
+      case CardDecor.darkflamered:
+        _darkFlames(canvas, size, const Color(0xFFFF3030));
+      case CardDecor.darkflamepurple:
+        _darkFlames(canvas, size, const Color(0xFFA54CFF));
+      case CardDecor.darkflameblue:
+        _darkFlames(canvas, size, const Color(0xFF3D8CFF));
+      case CardDecor.redglare:
+        _redGlare(canvas, size);
       case CardDecor.fire:
         _fire(canvas, size);
       case CardDecor.water:
@@ -737,93 +835,1010 @@ class _Frame extends CustomPainter {
     );
   }
 
-  /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump.
+  /// Flakes falling, drawn like doodles: little six-armed stars with a wobble, moved frame by frame like hand-drawn
+  /// animation. They come round again where they started, so the loop doesn't jump.
   void _snow(Canvas canvas, Size size) {
     final scale = (size.width / 360).clamp(.35, 1.4).toDouble();
-    final count = (size.width * size.height / 2600).clamp(10, 90).round();
+    final count = (size.width * size.height / 3200).clamp(8, 70).round();
     final random = Random(7);
-    final paint = Paint();
+    final t = _stepped;
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
       final speed = 1 + random.nextInt(2); // times down the card per loop
-      final r = (1 + random.nextDouble() * 1.8) * scale;
-      final y = ((y0 + time * speed) % 1) * (size.height + 10) - 5;
-      final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 6 * scale;
-      paint.color = Colors.white.withValues(alpha: .35 + .35 * (r / (2.8 * scale)));
-      canvas.drawCircle(Offset(x, y), r, paint);
+      final r = (2.2 + random.nextDouble() * 2.6) * scale;
+      final y = ((y0 + t * speed) % 1) * (size.height + 10) - 5;
+      final x = x0 * size.width + sin((t * speed + phase) * 2 * pi) * 6 * scale;
+      final wobble = Random(_frame * 131 + i);
+      final turn = phase * pi + (wobble.nextDouble() - .5) * .5;
+      final flake = Path();
+      for (var arm = 0; arm < 3; arm++) {
+        final angle = turn + arm * pi / 3;
+        final d = Offset(cos(angle), sin(angle)) * r * (.85 + wobble.nextDouble() * .3);
+        flake
+          ..moveTo(x - d.dx, y - d.dy)
+          ..lineTo(x + d.dx, y + d.dy);
+      }
+      canvas.drawPath(flake, _inkLine(2.6 * scale, .5));
+      canvas.drawPath(
+        flake,
+        Paint()
+          ..color = Colors.white.withValues(alpha: .9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.3 * scale
+          ..strokeCap = StrokeCap.round,
+      );
     }
   }
 
+  /// Hand-drawn effects move in steps (8 a second), not smoothly, and their lines wobble a little each step.
+  static const _frames = 48;
+  int get _frame => (time * _frames).floor() % _frames;
+  double get _stepped => _frame / _frames;
+  static const _inkColor = Color(0xFF16101E);
+  Paint _inkLine(double width, [double alpha = .85]) => Paint()
+    ..color = _inkColor.withValues(alpha: alpha)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = width
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+
   double _scale(Size size) => (size.width / 360).clamp(.3, 1.4).toDouble();
 
-  /// Rain falling slantwise, and now and then a bolt of lightning that lights the whole card up.
+  /// Crackling electricity, anime style: thin jagged blue-white arcs with little branches that snap across the card
+  /// and vanish, a few at a time, redrawn 12 times a second (each frame new arcs), with now and then a bigger burst
+  /// that lights the card up.
   void _lightning(Canvas canvas, Size size) {
     final scale = _scale(size);
-    // Rain.
-    final random = Random(11);
-    final rain = Paint()
-      ..color = const Color(0xFFB9C8FF).withValues(alpha: .22)
-      ..strokeWidth = 1 * scale
-      ..strokeCap = StrokeCap.round;
-    final drops = (size.width * size.height / 3000).clamp(8, 70).round();
-    for (var i = 0; i < drops; i++) {
-      final x0 = random.nextDouble(), y0 = random.nextDouble();
-      final speed = 4 + random.nextInt(3);
-      final len = (8 + random.nextDouble() * 8) * scale;
-      final y = ((y0 + time * speed) % 1) * (size.height + len * 2) - len;
-      final x = (x0 * (size.width + 40 * scale)) - (y / size.height) * 30 * scale;
-      canvas.drawLine(Offset(x, y), Offset(x - len * .3, y + len), rain);
+    const frames = 72; // 12 a second over the 6-second loop
+    final frame = (time * frames).floor() % frames;
+    final r = Random(frame * 97 + 5);
+    // Bursts: a few frames in a row with many arcs and a flash; otherwise a crackle or two, or a quiet frame.
+    const bursts = [8, 30, 51];
+    final burst = bursts.any((b) => frame >= b && frame < b + 4);
+    final arcs = burst ? 4 + r.nextInt(3) : (r.nextDouble() < .35 ? 0 : 1 + r.nextInt(2));
+    if (burst) {
+      final rect = Offset.zero & size;
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [const Color(0xFF8C9BFF).withValues(alpha: .16), const Color(0xFF5B5BFF).withValues(alpha: .05)],
+          ).createShader(rect),
+      );
     }
-    // Strikes: a few a loop, each a quick flicker that fades.
-    const loop = 6.0, starts = [.12, .47, .8];
-    for (var k = 0; k < starts.length; k++) {
-      final t = (time - starts[k]) * loop; // seconds since this strike
-      if (t < 0 || t > .45) continue;
-      final a = t < .07 ? 1.0 : t < .12 ? .25 : t < .18 ? .9 : 1 - (t - .18) / .27;
-      if (a <= 0) continue;
-      canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white.withValues(alpha: .14 * a));
-      final r = Random(k * 31 + 3);
-      final bolt = Path();
-      var x = size.width * (.2 + r.nextDouble() * .6), y = 0.0;
-      bolt.moveTo(x, y);
-      final end = size.height * (.5 + r.nextDouble() * .4), step = size.height / 11;
-      Offset? fork;
-      final forkAt = 3 + r.nextInt(3);
-      var n = 0;
-      while (y < end) {
-        x += (r.nextDouble() - .5) * 36 * scale;
-        y += step * (.6 + r.nextDouble() * .6);
-        bolt.lineTo(x, y);
-        if (++n == forkAt) fork = Offset(x, y);
-      }
-      if (fork != null) {
-        var fx = fork.dx, fy = fork.dy;
-        final dir = r.nextBool() ? 1 : -1;
-        bolt.moveTo(fx, fy);
-        for (var i = 0; i < 3; i++) {
-          fx += dir * (10 + r.nextDouble() * 16) * scale;
-          fy += step * (.4 + r.nextDouble() * .5);
-          bolt.lineTo(fx, fy);
+    final glow = Paint()
+      ..color = const Color(0xFF6F7DFF).withValues(alpha: .75)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6 * scale
+      ..strokeJoin = StrokeJoin.miter
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5 * scale);
+    final mid = Paint()
+      ..color = const Color(0xFFB9C4FF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * scale
+      ..strokeJoin = StrokeJoin.miter;
+    final core = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = .9 * scale
+      ..strokeJoin = StrokeJoin.miter;
+    final path = Path();
+    // One jagged run: short steps, each kinked sharply to one side or the other; branches split off now and then.
+    void arc(Offset from, double heading, double length, int depth) {
+      path.moveTo(from.dx, from.dy);
+      var at = from, done = 0.0;
+      while (done < length) {
+        final step = (6 + r.nextDouble() * 10) * scale;
+        // Keeps its heading (no curling round), but every step kinks hard to one side or the other.
+        heading += (r.nextDouble() - .5) * .25;
+        final angle = heading + (r.nextDouble() - .5) * 1.3;
+        final kink = (r.nextDouble() - .5) * 10 * scale;
+        at += Offset(cos(angle), sin(angle)) * step + Offset(-sin(angle), cos(angle)) * kink;
+        path.lineTo(at.dx, at.dy);
+        done += step;
+        if (depth < 2 && r.nextDouble() < .16) {
+          final branch = at;
+          arc(branch, heading + (r.nextBool() ? 1 : -1) * (.5 + r.nextDouble() * .7), length * (.2 + r.nextDouble() * .25), depth + 1);
+          path.moveTo(at.dx, at.dy);
         }
       }
-      canvas.drawPath(
-        bolt,
+    }
+
+    for (var i = 0; i < arcs; i++) {
+      final from = Offset(r.nextDouble() * size.width, r.nextDouble() * size.height);
+      // Mostly sideways, like it's jumping across.
+      final angle = (r.nextBool() ? 0 : pi) + (r.nextDouble() - .5) * 1.2;
+      arc(from, angle, size.width * (.25 + r.nextDouble() * .4), 0);
+    }
+    canvas.drawPath(path, glow);
+    canvas.drawPath(path, mid);
+    canvas.drawPath(path, core);
+    // Sparks left hanging in the air.
+    final sparks = burst ? 10 : 3;
+    for (var i = 0; i < sparks; i++) {
+      final at = Offset(r.nextDouble() * size.width, r.nextDouble() * size.height);
+      canvas.drawCircle(at, 2.4 * scale, Paint()..color = const Color(0xFF7F8CFF).withValues(alpha: .6)..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale));
+      canvas.drawCircle(at, .9 * scale, Paint()..color = Colors.white);
+    }
+  }
+
+  /// A glowing purple orb of energy low on the card: it pulses, light streaks spiral into it, a ring pulses out
+  /// now and then, and specks drift through a violet haze.
+  void _voidOrb(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final center = Offset(size.width * .5, size.height * .64);
+    final pulse = .5 + .5 * sin(time * 6 * 2 * pi); // 6 beats a loop
+    final radius = (32 + 5 * pulse) * scale;
+    // The haze.
+    final haze = Rect.fromCircle(center: center, radius: size.longestSide * .75);
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFF9B2CFF).withValues(alpha: .6),
+            const Color(0xFF5A10B0).withValues(alpha: .3),
+            const Color(0x002A0650),
+          ],
+          stops: const [0, .35, 1],
+        ).createShader(haze),
+    );
+    final random = Random(21);
+    // Specks drifting sideways, flickering.
+    final specks = (size.width * size.height / 4000).clamp(8, 50).round();
+    for (var i = 0; i < specks; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
+      final speed = 1 + random.nextInt(2);
+      final x = ((x0 + time * speed * (random.nextBool() ? 1 : -1)) % 1) * size.width;
+      final y = y0 * size.height + sin((time * speed + phase) * 2 * pi) * 8 * scale;
+      final alpha = .25 + .45 * (.5 + .5 * sin((time * 8 + phase) * 2 * pi));
+      canvas.drawCircle(Offset(x, y), (.8 + random.nextDouble()) * scale, Paint()..color = const Color(0xFFE2B8FF).withValues(alpha: alpha));
+    }
+    // Streaks spiralling in.
+    final streaks = 26;
+    for (var i = 0; i < streaks; i++) {
+      final angle0 = random.nextDouble() * 2 * pi, phase = random.nextDouble();
+      final reach = (70 + random.nextDouble() * 110) * scale;
+      final p = (time * 3 + phase) % 1; // 0 far out, 1 at the orb
+      final dist = radius * .8 + (1 - p) * reach;
+      final angle = angle0 + p * 2.4;
+      final head = center + Offset(cos(angle), sin(angle)) * dist;
+      final tailDist = dist + 16 * scale * (1 - p * .5);
+      final tail = center + Offset(cos(angle - .25), sin(angle - .25)) * tailDist;
+      final alpha = sin(p * pi);
+      canvas.drawLine(
+        tail,
+        head,
         Paint()
-          ..color = const Color(0xFF9FB2FF).withValues(alpha: .8 * a)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 7 * scale
-          ..strokeJoin = StrokeJoin.round
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6 * scale),
-      );
-      canvas.drawPath(
-        bolt,
-        Paint()
-          ..color = Colors.white.withValues(alpha: a)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2 * scale
-          ..strokeJoin = StrokeJoin.round,
+          ..color = const Color(0xFFD9A6FF).withValues(alpha: .8 * alpha)
+          ..strokeWidth = 1.6 * scale
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.2 * scale),
       );
     }
+    // A ring pulsing out, twice a loop.
+    final ring = (time * 2) % 1;
+    canvas.drawCircle(
+      center,
+      radius + ring * 90 * scale,
+      Paint()
+        ..color = const Color(0xFFC77DFF).withValues(alpha: .5 * (1 - ring))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5 * scale * (1 - ring) + .5
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale),
+    );
+    // The orb: a wide glow, a violet body and a bright, nearly white core.
+    canvas.drawCircle(
+      center,
+      radius * 2.2,
+      Paint()
+        ..color = const Color(0xFF9B30FF).withValues(alpha: .45 + .15 * pulse)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * .9),
+    );
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = RadialGradient(
+          colors: const [Color(0xFFFBF2FF), Color(0xFFD08CFF), Color(0xFF8A2BE2)],
+          stops: const [0, .45, 1],
+        ).createShader(Rect.fromCircle(center: center, radius: radius))
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale),
+    );
+  }
+
+  /// A blazing anime fire: hard-edged, flat-coloured flames in layers (crimson and magenta outside, then orange,
+  /// yellow and a white-hot core) that boil upwards frame by frame, 12 a second, like hand-drawn animation. Heaviest
+  /// along the sides and bottom so the middle (the card's text) stays readable, with glowing out-of-focus dots and
+  /// sparks.
+  void _blaze(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final rect = Offset.zero & size;
+    const frames = 72; // 12 a second over the 6-second loop
+    final frame = (time * frames).floor() % frames;
+    final t = frame / frames;
+    // A dark red glow rising from the bottom.
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: [const Color(0xFFE02A1E).withValues(alpha: .5), const Color(0xFF9C1A6A).withValues(alpha: .2), const Color(0x00600A40)],
+          stops: const [0, .5, 1],
+        ).createShader(rect),
+    );
+    const crimson = Color(0xFFD81E3A), magenta = Color(0xFFD02BD6), orange = Color(0xFFFF7A1A);
+    const yellow = Color(0xFFFFD43A), white = Color(0xFFFFF8E6);
+    final random = Random(17);
+    // Soft glowing dots, out of focus, drifting up.
+    for (var i = 0; i < 9; i++) {
+      final x0 = random.nextDouble(), phase = random.nextDouble();
+      final p = (time + phase) % 1;
+      final at = Offset(x0 * size.width + sin((p + phase) * 2 * pi) * 12 * scale, size.height * (1.05 - p * 1.1));
+      final r = (5 + random.nextDouble() * 7) * scale;
+      canvas.drawCircle(
+        at,
+        r,
+        Paint()
+          ..color = (random.nextBool() ? orange : yellow).withValues(alpha: .45 * sin(p * pi))
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
+      );
+    }
+    // One flame shape: a lumpy blob, pulled up into a point, its outline rippling from frame to frame.
+    Path blob(Offset c, double rx, double ry, double seed) {
+      final path = Path();
+      const steps = 22;
+      for (var j = 0; j <= steps; j++) {
+        final a = j / steps * 2 * pi;
+        final ripple = 1 + .22 * sin(3 * a + seed * 7 + t * 2 * pi * 3) + .14 * sin(5 * a - seed * 11 + t * 2 * pi * 4);
+        final up = sin(a) < 0 ? 1 + .9 * pow(-sin(a), 3) : 1.0; // the top half drawn out into a tongue
+        final pt = c + Offset(cos(a) * rx * ripple, sin(a) * ry * ripple * up);
+        j == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
+      }
+      return path..close();
+    }
+
+    final columns = (size.width / (40 * scale)).ceil().clamp(5, 20);
+    final glow = Paint()..blendMode = BlendMode.plus;
+    final flames = <(Offset, double, double, double, double)>[]; // centre, width, height, seed, how high (0-1)
+    for (var c = 0; c < columns; c++) {
+      final x0 = (c + .5) / columns + (random.nextDouble() - .5) * .6 / columns;
+      final edge = (x0 - .5).abs() * 2; // 0 in the middle, 1 at the sides
+      final tall = size.height * (.2 + .85 * pow(edge, 1.6)) * (.85 + random.nextDouble() * .3);
+      final speed = 2 + random.nextInt(2), phase = random.nextDouble();
+      final width = (28 + random.nextDouble() * 18) * scale * (.8 + .4 * edge);
+      const blobs = 6;
+      for (var k = 0; k < blobs; k++) {
+        final h = (k / blobs + t * speed + phase) % 1; // 0 at the bottom, 1 at the top
+        final y = size.height + 8 * scale - h * tall;
+        final x = x0 * size.width + sin((h * 1.4 + phase + t * speed) * 2 * pi) * 14 * scale;
+        final grow = h < .12 ? h / .12 : 1 - (h - .12) / .88 * .85; // swells, then shrinks away as it rises
+        flames.add((Offset(x, y), width * grow, width * 1.15 * grow, c * 13.0 + k, h));
+      }
+    }
+    // A soft glow under all the flames.
+    for (final (c, w, _, _, h) in flames) {
+      glow
+        ..color = Color.lerp(orange, magenta, h)!.withValues(alpha: .25)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .8);
+      canvas.drawCircle(c, w * 1.6, glow);
+    }
+    // Then each layer over all the flames, so the colours band like cel shading: outer, orange, yellow, white core.
+    for (final (layer, shrink, lift) in [(0, 1.0, 0.0), (1, .74, .1), (2, .5, .18), (3, .27, .24)]) {
+      for (final (c, w, hgt, seed, h) in flames) {
+        if (w < 1) continue;
+        final color = switch (layer) {
+          0 => Color.lerp(crimson, magenta, (h * 1.3).clamp(0, 1))!,
+          1 => Color.lerp(orange, const Color(0xFFFF4FA0), (h * 1.2).clamp(0, 1))!,
+          2 => yellow,
+          _ => white,
+        };
+        // The inner layers sit lower in the flame, where it's hottest, and fade out higher up.
+        if (layer >= 2 && h > (layer == 2 ? .75 : .5)) continue;
+        canvas.drawPath(blob(c + Offset(0, hgt * lift), w * shrink, hgt * shrink, seed + layer), Paint()..color = color);
+      }
+    }
+    // Sparks: small hard bits flung up, new each frame.
+    final sparks = Random(frame * 41 + 3);
+    for (var i = 0; i < 18; i++) {
+      final x = sparks.nextDouble() * size.width;
+      final edge = (x / size.width - .5).abs() * 2;
+      final y = size.height * (1 - sparks.nextDouble() * (.3 + .6 * edge));
+      final r = (1 + sparks.nextDouble() * 1.6) * scale;
+      canvas.drawRect(
+        Rect.fromCenter(center: Offset(x, y), width: r * 1.4, height: r * 2.4),
+        Paint()..color = (sparks.nextBool() ? const Color(0xFFFF9A3A) : const Color(0xFFFF5AC8)).withValues(alpha: .9),
+      );
+    }
+  }
+
+  /// A long eastern dragon of water, fire or lightning, winding round the card in a figure of eight: a glowing
+  /// body that tapers to the tail with fins along its back, a head with horns, whiskers and bright eyes, and spray,
+  /// embers or crackles trailing it.
+  void _dragon(Canvas canvas, Size size, _DragonKind kind) {
+    final scale = _scale(size);
+    final (glowColor, bodyColor, coreColor, eyeColor) = switch (kind) {
+      _DragonKind.water => (const Color(0xFF1E8CFF), const Color(0xFF63CCFF), const Color(0xFFF0FBFF), const Color(0xFF3CFFB4)),
+      _DragonKind.fire => (const Color(0xFFFF4A00), const Color(0xFFFF9A2A), const Color(0xFFFFF2B8), const Color(0xFFFFF04A)),
+      _DragonKind.lightning => (const Color(0xFF7A62FF), const Color(0xFFB8AAFF), const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)),
+    };
+    // The path it swims: a figure of eight over the card, once round per loop.
+    // A small, quicker wave on top makes it slither.
+    Offset along(double u) => Offset(
+          size.width * (.5 + .38 * sin(2 * pi * u)) + sin(2 * pi * u * 9) * 7 * scale,
+          size.height * (.52 + .32 * sin(4 * pi * u + .6)) + cos(2 * pi * u * 9) * 7 * scale,
+        );
+    const points = 70, length = .42; // how much of the path the body covers
+    final spine = [for (var i = 0; i <= points; i++) along(time - i / points * length)];
+    final widest = 17 * scale;
+    double widthAt(double t) => widest * (t < .06 ? .75 + t / .06 * .25 : pow(1 - (t - .06) / .94, .8).toDouble()) + .6 * scale;
+    final normals = <Offset>[];
+    for (var i = 0; i <= points; i++) {
+      final d = spine[min(i + 1, points)] - spine[max(i - 1, 0)];
+      final n = d.distance == 0 ? const Offset(0, 1) : Offset(d.dy, -d.dx) / d.distance;
+      normals.add(n);
+    }
+    final body = Path()..moveTo(spine[0].dx + normals[0].dx * widthAt(0), spine[0].dy + normals[0].dy * widthAt(0));
+    for (var i = 1; i <= points; i++) {
+      final w = widthAt(i / points);
+      body.lineTo(spine[i].dx + normals[i].dx * w, spine[i].dy + normals[i].dy * w);
+    }
+    for (var i = points; i >= 0; i--) {
+      final w = widthAt(i / points);
+      body.lineTo(spine[i].dx - normals[i].dx * w, spine[i].dy - normals[i].dy * w);
+    }
+    body.close();
+    // Glow, then the body, then fins, then a bright line down the middle and streaks along the sides.
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = glowColor.withValues(alpha: .7)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 12 * scale),
+    );
+    final fins = Path();
+    for (var i = 6; i < points - 6; i += 5) {
+      final w = widthAt(i / points);
+      final back = spine[i] + normals[i] * w;
+      final tip = spine[i + 2] + normals[i + 2] * (w + 7 * scale * (1 - i / points));
+      final next = spine[i + 4] + normals[i + 4] * widthAt((i + 4) / points);
+      fins
+        ..moveTo(back.dx, back.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(next.dx, next.dy)
+        ..close();
+    }
+    canvas.drawPath(fins, Paint()..color = bodyColor.withValues(alpha: .85));
+    canvas.drawPath(body, Paint()..color = bodyColor.withValues(alpha: .9));
+    final spineLine = Path()..moveTo(spine[0].dx, spine[0].dy);
+    for (var i = 1; i <= points * .9; i++) {
+      spineLine.lineTo(spine[i].dx, spine[i].dy);
+    }
+    canvas.drawPath(
+      spineLine,
+      Paint()
+        ..color = coreColor.withValues(alpha: .9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4 * scale
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.2 * scale),
+    );
+    final streak = Paint()
+      ..color = coreColor.withValues(alpha: .6)
+      ..strokeWidth = 1.1 * scale
+      ..strokeCap = StrokeCap.round;
+    for (var i = 4; i < points - 4; i += 3) {
+      final w = widthAt(i / points) * .55 * (i.isEven ? 1 : -1);
+      canvas.drawLine(spine[i] + normals[i] * w, spine[i + 2] + normals[i + 2] * w * .7, streak);
+    }
+    // The head in side view, drawn pointing along +x, turned to face the way it swims and kept upright (flipped
+    // when it swims leftwards).
+    final head = spine[0];
+    final ahead = along(time + .004) - head;
+    final angle = atan2(ahead.dy, ahead.dx);
+    final flip = cos(angle) < 0;
+    // The belly side, for the legs (the same side as the head's lower jaw).
+    final belly = flip ? -1.0 : 1.0;
+    final fill = Paint()..color = bodyColor;
+    final edge = Paint()
+      ..color = coreColor.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1 * scale
+      ..strokeJoin = StrokeJoin.miter
+      ..strokeCap = StrokeCap.round;
+    // Legs: two pairs, each bent, with three claws.
+    for (final i in [12, 34]) {
+      final w = widthAt(i / points);
+      final n = normals[i] * belly;
+      final back = (spine[i + 1] - spine[i - 1]);
+      final along1 = back.distance == 0 ? const Offset(1, 0) : back / back.distance; // towards the tail
+      for (final (offset, reach) in [(-2.0, 1.0), (2.0, .85)]) {
+        final hip = spine[i] + n * w * .6 + along1 * offset * scale;
+        final knee = hip + n * 16 * scale * reach + along1 * 8 * scale;
+        final foot = knee + n * 8 * scale - along1 * 10 * scale;
+        canvas.drawPath(
+          Path()
+            ..moveTo(hip.dx, hip.dy)
+            ..lineTo(knee.dx, knee.dy)
+            ..lineTo(foot.dx, foot.dy),
+          Paint()
+            ..color = bodyColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 4.6 * scale * reach
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+        for (var c = -1; c <= 1; c++) {
+          final dir = Offset.fromDirection((-along1).direction + c * .5, 1);
+          canvas.drawLine(foot, foot + dir * 6 * scale + n * 2 * scale, edge..strokeWidth = 1.6 * scale);
+        }
+      }
+    }
+    canvas.save();
+    canvas.translate(head.dx, head.dy);
+    canvas.rotate(angle);
+    canvas.scale(scale * 1.7, scale * 1.7 * (flip ? -1 : 1));
+    final open = 4 + 3 * sin(time * 4 * 2 * pi); // the jaw opening and closing a little
+    final wave = sin(time * 8 * 2 * pi);
+    final glowPaint = Paint()..color = glowColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+    // Mane: flame-like spikes behind the head, above and below the neck.
+    final mane = Path();
+    for (var k = 0; k < 6; k++) {
+      final x = -6.0 - k * 5;
+      mane
+        ..moveTo(x + 4, -6)
+        ..lineTo(x - 10 - k * 1.5, -16 - (k.isEven ? 6 : 0) + wave * 1.5)
+        ..lineTo(x - 2, -6)
+        ..moveTo(x + 4, 6)
+        ..lineTo(x - 8 - k * 1.5, 13 + (k.isEven ? 4 : 0) - wave * 1.5)
+        ..lineTo(x - 2, 6);
+    }
+    canvas.drawPath(mane, glowPaint);
+    canvas.drawPath(mane, Paint()..color = coreColor.withValues(alpha: .85));
+    // Antlers: sweeping back with two tines each.
+    final antler = Paint()
+      ..color = coreColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+    for (final (dx, lift) in [(0.0, 0.0), (5.0, 3.0)]) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(-2 + dx, -11)
+          ..quadraticBezierTo(-12 + dx, -26 - lift, -30 + dx, -28 - lift)
+          ..moveTo(-10 + dx, -20 - lift * .5)
+          ..lineTo(-8 + dx, -30 - lift)
+          ..moveTo(-20 + dx, -25 - lift)
+          ..lineTo(-20 + dx, -34 - lift),
+        antler..strokeWidth = dx == 0 ? 2.2 : 1.5,
+      );
+    }
+    // Upper jaw and skull: a long snout with a ridge over the eye.
+    final upper = Path()
+      ..moveTo(-10, -9)
+      ..lineTo(-2, -13)
+      ..lineTo(6, -14) // brow
+      ..lineTo(10, -9)
+      ..lineTo(24, -7)
+      ..lineTo(34, -5)
+      ..lineTo(39, -2) // nose
+      ..lineTo(37, 1)
+      ..lineTo(22, 1)
+      ..lineTo(6, 3)
+      ..lineTo(-8, 6)
+      ..close();
+    // Lower jaw, hinged near the back of the mouth.
+    final lower = Path()
+      ..moveTo(4, 4)
+      ..lineTo(33, 3 + open)
+      ..lineTo(31, 6 + open)
+      ..lineTo(18, 9 + open * .6)
+      ..lineTo(2, 11)
+      ..lineTo(-6, 8)
+      ..close();
+    canvas.drawPath(upper, glowPaint);
+    canvas.drawPath(lower, glowPaint);
+    // The inside of the mouth, dark, between the jaws.
+    canvas.drawPath(
+      Path()
+        ..moveTo(4, 2)
+        ..lineTo(36, 1)
+        ..lineTo(33, 3 + open)
+        ..close(),
+      Paint()..color = const Color(0xFF14060A),
+    );
+    // Fangs and teeth.
+    final teeth = Path();
+    for (final x in [32.0, 26.0, 20.0, 14.0]) {
+      final long = x == 32 || x == 20;
+      teeth
+        ..moveTo(x, 1)
+        ..lineTo(x - 1.2, 1 + (long ? 4.5 : 2.5))
+        ..lineTo(x - 2.4, 1)
+        ..moveTo(x - 2, 3 + open * (x - 4) / 29)
+        ..lineTo(x - 3.2, 3 + open * (x - 4) / 29 - (long ? 3.5 : 2))
+        ..lineTo(x - 4.4, 3 + open * (x - 4) / 29);
+    }
+    canvas.drawPath(teeth, Paint()..color = Colors.white);
+    canvas.drawPath(lower, fill);
+    canvas.drawPath(lower, edge..strokeWidth = 1.1);
+    canvas.drawPath(upper, fill);
+    canvas.drawPath(upper, edge);
+    // The ridge over the eye and a nostril.
+    canvas.drawPath(
+      Path()
+        ..moveTo(-2, -11)
+        ..lineTo(4, -15)
+        ..lineTo(7, -11)
+        ..lineTo(12, -13)
+        ..lineTo(14, -9),
+      edge..strokeWidth = 1.4,
+    );
+    canvas.drawCircle(const Offset(35, -3), .9, Paint()..color = const Color(0xFF14060A));
+    // A slanted eye.
+    final eye = Path()
+      ..moveTo(3, -7)
+      ..quadraticBezierTo(8, -11, 13, -8)
+      ..quadraticBezierTo(8, -5.5, 3, -7)
+      ..close();
+    canvas.drawPath(eye, Paint()..color = eyeColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+    canvas.drawPath(eye, Paint()..color = eyeColor);
+    canvas.drawLine(const Offset(8.5, -9.5), const Offset(8, -6.2), Paint()..color = const Color(0xFF14060A)..strokeWidth = 1);
+    // A spiky beard under the jaw.
+    final beard = Path();
+    for (var k = 0; k < 4; k++) {
+      final x = 14.0 - k * 5;
+      beard
+        ..moveTo(x, 9 + open * .4)
+        ..lineTo(x - 7, 17 + k * 1.5 + open * .4 - wave)
+        ..lineTo(x - 3, 9 + open * .3);
+    }
+    canvas.drawPath(beard, Paint()..color = coreColor.withValues(alpha: .85));
+    // Long barbels from the nose, flowing back along the body.
+    final barbel = Paint()
+      ..color = coreColor.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..strokeCap = StrokeCap.round;
+    canvas.drawPath(
+      Path()
+        ..moveTo(34, -3)
+        ..cubicTo(26, -18, 6, -20 + 4 * wave, -26, -12 - 5 * wave)
+        ..moveTo(33, 0)
+        ..cubicTo(28, 14 + open, 4, 18 - 4 * wave, -30, 16 + 6 * wave),
+      barbel,
+    );
+    canvas.restore();
+    // What it trails.
+    final random = Random(23);
+    switch (kind) {
+      case _DragonKind.water:
+        // Spray: streaks and drops flung off the body.
+        for (var i = 0; i < 26; i++) {
+          final at = random.nextDouble(), phase = random.nextDouble();
+          final p = (time * 4 + phase) % 1;
+          final idx = (at * points * .9).round();
+          final side = random.nextBool() ? 1.0 : -1.0;
+          final from = spine[idx] + normals[idx] * side * (widthAt(idx / points) + p * 26 * scale);
+          final dir = normals[idx] * side;
+          canvas.drawLine(
+            from,
+            from + dir * 6 * scale + Offset(-dir.dy, dir.dx) * 3 * scale,
+            Paint()
+              ..color = coreColor.withValues(alpha: .7 * (1 - p))
+              ..strokeWidth = 1.4 * scale
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+      case _DragonKind.fire:
+        // Embers drifting up off the body.
+        for (var i = 0; i < 30; i++) {
+          final at = random.nextDouble(), phase = random.nextDouble();
+          final p = (time * 3 + phase) % 1;
+          final idx = (at * points).round().clamp(0, points);
+          final from = spine[idx] + Offset((random.nextDouble() - .5) * 20 * scale, -p * 50 * scale);
+          canvas.drawCircle(
+            from,
+            1.6 * scale,
+            Paint()
+              ..color = (random.nextBool() ? coreColor : const Color(0xFFFF6A2A)).withValues(alpha: 1 - p)
+              ..maskFilter = MaskFilter.blur(BlurStyle.normal, .8 * scale),
+          );
+        }
+      case _DragonKind.lightning:
+        // Crackles jumping off the body, new ones 12 times a second.
+        final frame = (time * 72).floor();
+        final r = Random(frame * 37 + 1);
+        final crackle = Path();
+        for (var i = 0; i < 4; i++) {
+          final idx = r.nextInt(points);
+          var at = spine[idx];
+          final out = normals[idx] * (r.nextBool() ? 1 : -1);
+          crackle.moveTo(at.dx, at.dy);
+          for (var k = 0; k < 5; k++) {
+            at += out * (6 + r.nextDouble() * 6) * scale + Offset(-out.dy, out.dx) * (r.nextDouble() - .5) * 14 * scale;
+            crackle.lineTo(at.dx, at.dy);
+          }
+        }
+        canvas.drawPath(
+          crackle,
+          Paint()
+            ..color = glowColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 4 * scale
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+        );
+        canvas.drawPath(
+          crackle,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1 * scale,
+        );
+    }
+  }
+
+  /// Glowing petals of light in one colour, drifting and turning in a soft haze, with big out-of-focus lights.
+  void _glowPetals(Canvas canvas, Size size, Color color) {
+    final scale = _scale(size);
+    final light = Color.lerp(color, Colors.white, .65)!;
+    final random = Random(31);
+    // The haze: two big soft patches drifting slowly.
+    for (var i = 0; i < 2; i++) {
+      final c = Offset(
+        size.width * (.3 + .4 * i + .12 * sin((time + i * .5) * 2 * pi)),
+        size.height * (.45 + .25 * i + .08 * cos((time + i * .3) * 2 * pi)),
+      );
+      final r = size.shortestSide * .55;
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..shader = RadialGradient(colors: [color.withValues(alpha: .28), color.withValues(alpha: 0)])
+              .createShader(Rect.fromCircle(center: c, radius: r)),
+      );
+    }
+    // Out-of-focus lights.
+    for (var i = 0; i < 8; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
+      final c = Offset(x0 * size.width + sin((time + phase) * 2 * pi) * 10 * scale, y0 * size.height);
+      final r = (8 + random.nextDouble() * 12) * scale;
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..color = color.withValues(alpha: .14 + .1 * sin((time * 2 + phase) * 2 * pi))
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .4),
+      );
+    }
+    // Petals: pointed at both ends, turning as they drift up and sideways, flickering a little.
+    final count = (size.width * size.height / 3500).clamp(10, 50).round();
+    for (var i = 0; i < count; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
+      final speed = 1 + random.nextInt(2);
+      final y = (1 - ((y0 + time * speed) % 1)) * (size.height + 20) - 10;
+      final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 18 * scale;
+      final len = (5 + random.nextDouble() * 7) * scale;
+      final turn = phase * 2 * pi + time * 2 * pi * (random.nextBool() ? 1 : -1);
+      final squash = .35 + .3 * cos(turn * 2).abs(); // seen edge-on now and then
+      final alpha = .55 + .45 * sin((time * 6 + phase) * 2 * pi).abs();
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.rotate(turn);
+      final petal = Path()
+        ..moveTo(-len, 0)
+        ..quadraticBezierTo(0, -len * squash, len, 0)
+        ..quadraticBezierTo(0, len * squash, -len, 0)
+        ..close();
+      canvas.drawPath(petal, Paint()..color = color.withValues(alpha: .8 * alpha)..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale));
+      canvas.drawPath(petal, Paint()..color = light.withValues(alpha: alpha));
+      canvas.restore();
+    }
+  }
+
+  /// Rain on a grey day, anime style: the card washed grey, dark clouds drifting over the top, thin streaks of rain
+  /// near and far, and ripples where it lands.
+  void _sadRain(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = const Color(0xFF7E848C).withValues(alpha: .2));
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x66202226), Color(0x00202226), Color(0x33101114)],
+        ).createShader(rect),
+    );
+    final random = Random(41);
+    // Clouds.
+    for (var i = 0; i < 7; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble();
+      final x = ((x0 + time) % 1.3 - .15) * size.width;
+      final y = size.height * (.02 + y0 * .22);
+      final w = (90 + random.nextDouble() * 80) * scale;
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(x, y), width: w, height: w * .4),
+        Paint()
+          ..color = Color.lerp(const Color(0xFF2A2C30), const Color(0xFF55595F), random.nextDouble())!.withValues(alpha: .45)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .2),
+      );
+    }
+    // Rain: far (faint, short) and near (longer, brighter).
+    for (final (count, len, width, alpha, speeds) in [(70, 14.0, .8, .22, 5), (30, 34.0, 1.2, .38, 3)]) {
+      final paint = Paint()
+        ..color = const Color(0xFFDDE2E8).withValues(alpha: alpha)
+        ..strokeWidth = width * scale
+        ..strokeCap = StrokeCap.round;
+      final n = (count * size.width / 360).round().clamp(10, count * 2);
+      for (var i = 0; i < n; i++) {
+        final x0 = random.nextDouble(), y0 = random.nextDouble();
+        final speed = speeds + random.nextInt(2);
+        final l = len * scale * (.7 + random.nextDouble() * .6);
+        final y = ((y0 + time * speed) % 1) * (size.height + l * 2) - l;
+        final x = x0 * size.width - y / size.height * 6 * scale;
+        canvas.drawLine(Offset(x, y), Offset(x - 1.5 * scale, y + l), paint);
+      }
+    }
+    // Ripples along the bottom.
+    for (var i = 0; i < 8; i++) {
+      final x0 = random.nextDouble(), phase = random.nextDouble();
+      final p = (time * 4 + phase) % 1;
+      final c = Offset(x0 * size.width, size.height * (.9 + random.nextDouble() * .08));
+      canvas.drawOval(
+        Rect.fromCenter(center: c, width: (4 + 22 * p) * scale, height: (1.5 + 6 * p) * scale),
+        Paint()
+          ..color = const Color(0xFFDDE2E8).withValues(alpha: .4 * (1 - p))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1 * scale,
+      );
+    }
+  }
+
+  /// Black flames, anime style: tattered black flames rising up the sides of the card against a bright haze of
+  /// [haze] (white for the classic look), flickering frame by frame, with flakes of black ash.
+  void _darkFlames(Canvas canvas, Size size, Color haze) {
+    final scale = _scale(size);
+    const frames = 72; // 12 a second over the 6-second loop
+    final frame = (time * frames).floor() % frames;
+    final t = frame / frames;
+    // The bright haze behind them, strongest at the sides and bottom.
+    for (final side in [0.0, 1.0]) {
+      final c = Offset(size.width * side, size.height * .65);
+      final r = size.longestSide * .6;
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..shader = RadialGradient(colors: [haze.withValues(alpha: .7), haze.withValues(alpha: .25), haze.withValues(alpha: 0)], stops: const [0, .5, 1])
+              .createShader(Rect.fromCircle(center: c, radius: r)),
+      );
+    }
+    final floor = Rect.fromLTRB(0, size.height * .7, size.width, size.height);
+    canvas.drawRect(
+      floor,
+      Paint()
+        ..shader = LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [haze.withValues(alpha: .5), haze.withValues(alpha: 0)])
+            .createShader(floor),
+    );
+    // A tattered flame: a lumpy blob with a ragged edge, drawn out upwards into a point.
+    Path wisp(Offset c, double rx, double ry, double seed) {
+      final path = Path();
+      const steps = 30;
+      for (var j = 0; j <= steps; j++) {
+        final a = j / steps * 2 * pi;
+        final ripple = 1 + .3 * sin(2 * a + seed * 7 + t * 2 * pi * 3) + .18 * sin(5 * a - seed * 5 + t * 2 * pi * 5) +
+            .1 * sin(9 * a + seed * 3 - t * 2 * pi * 6);
+        final up = sin(a) < 0 ? 1 + .5 * pow(-sin(a), 2) : 1.0;
+        final pt = c + Offset(cos(a) * rx * ripple, sin(a) * ry * ripple * up);
+        j == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
+      }
+      return path..close();
+    }
+
+    final random = Random(43);
+    const ink = Color(0xFF0B0A0D);
+    final soft = Paint()
+      ..color = ink.withValues(alpha: .5)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale);
+    final solid = Paint()..color = ink.withValues(alpha: .94);
+    final columns = (size.width / (52 * scale)).ceil().clamp(4, 14);
+    for (var c = 0; c < columns; c++) {
+      final x0 = (c + .5) / columns + (random.nextDouble() - .5) * .5 / columns;
+      final edge = (x0 - .5).abs() * 2;
+      if (edge < .35) continue; // the middle stays clear
+      final tall = size.height * (.35 + .75 * pow(edge, 1.5)) * (.8 + random.nextDouble() * .4);
+      final speed = 2 + random.nextInt(2), phase = random.nextDouble();
+      final width = (34 + random.nextDouble() * 22) * scale;
+      for (var k = 0; k < 4; k++) {
+        final h = (k / 4 + t * speed + phase) % 1;
+        final y = size.height + 10 * scale - h * tall;
+        // They lean inwards as they rise, licking towards the middle.
+        final inward = x0 < .5 ? 1 : -1;
+        final x = x0 * size.width + inward * h * 40 * scale + sin((h * 1.3 + phase + t * speed) * 2 * pi) * 18 * scale;
+        final grow = h < .1 ? h / .1 : 1 - (h - .1) / .9 * .8;
+        final shape = wisp(Offset(x, y), width * grow * .9, width * 1.1 * grow, c * 17.0 + k);
+        canvas.drawPath(shape, soft);
+        canvas.drawPath(shape, solid);
+      }
+    }
+    // Ash: small black flakes drifting up and sideways, new each frame.
+    final ash = Random(frame * 29 + 7);
+    for (var i = 0; i < 16; i++) {
+      final at = Offset(ash.nextDouble() * size.width, ash.nextDouble() * size.height);
+      final r = (1.5 + ash.nextDouble() * 2.5) * scale;
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.rotate(ash.nextDouble() * pi);
+      canvas.drawRect(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r), Paint()..color = ink.withValues(alpha: .85));
+      canvas.restore();
+    }
+  }
+
+  /// A menacing glare that blows up: darkness closing in from the edges, a glowing red eye-light that charges up
+  /// (sparks pulled into it, the flare growing), a flash, then a red explosion (a hard-edged anime fireball, a
+  /// shockwave, streaks flying out, smoke), which dies back to the dark and the eye again. Once per loop.
+  void _redGlare(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final rect = Offset.zero & size;
+    const charge = .45, burst = .5, fade = .82; // where each part starts in the loop
+    final center = Offset(size.width * .62, size.height * .58);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          radius: .85,
+          colors: const [Color(0x00000000), Color(0x8C000000), Color(0xE6000000)],
+          stops: const [.35, .75, 1],
+        ).createShader(rect),
+    );
+    final random = Random(47);
+    // Ash drifting up the whole time.
+    for (var i = 0; i < 20; i++) {
+      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
+      final y = (1 - ((y0 + time) % 1)) * size.height;
+      final x = x0 * size.width + sin((time * 2 + phase) * 2 * pi) * 12 * scale;
+      canvas.drawCircle(Offset(x, y), (.8 + random.nextDouble() * 1.2) * scale, Paint()..color = const Color(0xFFD8D4CE).withValues(alpha: .45));
+    }
+    void eye(double strength, double grow) {
+      if (strength <= 0) return;
+      final pulse = .75 + .25 * sin(time * 14 * 2 * pi);
+      canvas.drawCircle(
+        center,
+        44 * scale * grow,
+        Paint()
+          ..color = const Color(0xFFFF1A1A).withValues(alpha: .35 * pulse * strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 26 * scale * grow),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: center, width: 190 * scale * grow, height: (5 + 3 * (grow - 1)) * scale),
+        Paint()
+          ..color = const Color(0xFFFF3030).withValues(alpha: .8 * pulse * strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scale),
+      );
+      canvas.drawCircle(
+        center,
+        11 * scale * grow,
+        Paint()
+          ..color = const Color(0xFFFF2020).withValues(alpha: strength)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
+      );
+      canvas.drawCircle(center, 4.5 * scale * grow, Paint()..color = const Color(0xFFFFD6D6).withValues(alpha: strength));
+    }
+
+    if (time < charge) {
+      // The eye, charging: after a calm start it grows, and sparks are pulled into it.
+      final p = time / charge;
+      final build = p < .4 ? 0.0 : (p - .4) / .6;
+      eye(1, 1 + build * 1.2);
+      if (build > 0) {
+        for (var i = 0; i < 24; i++) {
+          final angle = random.nextDouble() * 2 * pi, phase = random.nextDouble();
+          final q = (build * 3 + phase) % 1; // 0 far out, 1 at the eye
+          final dist = (1 - q) * (60 + random.nextDouble() * 80) * scale;
+          final at = center + Offset(cos(angle), sin(angle)) * dist;
+          final to = center + Offset(cos(angle), sin(angle)) * (dist + 10 * scale);
+          canvas.drawLine(
+            at,
+            to,
+            Paint()
+              ..color = const Color(0xFFFF4040).withValues(alpha: build * sin(q * pi))
+              ..strokeWidth = 1.5 * scale
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+      }
+      return;
+    }
+    if (time < burst) {
+      // The flash.
+      final p = (time - charge) / (burst - charge);
+      eye(1 - p, 2.2 + p * 2);
+      canvas.drawRect(rect, Paint()..color = Color.lerp(const Color(0xFFFFFFFF), const Color(0xFFFF2A2A), p)!.withValues(alpha: .75 * (1 - p * .4)));
+      return;
+    }
+    // The explosion, and its smoke dying away.
+    final p = (time - burst) / (1 - burst); // 0 to 1 over the rest of the loop
+    final fadeOut = time < fade ? 1.0 : 1 - (time - fade) / (1 - fade);
+    final reach = size.longestSide * .55 * (1 - pow(1 - min(p * 2.2, 1), 3)); // fast, then slowing
+    // Red tint over the card while it's going off.
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFB00010).withValues(alpha: .3 * (1 - p)));
+    // Smoke: dark lumps pushed out with the blast.
+    for (var i = 0; i < 12; i++) {
+      final angle = i / 12 * 2 * pi + random.nextDouble() * .4;
+      final dist = reach * (.55 + random.nextDouble() * .4);
+      final r = (24 + random.nextDouble() * 24) * scale * (.6 + p);
+      canvas.drawCircle(
+        center + Offset(cos(angle), sin(angle)) * dist,
+        r,
+        Paint()
+          ..color = const Color(0xFF1A0A0C).withValues(alpha: .6 * fadeOut)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
+      );
+    }
+    // The shockwave.
+    if (p < .6) {
+      final q = p / .6;
+      canvas.drawCircle(
+        center,
+        reach * 1.15,
+        Paint()
+          ..color = const Color(0xFFFFB0B0).withValues(alpha: .7 * (1 - q))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (8 * (1 - q) + 1) * scale
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
+      );
+    }
+    // Streaks flying out.
+    if (p < .5) {
+      final q = p / .5;
+      for (var i = 0; i < 22; i++) {
+        final angle = random.nextDouble() * 2 * pi;
+        final dir = Offset(cos(angle), sin(angle));
+        final from = center + dir * reach * (.3 + q * .9);
+        canvas.drawLine(
+          from,
+          from + dir * (30 + random.nextDouble() * 40) * scale * (1 - q),
+          Paint()
+            ..color = (i.isEven ? const Color(0xFFFF3030) : const Color(0xFFFFD0A0)).withValues(alpha: 1 - q)
+            ..strokeWidth = 2 * scale
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+    // The fireball: hard-edged layers (dark red, red, orange, white), its edge boiling frame by frame, burning down.
+    final frame = (time * 72).floor();
+    final burn = (1 - p * 1.25).clamp(0.0, 1.0);
+    if (burn > 0) {
+      for (final (color, shrink) in [
+        (const Color(0xFF7A0010), 1.0),
+        (const Color(0xFFE0141E), .78),
+        (const Color(0xFFFF7A2A), .52),
+        (const Color(0xFFFFF0E0), .28),
+      ]) {
+        final r = reach * .62 * shrink * (.5 + .5 * burn);
+        final ball = Path();
+        const steps = 26;
+        final wobble = Random(frame * 13 + (shrink * 100).round());
+        for (var j = 0; j <= steps; j++) {
+          final a = j / steps * 2 * pi;
+          final rr = r * (1 + (wobble.nextDouble() - .5) * .28 + .12 * sin(5 * a + frame * .7));
+          final pt = center + Offset(cos(a), sin(a)) * rr;
+          j == 0 ? ball.moveTo(pt.dx, pt.dy) : ball.lineTo(pt.dx, pt.dy);
+        }
+        ball.close();
+        canvas.drawPath(ball, Paint()..color = color.withValues(alpha: burn.clamp(0, 1) * (shrink == 1 ? .9 : 1)));
+      }
+    }
+    // Sparks still falling after it's gone off.
+    for (var i = 0; i < 16; i++) {
+      final angle = random.nextDouble() * 2 * pi, speed = .6 + random.nextDouble() * .6;
+      final at = center + Offset(cos(angle), sin(angle)) * reach * speed + Offset(0, p * p * 60 * scale);
+      canvas.drawCircle(at, 1.6 * scale, Paint()..color = const Color(0xFFFF6040).withValues(alpha: fadeOut * (1 - p * .5)));
+    }
+    // The eye coming back at the end.
+    if (time > fade) eye((time - fade) / (1 - fade), 1);
   }
 
   /// Soft grey puffs rising from the bottom, growing and fading as they go.
@@ -848,7 +1863,37 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// Flames licking up from the bottom, with sparks rising above them.
+
+  /// Cartoon puffs rising from the bottom: little clouds (a few bumps) in flat grey with an ink outline, growing
+  /// and fading as they go, moved frame by frame.
+  void _inkSmoke(Canvas canvas, Size size) {
+    final scale = _scale(size);
+    final random = Random(5);
+    final t = _stepped;
+    final count = (size.width * size.height / 12000).clamp(5, 18).round();
+    for (var i = 0; i < count; i++) {
+      final x0 = random.nextDouble(), phase = random.nextDouble(), shade = random.nextDouble();
+      final p = (t + phase) % 1;
+      final r = (10 + 22 * p) * scale;
+      final y = size.height + r - p * (size.height + r * 2);
+      final x = x0 * size.width + sin((p * 1.5 + phase) * 2 * pi) * 18 * scale + p * 16 * scale;
+      final alpha = sin(p * pi);
+      final wobble = Random(_frame * 71 + i);
+      var puff = Path();
+      for (final (dx, dy, k) in [(-.55, .2, .62), (.5, .25, .58), (0.0, -.15, .8), (-.1, .35, .6)]) {
+        final c = Offset(x + dx * r + (wobble.nextDouble() - .5) * 2 * scale, y + dy * r + (wobble.nextDouble() - .5) * 2 * scale);
+        puff = Path.combine(PathOperation.union, puff, Path()..addOval(Rect.fromCircle(center: c, radius: r * k)));
+      }
+      canvas.drawPath(
+        puff,
+        Paint()..color = Color.lerp(const Color(0xFF9A9AA6), const Color(0xFFDCDCE4), shade)!.withValues(alpha: .55 * alpha),
+      );
+      canvas.drawPath(puff, _inkLine(2.2 * scale, .8 * alpha));
+    }
+  }
+
+  /// Flames licking up from the bottom, drawn like a cartoon: flat colours with an ink outline that "boils" (the
+  /// lines wobble a little from frame to frame, a few frames a second, like hand-drawn animation), and sparks rising.
   void _fire(Canvas canvas, Size size) {
     final scale = _scale(size);
     final glow = Rect.fromLTRB(0, size.height * .6, size.width, size.height);
@@ -858,120 +1903,139 @@ class _Frame extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [const Color(0xFFFF5A00).withValues(alpha: .4), const Color(0x00FF5A00)],
+          colors: [const Color(0xFFFF5A00).withValues(alpha: .3), const Color(0x00FF5A00)],
         ).createShader(glow),
     );
-    // Tongues of flame in three layers (red outside, yellow in the middle), each flickering and swaying.
+    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFE5401A), ink = _inkColor;
+    // Drawn frame by frame, not smoothly: that's what makes it look hand-drawn. The loop still joins up.
+    final frame = _frame;
+    final t = _stepped;
     final random = Random(9);
-    const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFD8300C);
-    final gap = 26 * scale;
+    final gap = 30 * scale;
     final tongues = (size.width / gap).ceil() + 1;
-    final base = size.height * .16;
+    final base = size.height * .15;
     final flames = [
       for (var i = 0; i < tongues; i++)
         (
-          x: i * gap + (random.nextDouble() - .5) * gap * .6,
+          x: i * gap + (random.nextDouble() - .5) * gap * .5,
           tall: .7 + random.nextDouble() * .6,
           beat: 2 + random.nextInt(3),
           phase: random.nextDouble(),
+          lean: random.nextBool() ? 1.0 : -1.0,
         ),
     ];
-    for (final (color, height, width, alpha) in [(red, 1.0, 1.0, .7), (orange, .72, .72, .8), (yellow, .42, .45, .85)]) {
-      final paint = Paint()
-        ..color = color.withValues(alpha: alpha)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale);
-      for (final f in flames) {
-        final flicker = .75 + .25 * sin((time * f.beat + f.phase) * 2 * pi);
+    final bottom = size.height + 4 * scale;
+    // One flame: a teardrop with wavy sides and a curled tip, its points nudged a little each frame.
+    Path tongue(double x, double h, double w, double sway, double lean, Random wobble) {
+      double j() => (wobble.nextDouble() - .5) * 2.4 * scale;
+      final tip = Offset(x + sway + lean * w * .35 + j(), bottom - h + j());
+      return Path()
+        ..moveTo(x - w + j(), bottom)
+        ..cubicTo(x - w * 1.15 + j(), bottom - h * .3, x - w * .2 + j(), bottom - h * .45, x - w * .55 + j(), bottom - h * .62 + j())
+        ..cubicTo(x - w * .7 + j(), bottom - h * .78, tip.dx - lean * w * .5 + j(), tip.dy + h * .12, tip.dx, tip.dy)
+        ..cubicTo(tip.dx + lean * w * .1 + j(), tip.dy + h * .25, x + w * .6 + j(), bottom - h * .5, x + w * .5 + j(), bottom - h * .35 + j())
+        ..cubicTo(x + w * .9 + j(), bottom - h * .3, x + w * 1.1 + j(), bottom - h * .15, x + w + j(), bottom)
+        ..close();
+    }
+
+    final outline = Paint()
+      ..color = ink.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 * scale
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    for (final (color, height, width) in [(red, 1.0, 1.0), (orange, .68, .66), (yellow, .38, .4)]) {
+      final fill = Paint()..color = color;
+      for (var i = 0; i < flames.length; i++) {
+        final f = flames[i];
+        final flicker = .78 + .22 * sin((t * f.beat + f.phase) * 2 * pi);
         final h = base * f.tall * flicker * height;
-        final w = gap * .75 * width;
-        final sway = sin((time * (f.beat - 1) + f.phase * 2) * 2 * pi) * 5 * scale;
-        final bottom = size.height + 2;
-        final tip = Offset(f.x + sway, bottom - h);
-        canvas.drawPath(
-          Path()
-            ..moveTo(f.x - w, bottom)
-            ..cubicTo(f.x - w, bottom - h * .45, tip.dx - w * .15, tip.dy + h * .3, tip.dx, tip.dy)
-            ..cubicTo(tip.dx + w * .15, tip.dy + h * .3, f.x + w, bottom - h * .45, f.x + w, bottom)
-            ..close(),
-          paint,
-        );
+        final w = gap * .62 * width;
+        final sway = sin((t * (f.beat - 1) + f.phase * 2) * 2 * pi) * 4 * scale;
+        final path = tongue(f.x, h, w, sway, f.lean, Random(frame * 977 + i * 31 + (height * 10).round()));
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, outline);
       }
     }
-    // Sparks.
-    final sparks = (size.width / 30).clamp(4, 20).round();
+    // Sparks: little inked diamonds, on the same frames as the flames.
+    final sparks = (size.width / 34).clamp(3, 16).round();
     for (var i = 0; i < sparks; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble();
-      final p = (time + phase) % 1;
-      final y = size.height - p * size.height * .65;
+      final p = (t + phase) % 1;
+      final y = size.height - p * size.height * .6;
       final x = x0 * size.width + sin((p * 3 + phase) * 2 * pi) * 10 * scale;
-      final flicker = .6 + .4 * sin((time * 12 + i) * 2 * pi);
-      canvas.drawCircle(
-        Offset(x, y),
-        1.6 * scale,
-        Paint()..color = yellow.withValues(alpha: (1 - p) * flicker),
+      final r = 3 * scale * (1 - p * .6);
+      final spark = Path()
+        ..moveTo(x, y - r)
+        ..lineTo(x + r * .6, y)
+        ..lineTo(x, y + r)
+        ..lineTo(x - r * .6, y)
+        ..close();
+      canvas.drawPath(spark, Paint()..color = yellow.withValues(alpha: 1 - p));
+      canvas.drawPath(
+        spark,
+        Paint()
+          ..color = ink.withValues(alpha: (1 - p) * .8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 * scale
+          ..strokeJoin = StrokeJoin.round,
       );
     }
   }
 
-  /// Two waves rolling along the bottom, and bubbles rising.
+  /// Cartoon waves along the bottom: flat blue bands with an ink outline along their tops, moved frame by frame,
+  /// and inked bubbles rising.
   void _water(Canvas canvas, Size size) {
     final scale = _scale(size);
-    Path wave(double level, double amp, double length, double shift) {
-      final path = Path()..moveTo(0, size.height);
-      for (var x = 0.0; x <= size.width + 4; x += 4) {
-        path.lineTo(x, level + sin((x / length + shift) * 2 * pi) * amp);
+    final t = _stepped;
+    final wobble = Random(_frame * 17);
+    Path wave(double level, double amp, double length, double shift, {bool open = false}) {
+      final path = Path();
+      for (var x = -4.0; x <= size.width + 8; x += 8) {
+        final y = level + sin((x / length + shift) * 2 * pi) * amp + (wobble.nextDouble() - .5) * 1.4 * scale;
+        x < 0 ? path.moveTo(x, y) : path.lineTo(x, y);
       }
+      if (open) return path;
       return path
-        ..lineTo(size.width, size.height)
+        ..lineTo(size.width + 8, size.height + 4)
+        ..lineTo(-4, size.height + 4)
         ..close();
     }
 
-    final back = wave(size.height * .84, 6 * scale, 220 * scale, -time * 2);
-    final front = wave(size.height * .88, 5 * scale, 160 * scale, time * 3);
-    final area = Rect.fromLTRB(0, size.height * .8, size.width, size.height);
-    canvas.drawPath(back, Paint()..color = const Color(0xFF2FA8E0).withValues(alpha: .3));
+    final back = (level: size.height * .83, amp: 7 * scale, length: 220 * scale, shift: -t * 2);
+    final front = (level: size.height * .88, amp: 6 * scale, length: 160 * scale, shift: t * 3);
+    canvas.drawPath(wave(back.level, back.amp, back.length, back.shift), Paint()..color = const Color(0xFF2386C4).withValues(alpha: .75));
+    canvas.drawPath(wave(back.level, back.amp, back.length, back.shift, open: true), _inkLine(2 * scale, .7));
+    canvas.drawPath(wave(front.level, front.amp, front.length, front.shift), Paint()..color = const Color(0xFF3FB4EC));
+    final top = wave(front.level, front.amp, front.length, front.shift, open: true);
+    canvas.drawPath(top, _inkLine(2.2 * scale));
+    // A white highlight just under the front wave's top, like a doodled shine.
+    canvas.save();
+    canvas.translate(0, 4 * scale);
     canvas.drawPath(
-      front,
+      top,
       Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [const Color(0xFF4CC3F5).withValues(alpha: .5), const Color(0xFF0B4A78).withValues(alpha: .7)],
-        ).createShader(area),
-    );
-    // The front wave's crest catching the light.
-    final crest = Path();
-    for (var x = 0.0; x <= size.width + 4; x += 4) {
-      final y = size.height * .88 + sin((x / (160 * scale) + time * 3) * 2 * pi) * 5 * scale;
-      if (x == 0) {
-        crest.moveTo(x, y);
-      } else {
-        crest.lineTo(x, y);
-      }
-    }
-    canvas.drawPath(
-      crest,
-      Paint()
-        ..color = Colors.white.withValues(alpha: .35)
+        ..color = Colors.white.withValues(alpha: .6)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 * scale,
+        ..strokeWidth = 1.6 * scale
+        ..strokeCap = StrokeCap.round,
     );
+    canvas.restore();
     // Bubbles.
     final random = Random(13);
-    final count = (size.width / 22).clamp(5, 24).round();
-    final ring = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1 * scale;
+    final count = (size.width / 26).clamp(4, 20).round();
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble();
       final speed = 1 + random.nextInt(2);
-      final p = (time * speed + phase) % 1;
-      final r = (1.5 + random.nextDouble() * 3) * scale;
+      final p = (t * speed + phase) % 1;
+      final r = (2.5 + random.nextDouble() * 3) * scale;
       final y = size.height + r - p * size.height * .55;
       final x = x0 * size.width + sin((p * 3 + phase) * 2 * pi) * 5 * scale;
       final alpha = p < .1 ? p / .1 : 1 - (p - .1) / .9;
-      ring.color = Colors.white.withValues(alpha: .5 * alpha);
-      canvas.drawCircle(Offset(x, y), r, ring);
+      final c = Offset(x, y);
+      canvas.drawCircle(c, r, Paint()..color = const Color(0xFFBFEAFF).withValues(alpha: .35 * alpha));
+      canvas.drawCircle(c, r, _inkLine(1.4 * scale, .7 * alpha));
+      canvas.drawCircle(c + Offset(-r * .35, -r * .35), r * .25, Paint()..color = Colors.white.withValues(alpha: .9 * alpha));
     }
   }
 

@@ -18,6 +18,7 @@ import '../desktop.dart';
 import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
 import '../page_title.dart' show setPageFullScreen;
+import '../stream_out.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../voice.dart';
 import 'phone_chat_box.dart';
@@ -33,6 +34,11 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
   if (voice.sharingScreen) {
     if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(false);
     return showLiveMenu(context, voice);
+  }
+  // The phone records the screen for one thing at a time: not while it streams to Twitch or YouTube.
+  if (StreamOut.instance.on) {
+    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: the screen is recorded for one at a time.');
+    return;
   }
   // The iPhone: the system's "Start Broadcast" sheet.
   if (!VoiceController.choosesWhatToShare) return voice.setScreenShare(true);
@@ -168,7 +174,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     setState(() => _window = (id: id, short: math.min(size.width, size.height).toDouble()));
   }
 
-  ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
+  ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
   bool _canBetter = false;
   _ShareKind _kind = _ShareKind.screen;
@@ -363,8 +369,11 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                   ButtonSegment(
                     value: q,
                     label: Text(q.label),
-                    enabled: !VoiceController.tallerThan(q, _screenHeight),
-                    tooltip: VoiceController.tallerThan(q, _screenHeight)
+                    icon: _lockedFor(context, q) ? const Icon(Icons.lock_outline_rounded, size: 16) : null,
+                    enabled: !VoiceController.tallerThan(q, _screenHeight) && !_lockedFor(context, q),
+                    tooltip: _lockedFor(context, q)
+                        ? 'For members (Settings → Shop)'
+                        : VoiceController.tallerThan(q, _screenHeight)
                         ? 'Bigger than ${_kind == _ShareKind.window ? 'this window' : 'your screen'}'
                         : null,
                   ),
@@ -386,11 +395,11 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                   const Text('Bitrate', style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(width: 12),
                   DropdownBox<int?>(
-                    value: widget.voice.screenKbps,
+                    value: _bitrateAllowed(context, widget.voice.screenKbps) ? widget.voice.screenKbps : null,
                     items: [
                       DropdownMenuItem<int?>(value: null, child: Text('Automatic (${_mbps(_quality.kbps)})')),
                       for (final k in VoiceController.screenBitrates)
-                        DropdownMenuItem<int?>(value: k, child: Text(_mbps(k))),
+                        if (_bitrateAllowed(context, k)) DropdownMenuItem<int?>(value: k, child: Text(_mbps(k))),
                     ],
                     onChanged: (k) async {
                       await widget.voice.setScreenKbps(k);
@@ -768,15 +777,20 @@ class _LiveQualityButton extends StatelessWidget {
         for (final q in ScreenQuality.values)
           PopupMenuItem<Object>(
             value: q,
-            // Not above the size of what you share (a 1080p screen can't go out at 1440p).
-            enabled: q == current || !VoiceController.tallerThan(q, source),
+            // Not above the size of what you share (a 1080p screen can't go out at 1440p), and 1440p only for members
+            // where the shop holds you to it.
+            enabled: q == current || (!VoiceController.tallerThan(q, source) && !_lockedFor(context, q)),
             child: Row(
               children: [
                 check(q == current),
                 Text(q.label),
                 const SizedBox(width: 12),
                 Text(
-                  VoiceController.tallerThan(q, source) ? 'Bigger than what you share' : '~${_uploadMbps(voice, q)} Mbit/s',
+                  _lockedFor(context, q)
+                      ? 'For members'
+                      : VoiceController.tallerThan(q, source)
+                      ? 'Bigger than what you share'
+                      : '~${_uploadMbps(voice, q)} Mbit/s',
                   style: hint,
                 ),
               ],
@@ -792,6 +806,7 @@ class _LiveQualityButton extends StatelessWidget {
         for (final k in VoiceController.screenBitrates)
           PopupMenuItem<Object>(
             value: (k,),
+            enabled: _bitrateAllowed(context, k) || voice.screenKbps == k,
             height: 36,
             child: Row(children: [check(voice.screenKbps == k), Text(_mbps(k))]),
           ),
@@ -1981,3 +1996,16 @@ class _SmoothVolumeSliderState extends State<SmoothVolumeSlider> {
     onChangeEnd: _ended,
   );
 }
+
+/// Whether 1440p streaming is open to you: the shop holds it back for those it applies to (for now only admins looking
+/// at it as a new account) unless they're members or in their trial.
+bool _members1440(BuildContext context) => AppScope.of(context).shop?.stream1440 ?? true;
+
+/// Whether [q] is only for members, for you.
+bool _lockedFor(BuildContext context, ScreenQuality q) => q == ScreenQuality.p1440fps60 && !_members1440(context);
+
+/// The next quality down from 1440p.
+ScreenQuality _below1440(ScreenQuality q) => q == ScreenQuality.p1440fps60 ? ScreenQuality.p1080fps60 : q;
+
+/// Bitrates above 12 Mbit/s (1440p's 16) are for members too.
+bool _bitrateAllowed(BuildContext context, int? kbps) => kbps == null || kbps <= 12000 || _members1440(context);

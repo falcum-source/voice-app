@@ -31,6 +31,7 @@ import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
+import { createShop } from './shop.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -102,7 +103,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -699,6 +700,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
+  // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
+  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
+    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
+  shop.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -1570,8 +1575,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
+    // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
+    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
-      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(row.card_style && { cardStyle: row.card_style }),
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
@@ -1599,6 +1606,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
@@ -1677,6 +1685,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
 
   // ---------- Servers ----------
+  // How many people's pictures the server list gets for each server with people in voice.
+  const VOICE_PEOPLE_SHOWN = 8;
   app.get('/api/groups', auth, route(async req => {
     const rows = q.groupsOf.all(req.user.id);
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
@@ -1686,11 +1696,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
     return {
       groups: rows.map(g => {
+        const ids = [...new Set(roomsOf.get(g.id).flatMap(room => inRooms.get(room) ?? []))];
         const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
+        // The first few of them (usernames), for the pictures when you hover the server (apps from before ignore it).
+        const voicePeople = ids.slice(0, VOICE_PEOPLE_SHOWN).map(id => q.userById.get(id)?.username).filter(Boolean);
         return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
           ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id),
           // How many people are in its voice rooms (only when someone is).
-          ...(voice > 0 && { voice }) };
+          ...(voice > 0 && { voice }), ...(voicePeople.length && { voicePeople }) };
       }),
     };
   }));
@@ -4065,12 +4078,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
   // A GIF sent as a picture (not a link) to your favourites: the app sends its bytes (it has them, also from an
   // encrypted chat), and the server keeps a copy at a public, unguessable link (/gif/<id>.gif) that's favourited
-  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy.
-  const MAX_GIF_FILE_BYTES = 10 * 1024 * 1024;
+  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy. Up to 25 MB: above what a
+  // picture in a chat can be (20 MB), so any GIF sent as one can be kept.
+  const MAX_GIF_FILE_BYTES = 25 * 1024 * 1024;
   const MAX_GIF_FILES = 500;
   const gifFileBody = express.raw({ type: () => true, limit: MAX_GIF_FILE_BYTES });
   const readGifFile = (req, res, next) => gifFileBody(req, res, error =>
-    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 10 MB to favourite.') : error));
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 25 MB to favourite.') : error));
   const gfq = {
     byHash: db.prepare('SELECT id, host FROM gif_files WHERE user_id = ? AND hash = ?'),
     count: db.prepare('SELECT COUNT(*) AS n FROM gif_files WHERE user_id = ?'),
@@ -4171,7 +4185,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
     if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
   };
-  // A ticket's or reply's pictures, as addresses to fetch them from with the same key (below).
+  // A ticket's or reply's pictures and videos, as addresses to fetch them from with the same key (below).
   const ticketPictureLinks = value => {
     try {
       const ids = JSON.parse(value ?? '[]');
@@ -4180,7 +4194,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return [];
     }
   };
-  tx.picture = db.prepare(`SELECT p.image, p.type FROM pictures p WHERE p.id = ? AND (
+  tx.picture = db.prepare(`SELECT p.image, p.type, p.file, p.video FROM pictures p WHERE p.id = ? AND (
       EXISTS (SELECT 1 FROM tickets t, json_each(t.pictures) j WHERE t.pictures IS NOT NULL AND j.value = p.id)
       OR EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) j WHERE r.pictures IS NOT NULL AND j.value = p.id))`);
   app.get('/api/admin/tickets/pictures/:pictureId', limiter(120, 60e3, req => req.ip), (req, res, next) => {
@@ -4189,6 +4203,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const picture = tx.picture.get(req.params.pictureId);
       if (!picture) fail(404, 'That picture is gone.');
       res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      if (picture.video) return media.send(req, res, next, picture); // a video (kept as a file), streamed in parts
       res.end(Buffer.from(picture.image));
     } catch (error) {
       next(error);
@@ -4483,6 +4498,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       res.type(extname(path));
       res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
     });
+    // The front page (home.html): what Destinova is, with its downloads. The web app itself opens at /app (and every
+    // other address). Without home.html, / is the app as before.
+    // The features page (features.html) is at /features.
+    app.get('/', (_req, res) => res.set('cache-control', 'no-cache')
+      .sendFile(existsSync(join(webDir, 'home.html')) ? 'home.html' : 'index.html', { root: webDir }));
+    app.get('/features', (_req, res) => res.set('cache-control', 'no-cache')
+      .sendFile(existsSync(join(webDir, 'features.html')) ? 'features.html' : 'index.html', { root: webDir }));
     app.use(express.static(webDir, {
       setHeaders: (res, path) => {
         res.set('cache-control', cacheControl(path));

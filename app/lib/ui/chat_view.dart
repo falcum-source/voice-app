@@ -1,5 +1,5 @@
 // A text channel, texted like the dashboard's family chat (iMessage style): your messages on the right in green,
-// everyone else's on the left with their picture, replies, reactions as a small badge on the bubble's corner, "Seen by"
+// everyone else's on the left with their picture, replies, reactions as a small badge on the bubble's bottom corner, "Seen by"
 // under your newest message, and who is typing.
 // Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
 // out, the reactions spring up above it and its actions (Reply, Copy, Copy image, Edit, Delete) below.
@@ -4841,7 +4841,7 @@ int _emojiCount(String text) {
   return text.characters.where((c) => c.trim().isNotEmpty).length;
 }
 
-/// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
+/// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its bottom corner.
 class _Bubble extends StatelessWidget {
   const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
@@ -5135,7 +5135,8 @@ class _Bubble extends StatelessWidget {
     if (m.pending) body = Opacity(opacity: .6, child: body);
 
     if (m.reactions.isEmpty) return body;
-    // Reactions sit as a small badge on the bubble's top corner (on the side facing the middle), as in iMessage.
+    // Reactions sit as a small badge on the bubble's bottom corner, on the side facing the middle (bottom left on your
+    // own messages, bottom right on everyone else's), so it stays on the bubble with the words and not above a picture.
     final shown = [for (final r in m.reactions) r.emoji];
     final count = m.reactions.fold(0, (n, r) => n + r.users.length);
     // Without a reaction of your own, tapping one of the emojis adds it for you (holding or right-clicking the
@@ -5186,11 +5187,11 @@ class _Bubble extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Padding(
-            padding: EdgeInsets.only(left: mine ? 8 : 0, right: mine ? 0 : 8, top: 16),
+            padding: EdgeInsets.only(left: mine ? 8 : 0, right: mine ? 0 : 8, bottom: 16),
             child: body,
           ),
           Positioned(
-            top: -2,
+            bottom: -2,
             left: mine ? -4 : null,
             right: mine ? null : -4,
             child: TweenAnimationBuilder<double>(

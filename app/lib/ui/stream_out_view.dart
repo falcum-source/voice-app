@@ -1,0 +1,240 @@
+// Settings → Stream to Twitch or YouTube (Android and iPhone): where to, the stream key, the quality, and the button to go live
+// (see stream_out.dart).
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../audio_mode.dart' show isIOS;
+import '../main.dart' show AppScope;
+import '../stream_out.dart';
+import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'theme.dart';
+
+class StreamOutScreen extends StatefulWidget {
+  const StreamOutScreen({super.key});
+
+  @override
+  State<StreamOutScreen> createState() => _StreamOutScreenState();
+}
+
+class _StreamOutScreenState extends State<StreamOutScreen> {
+  final out = StreamOut.instance;
+  final keyField = TextEditingController();
+  final serverField = TextEditingController();
+  bool showKey = false;
+  Timer? clock;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(out.load().then((_) => _fill()));
+    out.addListener(_changed);
+    // The time live, every second.
+    clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (out.state == 'live' && mounted) setState(() {});
+    });
+  }
+
+  void _fill() {
+    if (!mounted) return;
+    keyField.text = out.keys[out.site] ?? '';
+    serverField.text = out.server;
+    setState(() {});
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    out.removeListener(_changed);
+    clock?.cancel();
+    keyField.dispose();
+    serverField.dispose();
+    super.dispose();
+  }
+
+  Future<void> _go() async {
+    final voice = AppScope.of(context).voice;
+    if (voice.sharingScreen) {
+      showMessage(context, 'Stop sharing your screen in the call first: the screen is recorded for one at a time.');
+      return;
+    }
+    await out.save(key: keyField.text, server: serverField.text);
+    final problem = await out.start(inVoice: voice.connected);
+    if (problem != null && mounted) showMessage(context, problem);
+  }
+
+  String _live() {
+    final since = out.since;
+    if (since == null) return '';
+    final d = DateTime.now().difference(since);
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = d.inHours > 0
+        ? '${d.inHours}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}'
+        : '${d.inMinutes}:${two(d.inSeconds % 60)}';
+    final rate = out.bitrate == null ? '' : ' · ${(out.bitrate! / 1e6).toStringAsFixed(1)} Mbit/s';
+    return '$time$rate';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = out.on;
+    final site = out.site;
+    final status = switch (out.state) {
+      'starting' => isIOS ? 'Tap Start Broadcast…' : 'Waiting for Android…',
+      'connecting' => 'Connecting to ${site.label}…',
+      'live' => 'Live on ${site.label} · ${_live()}',
+      'reconnecting' => 'Connection lost, reconnecting…',
+      _ => null,
+    };
+    return SettingsPage(
+      title: 'Stream to Twitch or YouTube',
+      builder: () => [
+        SettingsSection('Go live', [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (status != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.circle,
+                          size: 12,
+                          color: out.state == 'live' ? Colors.redAccent : Colors.amber,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(status, style: const TextStyle(fontWeight: FontWeight.w600))),
+                      ],
+                    ),
+                  ),
+                if (!busy && out.error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(out.error!, style: const TextStyle(color: Colors.redAccent)),
+                  ),
+                FilledButton.icon(
+                  style: busy ? FilledButton.styleFrom(backgroundColor: Colors.redAccent) : null,
+                  onPressed: out.state == 'starting' && !isIOS ? null : busy ? out.stop : _go,
+                  icon: Icon(busy ? Icons.stop_rounded : Icons.sensors_rounded),
+                  label: Text(out.state == 'starting' ? 'Cancel' : busy ? 'Stop streaming' : 'Go live on ${site.label}'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  isIOS
+                      ? 'Streams your whole screen and its sound, straight from your iPhone. Tap Start Broadcast in '
+                            'the sheet, then open your game; stop it here or from the red bar at the top.'
+                      : 'Streams your whole screen and its sound, straight from your phone. Open your game once '
+                            'you’re live; stop it here or from the notification.',
+                  style: TextStyle(color: mutedText, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          AppSwitchTile(
+            value: out.mic,
+            onChanged: busy && !StreamOut.micChangesLive ? null : out.setMic,
+            secondary: Icon(out.mic ? Icons.mic_none_rounded : Icons.mic_off_outlined),
+            title: const Text('Your voice on the stream'),
+            subtitle: Text(
+              isIOS
+                  ? 'In a voice room it’s your call microphone: muted there, muted on the stream too. Out of voice, '
+                        'turn on the microphone in the Start Broadcast sheet.'
+                  : 'In a voice room it’s your call microphone: muted there, muted on the stream too.',
+            ),
+          ),
+        ]),
+        SettingsSection('Where to', [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SegmentedButton<StreamSite>(
+                  segments: const [
+                    ButtonSegment(value: StreamSite.twitch, label: Text('Twitch')),
+                    ButtonSegment(value: StreamSite.youtube, label: Text('YouTube')),
+                    ButtonSegment(value: StreamSite.other, label: Text('Other')),
+                  ],
+                  selected: {site},
+                  onSelectionChanged: busy
+                      ? null
+                      : (picked) async {
+                          await out.save(key: keyField.text, server: serverField.text);
+                          await out.save(site: picked.first);
+                          keyField.text = out.keys[out.site] ?? '';
+                        },
+                ),
+                if (site == StreamSite.other) ...[
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: serverField,
+                    enabled: !busy,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Server address',
+                      hintText: 'rtmp://…',
+                    ),
+                    onChanged: (v) => out.save(server: v),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                TextField(
+                  controller: keyField,
+                  enabled: !busy,
+                  obscureText: !showKey,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'Stream key',
+                    helperText: switch (site) {
+                      StreamSite.twitch => 'Twitch: Creator Dashboard → Settings → Stream → Primary stream key.',
+                      StreamSite.youtube => 'YouTube Studio: Create → Go live → Stream → Stream key.',
+                      StreamSite.other => 'Leave it empty if the address already has it.',
+                    },
+                    helperMaxLines: 3,
+                    suffixIcon: IconButton(
+                      tooltip: showKey ? 'Hide' : 'Show',
+                      icon: Icon(showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                      onPressed: () => setState(() => showKey = !showKey),
+                    ),
+                  ),
+                  onChanged: (v) => out.save(key: v),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Your key stays on this phone. Don’t show it on stream: anyone with it can stream to your channel.',
+                  style: TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ]),
+        SettingsSection('Quality', [
+          for (final q in StreamQuality.values)
+            ListTile(
+              enabled: !busy,
+              leading: Icon(out.quality == q ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+              title: Text(q.label),
+              subtitle: Text('Up to ${(q.bitrate / 1e6).toStringAsFixed(1)} Mbit/s (less on slow internet)'),
+              onTap: () => out.save(quality: q),
+            ),
+        ]),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            'Friends in your call are heard on the stream with game audio mode on (Voice & audio). Some games and '
+            'apps don’t allow their sound to be recorded. Turn your phone sideways for a full picture.',
+            style: TextStyle(color: mutedText, fontSize: 12),
+          ),
+        ),
+      ],
+    );
+  }
+}

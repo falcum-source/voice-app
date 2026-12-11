@@ -3,9 +3,12 @@
 // one long grid. Nothing is saved until Save.
 import 'package:material_ui/material_ui.dart';
 
+import '../api.dart' show ShopInfo;
+import '../main.dart' show AppScope;
 import 'card_styles.dart';
 import 'role_name.dart' show rolePresets;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
+import 'shop_view.dart' show openShop, shopAllows, shopAllowsEffect;
 import 'theme.dart';
 
 /// Opens the menu on the card saved as [start]; the name to save it by (null for the plain card) once Save is
@@ -15,15 +18,18 @@ Future<String?> customiseCard(BuildContext context, {required String? start, req
   final listed = CardParts.of(start).listed;
   final saved = await showAppDialog<(String?,)>(
     context: context,
-    builder: (context) => _CardCustomiser(start: listed, banner: banner),
+    builder: (_) => _CardCustomiser(start: listed, banner: banner, shopContext: context),
   );
   return saved == null || saved.$1 == listed.id ? start : saved.$1;
 }
 
 class _CardCustomiser extends StatefulWidget {
-  const _CardCustomiser({required this.start, required this.banner});
+  const _CardCustomiser({required this.start, required this.banner, required this.shopContext});
   final CardParts start;
   final Color banner;
+
+  /// Where the shop opens from (the page the menu was opened on), when a locked card is picked.
+  final BuildContext shopContext;
 
   @override
   State<_CardCustomiser> createState() => _CardCustomiserState();
@@ -80,14 +86,43 @@ class _CardCustomiserState extends State<_CardCustomiser> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         if (step > 0) TextButton(onPressed: () => setState(() => step--), child: const Text('Back')),
         if (step < 2) OutlinedButton(onPressed: () => setState(() => step++), child: const Text('Next')),
-        FilledButton(onPressed: () => Navigator.pop(context, (parts.id,)), child: const Text('Save')),
+        // A locked part (see the shop) can be tried here, but not saved.
+        if (shopAllows(_shop, parts.id))
+          FilledButton(onPressed: () => Navigator.pop(context, (parts.id,)), child: const Text('Save'))
+        else
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              openShop(widget.shopContext);
+            },
+            icon: const Icon(Icons.lock_outline_rounded, size: 18),
+            label: const Text('Get it in the shop'),
+          ),
       ],
     );
   }
 
-  /// A choice as a small card: [style] is the card with it picked.
-  Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap) =>
-      CardStyleSample(style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
+  /// The shop as it stands for you; null when it doesn't show for you (nothing is locked).
+  ShopInfo? get _shop => AppScope.of(context).shop;
+
+  /// A choice as a small card: [style] is the card with it picked; [locked]: only in the shop for you.
+  Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap, {bool locked = false}) {
+    final sample = CardStyleSample(style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
+    if (!locked) return sample;
+    return Stack(
+      children: [
+        sample,
+        const Positioned(
+          top: 4,
+          right: 4,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+            child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.lock_rounded, size: 12, color: Colors.white)),
+          ),
+        ),
+      ],
+    );
+  }
 
   static const _heading = TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: .4);
 
@@ -120,7 +155,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   _option(c.name, parts.copyWith(colours: c.id).style, parts.custom, () => gradient(g.$1, g.$2))
                 else
                   _option(c.name, parts.copyWith(colours: c.id).style, !parts.custom && parts.colours == c.id,
-                      () => setState(() => parts = parts.copyWith(colours: c.id))),
+                      () => setState(() => parts = parts.copyWith(colours: c.id)), locked: !(_shop?.usable(c.id) ?? true)),
             ],
           ),
       ],
@@ -165,7 +200,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   () => setState(() => parts = parts.copyWith(noFrame: true)))
             else
               _option(f.name, parts.copyWith(frame: f.id).style, parts.frame == f.id,
-                  () => setState(() => parts = parts.copyWith(frame: f.id))),
+                  () => setState(() => parts = parts.copyWith(frame: f.id)), locked: !(_shop?.usable(f.id) ?? true)),
         ],
       ),
   ]);
@@ -177,7 +212,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
         [
           for (final d in effects)
             _option(d.label, parts.copyWith(decor: d).style, parts.decor == d,
-                () => setState(() => parts = parts.copyWith(decor: d))),
+                () => setState(() => parts = parts.copyWith(decor: d)), locked: !shopAllowsEffect(_shop, d)),
         ],
       ),
   ]);
