@@ -2714,6 +2714,7 @@ class Api {
     lastPings = json['pings'] as String?;
     lastCalls = jsonEncode(json['calls']);
     lastFriends = json['friends'] as String?;
+    lastSettings = json['settings'] as String?;
     final move = json['move'];
     lastMove = move is Map<String, dynamic> ? VoiceMove.fromJson(move) : null;
     return (
@@ -2731,6 +2732,10 @@ class Api {
 
   /// From the last [incomingCalls]: changes each time someone pings you in a server.
   String? lastPings;
+
+  /// From the last [incomingCalls]: changes each time one of your devices saves your settings (null from a server
+  /// too old to say).
+  String? lastSettings;
 
   /// From the last [incomingCalls]: a moderator moved you to another voice room (in the last minute).
   VoiceMove? lastMove;

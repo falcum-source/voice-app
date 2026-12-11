@@ -1364,6 +1364,7 @@ class AppState extends ChangeNotifier {
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
+      settingsSync.seen(api.lastSettings); // another device moved a server or changed the look: taken on at once
       if (friendsBefore != null && api.lastFriends != friendsBefore) {
         unawaited(loadFriends(poll: true).catchError((Object _) {}));
       }

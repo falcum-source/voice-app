@@ -1160,7 +1160,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
     const json = JSON.stringify(settings);
     if (json.length > 32768) fail(413, 'Those settings are too big.');
+    const before = q.settingsOf.get(req.user.id)?.settings;
     q.setSettings.run(json, req.user.id);
+    if (json !== before) settingsChanged(req.user.id); // your other open apps take them on at once
     return { settings };
   }));
 
@@ -3470,7 +3472,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const RING_MS = 45000;
   const CALL_CHECK_MS = 15000;
   const ringing = new Map(); // chat id → { from: { id, username }, at, done: Set(user ids that answered or declined), timer }
-  const userLives = liveEntries(now); // user id → { version, dms, pings, waiters }; ones nobody follows are dropped now and then
+  const userLives = liveEntries(now); // user id → { version, dms, pings, settings, waiters }; ones nobody follows are dropped now and then
   const callsBoot = randomBytes(4).toString('hex');
   const callsMark = userId => `${callsBoot}.${userLives.value(userId)}`;
   setInterval(() => { groupLives.prune(); userLives.prune(); }, 5 * 60e3).unref();
@@ -3495,6 +3497,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       userLives.entry(id).friends = userLives.next();
       callsChanged(id);
     }
+  }
+  // Your settings were saved (PUT /api/me/settings, e.g. the order of your server list): wakes your /api/calls wait,
+  // whose answer's `settings` then differs, so your other open apps fetch them at once instead of when next opened.
+  function settingsChanged(userId) {
+    userLives.entry(userId).settings = userLives.next();
+    callsChanged(userId);
   }
   // Your DMs and group chats changed (a new message, or you read one): wakes your /api/calls wait, whose answer's
   // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
@@ -3650,6 +3658,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const move = userLives.entry(me).move;
     return { calls, mark: nextMark, dms: `${callsBoot}.${userLives.value(me, 'dms')}`,
       pings: `${callsBoot}.${userLives.value(me, 'pings')}`, friends: `${callsBoot}.${userLives.value(me, 'friends')}`,
+      settings: `${callsBoot}.${userLives.value(me, 'settings')}`,
       ...(move && now() - move.at < 60e3 && { move }) };
   }));
 
