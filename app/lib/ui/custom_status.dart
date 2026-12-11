@@ -31,6 +31,59 @@ class CustomStatusLine extends StatelessWidget {
   }
 }
 
+/// What someone is doing right now as one small, muted line with its icon, as under their name in a DM and in a
+/// server's member list: "Streaming Hollow Knight" ([streaming]: sharing their screen in a call you can get into; with
+/// the game they're in, else "Streaming now"), "Live on Twitch" ([live]: a channel they linked is live), "Playing
+/// Hollow Knight" ([activity]: a game), or an app they added by its own text. Nothing when they're doing none of it.
+class ActivityLine extends StatelessWidget {
+  const ActivityLine({super.key, this.activity, this.streaming = false, this.live});
+  final Activity? activity;
+  final bool streaming;
+  final LiveStream? live;
+
+  /// Whether there's anything to show for these.
+  static bool has(Activity? activity, bool streaming, LiveStream? live) =>
+      activity != null || streaming || live != null;
+
+  @override
+  Widget build(BuildContext context) {
+    final activity = this.activity;
+    if (!has(activity, streaming, live)) return const SizedBox.shrink();
+    final onAir = streaming || live != null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          onAir
+              ? Icons.live_tv_rounded
+              : activity!.kind == 'using'
+              ? Icons.apps_rounded
+              : Icons.sports_esports_rounded,
+          size: 14,
+          color: onAir ? danger : mutedText,
+        ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            streaming
+                ? activity != null && activity.kind != 'using'
+                      ? 'Streaming ${activity.name}'
+                      : 'Streaming now'
+                : live != null
+                ? 'Live on ${live!.site}'
+                : activity!.kind == 'using'
+                ? activity.name
+                : 'Playing ${activity.name}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// When a custom status clears itself: the choices, and how long each is from now (null: never).
 List<(String, Duration?)> _clearChoices() {
   final now = DateTime.now();
