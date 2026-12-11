@@ -6,7 +6,8 @@
 // the website can't see other apps, so they show nothing of their own.
 //
 // "Streaming now": every app (not only Windows) tells the server while you share your screen in a call, so your profile
-// card says so, with a Watch button for the people who can join that call (Settings → Privacy & safety turns it off).
+// card says so, with a Watch button, to the people who can get into that call and to nobody else (Settings → Privacy
+// & safety turns it off). A Twitch or YouTube channel linked there shows as live by itself: the server looks.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;

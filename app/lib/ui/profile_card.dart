@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../state.dart';
@@ -813,6 +814,21 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                       const SizedBox(height: 12),
                     ],
+                    // Live on a channel they linked (Twitch, YouTube): Watch opens the stream.
+                    for (final live in p.user.live) ...[
+                      _box([
+                        Row(
+                          children: [
+                            Text('LIVE ON ${live.site.toUpperCase()}', style: _section),
+                            const SizedBox(width: 8),
+                            const LiveBadge(small: true),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        _LiveOutside(live),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     // What they're doing, as their Windows app found it: a game, or an app they added.
                     if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
                       _box([
@@ -1184,6 +1200,66 @@ String _forHowLong(DateTime start) {
   if (minutes < 60) return 'For $minutes min';
   final hours = minutes ~/ 60;
   return minutes % 60 == 0 ? 'For $hours h' : 'For $hours h ${minutes % 60} min';
+}
+
+/// Twitch's and YouTube's own colours, for their streams.
+const _twitchColor = Color(0xFF9146FF);
+const _youtubeColor = Color(0xFFFF0033);
+
+/// A stream that's live on Twitch or YouTube: its title, the channel and (when the site says) for how long, with
+/// Watch, which opens it in the browser (or that site's app).
+class _LiveOutside extends StatelessWidget {
+  const _LiveOutside(this.live);
+  final LiveStream live;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = live.on == 'twitch' ? _twitchColor : _youtubeColor;
+    final under = [if (live.channel.isNotEmpty) live.channel, if (live.since case final since?) _forHowLong(since)];
+    return Row(
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(color: color.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
+          child: Icon(live.on == 'twitch' ? Icons.live_tv_rounded : Icons.smart_display_rounded, color: color, size: 24),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                live.title ?? 'Live on ${live.site}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              if (under.isNotEmpty)
+                Text(
+                  under.join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 8),
+          child: FilledButton.icon(
+            onPressed: () => launchUrl(Uri.parse(live.url), mode: LaunchMode.externalApplication),
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+            label: const Text('Watch'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Someone sharing their screen in a call: where (when it's a call you can see) and for how long (counting on while

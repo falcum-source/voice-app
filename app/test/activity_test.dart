@@ -59,8 +59,26 @@ void main() {
     expect((room.serverName, room.roomName, room.canWatch), ('Squad', 'General', true));
     expect(Streaming.fromJson({...room.toJson(), 'canJoin': false})!.canWatch, false);
     expect(Streaming.fromJson({'since': 1765400000000, 'call': 'c1'})!.canWatch, true);
-    // Someone who can't see the call only hears that they're live; an older server says nothing.
-    expect(Streaming.fromJson({'since': 1765400000000})!.canWatch, false);
+    // Someone who can't get into the call isn't told; an older server says nothing either.
     expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).streaming, isNull);
+  });
+
+  test('live on Twitch or YouTube: read with its link, and only links to those sites are taken', () {
+    final live = User.fromJson({
+      'id': 'u1',
+      'username': 'ana#0001',
+      'live': [
+        {'on': 'twitch', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana', 'title': 'Ranked', 'since': 1765400000000},
+        {'on': 'youtube', 'channel': '@ana', 'url': 'https://www.youtube.com/watch?v=abcdefghijk'},
+        {'on': 'twitch', 'channel': 'ana', 'url': 'https://evil.example/ana'},
+        {'on': 'kick', 'channel': 'ana', 'url': 'https://www.twitch.tv/ana'},
+      ],
+    }).live;
+    expect([for (final l in live) (l.site, l.url, l.title)], [
+      ('Twitch', 'https://www.twitch.tv/ana', 'Ranked'),
+      ('YouTube', 'https://www.youtube.com/watch?v=abcdefghijk', null),
+    ]);
+    expect(live.first.since, DateTime.fromMillisecondsSinceEpoch(1765400000000));
+    expect(User.fromJson({'id': 'u1', 'username': 'ana#0001'}).live, isEmpty);
   });
 }
