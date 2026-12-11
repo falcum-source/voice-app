@@ -3,13 +3,15 @@
 # Builds like build.yml's "ios_live": the live server, the newest release's app code (newest v0.1.* tag) with the
 # iPhone project (app/ios) and its native code (app/native) from the branch you pick (main). Signed and uploaded to
 # App Store Connect (TestFlight) the same way as on GitHub. Setup: CODEMAGIC_SETUP.md.
-# Not done here (GitHub does them): the iPhone update post in the Updates channel, and the test server build.
+# Not done here (GitHub does it): the iPhone update post in the Updates channel.
+# A second workflow, "iPhone test build", builds the picked branch's own app code for the test server (like build.yml
+# with only "ios" ticked): to try something on an iPhone before it's released.
 workflows:
-  iphone-live:
+  iphone-live: &iphone
     name: iPhone live build (TestFlight)
     instance_type: mac_mini_m2
     max_build_duration: 120
-    environment:
+    environment: &environment
       flutter: 3.50.2 # as in build.yml
       xcode: latest
       cocoapods: default
@@ -19,8 +21,9 @@ workflows:
       # App Information).
       groups:
         - app_store
-      vars:
+      vars: &vars
         API_URL: https://destinovacall.com
+        TEST_APP: "false"
         IOS_VERSION: 0.1.3 # Apple's fixed version, as build.yml's IOS_VERSION
         # Set BUILD_BRANCH_CODE to true when starting the build to build the picked branch's own app code instead of
         # the newest release's (like a release would).
@@ -67,20 +70,26 @@ workflows:
           set -euo pipefail
           cd app
           flutter config --no-enable-swift-package-manager
+          # A crash in flutter_webrtc when the app's screen is closed after a call (see the script).
+          flutter pub get && ../.github/ios-webrtc-detach-fix.sh
           flutter build ios --release --config-only --no-codesign --build-name="$IOS_VERSION" --build-number="$APP_BUILD" \
             --dart-define=API_URL="$API_URL" --dart-define=APP_VERSION="$APP_VERSION" --dart-define=APP_BUILD="$APP_BUILD" \
-            --dart-define=TEST_APP=false
+            --dart-define=TEST_APP="$TEST_APP"
       - name: Get App Store signing files
         script: |
           set -euo pipefail
           cd app
           ssh-keygen -t rsa -b 2048 -m PEM -f "$HOME/cert_key" -q -N ""
           keychain initialize
-          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications; do
+          # The app, its screen extension, its notification extension and the call's Live Activity (as in build.yml).
+          for id in com.destinovacall.app com.destinovacall.app.broadcast com.destinovacall.app.notifications com.destinovacall.app.callactivity; do
             app-store-connect fetch-signing-files "$id" --platform IOS --type IOS_APP_STORE \
               --certificate-key "@file:$HOME/cert_key" --create
           done
-          # Invite and friend links open the app (as in build.yml), when the App ID has Associated Domains.
+          # Invite and friend links open the app (as in build.yml), when the App ID has Associated Domains; and pushes
+          # show the sender's picture with the app's logo, when it has Communication Notifications.
+          host=$(printf '%s' "$API_URL" | sed -E 's#^[a-z]+://##; s#[/:].*$##')
+          /usr/libexec/PlistBuddy -c "Set :DestinovaServer ${API_URL%/}" ios/NotificationService/Info.plist
           shopt -s nullglob
           for f in ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/*.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision; do
             security cms -D -i "$f" > /tmp/profile.plist
@@ -88,7 +97,11 @@ workflows:
             if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.associated-domains' /tmp/profile.plist; then
               /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.associated-domains" ios/Runner/Runner.entitlements 2>/dev/null || true
               /usr/libexec/PlistBuddy -c "Add :com.apple.developer.associated-domains array" \
-                -c "Add :com.apple.developer.associated-domains:0 string applinks:destinovacall.com" ios/Runner/Runner.entitlements
+                -c "Add :com.apple.developer.associated-domains:0 string applinks:$host" ios/Runner/Runner.entitlements
+            fi
+            if [ "$id" = com.destinovacall.app ] && grep -q 'com.apple.developer.usernotifications.communication' /tmp/profile.plist; then
+              /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.usernotifications.communication" ios/Runner/Runner.entitlements 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.communication bool true" ios/Runner/Runner.entitlements
             fi
           done
           keychain add-certificates
@@ -120,3 +133,15 @@ workflows:
               app-store-connect certificates delete "$id" && echo "Revoked certificate $id"
             done
             rm -f "$HOME/cert_key"
+
+  # The picked branch's own app code (main), for the test server: shows in TestFlight as a new build of the same app.
+  iphone-test:
+    <<: *iphone
+    name: iPhone test build (TestFlight, test server)
+    environment:
+      <<: *environment
+      vars:
+        <<: *vars
+        API_URL: https://test.destinovacall.com
+        TEST_APP: "true"
+        BUILD_BRANCH_CODE: "true"
