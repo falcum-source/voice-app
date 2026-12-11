@@ -109,6 +109,22 @@ class WmfH265Decoder : public VideoDecoder {
   bool need_key_frame_ = true;
   int errors_ = 0;
   int frames_without_picture_ = 0;
+  // AV1 only, for the decoder's name (to find a skip viewers see about once a second): in the last half minute, the
+  // frames that went in, the pictures that came out, frames that gave no picture at once, frames that gave two or
+  // more together, pictures whose frame wasn't found by its time, and the waits between two pictures.
+  int seen_in_ = 0;
+  int seen_out_ = 0;
+  int seen_none_ = 0;
+  int seen_several_ = 0;
+  int seen_unmatched_ = 0;
+  int seen_waits_ = 0;
+  int64_t seen_longest_ms_ = 0;
+  int64_t seen_last_ms_ = 0;
+  int64_t seen_since_ms_ = 0;
+  int64_t seen_decode_ms_ = 0;
+  int64_t seen_slowest_ms_ = 0;
+  int pictures_this_frame_ = 0;
+  std::string seen_note_;
   int64_t next_sample_time_ = 0;
   std::deque<Pending> pending_;
 

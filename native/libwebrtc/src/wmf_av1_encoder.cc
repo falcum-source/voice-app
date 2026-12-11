@@ -101,6 +101,30 @@ void SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
   api->SetValue(&key, &var);
 }
 
+// A setting's value as a number, or -1 when the encoder doesn't give it.
+long long CodecNumber(const VARIANT& var) {
+  switch (var.vt) {
+    case VT_UI4: return var.ulVal;
+    case VT_I4: return var.lVal;
+    case VT_UI8: return static_cast<long long>(var.ullVal);
+    case VT_I8: return var.llVal;
+    case VT_UI2: return var.uiVal;
+    case VT_I2: return var.iVal;
+    case VT_UI1: return var.bVal;
+    case VT_BOOL: return var.boolVal != VARIANT_FALSE ? 1 : 0;
+    default: return -1;
+  }
+}
+
+long long GetCodecValue(ICodecAPI* api, const GUID& key) {
+  VARIANT var;
+  VariantInit(&var);
+  long long value = -1;
+  if (SUCCEEDED(api->GetValue(&key, &var))) value = CodecNumber(var);
+  VariantClear(&var);
+  return value;
+}
+
 void SetCodecBool(ICodecAPI* api, const GUID& key, bool value) {
   VARIANT var;
   VariantInit(&var);
@@ -301,6 +325,75 @@ void WmfAv1Encoder::ConfigureCodecApi() {
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
   // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
+  ReadWhatEncoderTakes();
+}
+
+// For the encoder's name: what the encoder says it runs with after the settings above (rate control mode, key frame
+// spacing, buffer) and which quality settings it takes, with the range of the quantizer floor. Read only, changes
+// nothing; it's there to choose how to make the encoder spend no more than the picture needs.
+void WmfAv1Encoder::ReadWhatEncoderTakes() {
+  takes_note_.clear();
+  Microsoft::WRL::ComPtr<ICodecAPI> api;
+  if (FAILED(encoder_.As(&api))) return;
+  char text[240];
+  std::snprintf(text, sizeof(text), "; runs with: rate mode %lld, key frame spacing %lld, buffer %lld, peak %lld",
+                GetCodecValue(api.Get(), CODECAPI_AVEncCommonRateControlMode),
+                GetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize),
+                GetCodecValue(api.Get(), CODECAPI_AVEncCommonBufferSize),
+                GetCodecValue(api.Get(), CODECAPI_AVEncCommonMaxBitRate));
+  takes_note_ = text;
+  std::string takes;
+  auto add = [&](const char* what, const GUID& key, bool range) {
+    if (api->IsSupported(&key) != S_OK) return;
+    takes += takes.empty() ? "" : ", ";
+    takes += what;
+    if (!range) return;
+    VARIANT low, high, step;
+    VariantInit(&low);
+    VariantInit(&high);
+    VariantInit(&step);
+    if (SUCCEEDED(api->GetParameterRange(&key, &low, &high, &step))) {
+      char span[60];
+      std::snprintf(span, sizeof(span), " %lld to %lld", CodecNumber(low), CodecNumber(high));
+      takes += span;
+    }
+    VariantClear(&low);
+    VariantClear(&high);
+    VariantClear(&step);
+    const long long now = GetCodecValue(api.Get(), key);
+    if (now >= 0) {
+      char set[40];
+      std::snprintf(set, sizeof(set), " (now %lld)", now);
+      takes += set;
+    }
+  };
+  add("quantizer floor", CODECAPI_AVEncVideoMinQP, true);
+  add("quantizer ceiling", CODECAPI_AVEncVideoMaxQP, true);
+  add("quality", CODECAPI_AVEncCommonQuality, true);
+  add("quality or speed", CODECAPI_AVEncCommonQualityVsSpeed, true);
+  add("peak bitrate", CODECAPI_AVEncCommonMaxBitRate, false);
+  add("buffer", CODECAPI_AVEncCommonBufferSize, false);
+  add("rate mode", CODECAPI_AVEncCommonRateControlMode, false);
+  takes_note_ += takes.empty() ? "; says nothing of the settings it takes" : "; takes: " + takes;
+}
+
+// Starts counting anew what goes in and comes out (see the header).
+void WmfAv1Encoder::ForgetSeen() {
+  seen_intra_ = seen_repeats_ = seen_frames_ = 0;
+  seen_longest_ms_ = seen_last_ms_ = seen_since_ms_ = 0;
+  seen_biggest_ = 0;
+  seen_hidden_ = seen_same_time_ = seen_time_late_ = seen_waits_ = 0;
+  seen_big_ = seen_tiny_ = 0;
+  seen_big_gap_sum_ = seen_big_gaps_ = 0;
+  seen_tiny_gap_sum_ = seen_tiny_gaps_ = 0;
+  seen_last_big_ = seen_last_tiny_ = -1;
+  seen_qp_low_ = seen_qp_high_ = -1;
+  seen_qp_sum_ = 0;
+  seen_qp_count_ = 0;
+  in_frames_ = in_late_ = 0;
+  in_longest_ms_ = 0;
+  seen_row_.clear();
+  seen_row_count_ = 0;
 }
 
 // Creates the encoder and starts it. [settings_first]: the key frame spacing also goes in before the formats are
@@ -349,9 +442,10 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   }
   settings_first_ = settings_first;
   delivered_ = 0;
-  seen_intra_ = seen_repeats_ = seen_frames_ = 0;
-  seen_longest_ms_ = seen_last_ms_ = seen_since_ms_ = 0;
-  seen_biggest_ = 0;
+  ForgetSeen();
+  seen_usual_size_ = 0;
+  seen_any_rtp_ = false;
+  in_last_us_ = 0;
   seen_note_.clear();
   asked_percent_ = 100;
   return S_OK;
@@ -564,6 +658,8 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
   // as OBUs, what the encoder marked the frame as counts.
   bool is_keyframe = clean_point;
   bool has_sequence_header = false;
+  bool hidden = false;
+  bool shown_again = false;
   std::vector<Obu> obus;
   if (FindObus(data, size, &obus)) {
     for (const Obu& obu : obus) {
@@ -576,8 +672,13 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
         is_keyframe = (first & 0x80) == 0 && ((first >> 5) & 0x3) == 0;
         if ((first & 0x80) != 0) {
           ++seen_repeats_;  // show_existing_frame: an earlier frame shown again
-        } else if (((first >> 5) & 0x3) >= 2) {
-          ++seen_intra_;  // an intra-only or switch frame
+          shown_again = true;
+        } else {
+          if (((first >> 5) & 0x3) >= 2) ++seen_intra_;  // an intra-only or switch frame
+          if ((first & 0x10) == 0) {
+            ++seen_hidden_;  // show_frame 0: made for later frames to build on, never shown itself
+            hidden = true;
+          }
         }
         break;  // one frame per sample; what follows is its tiles
       }
@@ -643,24 +744,89 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
   ++delivered_;
   {
     const int64_t now_ms = webrtc::TimeMillis();
-    if (seen_last_ms_ != 0) seen_longest_ms_ = std::max(seen_longest_ms_, now_ms - seen_last_ms_);
+    const int64_t waited = seen_last_ms_ != 0 ? now_ms - seen_last_ms_ : 0;
+    seen_longest_ms_ = std::max(seen_longest_ms_, waited);
+    if (waited > 25) ++seen_waits_;
     seen_last_ms_ = now_ms;
     if (!is_keyframe) seen_biggest_ = std::max(seen_biggest_, image.size());
+    // The time each frame carries for the viewer (90000 a second): the same as the frame before, or over a frame
+    // and a half after it.
+    bool same_time = false, time_late = false;
+    if (seen_any_rtp_) {
+      const uint32_t step = timing.rtp_timestamp - seen_last_rtp_;
+      const uint32_t usual = 90000 / std::max<uint32_t>(frame_rate_, 1);
+      same_time = step == 0;
+      time_late = step > usual * 8 / 5 && step < 0x80000000u;
+      if (same_time) ++seen_same_time_;
+      if (time_late) ++seen_time_late_;
+    }
+    seen_any_rtp_ = true;
+    seen_last_rtp_ = timing.rtp_timestamp;
+    // Much bigger or smaller than the frames around it (a running average of the frames that aren't key frames).
+    bool big = false, tiny = false;
+    if (!is_keyframe) {
+      const double size_now = static_cast<double>(image.size());
+      if (seen_usual_size_ > 0) {
+        big = size_now > seen_usual_size_ * 3 && size_now > 8000;
+        tiny = size_now < seen_usual_size_ / 8;
+      }
+      seen_usual_size_ = seen_usual_size_ > 0 ? seen_usual_size_ * 0.95 + size_now * 0.05 : size_now;
+      if (big) {
+        ++seen_big_;
+        if (seen_last_big_ >= 0) {
+          seen_big_gap_sum_ += seen_frames_ - seen_last_big_;
+          ++seen_big_gaps_;
+        }
+        seen_last_big_ = seen_frames_;
+      }
+      if (tiny) {
+        ++seen_tiny_;
+        if (seen_last_tiny_ >= 0) {
+          seen_tiny_gap_sum_ += seen_frames_ - seen_last_tiny_;
+          ++seen_tiny_gaps_;
+        }
+        seen_last_tiny_ = seen_frames_;
+      }
+    }
+    if (qp >= 0) {
+      seen_qp_low_ = seen_qp_low_ < 0 ? qp : std::min(seen_qp_low_, qp);
+      seen_qp_high_ = std::max(seen_qp_high_, qp);
+      seen_qp_sum_ += qp;
+      ++seen_qp_count_;
+    }
+    // The first frames of the half minute in a row: size in kB, then k for a key frame, h for one not shown, r for
+    // one shown again, s for the time of the frame before, l for a frame's time late, w for a wait of over 25 ms.
+    if (seen_row_count_ < 100) {
+      ++seen_row_count_;
+      char one[24];
+      std::snprintf(one, sizeof(one), " %d", static_cast<int>((image.size() + 500) / 1000));
+      seen_row_ += one;
+      if (is_keyframe) seen_row_ += 'k';
+      if (hidden) seen_row_ += 'h';
+      if (shown_again) seen_row_ += 'r';
+      if (same_time) seen_row_ += 's';
+      if (time_late) seen_row_ += 'l';
+      if (waited > 25) seen_row_ += 'w';
+    }
     ++seen_frames_;
     if (seen_since_ms_ == 0) seen_since_ms_ = now_ms;
     if (now_ms - seen_since_ms_ >= 30000) {
-      char text[200];
+      char text[700];
       std::snprintf(text, sizeof(text),
-                    "; last half minute: %d frames, %d intra frames that aren't key frames, %d shown again, "
-                    "longest wait %d ms, biggest %d kB",
-                    seen_frames_, seen_intra_, seen_repeats_, static_cast<int>(seen_longest_ms_),
-                    static_cast<int>(seen_biggest_ / 1000));
-      seen_note_ = text;
-      seen_intra_ = 0;
-      seen_repeats_ = 0;
-      seen_longest_ms_ = 0;
-      seen_biggest_ = 0;
-      seen_frames_ = 0;
+                    "; last half minute: out %d frames (%d intra that aren't key frames, %d shown again, %d not shown, %d with the "
+                    "time of the one before, %d a frame late), %d waits over 25 ms (longest %d), %d big (every %d), "
+                    "%d tiny (every %d), quantizer %d to %d (average %d), biggest %d kB; in %d frames (%d over 25 ms "
+                    "apart, longest %d); sizes in kB:",
+                    seen_frames_, seen_intra_, seen_repeats_, seen_hidden_, seen_same_time_, seen_time_late_,
+                    seen_waits_, static_cast<int>(seen_longest_ms_), seen_big_,
+                    seen_big_gaps_ > 0 ? seen_big_gap_sum_ / seen_big_gaps_ : 0, seen_tiny_,
+                    seen_tiny_gaps_ > 0 ? seen_tiny_gap_sum_ / seen_tiny_gaps_ : 0, seen_qp_low_, seen_qp_high_,
+                    seen_qp_count_ > 0 ? static_cast<int>(seen_qp_sum_ / seen_qp_count_) : -1,
+                    static_cast<int>(seen_biggest_ / 1000), in_frames_, in_late_,
+                    static_cast<int>(in_longest_ms_));
+      seen_note_ = text + seen_row_;
+      ForgetSeen();
+      seen_last_ms_ = now_ms;
       seen_since_ms_ = now_ms;
     }
   }
@@ -725,6 +891,17 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
   // The hard limit on what goes out (wmf_rate_cap.h): leave this frame out when too much went out just before, and
   // ask the encoder for less while it makes more than it may. A key frame asked for meanwhile comes with the next
   // frame that goes in. What the limit did shows in the encoder's name, brought up to date every half minute.
+  // How the captured frames come in (by the time each was captured), for the encoder's name.
+  {
+    const int64_t captured_us = input_image.timestamp_us();
+    if (in_last_us_ != 0) {
+      const int64_t apart_ms = (captured_us - in_last_us_) / 1000;
+      in_longest_ms_ = std::max(in_longest_ms_, apart_ms);
+      if (apart_ms > 25) ++in_late_;
+    }
+    in_last_us_ = captured_us;
+    ++in_frames_;
+  }
   const int64_t now_ms = webrtc::TimeMillis();
   const bool room = cap_.Allow(now_ms);
   AskEncoderFor(cap_.Percent(now_ms));
@@ -817,7 +994,7 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
 
 VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + cap_note_ + seen_note_ + ")";
+  info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + takes_note_ + cap_note_ + seen_note_ + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;

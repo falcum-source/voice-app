@@ -117,6 +117,39 @@ class WmfAv1Encoder : public VideoEncoder {
   int64_t seen_last_ms_ = 0;
   int64_t seen_since_ms_ = 0;
   std::string seen_note_;
+  // More of the same, to find a skip viewers see about once a second: frames made but not shown, frames with the
+  // time of the one before or a frame's time late, waits of over 25 ms between two frames coming out, frames much
+  // bigger or smaller than the ones around them (and how many frames lie between two of them), the quantizer, how
+  // the captured frames came in, and the sizes of the first frames of the half minute in a row.
+  int seen_hidden_ = 0;
+  int seen_same_time_ = 0;
+  int seen_time_late_ = 0;
+  int seen_waits_ = 0;
+  int seen_big_ = 0;
+  int seen_tiny_ = 0;
+  int seen_big_gap_sum_ = 0;
+  int seen_big_gaps_ = 0;
+  int seen_last_big_ = -1;
+  int seen_tiny_gap_sum_ = 0;
+  int seen_tiny_gaps_ = 0;
+  int seen_last_tiny_ = -1;
+  double seen_usual_size_ = 0;
+  uint32_t seen_last_rtp_ = 0;
+  bool seen_any_rtp_ = false;
+  int seen_qp_low_ = -1;
+  int seen_qp_high_ = -1;
+  int64_t seen_qp_sum_ = 0;
+  int seen_qp_count_ = 0;
+  int in_frames_ = 0;
+  int in_late_ = 0;
+  int64_t in_longest_ms_ = 0;
+  int64_t in_last_us_ = 0;
+  std::string seen_row_;
+  int seen_row_count_ = 0;
+  // What the encoder says it runs with and which settings it takes, read once after it's set up.
+  std::string takes_note_;
+  void ReadWhatEncoderTakes();
+  void ForgetSeen();
   int asked_percent_ = 100;
   bool key_frame_owed_ = false;
   std::string cap_note_;

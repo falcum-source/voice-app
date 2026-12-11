@@ -22,6 +22,7 @@
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/string_utils.h"
+#include "rtc_base/time_utils.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 
 #pragma comment(lib, "d3d11.lib")
@@ -682,7 +683,10 @@ void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
   // By its time; a decoder that doesn't hand the times on gives them out in the order they went in.
   auto match = std::find_if(pending_.begin(), pending_.end(),
                             [time](const Pending& p) { return p.sample_time == time; });
-  if (match == pending_.end()) match = pending_.begin();
+  if (match == pending_.end()) {
+    match = pending_.begin();
+    ++seen_unmatched_;
+  }
   Pending from = *match;
   pending_.erase(pending_.begin(), match + 1);
   if (!callback_ || visible_width_ == 0 || visible_height_ == 0) return;
@@ -764,6 +768,16 @@ void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
                          .set_timestamp_rtp(from.rtp_timestamp)
                          .set_ntp_time_ms(from.ntp_time_ms)
                          .build();
+  if (av1_) {
+    const int64_t now_ms = webrtc::TimeMillis();
+    if (seen_last_ms_ != 0) {
+      seen_longest_ms_ = std::max(seen_longest_ms_, now_ms - seen_last_ms_);
+      if (now_ms - seen_last_ms_ > 25) ++seen_waits_;
+    }
+    seen_last_ms_ = now_ms;
+    ++seen_out_;
+    ++pictures_this_frame_;
+  }
   callback_->Decoded(frame);
 }
 
@@ -828,6 +842,8 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
 
   if (software_) return DecodeFfmpeg(input_image);
 
+  const int64_t began_ms = webrtc::TimeMillis();
+  pictures_this_frame_ = 0;
   HRESULT hr = Feed(input_image.data(), input_image.size(), time, key);
   if (FAILED(hr)) return Fail(hr, "input");
   need_key_frame_ = false;
@@ -838,6 +854,30 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
     if (hr == S_FALSE) continue;
     if (FAILED(hr)) return Fail(hr, "output");
+  }
+  if (av1_) {
+    // What the last half minute looked like, for the decoder's name.
+    const int64_t now_ms = webrtc::TimeMillis();
+    ++seen_in_;
+    if (pictures_this_frame_ == 0) ++seen_none_;
+    if (pictures_this_frame_ > 1) ++seen_several_;
+    seen_decode_ms_ += now_ms - began_ms;
+    seen_slowest_ms_ = std::max(seen_slowest_ms_, now_ms - began_ms);
+    if (seen_since_ms_ == 0) seen_since_ms_ = now_ms;
+    if (now_ms - seen_since_ms_ >= 30000) {
+      char text[320];
+      std::snprintf(text, sizeof(text),
+                    " (last half minute: %d frames in, %d pictures out, %d frames gave no picture at once, %d gave "
+                    "several together, %d pictures not found by their time, %d waits over 25 ms between pictures "
+                    "(longest %d), decoding took %d ms in all (slowest %d))",
+                    seen_in_, seen_out_, seen_none_, seen_several_, seen_unmatched_, seen_waits_,
+                    static_cast<int>(seen_longest_ms_), static_cast<int>(seen_decode_ms_),
+                    static_cast<int>(seen_slowest_ms_));
+      seen_note_ = text;
+      seen_in_ = seen_out_ = seen_none_ = seen_several_ = seen_unmatched_ = seen_waits_ = 0;
+      seen_longest_ms_ = seen_decode_ms_ = seen_slowest_ms_ = 0;
+      seen_since_ms_ = now_ms;
+    }
   }
   if (frames_without_picture_ > kMaxFramesWithoutPicture) {
     frames_without_picture_ = 0;
@@ -872,7 +912,10 @@ const char* WmfH265Decoder::Name() const {
 // For H.265, what went wrong on the way follows in brackets (the stream stats and the performance report show the
 // name), e.g. "FFmpeg_H265 (Windows' decoder: input type 0x80070057)".
 const char* WmfH265Decoder::ImplementationName() const {
-  if (av1_) return "WMF_AV1";
+  if (av1_) {
+    name_ = "WMF_AV1" + seen_note_;
+    return name_.c_str();
+  }
   if (h264_) return "WMF_H264";
   std::string why;
   auto add = [&why](const char* what, const std::string& trouble) {
