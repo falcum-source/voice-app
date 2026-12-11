@@ -4078,12 +4078,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
   // A GIF sent as a picture (not a link) to your favourites: the app sends its bytes (it has them, also from an
   // encrypted chat), and the server keeps a copy at a public, unguessable link (/gif/<id>.gif) that's favourited
-  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy.
-  const MAX_GIF_FILE_BYTES = 10 * 1024 * 1024;
+  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy. Up to 25 MB: above what a
+  // picture in a chat can be (20 MB), so any GIF sent as one can be kept.
+  const MAX_GIF_FILE_BYTES = 25 * 1024 * 1024;
   const MAX_GIF_FILES = 500;
   const gifFileBody = express.raw({ type: () => true, limit: MAX_GIF_FILE_BYTES });
   const readGifFile = (req, res, next) => gifFileBody(req, res, error =>
-    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 10 MB to favourite.') : error));
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 25 MB to favourite.') : error));
   const gfq = {
     byHash: db.prepare('SELECT id, host FROM gif_files WHERE user_id = ? AND hash = ?'),
     count: db.prepare('SELECT COUNT(*) AS n FROM gif_files WHERE user_id = ?'),
