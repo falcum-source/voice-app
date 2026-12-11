@@ -533,6 +533,10 @@ export function openDatabase(dataDir) {
   for (const column of ['twitch_channel', 'youtube_channel']) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT`);
   }
+  // Whether those channels are also on their profile card all the time (1: yes, their choice).
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'show_channels')) {
+    db.exec('ALTER TABLE users ADD COLUMN show_channels INTEGER NOT NULL DEFAULT 1');
+  }
   // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
     db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');

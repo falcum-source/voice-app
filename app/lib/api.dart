@@ -188,7 +188,7 @@ class Activity {
 
 /// A stream outside Destinova that's live right now, on a channel someone linked: on Twitch or YouTube, with its link.
 class LiveStream {
-  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.since});
+  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.game, this.since});
 
   /// 'twitch' or 'youtube'.
   final String on;
@@ -199,11 +199,15 @@ class LiveStream {
   /// Their channel there (a Twitch name, a YouTube @handle).
   final String channel;
 
-  /// The stream's title and when it started, when the site says.
+  /// The stream's title, what's being played (Twitch's category) and when it started, when the site says.
   final String? title;
+  final String? game;
   final DateTime? since;
 
   String get site => on == 'twitch' ? 'Twitch' : 'YouTube';
+
+  /// [channel] as people know it (see [LinkedChannel.nameOf]).
+  String get channelName => LinkedChannel.nameOf(channel);
 
   /// From the server's `live` (absent, or from an older server: none). Only Twitch and YouTube links are taken.
   static List<LiveStream> listFrom(Object? json) => [
@@ -217,6 +221,7 @@ class LiveStream {
               l['url'] as String,
               channel: l['channel'] is String ? l['channel'] as String : '',
               title: l['title'] is String ? l['title'] as String : null,
+              game: l['game'] is String ? l['game'] as String : null,
               since: l['since'] is num ? DateTime.fromMillisecondsSinceEpoch((l['since'] as num).toInt()) : null,
             ),
   ];
@@ -226,8 +231,45 @@ class LiveStream {
     'url': url,
     'channel': channel,
     'title': ?title,
+    'game': ?game,
     if (since != null) 'since': since!.millisecondsSinceEpoch,
   };
+}
+
+/// A Twitch or YouTube channel someone linked and chose to show on their profile card, with its link.
+class LinkedChannel {
+  const LinkedChannel(this.on, this.channel, this.url);
+
+  /// 'twitch' or 'youtube'.
+  final String on;
+
+  /// Their channel there, as the server keeps it (a Twitch name; a YouTube '@handle', 'channel/UC…', 'c/Name').
+  final String channel;
+
+  /// The channel's page.
+  final String url;
+
+  String get site => on == 'twitch' ? 'Twitch' : 'YouTube';
+  String get name => nameOf(channel);
+
+  /// A channel as people know it: a Twitch name or '@handle' as it is, an older YouTube link's name without 'c/' or
+  /// 'user/', and nothing for a YouTube channel only known by its id.
+  static String nameOf(String channel) => channel.startsWith('channel/')
+      ? ''
+      : channel.startsWith('c/') || channel.startsWith('user/')
+      ? channel.substring(channel.indexOf('/') + 1)
+      : channel;
+
+  /// From the server's `channels` on a profile (absent, or from an older server: none). Only Twitch and YouTube
+  /// links are taken.
+  static List<LinkedChannel> listFrom(Object? json) => [
+    if (json is List)
+      for (final c in json)
+        if (c is Map && (c['on'] == 'twitch' || c['on'] == 'youtube') && c['url'] is String && c['channel'] is String)
+          if (Uri.tryParse(c['url'] as String) case final Uri link
+              when link.scheme == 'https' && link.host == (c['on'] == 'twitch' ? 'www.twitch.tv' : 'www.youtube.com'))
+            LinkedChannel(c['on'] as String, c['channel'] as String, c['url'] as String),
+  ];
 }
 
 /// Someone sharing their screen in a call right now ("Streaming now"), only told to those who can get into that call:
@@ -2423,23 +2465,16 @@ class Api {
   Future<void> setStreaming({String? roomId, String? callId}) =>
       _send('PUT', '/api/me/streaming', {'room': ?roomId, 'call': ?callId});
 
-  /// The Twitch and YouTube channels you linked (null: none), and which are live right now.
-  Future<({String? twitch, String? youtube, List<LiveStream> live})> myChannels() async =>
-      _channels(await _send('GET', '/api/me/channels'));
+  /// The Twitch and YouTube channels you linked (null: none), whether they're on your profile card all the time, and
+  /// which are live right now.
+  Future<MyChannels> myChannels() async => MyChannels.fromJson(await _send('GET', '/api/me/channels'));
 
   /// Links your Twitch and YouTube channels (a name, @handle or link; null or empty: none), so people see "Streaming
-  /// now" with a link while one is live. Answers with them as the server keeps them.
-  Future<({String? twitch, String? youtube, List<LiveStream> live})> setMyChannels({String? twitch, String? youtube}) async =>
-      _channels(await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube}, const Duration(seconds: 40)));
-
-  ({String? twitch, String? youtube, List<LiveStream> live}) _channels(Map<String, dynamic> json) {
-    final channels = json['channels'] as Map<String, dynamic>? ?? const {};
-    return (
-      twitch: channels['twitch'] as String?,
-      youtube: channels['youtube'] as String?,
-      live: LiveStream.listFrom(json['live']),
-    );
-  }
+  /// now" with a link while one is live, and ([show]) the channels on your profile card all the time. Answers with
+  /// them as the server keeps them.
+  Future<MyChannels> setMyChannels({String? twitch, String? youtube, bool? show}) async => MyChannels.fromJson(
+    await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube, 'show': ?show}, const Duration(seconds: 40)),
+  );
 
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>
@@ -3659,6 +3694,29 @@ class ProfileSave {
   );
 }
 
+/// Your own Twitch and YouTube channels, as Settings shows them.
+class MyChannels {
+  const MyChannels({this.twitch, this.youtube, this.show = true, this.live = const []});
+  final String? twitch;
+  final String? youtube;
+
+  /// Whether they're on your profile card all the time (not only while one is live).
+  final bool show;
+
+  /// Which are live right now.
+  final List<LiveStream> live;
+
+  factory MyChannels.fromJson(Map<String, dynamic> json) {
+    final channels = json['channels'] is Map ? json['channels'] as Map : const {};
+    return MyChannels(
+      twitch: channels['twitch'] is String ? channels['twitch'] as String : null,
+      youtube: channels['youtube'] is String ? channels['youtube'] as String : null,
+      show: json['show'] != false,
+      live: LiveStream.listFrom(json['live']),
+    );
+  }
+}
+
 /// Someone's profile card: who they are, what you share, and how you're connected.
 class Profile {
   Profile({
@@ -3671,10 +3729,14 @@ class Profile {
     required this.friend,
     required this.blocked,
     this.badges = const [],
+    this.channels = const [],
     this.apps,
   });
   final User user;
   final ProfileLook look;
+
+  /// The Twitch and YouTube channels they linked and chose to show.
+  final List<LinkedChannel> channels;
 
   /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
   final List<AppSeen>? apps;
@@ -3708,6 +3770,7 @@ class Profile {
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
       badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
+      channels: LinkedChannel.listFrom(user['channels']),
       apps: switch (json['apps']) {
         final List list => [for (final a in list) AppSeen.fromJson(a as Map<String, dynamic>)],
         _ => null,

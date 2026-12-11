@@ -56,6 +56,13 @@ void DontDuckOtherSounds(bool keep);
 // sounds, 1 reduce them by 80% (Windows' default), 2 by 50%, 3 do nothing. For when the app's own opt-out isn't heard
 // (some sound drivers and Windows versions).
 int WindowsDucking();
+
+// For the performance report: what's playing on each sound output now, with each program's own volume ("Speakers:
+// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here.
+std::wstring SoundSessions();
+// Each time Windows turned other sounds down for a call (and back up) since last asked, with the program whose
+// stream made it do so. Watched from startup (DontDuckOtherSoundsSoon).
+std::vector<std::wstring> TakeSoundLog();
 bool SetWindowsDucking(int setting);
 
 // The id of Windows' default microphone ([input]) or sound output, the ones other apps use; "" if there's none.
@@ -166,8 +173,10 @@ struct RunningApp {
 std::vector<RunningApp> RunningApps();
 
 // The icon of the program at [path] (as Explorer shows it), about [size] pixels: [pixels] blue, green, red, alpha, top
-// row first. False when it has none that can be read.
-bool AppIcon(const std::wstring& path, int size, int* width, int* height, std::vector<uint8_t>* pixels);
+// row first. False when it has none that can be read. [from_window]: the icon its open window shows (the taskbar's)
+// comes first: an emulator's window shows the game's icon, its program the emulator's.
+bool AppIcon(const std::wstring& path, int size, bool from_window, int* width, int* height,
+             std::vector<uint8_t>* pixels);
 
 // The fonts installed on this computer (fonts.cpp), by family name ("Segoe UI", "Comic Sans MS"), as the app can ask
 // for them. Empty if Windows can't say.

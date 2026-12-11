@@ -17,7 +17,7 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
-import { createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
+import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
@@ -289,7 +289,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
-    setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ? WHERE id = ?'),
+    setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ?, show_channels = ? WHERE id = ?'),
+    showsChannels: db.prepare('SELECT show_channels AS on_ FROM users WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
     setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
@@ -420,11 +421,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // a screen shared here, anyone who sees them sees these: the streams are public. What's live is kept only in memory.
   const STREAM_SITES = ['twitch', 'youtube'];
   const LIVE_CHECK_MS = liveCheckMs;
-  const linked = new Map(); // user id → { twitch, youtube } (only people who linked one)
-  for (const u of db.prepare(`SELECT id, twitch_channel, youtube_channel FROM users
+  // `show`: whether the channels are also on their profile card all the time (their choice, on unless turned off).
+  const linked = new Map(); // user id → { twitch, youtube, show } (only people who linked one)
+  for (const u of db.prepare(`SELECT id, twitch_channel, youtube_channel, show_channels FROM users
     WHERE twitch_channel IS NOT NULL OR youtube_channel IS NOT NULL`).all()) {
-    linked.set(u.id, { twitch: u.twitch_channel, youtube: u.youtube_channel });
+    linked.set(u.id, { twitch: u.twitch_channel, youtube: u.youtube_channel, show: u.show_channels !== 0 });
   }
+  // The channels on someone's profile card: [{ on, channel, url }], none when they chose not to show them.
+  const shownChannels = userId => {
+    const channels = linked.get(userId);
+    return channels?.show ? STREAM_SITES.flatMap(on => channels[on] ? [{ on, channel: channels[on], url: channelUrl(on, channels[on]) }] : []) : [];
+  };
   const liveState = new Map(); // `${userId}:${platform}` → { at: last checked, fails: in a row, live: null | { url, title, since } }
   const liveOf = (userId, chosen) => {
     const channels = linked.get(userId);
@@ -448,9 +455,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (++state.fails >= 3) state.live = null; // couldn't tell: what was known stays for a few tries
     } else {
       state.fails = 0;
-      const title = typeof found.title === 'string' && found.title && !hasProfanity(found.title) ? found.title : null;
+      const clean = text => typeof text === 'string' && text && !hasProfanity(text) ? text : null;
+      const title = clean(found.title), game = clean(found.game);
       state.live = found.live && typeof found.url === 'string'
-        ? { url: found.url, ...(title && { title }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
+        ? { url: found.url, ...(title && { title }), ...(game && { game }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
     }
     if (JSON.stringify(state.live) !== before) presenceChanged(userId);
   }
@@ -466,8 +474,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           if (channels[on] && now() - (liveState.get(`${userId}:${on}`)?.at ?? 0) >= LIVE_CHECK_MS) due.push([userId, on]);
         }
       }
-      // A few at a time, so a full list doesn't hammer the sites.
-      for (let i = 0; i < due.length; i += 4) await Promise.all(due.slice(i, i + 4).map(([userId, on]) => checkLive(userId, on)));
+      // Twitch's API answers for all of them in one go; pages are read a few at a time, so a full list doesn't
+      // hammer the sites.
+      const atOnce = due.filter(([, on]) => on === 'twitch' && liveChannels.twitchApi), pages = due.filter(d => !atOnce.includes(d));
+      await Promise.all(atOnce.map(([userId, on]) => checkLive(userId, on)));
+      for (let i = 0; i < pages.length; i += 4) await Promise.all(pages.slice(i, i + 4).map(([userId, on]) => checkLive(userId, on)));
     } catch (error) {
       console.error('Live channels:', error);
     } finally {
@@ -1439,18 +1450,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
   // Your Twitch and YouTube channels, to show "Streaming now" with a link while one is live: { twitch, youtube }, each
-  // its name, @handle or link as typed (null or empty: none). Answers with them as kept, and what's live right now.
+  // its name, @handle or link as typed (null or empty: none), and `show`: whether they're also on your profile card
+  // all the time (left out: as it was). Answers with them as kept, and what's live right now.
   const channelsOf = userId => ({ twitch: linked.get(userId)?.twitch ?? null, youtube: linked.get(userId)?.youtube ?? null });
+  const showsChannels = userId => linked.get(userId)?.show ?? q.showsChannels.get(userId)?.on_ !== 0;
   app.get('/api/me/channels', auth, route(req =>
-    ({ channels: channelsOf(req.user.id), live: liveOf(req.user.id, req.user.status) })));
+    ({ channels: channelsOf(req.user.id), show: showsChannels(req.user.id), live: liveOf(req.user.id, req.user.status) })));
   app.put('/api/me/channels', auth, limiter(30, 600e3, req => req.user.id), route(async req => {
     const twitch = twitchChannel(req.body?.twitch), youtube = youtubeChannel(req.body?.youtube);
     if (twitch === undefined) fail(400, 'That doesn’t look like a Twitch channel. Use its name or its twitch.tv link.');
     if (youtube === undefined) fail(400, 'That doesn’t look like a YouTube channel. Use its @handle or its youtube.com link.');
     const id = req.user.id;
     const before = channelsOf(id), wasLive = JSON.stringify(liveOf(id, req.user.status));
-    q.setChannels.run(twitch, youtube, id);
-    if (twitch || youtube) linked.set(id, { twitch, youtube });
+    const show = typeof req.body?.show === 'boolean' ? req.body.show : showsChannels(id);
+    // A mistyped Twitch name is said at once (only known with Twitch's API).
+    if (twitch && twitch !== before.twitch && await liveChannels.exists?.('twitch', twitch) === false) {
+      fail(400, `There’s no Twitch channel called “${twitch}”.`);
+    }
+    q.setChannels.run(twitch, youtube, show ? 1 : 0, id);
+    if (twitch || youtube) linked.set(id, { twitch, youtube, show });
     else linked.delete(id);
     // A new or changed channel is looked at right away, so it shows at once when it's live.
     await Promise.all(STREAM_SITES.map(on => {
@@ -1460,7 +1478,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }));
     const live = liveOf(id, req.user.status);
     if (JSON.stringify(live) !== wasLive) presenceChanged(id);
-    return { channels: channelsOf(id), live };
+    return { channels: channelsOf(id), show, live };
   }));
   // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
   app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {
@@ -2180,7 +2198,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id) },
+        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+        // The Twitch and YouTube channels they linked and chose to show.
+        ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -4475,9 +4495,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      let out = html
-        .replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`)
-        .replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`);
+      // No [description]: no line under the title at all (apps would show the site's own otherwise).
+      out = description == null
+        ? out.replace(/\s*<meta (property="og:description"|name="description") content="[^"]*">/g, '')
+        : out.replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
       if (image) {
         out = out
           .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
@@ -4488,7 +4510,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
-      const members = group ? q.memberCount.get(group.id).n : 0;
       // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
       // button) where the server can draw it, else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
@@ -4497,7 +4518,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         ? `${base}/card?v=${drawCard(group).version}`
         : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`You’re invited to ${group.name}`, `Join on Destinova (${members} ${members === 1 ? 'member' : 'members'}).`, image)
+        ? page(`You’re invited to ${group.name}`, null, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {

@@ -253,6 +253,19 @@ class Desktop {
     return status == null || status.isEmpty ? null : status;
   }
 
+  /// For the performance report: what's playing on each sound output, with each program's own volume; null where
+  /// nothing is.
+  static Future<String?> soundSessions() async {
+    final sessions = await _call<String>('soundSessions');
+    return sessions == null || sessions.isEmpty ? null : sessions;
+  }
+
+  /// Each time Windows turned other sounds down for a call (or back up) since last asked, and which program did it.
+  static Future<List<String>> soundLog() async {
+    final lines = await _call<List<Object?>>('soundLog');
+    return [for (final line in lines ?? const <Object?>[]) '$line'];
+  }
+
   /// "Run as administrator" (windows/runner/admin.h): [on] the setting, [now] whether the app runs as administrator
   /// right now, [possible] whether this Windows account can open it that way itself. Null where it can't be read.
   static Future<({bool on, bool now, bool possible})?> runAsAdmin() async {
@@ -310,9 +323,10 @@ class Desktop {
   }
 
   /// The icon of the program at [path], about [size] pixels: its width, height and pixels (blue, green, red, alpha, top
-  /// row first). Null when it has none.
-  static Future<(int, int, Uint8List)?> appIcon(String path, int size) async {
-    final got = await _call<Map<Object?, Object?>>('appIcon', {'path': path, 'size': size});
+  /// row first). Null when it has none. [window]: the icon its open window shows comes first (an emulator's window
+  /// shows the game's icon).
+  static Future<(int, int, Uint8List)?> appIcon(String path, int size, {bool window = false}) async {
+    final got = await _call<Map<Object?, Object?>>('appIcon', {'path': path, 'size': size, 'window': window});
     final (width, height, pixels) = (got?['width'], got?['height'], got?['pixels']);
     if (width is int && height is int && pixels is Uint8List && width > 0 && pixels.length >= width * height * 4) {
       return (width, height, pixels);

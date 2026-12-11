@@ -236,7 +236,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   // an appeal (see the top of this file).
   function judge(result, bytes, type, user, { what, where, groupId, channelId, hash = null }) {
     if (!result || result.verdict === 'ok') return;
-    const score = `explicit ${Math.round(result.explicit * 100)}%, suggestive ${Math.round(result.sexy * 100)}%`;
+    const score = result.nsfwOnly ? `NSFW ${Math.round(result.explicit * 100)}%`
+      : `explicit ${Math.round(result.explicit * 100)}%, suggestive ${Math.round(result.sexy * 100)}%`;
     if (hash) {
       // Kept (for an appeal), and handled already: the admins only hear about it if the sender appeals.
       const id = addReport({ target: user, groupId, channelId, source: 'auto', category: 'sexual', evidence: bytes, evidenceType: type,

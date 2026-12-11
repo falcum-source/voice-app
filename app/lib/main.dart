@@ -41,7 +41,7 @@ import 'ui/voice_view.dart' show openCurrentCall;
 import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   // Windows: frames the app draws by itself come at most 60 times a second, not at the screen's 144 or 240.
   PacedBinding.ensureInitialized();
   // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
@@ -57,10 +57,14 @@ Future<void> main() async {
   await setUpWindow();
   await Appearance.instance.load();
   if (!canAutoUpdate) return launch(await prepare());
+  // The Windows app looks for an update only on its first start after the computer starts (or someone signs in to
+  // Windows), not each time it's closed and opened again; Check for updates in the tray icon's menu does it any time.
+  final prefs = await SharedPreferences.getInstance();
+  if (!firstStartThisSession(prefs, args)) return launch(await prepare());
   // The Windows app: asks whether there's a newer version while it gets ready, at the same time. A newer version is
   // installed first (like Discord); otherwise the app opens as soon as the answer comes.
   runApp(const UpdateScreen());
-  final server = (await SharedPreferences.getInstance()).getString('server') ?? builtInServer;
+  final server = prefs.getString('server') ?? builtInServer;
   final preparing = prepare();
   final update = await findUpdate(server);
   if (update != null) {

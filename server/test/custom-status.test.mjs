@@ -287,7 +287,8 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
   // What the sites would say, for the test to change.
   const sites = { 'twitch:coolstreamer': { live: false }, 'youtube:@CoolStreamer': { live: false } };
   const asked = [];
-  const liveChannels = { check: async (on, channel) => { asked.push(`${on}:${channel}`); return sites[`${on}:${channel}`]; } };
+  const liveChannels = { check: async (on, channel) => { asked.push(`${on}:${channel}`); return sites[`${on}:${channel}`]; },
+    exists: async (on, channel) => on === 'twitch' ? channel !== 'nobodyhere' : null };
   const second = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
     liveChannels, liveCheckMs: 150, liveTickMs: 20 }).listen(0);
   await new Promise(resolve => second.once('listening', resolve));
@@ -297,24 +298,44 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
   await api('POST', '/api/friends', { at, token: cool.token, body: { username: fan.username } });
   await api('POST', `/api/friends/${cool.id}/accept`, { at, token: fan.token });
   const card = async () => (await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.live;
+  const onCard = async () => (await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.channels;
   const inFriends = async () => (await api('GET', '/api/friends', { at, token: fan.token })).body.friends.find(f => f.id === cool.id).live;
   const until = async check => { for (let i = 0; i < 100 && !await check(); i++) await new Promise(r => setTimeout(r, 20)); };
 
   // Typed as a link or a name: kept tidy. Something that isn't a channel is refused.
-  assert.deepEqual((await api('GET', '/api/me/channels', { at, token: cool.token })).body, { channels: { twitch: null, youtube: null }, live: [] });
+  assert.deepEqual((await api('GET', '/api/me/channels', { at, token: cool.token })).body, { channels: { twitch: null, youtube: null }, show: true, live: [] });
   assert.equal((await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'not a channel!' } })).status, 400);
+  // A Twitch name nobody has (known with Twitch's API) is said at once.
+  const nobody = await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'NobodyHere' } });
+  assert.equal(nobody.status, 400);
+  assert.match(nobody.body.error, /no Twitch channel called “nobodyhere”/);
+  assert.equal(await onCard(), undefined);
   assert.equal((await api('PUT', '/api/me/channels', { at, token: cool.token, body: { youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } })).status, 400);
   const set = await api('PUT', '/api/me/channels', { at, token: cool.token,
     body: { twitch: 'https://www.twitch.tv/CoolStreamer', youtube: 'youtube.com/@CoolStreamer/streams' } });
-  assert.deepEqual(set.body, { channels: { twitch: 'coolstreamer', youtube: '@CoolStreamer' }, live: [] });
+  assert.deepEqual(set.body, { channels: { twitch: 'coolstreamer', youtube: '@CoolStreamer' }, show: true, live: [] });
   assert.deepEqual(asked.sort(), ['twitch:coolstreamer', 'youtube:@CoolStreamer']); // looked at right away
   assert.equal(await card(), undefined);
+  // The channels are on her card all the time, live or not, unless she chose not to show them. Only on the card.
+  const shown = [{ on: 'twitch', channel: 'coolstreamer', url: 'https://www.twitch.tv/coolstreamer' },
+    { on: 'youtube', channel: '@CoolStreamer', url: 'https://www.youtube.com/@CoolStreamer' }];
+  assert.deepEqual(await onCard(), shown);
+  assert.deepEqual((await api('GET', `/api/users/${cool.id}`, { at, token: cool.token })).body.user.channels, shown);
+  assert.equal((await api('GET', '/api/friends', { at, token: fan.token })).body.friends.find(f => f.id === cool.id).channels, undefined);
+  const hidden = await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'coolstreamer', youtube: '@CoolStreamer', show: false } });
+  assert.deepEqual(hidden.body, { channels: { twitch: 'coolstreamer', youtube: '@CoolStreamer' }, show: false, live: [] });
+  assert.equal(await onCard(), undefined);
+  // An app that doesn't send the choice keeps it.
+  assert.equal((await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'coolstreamer', youtube: '@CoolStreamer' } })).body.show, false);
+  assert.equal((await api('GET', '/api/me/channels', { at, token: cool.token })).body.show, false);
+  await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: 'coolstreamer', youtube: '@CoolStreamer', show: true } });
+  assert.deepEqual(await onCard(), shown);
 
   // Live on Twitch: everyone who sees her sees it, with the link; a title with swearing is left out.
   const since = Date.now() - 60e3;
-  sites['twitch:coolstreamer'] = { live: true, url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', since };
+  sites['twitch:coolstreamer'] = { live: true, url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', game: 'Critical Ops', since };
   await until(async () => (await card())?.length === 1);
-  const twitch = { on: 'twitch', channel: 'coolstreamer', url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', since };
+  const twitch = { on: 'twitch', channel: 'coolstreamer', url: 'https://www.twitch.tv/coolstreamer', title: 'Ranked grind', game: 'Critical Ops', since };
   assert.deepEqual(await card(), [twitch]);
   assert.deepEqual(await inFriends(), [twitch]);
   sites['youtube:@CoolStreamer'] = { live: true, url: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'what the fuck is this' };
@@ -337,8 +358,9 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
   await api('PUT', '/api/me/status', { at, token: cool.token, body: { status: 'online' } });
   await until(async () => (await card())?.length === 1);
   const cleared = await api('PUT', '/api/me/channels', { at, token: cool.token, body: { twitch: '', youtube: null } });
-  assert.deepEqual(cleared.body, { channels: { twitch: null, youtube: null }, live: [] });
+  assert.deepEqual(cleared.body, { channels: { twitch: null, youtube: null }, show: true, live: [] });
   assert.equal(await card(), undefined);
+  assert.equal(await onCard(), undefined);
 });
 
 test('a stream the app stopped saying is over after a while', async () => {

@@ -68,6 +68,36 @@ async function frames(sharp, bytes, w, h, r, moving) {
   } catch { return null; }
 }
 
+// The card's frames when the banner and the server's picture move at their own speeds: for each card frame, which frame
+// of each picture shows and for how long (ms). It runs until both pictures end together (when that's within
+// MAX_LOOP_MS), else for the longer one's length, and never changes faster than every 20 ms (apps slow quicker frames).
+const MAX_LOOP_MS = 12000, MAX_CARD_FRAMES = 200, MIN_DELAY = 20;
+export function timeline(...pictures) {
+  const tracks = pictures.map(p => {
+    const n = p?.pictures?.length ?? 1;
+    const delays = n > 1 ? Array.from({ length: n }, (_, i) => Math.max(MIN_DELAY, p.delays?.[i] ?? 100)) : [];
+    return { n, delays, length: delays.reduce((a, b) => a + b, 0) };
+  });
+  const lengths = tracks.filter(t => t.n > 1).map(t => t.length);
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const lcm = lengths.reduce((a, b) => (a / gcd(a, b)) * b, 1);
+  const total = lcm <= MAX_LOOP_MS ? lcm : Math.max(...lengths);
+  // Every moment one of the pictures changes frame.
+  const changes = new Set([0]);
+  for (const t of tracks) if (t.n > 1) for (let at = 0, i = 0; at < total; at += t.delays[i++ % t.n]) changes.add(at);
+  let times = [...changes].sort((a, b) => a - b);
+  times = times.filter((at, i) => i === 0 || at - times[i - 1] >= MIN_DELAY); // too quick to show apart
+  while (times.length > MAX_CARD_FRAMES) times = times.filter((_, i) => i % 2 === 0); // drop every other frame
+  const frameAt = (t, at) => {
+    if (t.n < 2) return 0;
+    let ms = at % t.length, i = 0;
+    while (ms >= t.delays[i]) ms -= t.delays[i++];
+    return i;
+  };
+  const delays = times.map((at, i) => Math.max(MIN_DELAY, Math.round(((times[i + 1] ?? total) - at) / 10) * 10));
+  return { bannerAt: times.map(at => frameAt(tracks[0], at)), iconAt: times.map(at => frameAt(tracks[1], at)), delays };
+}
+
 const pagesOf = async (sharp, bytes) => {
   try { return bytes ? (await sharp(Buffer.from(bytes)).metadata()).pages ?? 1 : 1; } catch { return 1; }
 };
@@ -138,18 +168,19 @@ export async function inviteCard({ name, online = null, members, banner = null, 
   }
 
   const H = rowTop + ICON + PAD;
-  const frame = async i => {
+  const frame = async (b, c) => {
     const moved = [];
-    if (bannerFrames) moved.push({ input: bannerFrames.pictures[i % bannerFrames.pictures.length], left: PAD, top: bannerTop });
-    moved.push({ input: iconFrames.pictures[i % iconFrames.pictures.length], left: PAD, top: rowTop });
+    if (bannerFrames) moved.push({ input: bannerFrames.pictures[b], left: PAD, top: bannerTop });
+    moved.push({ input: iconFrames.pictures[c], left: PAD, top: rowTop });
     return sharp(rounded(W, H, u(12), BG)).composite([...moved, ...layers]);
   };
-  // The frames follow whichever picture has more of them; the other loops along.
-  const lead = [bannerFrames, iconFrames].filter(Boolean).sort((a, b) => b.pictures.length - a.pictures.length)[0];
-  if (lead.pictures.length < 2) return { bytes: await (await frame(0)).png().toBuffer(), type: 'image/png' };
+  // Each moving picture keeps its own speed: the card's frames change whenever either picture's frame does.
+  const moved = [bannerFrames, iconFrames].filter(f => f && f.pictures.length > 1);
+  if (!moved.length) return { bytes: await (await frame(0, 0)).png().toBuffer(), type: 'image/png' };
+  const { bannerAt, iconAt, delays } = timeline(bannerFrames, iconFrames);
   const pictures = [];
-  for (let i = 0; i < lead.pictures.length; i++) pictures.push(await (await frame(i)).png().toBuffer());
+  for (let i = 0; i < delays.length; i++) pictures.push(await (await frame(bannerAt[i], iconAt[i])).png().toBuffer());
   const bytes = await sharp(pictures, { join: { animated: true } })
-    .gif({ delay: lead.delays.length === pictures.length ? lead.delays : 100, loop: 0, effort: 1, reuse: false, interFrameMaxError: 8 }).toBuffer();
+    .gif({ delay: delays, loop: 0, effort: 1, reuse: false, interFrameMaxError: 8 }).toBuffer();
   return { bytes, type: 'image/gif' };
 }

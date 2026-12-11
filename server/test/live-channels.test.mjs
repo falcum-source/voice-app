@@ -1,5 +1,5 @@
-// Reading whether a Twitch or YouTube channel is live from the sites' public pages (live-channels.mjs), with pages
-// shaped like the real ones.
+// Whether a Twitch or YouTube channel is live (live-channels.mjs): read from the sites' public pages, with pages
+// shaped like the real ones, and asked from Twitch's own API when its keys are set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLiveChannels, twitchChannel, youtubeChannel } from '../live-channels.mjs';
@@ -63,4 +63,58 @@ test('YouTube: live only when the channel’s live page is a stream that has sta
   assert.deepEqual(await withPages({ [url]: page('', 404) }).check('youtube', '@cool'), { live: false });
   assert.equal(await withPages({ [url]: page('<html>Before you continue to YouTube</html>') }).check('youtube', '@cool'), null);
   assert.equal(await withPages({ [url]: page('', 429) }).check('youtube', '@cool'), null);
+});
+
+test('Twitch with its API keys: many channels in one question, with the title, the game and the start', async () => {
+  const started = new Date(Date.now() - 1800e3).toISOString().replace(/\.\d+Z$/, 'Z');
+  const calls = [];
+  let tokens = 0, refuseOnce = false, down = false;
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const fetchImpl = async (url, options = {}) => {
+    const u = new URL(url);
+    calls.push(u.host + u.pathname);
+    if (u.host === 'id.twitch.tv') {
+      assert.equal(options.method, 'POST');
+      const sent = new URLSearchParams(options.body);
+      assert.deepEqual([sent.get('client_id'), sent.get('client_secret'), sent.get('grant_type')], ['the-id', 'the-secret', 'client_credentials']);
+      return json({ access_token: 'token-' + ++tokens, expires_in: 5000000, token_type: 'bearer' });
+    }
+    if (u.host === 'api.twitch.tv') {
+      if (down) return json({ error: 'Service Unavailable', status: 503, message: 'down' }, 503);
+      assert.equal(options.headers['client-id'], 'the-id');
+      if (refuseOnce) { refuseOnce = false; return json({ error: 'Unauthorized', status: 401, message: 'Invalid OAuth token' }, 401); }
+      assert.equal(options.headers.authorization, 'Bearer token-' + tokens);
+      if (u.pathname === '/helix/users') return json({ data: u.searchParams.get('login') === 'cool' ? [{ id: '1', login: 'cool' }] : [] });
+      assert.equal(u.pathname, '/helix/streams');
+      return json({ data: u.searchParams.getAll('user_login').filter(n => n === 'cool').map(() => (
+        { id: '9', user_id: '1', user_login: 'cool', user_name: 'Cool', game_name: 'Critical Ops', type: 'live', title: ' Ranked  grind ', started_at: started })) });
+    }
+    if (u.host === 'static-cdn.jtvnw.net') return new Response(u.pathname.includes('live_user_cool-') ? 'jpeg' : null, { status: u.pathname.includes('live_user_cool-') ? 200 : 302 });
+    throw new Error('unreachable: ' + url);
+  };
+  const said = [];
+  const live = createLiveChannels({ fetchImpl, twitchClientId: 'the-id', twitchClientSecret: 'the-secret', batchMs: 5, log: (...words) => said.push(words.join(' ')) });
+  assert.equal(live.twitchApi, true);
+  const cool = { live: true, url: 'https://www.twitch.tv/cool', title: 'Ranked grind', game: 'Critical Ops', since: Date.parse(started) };
+  // Three channels asked together: one token, one question.
+  assert.deepEqual(await Promise.all(['cool', 'quiet', 'nobody'].map(name => live.check('twitch', name))), [cool, { live: false }, { live: false }]);
+  assert.deepEqual(calls, ['id.twitch.tv/oauth2/token', 'api.twitch.tv/helix/streams']);
+  // The token is kept; one Twitch no longer takes is replaced and the question asked again.
+  refuseOnce = true;
+  assert.deepEqual(await live.check('twitch', 'cool'), cool);
+  assert.deepEqual(calls.slice(2), ['api.twitch.tv/helix/streams', 'id.twitch.tv/oauth2/token', 'api.twitch.tv/helix/streams']);
+  // Whether a channel exists, for a mistyped name.
+  assert.equal(await live.exists('twitch', 'cool'), true);
+  assert.equal(await live.exists('twitch', 'nobody'), false);
+  assert.equal(await live.exists('youtube', '@cool'), null);
+  // The API doesn't answer: the pages are read instead (the preview picture), and it's said once.
+  down = true;
+  assert.deepEqual(await Promise.all(['cool', 'quiet'].map(name => live.check('twitch', name))), [{ live: true, url: 'https://www.twitch.tv/cool' }, { live: false }]);
+  assert.equal(await live.exists('twitch', 'cool'), null);
+  assert.equal(said.length, 1);
+  assert.match(said[0], /Twitch API/);
+  // Without keys nothing is asked from the API.
+  const without = createLiveChannels({ fetchImpl });
+  assert.equal(without.twitchApi, false);
+  assert.equal(await without.exists('twitch', 'cool'), null);
 });

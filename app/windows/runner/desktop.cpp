@@ -688,6 +688,74 @@ class NewSessions : public IAudioSessionNotification {
   LONG refs_ = 1;
 };
 
+// ---- What turns sound down (for the performance report) ----
+// Windows tells every program watching when it turns other sounds down for a call, and which program's stream made it
+// do so. Kept here for the report (TakeSoundLog), so a tester's report shows whether it was Windows, which program
+// started it, or neither (then a sound program, a driver or a mixer like Wave Link lowered it itself).
+
+std::mutex sound_log_lock;
+std::vector<std::wstring> sound_log;
+
+void LogSound(const std::wstring& line) {
+  std::lock_guard<std::mutex> lock(sound_log_lock);
+  if (sound_log.size() < 100) sound_log.push_back(line);
+}
+
+// The program's file name in a session instance id ("...|\\Device\\...\\Spotify.exe%b{...}|..."), else the id.
+std::wstring ProgramInSession(LPCWSTR id) {
+  if (!id) return L"unknown";
+  const std::wstring all = id;
+  const size_t end = all.find(L".exe%b");
+  if (end == std::wstring::npos) return all.substr(0, 120);
+  const size_t start = all.rfind(L'\\', end);
+  return all.substr(start == std::wstring::npos ? 0 : start + 1, end + 4 - (start == std::wstring::npos ? 0 : start + 1));
+}
+
+class DuckWatcher : public IAudioVolumeDuckNotification {
+ public:
+  ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = InterlockedDecrement(&refs_);
+    if (!left) delete this;
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    if (id == __uuidof(IUnknown) || id == __uuidof(IAudioVolumeDuckNotification)) {
+      *out = static_cast<IAudioVolumeDuckNotification*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  HRESULT STDMETHODCALLTYPE OnVolumeDuckNotification(LPCWSTR session, UINT32 calls) override {
+    LogSound(L"Windows turned other sounds down for a call, started by " + ProgramInSession(session) + L" (" +
+             std::to_wstring(calls) + L" call streams; " + device_ + L")");
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnVolumeUnduckNotification(LPCWSTR session) override {
+    LogSound(L"Windows put other sounds back up (" + ProgramInSession(session) + L"; " + device_ + L")");
+    return S_OK;
+  }
+  std::wstring device_;
+
+ private:
+  LONG refs_ = 1;
+};
+
+std::wstring DeviceName(IMMDevice* device) {
+  std::wstring name;
+  IPropertyStore* properties = nullptr;
+  if (device && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    if (SUCCEEDED(properties->GetValue(kFriendlyName, &value)) && value.vt == VT_LPWSTR) name = value.pwszVal;
+    PropVariantClear(&value);
+  }
+  Release(properties);
+  return name.empty() ? L"unnamed device" : name;
+}
+
 HANDLE devices_changed = nullptr;  // set when a sound device turns on: the watching thread looks again
 
 class DeviceChanges : public IMMNotificationClient {
@@ -751,6 +819,10 @@ void WatchNewSessions() {
                                        reinterpret_cast<void**>(&sessions)))) {
           // Windows sends new sessions only once the device's sessions have been listed.
           DontDuckAnyOf(sessions);
+          DuckWatcher* duck = new DuckWatcher();
+          duck->device_ = DeviceName(device);
+          sessions->RegisterDuckNotification(nullptr, duck);  // held by Windows while registered (the app's life)
+          duck->Release();
           if (SUCCEEDED(sessions->RegisterSessionNotification(watcher))) {
             watched.push_back(id);
             kept.push_back(sessions);
@@ -814,6 +886,81 @@ void DontDuckOtherSounds(bool keep) {
     kept_sessions = std::move(found);
   }
   for (IAudioSessionControl2* session : old) Release(session);
+}
+
+std::wstring SoundSessions() {
+  IMMDeviceEnumerator* devices = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return L"";
+  std::wstring out;
+  IMMDeviceCollection* list = nullptr;
+  UINT count = 0;
+  if (SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
+    for (UINT i = 0; i < count; i++) {
+      IMMDevice* device = nullptr;
+      IAudioSessionManager2* sessions = nullptr;
+      IAudioSessionEnumerator* all = nullptr;
+      int n = 0;
+      std::wstring playing;
+      if (SUCCEEDED(list->Item(i, &device)) &&
+          SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                     reinterpret_cast<void**>(&sessions))) &&
+          SUCCEEDED(sessions->GetSessionEnumerator(&all)) && SUCCEEDED(all->GetCount(&n))) {
+        for (int j = 0; j < n; j++) {
+          IAudioSessionControl* session = nullptr;
+          IAudioSessionControl2* session2 = nullptr;
+          ISimpleAudioVolume* volume = nullptr;
+          AudioSessionState state = AudioSessionStateInactive;
+          DWORD process = 0;
+          if (SUCCEEDED(all->GetSession(j, &session)) && SUCCEEDED(session->GetState(&state)) &&
+              state == AudioSessionStateActive && SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2))) &&
+              session2->IsSystemSoundsSession() != S_OK && SUCCEEDED(session2->GetProcessId(&process))) {
+            std::wstring name = L"process " + std::to_wstring(process);
+            HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+            if (handle) {
+              wchar_t path[MAX_PATH] = {};
+              DWORD size = MAX_PATH;
+              if (QueryFullProcessImageNameW(handle, 0, path, &size)) {
+                name = path;
+                const size_t slash = name.rfind(L'\\');
+                if (slash != std::wstring::npos) name = name.substr(slash + 1);
+              }
+              CloseHandle(handle);
+            }
+            float level = -1;
+            BOOL muted = FALSE;
+            if (SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&volume)))) {
+              volume->GetMasterVolume(&level);
+              volume->GetMute(&muted);
+            }
+            if (!playing.empty()) playing += L", ";
+            playing += name;
+            if (level >= 0) playing += L" " + std::to_wstring(static_cast<int>(std::lround(level * 100))) + L"%";
+            if (muted) playing += L" muted";
+          }
+          Release(volume);
+          Release(session2);
+          Release(session);
+        }
+      }
+      if (!playing.empty()) {
+        if (!out.empty()) out += L"; ";
+        out += DeviceName(device) + L": " + playing;
+      }
+      Release(all);
+      Release(sessions);
+      Release(device);
+    }
+  }
+  Release(list);
+  Release(devices);
+  return out;
+}
+
+std::vector<std::wstring> TakeSoundLog() {
+  std::lock_guard<std::mutex> lock(sound_log_lock);
+  std::vector<std::wstring> taken;
+  taken.swap(sound_log);
+  return taken;
 }
 
 int WindowsDucking() {

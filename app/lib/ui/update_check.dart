@@ -1,5 +1,5 @@
 // "Check for updates" in the Windows app's tray icon menu (windows/runner/tray.cpp): asks the server whether there's a
-// newer version (the same check as at every start, updater.dart) and offers to install it now: it downloads, hangs up
+// newer version (the same check as at the first start after Windows starts, updater.dart) and offers to install it now: it downloads, hangs up
 // voice, then runs the installer, which reopens the new version.
 import 'dart:async';
 

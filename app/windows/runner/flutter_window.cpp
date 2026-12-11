@@ -263,6 +263,14 @@ bool FlutterWindow::OnCreate() {
           }));
         } else if (method == "setRunAsAdmin") {
           result->Success(flutter::EncodableValue(admin::SetWanted(BoolArgument(args, "on"))));
+        } else if (method == "soundSessions") {
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SoundSessions().c_str())));
+        } else if (method == "soundLog") {
+          flutter::EncodableList lines;
+          for (const std::wstring& line : desktop::TakeSoundLog()) {
+            lines.push_back(flutter::EncodableValue(Utf8FromUtf16(line.c_str())));
+          }
+          result->Success(flutter::EncodableValue(lines));
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {
@@ -451,8 +459,8 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "appIcon") {
           int width = 0, height = 0;
           std::vector<uint8_t> pixels;
-          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")), &width, &height,
-                               &pixels)) {
+          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")),
+                               BoolArgument(args, "window"), &width, &height, &pixels)) {
             result->Success(flutter::EncodableValue(flutter::EncodableMap{
                 {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
                 {flutter::EncodableValue("height"), flutter::EncodableValue(height)},

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
+import { createLiveChannels } from './live-channels.mjs';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
@@ -81,6 +82,9 @@ const app = createApp({
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // /search looks up Critical Ops players with this token (see cops.mjs); without it the old token-free API is tried.
   cops: createCops({ apiKey: env.COPS_API_KEY?.trim() || null }),
+  // Whether linked Twitch channels are live is asked from Twitch's own API with a Twitch app's keys (made at
+  // dev.twitch.tv, see live-channels.mjs); without them the channels' public pages are read.
+  liveChannels: createLiveChannels({ twitchClientId: env.TWITCH_CLIENT_ID?.trim() || null, twitchClientSecret: env.TWITCH_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Videos sent in chats (see media.mjs), made smaller with ffmpeg unless COMPRESS_VIDEOS=0.

@@ -219,6 +219,10 @@ MAIL_FROM=
 GIPHY_API_KEY=
 # Critical Ops API token for /search (made in the game's settings).
 COPS_API_KEY=
+# A Twitch app's keys (dev.twitch.tv → Your Console → Register Your Application), to ask Twitch whether linked
+# channels are live. Without them the channels' public pages are read.
+TWITCH_CLIENT_ID=
+TWITCH_CLIENT_SECRET=
 TICKETS_KEY=
 # iPhone push notifications: Apple's push key (.p8 copied to /etc/destinova/apns.p8, see vps/README.md).
 APNS_KEY_ID=

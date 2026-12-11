@@ -829,6 +829,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                       const SizedBox(height: 12),
                     ],
+                    // The Twitch and YouTube channels they linked and chose to show: each opens the channel.
+                    if (p.channels.isNotEmpty) ...[
+                      _box([
+                        const Text('CHANNELS', style: _section),
+                        const SizedBox(height: 4),
+                        for (final channel in p.channels) _Channel(channel),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     // What they're doing, as their Windows app found it: a game, or an app they added.
                     if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
                       _box([
@@ -1215,7 +1224,11 @@ class _LiveOutside extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = live.on == 'twitch' ? _twitchColor : _youtubeColor;
-    final under = [if (live.channel.isNotEmpty) live.channel, if (live.since case final since?) _forHowLong(since)];
+    final under = [
+      if (live.channelName.isNotEmpty) live.channelName,
+      ?live.game,
+      if (live.since case final since?) _forHowLong(since),
+    ];
     return Row(
       children: [
         Container(
@@ -1258,6 +1271,60 @@ class _LiveOutside extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A Twitch or YouTube channel someone linked, on their card: the site and the channel's name; a tap opens it in the
+/// browser (or that site's app).
+class _Channel extends StatelessWidget {
+  const _Channel(this.channel);
+  final LinkedChannel channel;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = channel.on == 'twitch' ? _twitchColor : _youtubeColor;
+    return Semantics(
+      button: true,
+      label: 'Open ${channel.name.isEmpty ? 'their channel' : channel.name} on ${channel.site}',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => launchUrl(Uri.parse(channel.url), mode: LaunchMode.externalApplication),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(color: color.withValues(alpha: .18), borderRadius: BorderRadius.circular(8)),
+                child: Icon(
+                  channel.on == 'twitch' ? Icons.live_tv_rounded : Icons.smart_display_rounded,
+                  color: color,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(channel.site, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                    if (channel.name.isNotEmpty)
+                      Text(
+                        channel.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.open_in_new_rounded, size: 16, color: mutedText),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -2955,13 +2955,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onPointerMove: _dragMove,
       onPointerUp: _dragEnd,
       onPointerCancel: _dragEnd,
-      child: ListView.builder(
-        controller: scroll,
-        reverse: true,
-        padding: const EdgeInsets.only(top: 8, bottom: 4),
-        itemCount: rows.length + 1,
-        itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
-        findChildIndexCallback: (key) => at[key],
+      // While the messages scroll, GIFs in them hold still (see noteChatScrolled).
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (n) {
+          if (n.depth == 0) noteChatScrolled();
+          return false;
+        },
+        child: ListView.builder(
+          controller: scroll,
+          reverse: true,
+          padding: const EdgeInsets.only(top: 8, bottom: 4),
+          itemCount: rows.length + 1,
+          itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
+          findChildIndexCallback: (key) => at[key],
+        ),
       ),
     );
   }
@@ -6367,6 +6374,7 @@ class _PictureViewState extends State<_PictureView> {
                     // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
                     // full-size photo takes tens of MB of memory each.
                     child: WhileActive(
+                      stillWhileScrolling: true,
                       child: Image.memory(
                         bytes,
                         fit: BoxFit.cover,
