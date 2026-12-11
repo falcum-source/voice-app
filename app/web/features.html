@@ -63,20 +63,47 @@
     .ov .talk span { box-shadow: 0 0 0 2px var(--accent); }
     .ov .muted::after { content: "🔇"; font-size: 11px; }
 
-    .toast { position: absolute; top: 5%; left: 50%; transform: translateX(-50%); width: 62%; display: flex; gap: 10px; align-items: center;
+    .pfp { width: 36px; height: 36px; border-radius: 50%; flex: none; position: relative; overflow: hidden; }
+    .pfp::before { content: ""; position: absolute; left: 50%; top: 22%; width: 38%; height: 38%; border-radius: 50%;
+                   transform: translateX(-50%); background: rgba(255,255,255,.85); }
+    .pfp::after { content: ""; position: absolute; left: 50%; top: 66%; width: 70%; height: 60%; border-radius: 50%;
+                  transform: translateX(-50%); background: rgba(255,255,255,.85); }
+    .pfp.sam { background: linear-gradient(135deg, #38bdf8, #6366f1); }
+    .pfp.jade { background: linear-gradient(135deg, #f472b6, #fb923c); }
+    .pfp.max { background: linear-gradient(135deg, #fbbf24, #ef4444); }
+    .pfp.small { width: 26px; height: 26px; }
+    .toast { position: absolute; top: 5%; left: 50%; width: 66%; display: flex; gap: 10px; align-items: center;
              background: rgba(30,32,38,.96); border: 1px solid rgba(255,255,255,.1); border-radius: 14px; padding: 10px 12px;
-             box-shadow: 0 10px 30px rgba(0,0,0,.4); animation: drop 3.2s ease-in-out infinite; }
-    .toast span { width: 34px; height: 34px; border-radius: 50%; flex: none; }
+             box-shadow: 0 10px 30px rgba(0,0,0,.4); transform: translate(-50%, -150%); opacity: 0;
+             transition: transform .45s cubic-bezier(.2,.8,.2,1), opacity .45s; }
+    .toast.show { transform: translate(-50%, 0); opacity: 1; }
     .toast b { display: block; font-size: 13px; } .toast small { color: var(--muted); font-size: 12.5px; }
-    @keyframes drop { 0% { transform: translate(-50%, -140%); opacity: 0; } 15%, 80% { transform: translate(-50%, 0); opacity: 1; }
-                      100% { transform: translate(-50%, -140%); opacity: 0; } }
+    .toast .callbtns { margin-left: auto; display: flex; gap: 8px; }
+    .toast .callbtns[hidden] { display: none; }
+    .toast .callbtns i { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; }
+    .toast .callbtns svg { width: 15px; height: 15px; fill: #fff; }
+    .toast .callbtns .no { background: #f0475a; } .toast .callbtns .no svg { transform: rotate(135deg); }
+    .toast .callbtns .yes { background: #22c55e; }
+    .toast.call .pfp { animation: ring 1s ease-in-out infinite; }
+    @keyframes ring { 50% { box-shadow: 0 0 0 4px rgba(34,197,94,.45); } }
 
-    .phonebox { position: absolute; right: 5%; top: 8%; bottom: 8%; width: 31%; background: #17181c; border: 1px solid rgba(255,255,255,.1);
-                border-radius: 14px; display: flex; flex-direction: column; padding: 10px; gap: 7px; font-size: 11.5px; }
-    .phonebox .t { font-weight: 700; font-size: 12.5px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    .phonebox { position: absolute; right: 5%; top: 7%; bottom: 7%; width: 33%; background: #17181c; border: 1px solid rgba(255,255,255,.1);
+                border-radius: 14px; display: flex; flex-direction: column; padding: 10px; gap: 8px; font-size: 11.5px; overflow: hidden; }
+    .pb-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #23262d; border-radius: 999px; padding: 3px; }
+    .pb-tabs span { text-align: center; padding: 4px 0; border-radius: 999px; font-weight: 600; color: var(--muted); transition: background .3s, color .3s; }
+    .pb-tabs span.on { background: var(--accent); color: var(--ink); }
+    .pb-views { position: relative; flex: 1; }
+    .pb-view { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 7px; opacity: 0; transform: translateX(12px);
+               transition: opacity .35s, transform .35s; }
+    .pb-view.on { opacity: 1; transform: none; }
+    .pb-view .t { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12.5px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    .item { display: flex; align-items: center; gap: 8px; padding: 5px 4px; border-radius: 8px; color: #dfe2e7; font-weight: 600; }
+    .item.hl { background: rgba(201,245,105,.12); }
+    .item small { display: block; font-weight: 400; color: #7d828c; font-size: 10.5px; }
+    .srv { width: 26px; height: 26px; border-radius: 8px; flex: none; display: grid; place-items: center; font-weight: 800; color: #111; }
     .msg { background: #23262d; border-radius: 10px; padding: 6px 8px; color: #dfe2e7; max-width: 88%; }
     .msg.me { align-self: flex-end; background: var(--accent); color: var(--ink); }
-    .phonebox .input { margin-top: auto; background: #23262d; border-radius: 999px; padding: 7px 10px; color: #6d727c; }
+    .pb-view .input { margin-top: auto; background: #23262d; border-radius: 999px; padding: 7px 10px; color: #6d727c; }
 
     .search { position: relative; border-radius: 18px; background: var(--panel); border: 1px solid var(--line); padding: 28px 22px 22px;
               box-shadow: 0 30px 80px rgba(0,0,0,.45); }
@@ -215,18 +242,19 @@
         <div>
           <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
           <h2>Notifications over your game</h2>
-          <p>New messages slide down as a small card at the top of your screen, even while you’re in a game. You see who
-            wrote and what they said without leaving the game.</p>
+          <p>New messages and calls slide down as a small card at the top of your screen, with the person’s profile picture,
+            even while you’re in a game. See who wrote and what they said, or answer a call, without leaving the game.</p>
           <div class="how"><b>How to use it</b>
             <ul>
-              <li>Click the card to open the chat.</li>
+              <li>Click the card to open the chat. For a call, press Answer or Decline.</li>
               <li>Drag it up to get rid of it.</li>
               <li>Settings → Notifications → <em>Destinova style</em>. Turn it off to use Windows’ own notifications.</li>
             </ul>
           </div>
         </div>
         <div class="visual screen" aria-hidden="true">
-          <div class="toast"><span style="background:#7dd3fc"></span><div><b>Sam</b><small>you on yet? we’re queueing</small></div></div>
+          <div class="toast" id="toast"><span class="pfp sam" id="toast-pfp"></span><div><b id="toast-name">Sam</b><small id="toast-text">you on yet? we’re queueing</small></div>
+            <span class="callbtns" id="toast-btns" hidden><i class="no"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i><i class="yes"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i></span></div>
           <i class="cross"></i>
           <div class="hud"><i></i><i></i><i></i><i></i></div>
         </div>
@@ -238,8 +266,8 @@
         <div>
           <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
           <h2>Chat over your game</h2>
-          <p>Press a shortcut and your messages open in a small phone-shaped box on top of your game. Read and reply to DMs
-            and server channels, then jump straight back in. The app’s main window stays where it is.</p>
+          <p>Press a shortcut and your messages open in a small phone-shaped box on top of your game. Switch between Messages
+            and Servers to read and reply to DMs and channels, then jump straight back in. The app’s main window stays where it is.</p>
           <div class="how"><b>How to use it</b>
             <ul>
               <li>Pick a key in Settings → Shortcuts → <em>Messages over a game</em>.</li>
@@ -250,11 +278,32 @@
         </div>
         <div class="visual screen" aria-hidden="true">
           <div class="phonebox">
-            <div class="t"># squad-chat</div>
-            <div class="msg">anyone got a smoke?</div>
-            <div class="msg">B site, 2 left</div>
-            <div class="msg me">rotating now</div>
-            <div class="input">Message #squad-chat</div>
+            <div class="pb-tabs"><span class="on" id="tab-dm">Messages</span><span id="tab-srv">Servers</span></div>
+            <div class="pb-views">
+              <div class="pb-view on" data-step="0">
+                <div class="item hl"><span class="pfp small sam"></span><div>Sam<small>you on yet?</small></div></div>
+                <div class="item"><span class="pfp small jade"></span><div>Jade<small>gg</small></div></div>
+                <div class="item"><span class="pfp small max"></span><div>Max<small>sent a picture</small></div></div>
+              </div>
+              <div class="pb-view" data-step="1">
+                <div class="t"><span class="pfp small sam"></span>Sam</div>
+                <div class="msg">you on yet? we’re queueing</div>
+                <div class="msg me">2 mins, finishing this round</div>
+                <div class="input">Message Sam</div>
+              </div>
+              <div class="pb-view" data-step="2">
+                <div class="item hl"><span class="srv" style="background:#c9f569">S</span><div>Squad<small>4 in voice</small></div></div>
+                <div class="item"><span class="srv" style="background:#7dd3fc">R</span><div>Ranked grind</div></div>
+                <div class="item"><span class="srv" style="background:#fdba74">C</span><div>Clan</div></div>
+              </div>
+              <div class="pb-view" data-step="3">
+                <div class="t"># squad-chat</div>
+                <div class="msg">anyone got a smoke?</div>
+                <div class="msg">B site, 2 left</div>
+                <div class="msg me">rotating now</div>
+                <div class="input">Message #squad-chat</div>
+              </div>
+            </div>
           </div>
           <i class="cross" style="left:38%"></i>
           <div class="hud" style="left:34%"><i></i><i></i><i></i></div>
@@ -427,6 +476,37 @@
     // Someone already signed in on this browser (the web app keeps its sign-in in localStorage as "flutter.token"):
     // the top button opens Destinova instead of offering to sign in.
     try { if (localStorage.getItem('flutter.token')) document.getElementById('open').textContent = 'Go to Destinova'; } catch (e) {}
+    // The pretend screens: the notification goes between a DM and a call; the chat box between Messages and Servers.
+    (() => {
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const toast = document.getElementById('toast'), $ = id => document.getElementById(id);
+      const shows = [
+        { who: 'sam', name: 'Sam', text: 'you on yet? we’re queueing', call: false },
+        { who: 'jade', name: 'Jade', text: 'is calling you', call: true },
+      ];
+      let n = 0;
+      const show = () => {
+        const it = shows[n++ % shows.length];
+        $('toast-pfp').className = 'pfp ' + it.who;
+        $('toast-name').textContent = it.name;
+        $('toast-text').textContent = it.text;
+        $('toast-btns').hidden = !it.call;
+        toast.classList.toggle('call', it.call);
+        toast.classList.add('show');
+        if (!still) setTimeout(() => toast.classList.remove('show'), 2600);
+      };
+      show();
+      if (!still) setInterval(show, 3400);
+
+      const views = document.querySelectorAll('.pb-view');
+      let step = 0;
+      const go = () => {
+        views.forEach(v => v.classList.toggle('on', +v.dataset.step === step));
+        $('tab-dm').classList.toggle('on', step < 2);
+        $('tab-srv').classList.toggle('on', step >= 2);
+      };
+      if (!still) setInterval(() => { step = (step + 1) % 4; go(); }, 1800);
+    })();
     document.getElementById('year').textContent = new Date().getFullYear();
   </script>
 </body>
