@@ -28,6 +28,9 @@
   Apple's version number for the iPhone stays fixed at 0.1.3 (build.yml's iOS Version step; a repository variable
   `IOS_VERSION` overrides it), so TestFlight doesn't fully review every build: only the build number goes up, and the
   app still shows its own version. Raise it only once that version is released on the App Store.
+- Putting the exact WebRTC library testers tried live (not a rebuild): add `-f 'inputs[webrtc_from_run]=<run id>'`
+  (a build.yml run id; `/webrtc-trial-2` etc. after it for another trial, `/.` for its usual one) to the release
+  command. It takes libwebrtc.dll from that run's Windows installer artifact (artifacts expire after 90 days).
 - Microsoft Store (Windows): `-f 'inputs[store]=true'` builds `Destinova.msix` (live server; without `release`, the
   newest release's app code), as the run's artifact `destinova-microsoft-store`. The user uploads it in Partner Center
   (identity `Destinova.Destinova`, publisher `CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2`). The Store copy doesn't update
