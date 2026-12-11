@@ -19,10 +19,43 @@
 #include <vector>
 
 #include "../../native/mic_chain.h"
+#ifdef DESTINOVA_DFN
+#include "../../native/mic_chain_rs.h"
+#endif
 #include "../../native/mic_cleanup.h"
 #include "../../native/mic_denoise.h"
 
 namespace {
+
+// The sound chain: the Rust copy (native/dfn/src/mic_chain.rs, the same sound sample for sample, less work per
+// sample) when the Rust library is linked, which the build workflow makes sure of; else the C one (native/mic_chain.h).
+#ifdef DESTINOVA_DFN
+class SoundChain {
+ public:
+  ~SoundChain() { mic_chain_rs_free(rs_); }
+  float rate() const { return rs_ ? mic_chain_rs_rate(rs_) : 0; }
+  void Init(float rate, const MicChainSettings& s) {
+    mic_chain_rs_free(rs_);
+    rs_ = mic_chain_rs_new(rate, 32768, &s);
+  }
+  void Set(const MicChainSettings& s) { mic_chain_rs_set(rs_, &s); }
+  void Process(float* samples, int n) { mic_chain_rs_process(rs_, samples, n); }
+
+ private:
+  MicChainRs* rs_ = nullptr;
+};
+#else
+class SoundChain {
+ public:
+  float rate() const { return c_.rate; }
+  void Init(float rate, const MicChainSettings& s) { mic_chain_init(&c_, rate, 32768, &s); }
+  void Set(const MicChainSettings& s) { mic_chain_set(&c_, &s); }
+  void Process(float* samples, int n) { mic_chain_process(&c_, samples, n); }
+
+ private:
+  MicChain c_{};
+};
+#endif
 
 // Runs on the voice engine's audio thread, after its own clean-up and before the sound is sent: the app's own noise
 // suppression (native/mic_cleanup.h, as the iPhone app's: the "set" call), then the sound chain (native/mic_chain.h).
@@ -42,7 +75,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   void SetSettings(const MicChainSettings& settings) {
     std::lock_guard<std::mutex> lock(mutex_);
     settings_ = settings;
-    if (ready_) mic_chain_set(&chain_, &settings_);
+    if (ready_) chain_.Set(settings_);
   }
 
   void Initialize(int sample_rate_hz, int num_channels) override { Forget(true); }
@@ -69,14 +102,14 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
       SettleLocked();
     }
     last_sound_ = now;
-    if (!ready_ || chain_.rate != rate) {
-      mic_chain_init(&chain_, rate, 32768, &settings_);
+    if (!ready_ || chain_.rate() != rate) {
+      chain_.Init(rate, settings_);
       ready_ = true;
     }
     // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
     // removal needs no learning, and its gate starts closed), so the settling below is only for when it's off.
     if (!cleanup_.Process(buffer, num_frames)) Settle(buffer, num_frames);
-    mic_chain_process(&chain_, buffer, num_frames);
+    chain_.Process(buffer, num_frames);
   }
 
  private:
@@ -156,7 +189,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
 
   std::mutex mutex_;
   MicChainSettings settings_;
-  MicChain chain_{};
+  SoundChain chain_;
   bool ready_ = false;
   using Clock = std::chrono::steady_clock;
   Clock::time_point settle_until_{};
