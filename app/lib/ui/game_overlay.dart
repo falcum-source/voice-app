@@ -206,9 +206,24 @@ class GameChat extends ChangeNotifier {
           open = false;
           notifyListeners();
         }
-        // Drawn again at the box's size, also when the window came from the tray.
-        WidgetsBinding.instance.scheduleForcedFrame();
-        Timer(const Duration(milliseconds: 150), WidgetsBinding.instance.scheduleForcedFrame);
+        // Shown once the box has been drawn at its size (till then the window is invisible: its last picture was the
+        // whole app). Two frames, the first can still be the old size; at most a quarter second.
+        if (open) {
+          final binding = WidgetsBinding.instance;
+          Future<void> frame() {
+            binding.scheduleForcedFrame();
+            return binding.endOfFrame;
+          }
+
+          await Future.any([
+            () async {
+              await frame();
+              await frame();
+            }(),
+            Future<void>.delayed(const Duration(milliseconds: 250)),
+          ]);
+          await Desktop.revealGameChat();
+        }
       }
     } finally {
       _busy = false;
