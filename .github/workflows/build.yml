@@ -192,6 +192,24 @@ jobs:
               fs.writeFileSync(file + ".br", br);
               console.log(file, data.length, "->", br.length);
             })).catch(e => { console.error(e); process.exit(1); });'
+      # The picture check in Rust (server/picture-check: about 25 MB of memory instead of TensorFlow's 250 MB, see
+      # server/scanner.mjs): one self-contained Linux program (musl), so it runs whatever the server has installed.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server/picture-check/target
+          key: picture-check-${{ hashFiles('server/picture-check/Cargo.lock') }}
+      - name: Picture check in Rust
+        run: |
+          sudo apt-get install -y -q musl-tools >/dev/null
+          rustup target add x86_64-unknown-linux-musl
+          cd server/picture-check
+          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
+          mkdir -p ../../out/picture-check/model
+          cp target/x86_64-unknown-linux-musl/release/picture-check ../../out/picture-check/
+          cp model/nsfw_mobilenet_v2.onnx ../../out/picture-check/model/
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/

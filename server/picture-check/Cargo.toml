@@ -1,0 +1,16 @@
+# The picture check's model (nsfwjs's MobileNetV2, converted to ONNX: model/) run in Rust with tract, as a small
+# program the server starts (scanner.mjs). It uses far less memory than TensorFlow in Node. Built by build.sh.
+[package]
+name = "picture-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tract-onnx = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

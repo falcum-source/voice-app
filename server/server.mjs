@@ -103,5 +103,5 @@ app.listen(port, () => {
   console.log(`Destinova server on http://localhost:${port}`);
   console.log(apns ? 'iPhone push notifications are on.'
     : 'iPhone push notifications are off: APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_FILE (or APNS_KEY) are not all set.');
-  scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${scanner.backend === 'tensorflow' ? 'native' : 'JavaScript'}).`));
+  scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${{ rust: 'Rust', tensorflow: 'native TensorFlow' }[scanner.backend] ?? 'JavaScript'}).`));
 });

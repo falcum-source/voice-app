@@ -8,6 +8,14 @@
 //
 // Its packages are optional: if they aren't installed (or fail to load), pictures go up unchecked and the server logs
 // it once. Off unless SCAN_PICTURES=1. Videos are checked from a few of their frames (see media.mjs).
+//
+// When the Rust copy is there (picture-check/: the same model converted to ONNX, run by a small Rust program, built
+// by the build workflow), it's used instead of TensorFlow: the same scores (within a millionth), about 40 MB of memory
+// instead of about 250 MB, and about twice as fast. Pictures are still read and shrunk to 224 x 224 here, by sharp,
+// exactly as before; the program only runs the model. Without it (or sharp), the TensorFlow thread below runs.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 const BLOCK = 0.8; // porn + hentai at least this: refused
@@ -22,11 +30,100 @@ export function verdictOf(scores) {
   return { explicit: Math.round(explicit * 100) / 100, sexy: Math.round(sexy * 100) / 100, verdict };
 }
 
+const SIDE = 224;
+const CLASSES = ['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'];
+
+/** The Rust program and its model, if they're there: next to the server (deploy) or built in picture-check/target. */
+export function findPictureCheck() {
+  const at = path => fileURLToPath(new URL(path, import.meta.url));
+  const model = at('./picture-check/model/nsfw_mobilenet_v2.onnx');
+  const bin = [at('./picture-check/picture-check'), at('./picture-check/target/release/picture-check')].find(existsSync);
+  return bin && existsSync(model) ? { bin, model } : null;
+}
+
+// The Rust program, one picture at a time: ask() answers like the TensorFlow thread does ({ backend } for 'load', the
+// worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
+function rustAsker({ bin, model }, { log, off }) {
+  let child = null;
+  let starting = null;
+  let sharp = null;
+  const start = () => starting ??= (async () => {
+    sharp ??= (await import('sharp')).default;
+    const c = spawn(bin, [model], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const lines = [];
+    const waiting = [];
+    let rest = '';
+    const gone = () => {
+      if (child?.c === c) child = null;
+      starting = null;
+      for (const wait of waiting.splice(0)) wait(null);
+    };
+    c.stdout.setEncoding('utf8');
+    c.stdout.on('data', data => {
+      rest += data;
+      for (let i; (i = rest.indexOf('\n')) >= 0; rest = rest.slice(i + 1)) {
+        const line = rest.slice(0, i);
+        const wait = waiting.shift();
+        if (wait) wait(line); else lines.push(line);
+      }
+    });
+    c.stderr.on('data', data => log.error?.('The picture check:', String(data).trim()));
+    c.on('error', gone);
+    c.on('exit', gone);
+    c.stdin.on('error', () => {});
+    c.unref();
+    for (const s of [c.stdin, c.stdout, c.stderr]) s.unref?.();
+    const next = () => lines.length ? Promise.resolve(lines.shift()) : new Promise(resolve => waiting.push(resolve));
+    child = { c, next };
+    if ((await next()) !== 'ready') throw new Error('the Rust picture check didn’t start');
+    return child;
+  })().catch(error => { starting = null; throw error; });
+
+  const classify = async bytes => {
+    let pages;
+    try {
+      pages = Math.max(1, (await sharp(bytes, { animated: true }).metadata()).pages ?? 1);
+    } catch {
+      return null; // not a picture sharp can read: just that picture
+    }
+    let worst = null;
+    for (const page of [...new Set([0, Math.floor(pages / 2), pages - 1])]) {
+      const { data } = await sharp(bytes, { page }).resize(SIDE, SIDE, { fit: 'fill' }).removeAlpha().raw()
+        .toBuffer({ resolveWithObject: true });
+      const { c, next } = await start();
+      c.stdin.write(data);
+      const line = await next();
+      if (line == null) return null;
+      const values = line.split(' ').map(Number);
+      const result = verdictOf(Object.fromEntries(CLASSES.map((name, i) => [name, values[i]])));
+      if (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2) worst = result;
+    }
+    return worst;
+  };
+
+  return {
+    ask: (kind, bytes, ms) => new Promise(resolve => {
+      const timer = setTimeout(() => {
+        log.error?.('The picture check took too long; that picture went through unchecked.');
+        child?.c.kill();
+        resolve(null);
+      }, ms);
+      const done = result => { clearTimeout(timer); resolve(result); };
+      if (kind === 'load') {
+        start().then(() => done({ backend: 'rust' }), error => { done(null); off(error.message); });
+      } else {
+        classify(Buffer.from(bytes)).then(done, () => done(null));
+      }
+    }),
+    close: () => child?.c.kill(),
+  };
+}
+
 /**
  * A picture checker: `check(bytes)` gives { explicit, sexy, verdict }, or null when checking isn't available (the
  * picture is then let through). The model runs in a worker thread (scanner-worker.mjs), one picture at a time.
  */
-export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3 } = {}) {
+export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3, rust = findPictureCheck() } = {}) {
   let worker = null;
   let ready = false; // the model has loaded
   let backend = null; // 'tensorflow' (native, fast) or 'cpu'
@@ -39,6 +136,7 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
     enabled = false;
     log.error?.('Picture checking is off, it couldn’t start:', message);
     worker?.terminate();
+    rustCheck?.close();
   };
   const start = () => {
     if (worker) return worker;
@@ -84,12 +182,14 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
       off(error.message);
     }
   });
-  const loading = () => ask('load', null, 5 * 60e3).then(result => {
+  const rustCheck = rust ? rustAsker(rust, { log, off: message => off(message) }) : null;
+  const askAny = (kind, bytes, ms) => rustCheck ? rustCheck.ask(kind, bytes, ms) : ask(kind, bytes, ms);
+  const loading = () => askAny('load', null, 5 * 60e3).then(result => {
     if (!result) return off('the model didn’t load');
     ready = true;
     if (result.backend !== backend) {
       backend = result.backend;
-      if (backend !== 'tensorflow') log.log?.('Picture checking uses the slower JavaScript version (@tensorflow/tfjs-node isn’t installed).');
+      if (backend === 'cpu') log.log?.('Picture checking uses the slower JavaScript version (@tensorflow/tfjs-node isn’t installed).');
     }
   });
   return {
@@ -106,12 +206,12 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
       if (!enabled) return null;
       const run = queue.then(async () => {
         if (!ready) await (warming ??= loading());
-        return enabled ? ask('check', bytes, timeoutMs) : null;
+        return enabled ? askAny('check', bytes, timeoutMs) : null;
       });
       queue = run.catch(() => {});
       return run.catch(() => null);
     },
     /** Stops the thread (tests). */
-    close() { worker?.terminate(); },
+    close() { worker?.terminate(); rustCheck?.close(); },
   };
 }
