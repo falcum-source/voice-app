@@ -759,6 +759,7 @@ class VoiceController extends ChangeNotifier {
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
         _codecFailed.add('av1');
+        _codecGone.add('av1');
         codecTrouble['av1'] = 'this graphics card has no AV1 encoder';
       }
       final kbps = prefs.getInt('screenKbps');
@@ -2093,7 +2094,8 @@ class VoiceController extends ChangeNotifier {
       if (codec == live) break;
       final name = _codecName(codec);
       if (_codecFailed.contains(codec)) {
-        lines.add('$name given up on until the app is opened again: ${codecTrouble[codec] ?? '?'}');
+        final until = _codecGone.contains(codec) ? '' : ' until you go live again';
+        lines.add('$name given up on$until: ${codecTrouble[codec] ?? '?'}');
         continue;
       }
       if (!(_encodes[codec] ?? false)) {
@@ -2220,8 +2222,15 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The better codecs your screen didn't go out in (see [_checkScreenEncoder]): shares skip them until the app is
-  /// opened again. Your choice is kept.
+  /// opened again or you go live yourself again. Your choice is kept.
   static final _codecFailed = <String>{};
+
+  /// Those of them that can't work on this computer with this WebRTC library (no AV1 encoder on the graphics card):
+  /// not tried again when you go live.
+  static final _codecGone = <String>{};
+
+  /// For the performance report: whether [codec] was given up on for good on this computer.
+  static bool codecGone(String codec) => _codecGone.contains(codec);
 
   /// Why each of those was given up on: shown in the share picker and the performance report.
   static final codecTrouble = <String, String>{};
@@ -2293,6 +2302,7 @@ class VoiceController extends ChangeNotifier {
         _codecFailed.add(codec);
         codecTrouble[codec] = trouble;
         if (noAv1) {
+          _codecGone.add(codec);
           unawaited(() async {
             try {
               await (await SharedPreferences.getInstance()).setString('screenAv1None', _av1NoneKey);
@@ -2870,6 +2880,12 @@ class VoiceController extends ChangeNotifier {
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
       if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
       if (codec != null && codec != screenCodec) await setScreenCodec(codec);
+      // Going live yourself tries a codec again that didn't start earlier (a graphics card encoder can be busy for
+      // a moment): only a graphics card without an AV1 encoder stays given up on.
+      if (codec != null) {
+        _codecFailed.removeWhere((c) => !_codecGone.contains(c));
+        codecTrouble.removeWhere((c, _) => !_codecGone.contains(c));
+      }
       final q = screenQuality;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;

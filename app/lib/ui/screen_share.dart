@@ -377,8 +377,11 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start on this computer, so it’s left out until '
-                      'you open the app again. Why: ${failed.value}',
+                      VoiceController.codecGone(failed.key)
+                          ? '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start on this computer, so it’s left '
+                                'out. Why: ${failed.value}'
+                          : '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start last time; going live tries it '
+                                'again. Why: ${failed.value}',
                       style: const TextStyle(color: mutedText, fontSize: 12),
                     ),
                   ),
