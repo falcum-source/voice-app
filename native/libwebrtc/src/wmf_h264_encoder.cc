@@ -309,6 +309,10 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
     }
   }
 
+  // The settings before the types: Windows wants the key frame spacing (and B frames, rate control) set before the
+  // output type, and NVIDIA's encoder kept its own spacing, a key frame about every second nobody asked for, when
+  // they only came after. Once more after the types, for an encoder that takes them only then.
+  ConfigureCodecApi();
   // Output type before input type, as most encoders want.
   if (FAILED(ConfigureOutputType()) || FAILED(ConfigureInputType())) {
     Release();
