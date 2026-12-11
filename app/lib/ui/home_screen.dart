@@ -1579,8 +1579,9 @@ class _Room extends _Entry {
 
 /// The server's channels and voice rooms: those in no category at the top, then each category (its header, then its
 /// channels and rooms, mixed, in their order). A category's header folds it away. Those who can manage channels drag
-/// anything anywhere (a channel into another category, a room above a channel, a whole category up or down), with the
-/// mouse straight away or on a phone by holding it first; the new order shows at once and is then saved.
+/// anything anywhere (a channel into another category, a room above a channel, a whole category up or down, with
+/// everything in it under its header while it's dragged), with the mouse straight away or on a phone by holding it
+/// first; the new order shows at once and is then saved.
 class _ChannelTree extends StatefulWidget {
   const _ChannelTree(this.state, this.group);
   final AppState state;
@@ -1604,6 +1605,9 @@ class _ChannelTreeState extends State<_ChannelTree> {
   Offset _downAt = Offset.zero;
   bool _strayed = false;
   _Entry? _held;
+
+  /// The category being dragged (its id): what's in it leaves the list and goes along under its header (see _list).
+  String? _carried;
 
   void _down(PointerDownEvent e) {
     if (_pointer != null) return;
@@ -1732,7 +1736,12 @@ class _ChannelTreeState extends State<_ChannelTree> {
       // A whole category moves: it goes after as many other headers as are above where it was dropped.
       final rest = shown.toList()..removeAt(from);
       final above = rest.take(to).whereType<_Header>().length;
-      final headers = all.whereType<_Header>().where((h) => h != dragged).toList()..insert(above, dragged);
+      final headers = all.whereType<_Header>().toList();
+      // Put down where it was (among its own channels, say): nothing to save.
+      if (headers.indexOf(dragged) == above) return;
+      headers
+        ..remove(dragged)
+        ..insert(above, dragged);
       next = [
         ...loose,
         for (final h in headers) ...[h, ...held[h.category.id]!],
@@ -1824,29 +1833,131 @@ class _ChannelTreeState extends State<_ChannelTree> {
     );
   }
 
+  /// The channels and rooms of [shown] under the category being dragged.
+  List<_Entry> _carriedRows(List<_Entry> shown) {
+    final rows = <_Entry>[];
+    String? under;
+    for (final entry in shown) {
+      if (entry is _Header) {
+        under = entry.category.id;
+      } else if (under != null && under == _carried) {
+        rows.add(entry);
+      }
+    }
+    return rows;
+  }
+
+  /// The dragged category is down again: its channels and rooms are back in the list.
+  void _putDown() {
+    if (mounted && _carried != null) setState(() => _carried = null);
+  }
+
   Widget _list(List<_Entry> shown) {
+    // The rows of the category being dragged are under its header, in the card that follows the pointer: in the list
+    // they have no height meanwhile (they stay in it: the list drops a drag when its length changes).
+    final carried = _carried == null ? const <_Entry>{} : _carriedRows(shown).toSet();
     return ReorderableListView(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
-      onReorderStart: (index) => _held = index < shown.length ? shown[index] : null,
+      onReorderStart: (index) {
+        final held = index < shown.length ? shown[index] : null;
+        _held = held;
+        if (held is _Header) setState(() => _carried = held.category.id);
+      },
       onReorderItem: _move,
-      proxyDecorator: (child, _, _) =>
-          Material(color: cardColor, elevation: 6, borderRadius: BorderRadius.circular(8), child: child),
+      proxyDecorator: (child, index, animation) {
+        // As they are now (who's in a room can change during the drag).
+        final header = index < shown.length ? shown[index] : null;
+        final rows = header is _Header && header.category.id == _carried
+            ? _carriedRows(_shown(moved ?? _fromGroup()))
+            : const <_Entry>[];
+        return _Dragged(
+          animation: animation,
+          onDown: _putDown,
+          child: Material(
+            color: cardColor,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(8),
+            child: rows.isEmpty
+                ? child
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [child, for (final entry in rows) _row(entry, (row) => row)],
+                  ),
+          ),
+        );
+      },
       children: [
         for (final (index, entry) in shown.indexed)
           KeyedSubtree(
             key: ValueKey(entry.key),
-            child: _row(
-              entry,
-              (child) => _touchFirst
-                  ? ReorderableDelayedDragStartListener(index: index, child: child)
-                  : ReorderableDragStartListener(index: index, child: child),
-            ),
+            child: carried.contains(entry)
+                ? const SizedBox.shrink()
+                : _row(
+                    entry,
+                    (child) => _touchFirst
+                        ? ReorderableDelayedDragStartListener(index: index, child: child)
+                        : ReorderableDragStartListener(index: index, child: child),
+                  ),
           ),
       ],
     );
   }
+}
+
+/// The card that follows the pointer while a row of the channel list is dragged. [onDown] runs once it's put down: as
+/// its drop ends (before the list hears of the new order, so both show together), or when the drag ends some other
+/// way.
+class _Dragged extends StatefulWidget {
+  const _Dragged({required this.animation, required this.onDown, required this.child});
+  final Animation<double> animation;
+  final VoidCallback onDown;
+  final Widget child;
+
+  @override
+  State<_Dragged> createState() => _DraggedState();
+}
+
+class _DraggedState extends State<_Dragged> {
+  bool _down = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.animation.addListener(_tick);
+  }
+
+  @override
+  void didUpdateWidget(_Dragged old) {
+    super.didUpdateWidget(old);
+    if (old.animation != widget.animation) {
+      old.animation.removeListener(_tick);
+      widget.animation.addListener(_tick);
+    }
+  }
+
+  // The list lifts the card (forward) and lets it settle where it's dropped (back to the start).
+  void _tick() {
+    if (!widget.animation.isDismissed || _down) return;
+    _down = true;
+    widget.onDown();
+  }
+
+  @override
+  void dispose() {
+    widget.animation.removeListener(_tick);
+    if (!_down) {
+      final onDown = widget.onDown;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onDown());
+    }
+    super.dispose();
+  }
+
+  // Nothing in the card answers the pointer (no hover on the rows it passes over).
+  @override
+  Widget build(BuildContext context) => IgnorePointer(child: widget.child);
 }
 
 /// A category's name above its channels and rooms. Tapping it folds them away; those who can manage channels add a
