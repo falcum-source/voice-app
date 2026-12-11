@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drop-down message preview</title>
+<meta name="claude:search" content="A message preview tool styled like a dark voice-chat app. Type or paste a message on the left and see it rendered on the right as a chat post, with lines starting with >>> turned into drop-downs that slide open. Pick the accent colour and copy the text when it looks right. Like a Discord-style markdown previewer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday tool, quiet and exact
+   IDEA the app's own chat window: the preview is a real-looking post in Destinova's dark panels
+   PICTURE the rendered message, large, with drop-downs that open and close
+   COLOUR near-black greys #111215/#151619/#191b20, ink #e9ebef, accent lime #c9f569 (switchable)
+   TYPE Inter throughout, 800 for titles and names
+   LAYOUT editor left, chat right on a laptop; chat first then editor on a phone */
+:root{color-scheme:dark;--rail:#111215;--panel:#151619;--surface:#191b20;--ink:#e9ebef;--muted:#b6bbc5;--line:rgba(255,255,255,.08);--accent:#c9f569}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--rail);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px max(2.5vw,16px);border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:22px;font-weight:800;letter-spacing:-.02em;margin-right:auto}
+.sw{display:flex;gap:6px;flex-wrap:wrap}
+.sw button{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
+.sw button[aria-pressed=true]{border-color:#fff}
+.sw button:focus-visible,.btn:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn{font:600 14px Inter,sans-serif;background:var(--accent);color:#182509;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;min-height:40px}
+.btn.ghost{background:var(--surface);color:var(--ink);border:1px solid var(--line)}
+main{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);height:calc(100% - 71px)}
+.ed{display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--panel)}
+.ed .bar{display:flex;align-items:center;gap:10px;padding:10px 16px;color:var(--muted);font-size:13px;border-bottom:1px solid var(--line)}
+.ed .bar span{margin-right:auto}
+textarea{flex:1;width:100%;resize:none;border:0;background:transparent;color:var(--ink);font:14px/1.55 ui-monospace,Consolas,monospace;padding:16px;min-height:320px}
+.note{font-size:13px;color:var(--muted);padding:10px 16px;border-top:1px solid var(--line)}
+.note b{color:var(--ink)}
+.chat{overflow:auto;background:var(--surface);padding:20px max(2.5vw,16px) 40px}
+.chan{font-weight:800;color:var(--muted);font-size:13px;margin-bottom:14px}
+.chan b{color:var(--ink);font-size:16px}
+.msg{display:grid;grid-template-columns:42px minmax(0,1fr);gap:12px;padding:8px 10px;border-radius:10px}
+.msg:hover{background:rgba(255,255,255,.025)}
+.av{width:42px;height:42px;border-radius:50%;background:var(--accent);display:grid;place-items:center;color:#182509;font-weight:800;font-size:18px}
+.who{display:flex;gap:8px;align-items:baseline;margin-bottom:2px}
+.who b{font-weight:800}
+.who small{color:var(--muted);font-size:12px}
+.body{font-size:14.5px;line-height:1.3}
+.blk+.blk{margin-top:4px}
+.ln{min-height:1.3em;white-space:pre-wrap;overflow-wrap:anywhere}
+.ln.b{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px}
+.ln.i1{padding-left:18px}
+.h1{font-size:21px;font-weight:800;line-height:1.4}.h2{font-size:18px;font-weight:800;line-height:1.4}.h3{font-size:16px;font-weight:700;line-height:1.4}
+.q{border-left:3px solid rgba(233,235,239,.45);padding-left:10px}
+pre{margin:0;background:rgba(0,0,0,.35);padding:8px 10px;border-radius:8px;font:13.5px ui-monospace,Consolas,monospace;overflow-x:auto}
+code{font:13.5px ui-monospace,Consolas,monospace;background:rgba(0,0,0,.35);padding:0 3px;border-radius:3px}
+a{color:var(--accent)}
+.sp{background:#424242;color:transparent;border-radius:3px;cursor:pointer}
+.sp.on{background:rgba(255,255,255,.08);color:inherit}
+.fold-h{display:inline-flex;align-items:center;gap:2px;padding:3px 0;cursor:pointer;color:var(--accent);font-weight:800;user-select:none;background:none;border:0;font:inherit;font-weight:800;text-align:left}
+.fold-h:disabled{cursor:default}
+.fold-h svg{width:20px;height:20px;flex:none;transition:transform 240ms cubic-bezier(.22,1,.36,1)}
+.fold.open .fold-h svg{transform:rotate(90deg)}
+.fold-h .n{font-weight:600;opacity:.6;margin-left:8px}
+.fold-in{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows 240ms cubic-bezier(.22,1,.36,1),opacity 240ms cubic-bezier(.22,1,.36,1)}
+.fold.open .fold-in{grid-template-rows:1fr;opacity:1}
+.fold-in>div{overflow:hidden}
+.fold-in .inner{margin:2px 0 2px 9px;padding-left:10px;border-left:2px solid color-mix(in srgb,var(--accent) 35%,transparent)}
+.hint{margin-top:18px;font-size:13px;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.fold-in,.fold-h svg{transition:none}}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr);height:auto}.chat{order:-1;max-height:none}.ed{border-right:0;border-top:1px solid var(--line)}textarea{min-height:360px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Drop-down preview</h1>
+  <div class="sw" id="sw" aria-label="Accent colour"></div>
+  <button class="btn ghost" id="all" type="button">Open all</button>
+  <button class="btn" id="copy" type="button">Copy text</button>
+</header>
+<main>
+  <section class="ed">
+    <div class="bar"><span>Your message</span><button class="btn ghost" id="reset" type="button">Example</button></div>
+    <textarea id="src" spellcheck="false" aria-label="Message text"></textarea>
+    <div class="note" id="note">A line starting with <b>&gt;&gt;&gt;</b> becomes a drop-down holding the lines under it, up to a blank line.</div>
+  </section>
+  <section class="chat">
+    <div class="chan"># <b>announcements</b></div>
+    <div class="msg">
+      <div class="av">F</div>
+      <div>
+        <div class="who"><b>Falcum</b><small>Today at 11:02</small></div>
+        <div class="body" id="out"></div>
+      </div>
+    </div>
+    <p class="hint">Preview of the new drop-down style (test site and the next release). Live apps up to 0.1.26 still show the boxed button.</p>
+  </section>
+</main>
+<script>
+{
+const EX = `Destinova is now ready for everyday use! 🎉
+
+Feel free to share it with your friends and use it as much as you like.
+
+Download: https://destinovacall.com/download
+- Windows: on the download page or the Microsoft Store
+- Android: on the download page (Google Play coming soon)
+- iPhone: through TestFlight for now
+
+**What you can do right now:**
+
+>>> Voice
+- Voice rooms that don't lower your game's sound
+- Noise suppression (Off to Strong) and echo cancellation
+- Cameras and screen sharing with sound
+- Small floating player while watching a stream
+- Full screen streams with a chat box for your DMs
+- Calls ring outside the app, with Answer and Decline
+- Soundboard
+
+>>> In-game (Windows)
+- Overlay showing who's in your call and who's talking
+- In-game chat: a shortcut opens your messages over the game
+
+>>> Chat
+- Text channels, DMs and group chats (DMs end-to-end encrypted)
+- Replies, reactions, editing and forwarding
+- Select several messages to forward or delete them together
+- Pictures, GIFs and custom emoji
+- @mentions, #channel links, pinned messages and polls
+- Drop-downs like these ones (start a line with >>>)
+
+>>> Servers
+- Invite links that open in the channel you pick
+- Roles, with voice rooms that set who can see and who can join
+- Moderation commands (/kick, /ban, /mute, /clear)
+- Tickets channels
+- Levels and a leaderboard
+- Server folders, banners and animated icons
+- Import a server from Discord
+
+>>> Friends
+- Friends list and profile cards
+- Online, do not disturb or offline status
+- Show what you're playing on your card
+- Blocking and reporting
+
+>>> Personalise
+- Profile card styles, including the new Pixel style and frame
+- Custom app and name fonts
+- Mention colours and themes
+
+>>> Handy
+- Search everything (on phones, drag two thumbs down)
+- Pin chats to the top and Mark all as read
+- Critical Ops /search
+
+Found a bug or have an idea? Post it in #tickets.`;
+const ACC = [['Lime','#c9f569'],['Mint','#6ee7b7'],['Teal','#5eead4'],['Sky','#7dd3fc'],['Blue','#8aa8ff'],['Violet','#c4b5fd'],['Pink','#f9a8d4'],['Red','#ff8a8a'],['Orange','#fdba74'],['Yellow','#fde68a']];
+const src = document.getElementById('src'), out = document.getElementById('out'), note = document.getElementById('note'), sw = document.getElementById('sw');
+const store = (k, v) => { try { v === undefined ? 0 : localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } };
+const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const FOLD = /^>>>\s*(\S.*)$/, FENCE = /^\s*```/, HEAD = /^(#{1,3}) +(.+)$/, BUL = /^( *)[-*] +(.*)$/, NUM = /^( *)(\d{1,3})\. +(.*)$/;
+const opened = new Set();
+
+function line(raw) {
+  let m;
+  if ((m = HEAD.exec(raw))) return {t: m[2], h: m[1].length};
+  if ((m = BUL.exec(raw))) return {t: m[2], b: '•', i: m[1].length >= 2};
+  if ((m = NUM.exec(raw))) return {t: m[3], b: m[2] + '.', i: m[1].length >= 2};
+  return {t: raw};
+}
+function blocks(text) {
+  const L = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n'), B = [];
+  let words = [], quote = [];
+  const flush = () => { if (words.length) B.push({k:'w', l:words}); if (quote.length) B.push({k:'q', l:quote}); words = []; quote = []; };
+  for (let i = 0; i < L.length; i++) {
+    const raw = L[i];
+    if (FENCE.test(raw)) {
+      const rest = raw.trimStart().slice(3), c = rest.indexOf('```');
+      flush();
+      if (c >= 0) { B.push({k:'c', c: rest.slice(0, c)}); continue; }
+      const code = []; let j = i + 1;
+      if (rest.trim().includes(' ')) code.push(rest);
+      while (j < L.length && !L[j].trimEnd().endsWith('```')) code.push(L[j++]);
+      if (j < L.length) { const b = L[j].trimEnd().slice(0, -3); if (b.trim()) code.push(b); }
+      B.push({k:'c', c: code.join('\n')}); i = j; continue;
+    }
+    const f = FOLD.exec(raw);
+    if (f) {
+      flush();
+      const inside = []; let j = i + 1;
+      while (j < L.length && L[j].trim() && !FOLD.test(L[j]) && !FENCE.test(L[j])) inside.push(line(L[j++]));
+      B.push({k:'f', title: f[1].trim(), l: inside});
+      if (j < L.length && !L[j].trim()) j++;
+      i = j - 1; continue;
+    }
+    if (raw.startsWith('> ') || raw === '>') { if (words.length) { B.push({k:'w', l:words}); words = []; } quote.push(line(raw.slice(2))); continue; }
+    if (quote.length) { B.push({k:'q', l:quote}); quote = []; }
+    words.push(line(raw));
+  }
+  flush();
+  return B;
+}
+function inline(t) {
+  let s = esc(t);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\|\|(.+?)\|\|/g, '<span class="sp" tabindex="0">$1</span>')
+    .replace(/\*\*(.+?)\*\*/g, '<b style="font-weight:800">$1</b>')
+    .replace(/__(.+?)__/g, '<u>$1</u>')
+    .replace(/~~(.+?)~~/g, '<s>$1</s>')
+    .replace(/(^|[^*])\*([^*\s][^*]*?)\*/g, '$1<i>$2</i>')
+    .replace(/(https?:\/\/[^\s<>&]+[^\s<>&.,;:!?)\]])/g, '<a href="$1">$1</a>');
+  return s;
+}
+const lines = l => l.map(x => x.b
+  ? `<div class="ln b${x.i ? ' i1' : ''}"><span>${x.b}</span><span>${inline(x.t)}</span></div>`
+  : `<div class="ln${x.h ? ' h' + x.h : ''}">${inline(x.t)}</div>`).join('');
+const plain = t => t.replace(/\*\*|__|~~|\|\||`/g, '').replace(/(^|[^*])\*([^*]+)\*/g, '$1$2');
+const CHEV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.3 6.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1 0 1.4l-5 5a1 1 0 1 1-1.4-1.4L13.6 12 9.3 7.7a1 1 0 0 1 0-1.4z" fill="currentColor"/></svg>';
+
+function render() {
+  const text = src.value, B = blocks(text);
+  out.innerHTML = B.map((b, i) => {
+    if (b.k === 'w') return `<div class="blk">${lines(b.l)}</div>`;
+    if (b.k === 'q') return `<div class="blk q">${lines(b.l)}</div>`;
+    if (b.k === 'c') return `<div class="blk"><pre>${esc(b.c)}</pre></div>`;
+    const n = b.l.filter(x => x.b).length;
+    return `<div class="blk fold${opened.has(i) ? ' open' : ''}" data-i="${i}">
+      <button class="fold-h" type="button" aria-expanded="${opened.has(i)}" ${b.l.length ? '' : 'disabled'}>${CHEV}<span>${esc(plain(b.title))}</span>${n ? `<span class="n">${n}</span>` : ''}</button>
+      <div class="fold-in"><div><div class="inner">${lines(b.l)}</div></div></div></div>`;
+  }).join('');
+  const crlf = /\r/.test(text), folds = B.filter(b => b.k === 'f').length;
+  note.innerHTML = `${folds} drop-down${folds === 1 ? '' : 's'}. A line starting with <b>&gt;&gt;&gt;</b> becomes a drop-down holding the lines under it, up to a blank line.` +
+    (crlf ? ' <b>This text has Windows line endings:</b> live apps up to 0.1.26 show it as plain text.' : '');
+  store('dd-src', text);
+}
+out.addEventListener('click', e => {
+  const sp = e.target.closest('.sp'); if (sp) { sp.classList.toggle('on'); return; }
+  const h = e.target.closest('.fold-h'); if (!h) return;
+  const f = h.parentElement, i = +f.dataset.i;
+  opened.has(i) ? opened.delete(i) : opened.add(i);
+  f.classList.toggle('open', opened.has(i));
+  h.setAttribute('aria-expanded', opened.has(i));
+});
+document.getElementById('all').addEventListener('click', e => {
+  const fs = [...out.querySelectorAll('.fold')], anyClosed = fs.some(f => !f.classList.contains('open'));
+  fs.forEach(f => { const i = +f.dataset.i; anyClosed ? opened.add(i) : opened.delete(i); f.classList.toggle('open', anyClosed); f.firstElementChild.setAttribute('aria-expanded', anyClosed); });
+  e.target.textContent = anyClosed ? 'Close all' : 'Open all';
+});
+document.getElementById('copy').addEventListener('click', async e => {
+  try { await navigator.clipboard.writeText(src.value.replace(/\r\n?/g, '\n')); e.target.textContent = 'Copied'; }
+  catch { src.select(); e.target.textContent = 'Press Ctrl+C'; }
+  setTimeout(() => e.target.textContent = 'Copy text', 1600);
+});
+document.getElementById('reset').addEventListener('click', () => { src.value = EX; opened.clear(); render(); });
+function setAccent(c) {
+  document.documentElement.style.setProperty('--accent', c);
+  sw.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === c));
+  store('dd-accent', c);
+}
+sw.innerHTML = ACC.map(([n, c]) => `<button type="button" title="${n}" aria-label="${n}" data-c="${c}" style="background:${c}"></button>`).join('');
+sw.addEventListener('click', e => { const b = e.target.closest('button'); if (b) setAccent(b.dataset.c); });
+src.addEventListener('input', () => { opened.clear(); render(); });
+src.value = store('dd-src') || EX;
+setAccent(store('dd-accent') || ACC[0][1]);
+opened.add(blocks(src.value).findIndex(b => b.k === 'f'));
+render();
+}
+</script>
+</body>
