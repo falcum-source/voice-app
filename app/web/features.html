@@ -198,6 +198,88 @@
     .steps li.on { color: var(--text); } .steps li.on::before { background: var(--accent); color: var(--ink); }
     .pfp.alex { background: linear-gradient(135deg, #a3e635, #16a34a); }
 
+
+    /* Watching a stream */
+    .stream .live-tag { position: absolute; top: 5%; left: 4%; display: flex; align-items: center; gap: 8px; background: rgba(16,16,20,.7);
+                        border-radius: 999px; padding: 4px 12px 4px 4px; font-size: 13px; font-weight: 600; }
+    .live-tag em { font-style: normal; font-size: 10px; font-weight: 800; background: #f0475a; padding: 2px 6px; border-radius: 4px; }
+    .dock { position: absolute; left: 50%; bottom: 4%; display: flex; align-items: center; gap: 7px; background: rgba(24,26,31,.94);
+            border: 1px solid rgba(255,255,255,.1); border-radius: 16px; padding: 7px 9px; font-size: 12px;
+            transform: translate(-50%, 160%); transition: transform .4s cubic-bezier(.2,.8,.2,1); box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+    .stream.dock-up .dock { transform: translate(-50%, 0); }
+    .dock b { margin-right: 4px; }
+    .dock svg { width: 15px; height: 15px; fill: none; stroke: #e5e7eb; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .dock .db { width: 30px; height: 30px; border-radius: 10px; background: #2a2d33; display: grid; place-items: center; transition: background .2s; }
+    .dock .leave { background: #f0475a; } .dock .leave svg { fill: #fff; stroke: none; }
+    .stream.chat-open .chatbtn { background: var(--accent); } .stream.chat-open .chatbtn svg { stroke: var(--ink); }
+    .dock .vol { display: flex; align-items: center; gap: 5px; margin-right: 2px; }
+    .dock .vol i { width: 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) 70%, #3a3d43 70%); }
+    .st-chat { top: 7%; bottom: 22%; width: 30%; transform: translateX(130%); transition: transform .4s cubic-bezier(.2,.8,.2,1); }
+    .stream.chat-open .st-chat { transform: none; }
+    .st-sent { display: none; } .stream.sent .st-sent { display: block; }
+    .cursor { position: absolute; width: 18px; height: 18px; fill: #fff; stroke: #111; stroke-width: 1.2; left: 30%; top: 40%;
+              transition: left .7s ease-in-out, top .7s ease-in-out, transform .12s; filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)); }
+    .cursor.click { transform: scale(.8); }
+    .steps.wide { max-width: none; margin-top: 16px; }
+
+    /* Profile cards */
+    .pcard-stage { display: grid; place-items: center; padding: 18px 0; }
+    .pcard { --c1: #22252b; --c2: #1b1d22; --frame: transparent; position: relative; width: 280px; border-radius: 20px; overflow: hidden;
+             background: linear-gradient(160deg, var(--c1), var(--c2)); box-shadow: 0 0 0 2px var(--frame), 0 30px 70px rgba(0,0,0,.5);
+             transition: background .5s, box-shadow .5s; }
+    .pc-banner { height: 84px; background: linear-gradient(120deg, #84cc16, #0ea5e9); }
+    .pc-pfp { position: absolute; top: 46px; left: 18px; width: 72px; height: 72px; box-shadow: 0 0 0 5px var(--c1); transition: box-shadow .5s; }
+    .pc-body { padding: 44px 18px 18px; position: relative; }
+    .pc-body b { font-size: 20px; } .pc-body small { display: block; color: var(--muted); font-size: 12.5px; }
+    .pc-row { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+    .pc-row span { font-size: 11.5px; background: rgba(255,255,255,.07); padding: 4px 9px; border-radius: 999px; color: #dfe2e7; }
+    .pc-btns { display: flex; gap: 8px; } .pc-btns i { flex: 1; text-align: center; font-style: normal; font-weight: 600; font-size: 13px;
+               padding: 8px; border-radius: 10px; background: rgba(255,255,255,.1); }
+    .pc-btns i:first-child { background: var(--accent); color: var(--ink); }
+    .pc-fx { position: absolute; inset: 0; pointer-events: none; z-index: 2; opacity: 0; transition: opacity .5s; }
+    .pcard.glow { animation: glow 2s ease-in-out infinite; }
+    @keyframes glow { 50% { box-shadow: 0 0 0 2px var(--frame), 0 0 28px var(--frame), 0 30px 70px rgba(0,0,0,.5); } }
+    .pcard.spin::before { content: ""; position: absolute; inset: -50%; z-index: -1;
+                          background: conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #8b5cf6, #f43f5e); animation: turn 4s linear infinite; }
+    .pcard.spin::after { content: ""; position: absolute; inset: 3px; border-radius: 17px; z-index: -1; background: linear-gradient(160deg, var(--c1), var(--c2)); }
+    .pcard.spin { background: none; isolation: isolate; }
+    .pcard.spin .pc-banner { margin: 3px 3px 0; border-radius: 17px 17px 0 0; }
+    @keyframes turn { to { transform: rotate(1turn); } }
+    .pcard.snow .pc-fx { opacity: 1; background-image: radial-gradient(2px 2px at 20% 10%, #fff 50%, transparent 51%),
+      radial-gradient(2px 2px at 70% 30%, #fff 50%, transparent 51%), radial-gradient(3px 3px at 40% 60%, #fff 50%, transparent 51%),
+      radial-gradient(2px 2px at 85% 80%, #fff 50%, transparent 51%), radial-gradient(2px 2px at 10% 85%, #fff 50%, transparent 51%),
+      radial-gradient(3px 3px at 55% 15%, #fff 50%, transparent 51%);
+      background-size: 100% 100%; animation: fall 3s linear infinite; }
+    @keyframes fall { from { background-position: 0 -380px; } to { background-position: 0 0; } }
+    .pcard.fire .pc-fx { opacity: 1; background: linear-gradient(0deg, rgba(249,115,22,.55), rgba(239,68,68,.25) 18%, transparent 38%);
+                         animation: flicker .25s ease-in-out infinite alternate; }
+    @keyframes flicker { to { opacity: .7; } }
+
+    /* Appearance */
+    .appmock { --acc: #c9f569; display: grid; grid-template-columns: 46px 120px 1fr; height: 300px; border-radius: 18px; overflow: hidden;
+               border: 1px solid var(--line); background: #151619; box-shadow: 0 30px 80px rgba(0,0,0,.45); font-size: 12px; }
+    .am-rail { background: #111215; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 12px; }
+    .am-rail i { width: 30px; height: 30px; border-radius: 10px; background: #2a2d33; }
+    .am-rail i.on { background: var(--acc); transition: background .4s; }
+    .am-side { background: #191b20; display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; color: var(--muted); }
+    .am-side b { color: var(--text); margin-bottom: 6px; font-size: 13px; }
+    .am-side span { padding: 5px 7px; border-radius: 7px; }
+    .am-side span.on { background: color-mix(in srgb, var(--acc) 18%, transparent); color: var(--text); transition: background .4s; }
+    .am-side .vc { margin-top: auto; color: var(--acc); transition: color .4s; }
+    .am-chat { position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; padding: 12px 12px 54px; }
+    .am-chat .cm b { color: var(--acc); transition: color .4s; }
+    .am-chat .mention { background: color-mix(in srgb, var(--acc) 12%, transparent); border-left: 2px solid var(--acc); margin: 0 -12px;
+                        padding: 6px 10px; transition: background .4s, border-color .4s; }
+    .am-chat .mention em { font-style: normal; color: var(--acc); font-weight: 600; transition: color .4s; }
+    .am-chat .cm.me div { background: var(--acc); color: #111; transition: background .4s; }
+    .am-input { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; gap: 6px; }
+    .am-input i { flex: 1; font-style: normal; background: #23262d; border-radius: 999px; padding: 7px 12px; color: #6d727c; }
+    .am-input span { width: 30px; border-radius: 50%; background: var(--acc); transition: background .4s; }
+    .swatches { display: flex; justify-content: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+    .swatches i { width: 24px; height: 24px; border-radius: 50%; transition: box-shadow .3s; }
+    .swatches i.on { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px #fff; }
+    .pc-label { text-align: center; color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+
     @media (max-width: 900px) {
       .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
       .feature:nth-of-type(even) .visual { order: 0; }
@@ -207,6 +289,9 @@
       th, td { padding: 11px 10px; font-size: 14px; }
       .phonebox { width: 42%; }
       .toast { width: 80%; }
+      .appmock { grid-template-columns: 40px 96px 1fr; }
+      .dock .vol, .dock b { display: none; }
+      .st-chat { width: 44%; }
     }
   </style>
 </head>
@@ -236,6 +321,8 @@
           <a href="#chat-box">Chat over your game</a>
           <a href="#search">Search</a>
           <a href="#screen-sharing">Screen sharing</a>
+          <a href="#cards">Profile cards</a>
+          <a href="#appearance">Appearance</a>
           <a href="#voice">Voice settings</a>
           <a href="#more">Servers and chat</a>
           <a href="#platforms">Platform overview</a>
@@ -459,22 +546,117 @@
         <div>
           <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
           <h2>Share your screen</h2>
-          <p>Stream your game or your screen to the call so friends can watch along. Watch full screen, zoom in with the
-            mouse wheel or by pinching, and keep chatting next to it.</p>
+          <p>Stream your game or your screen to the call so friends can watch along. Watching full screen, the call’s
+            buttons come up from the bottom: change the stream’s volume, mute, leave, or open the chat right beside the
+            stream and keep talking.</p>
           <div class="how"><b>Good to know</b>
             <ul>
               <li>On Windows and in a computer’s browser you pick a screen or a window to share.</li>
               <li>Browsers on phones can watch streams but can’t share.</li>
-              <li>Choose the quality in Settings → Voice &amp; audio → Screen sharing.</li>
+              <li>Zoom in with the mouse wheel or by pinching. Right-click or hold the stream to pick the quality you watch in.</li>
+              <li>Choose the quality you stream in under Settings → Voice &amp; audio → Screen sharing.</li>
             </ul>
           </div>
         </div>
-        <div class="visual screen" aria-hidden="true" style="display:grid;place-items:center">
-          <div style="background:rgba(16,16,20,.7);border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;display:flex;gap:8px;align-items:center;position:absolute;top:5%;left:4%">
-            <i style="width:8px;height:8px;border-radius:50%;background:#f0475a"></i>Max is sharing
+        <div class="visual">
+          <div class="screen stream" id="st" aria-hidden="true">
+            <div class="live-tag"><span class="pfp small max"></span>Max<em>LIVE</em></div>
+            <i class="cross"></i>
+            <div class="hud"><i></i><i></i><i></i><i></i></div>
+            <div class="phonebox st-chat">
+              <div class="pb-tabs"><span class="on">Messages</span><span>Servers</span></div>
+              <div class="pb-view on" style="position:relative;flex:1">
+                <div class="t"><span class="pfp small max"></span>Max</div>
+                <div class="msg">watch this</div>
+                <div class="msg me st-sent">nice clutch 🔥</div>
+                <div class="input" id="st-input">Message Max</div>
+              </div>
+            </div>
+            <div class="dock">
+              <span class="pfp small max"></span><b>Max</b>
+              <span class="vol"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg><i></i></span>
+              <span class="db"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span>
+              <span class="db"><svg viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0118 0v2"/><rect x="3" y="14" width="4" height="7" rx="2"/><rect x="17" y="14" width="4" height="7" rx="2"/></svg></span>
+              <span class="db chatbtn"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></span>
+              <span class="db leave"><svg viewBox="0 0 24 24"><path d="M4 15c4-4 12-4 16 0l-2 3-3-1v-3c-2-.6-4-.6-6 0v3l-3 1z"/></svg></span>
+              <span class="db"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
+            </div>
+            <svg class="cursor" id="st-cursor" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z"/></svg>
           </div>
-          <i class="cross"></i>
-          <div class="hud"><i></i><i></i><i></i><i></i></div>
+          <ol class="steps wide" id="st-steps">
+            <li data-s="0">Watch a stream full screen</li>
+            <li data-s="1">Move to the bottom, or tap, for the call’s buttons</li>
+            <li data-s="2">Open the chat beside the stream</li>
+            <li data-s="3">Reply without leaving the stream</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="cards">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
+          <h2>Your own profile card</h2>
+          <p>Tap anyone to see their profile card: their picture, banner, when they joined, and your mutual servers and
+            friends. Make yours stand out with its own colours, a frame and a moving effect.</p>
+          <div class="how"><b>How to customise it</b>
+            <ul>
+              <li>Settings → Profile → Customise.</li>
+              <li>Pick colours (or your own gradient), then a frame, then an effect.</li>
+              <li>Frames can glow or slowly turn. Effects include snow, fire, lightning, lights and more.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual" aria-hidden="true">
+          <div class="pcard-stage">
+            <div class="pcard" id="pc">
+              <div class="pc-fx"></div>
+              <div class="pc-banner"></div>
+              <span class="pfp alex pc-pfp"></span>
+              <div class="pc-body">
+                <b>Alex</b><small>alex#2048 · Joined March 2026</small>
+                <div class="pc-row"><span>3 mutual servers</span><span>5 mutual friends</span></div>
+                <div class="pc-btns"><i>Message</i><i>Add friend</i></div>
+              </div>
+            </div>
+          </div>
+          <p class="pc-label" id="pc-label">Plain</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="appearance">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
+          <h2>Make it yours</h2>
+          <p>Change how Destinova looks: pick an accent colour, a font and the text size, and how mentions and replies
+            stand out. Seasonal themes bring their own colours, falling snow and sounds.</p>
+          <div class="how"><b>Where to find it</b>
+            <ul>
+              <li>Settings → Appearance, with a live preview at the top.</li>
+              <li>Ten accent colours, from Lime to Violet.</li>
+              <li>On Windows: a see-through glass window.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual" aria-hidden="true">
+          <div class="appmock" id="am">
+            <div class="am-rail"><i class="on"></i><i></i><i></i><i></i></div>
+            <div class="am-side">
+              <b>Squad</b>
+              <span># general</span><span class="on"># squad-chat</span><span># clips</span>
+              <span class="vc">🔊 Voice</span>
+            </div>
+            <div class="am-chat">
+              <div class="cm"><span class="pfp small sam"></span><div><b>Sam</b>who’s on tonight?</div></div>
+              <div class="cm mention"><span class="pfp small jade"></span><div><b>Jade</b><em>@Alex</em> you in?</div></div>
+              <div class="cm me"><div>yeah, 10 mins</div></div>
+              <div class="am-input"><i>Message # squad-chat</i><span></span></div>
+            </div>
+          </div>
+          <div class="swatches" id="am-sw"></div>
         </div>
       </div>
     </section>
@@ -540,6 +722,8 @@
               <tr><td>Search</td><td class="y">✓<small>Ctrl+F</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓</td></tr>
               <tr><td>Share your screen</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
               <tr><td>Watch streams</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
+              <tr><td>Profile cards and appearance</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
+              <tr><td>See-through window</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
               <tr><td>Push to talk</td><td class="y">✓<small>Also in game</small></td><td class="n">—</td><td class="n">—</td><td class="y">✓<small>Tab in front</small></td></tr>
               <tr><td>Noise suppression</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
               <tr><td>Voice in the background</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
@@ -600,7 +784,7 @@
       show();
       if (!still) setInterval(show, 3400);
 
-      const views = document.querySelectorAll('.pb-view');
+      const views = document.querySelectorAll('#chat-box .pb-view');
       let step = 0;
       const go = () => {
         views.forEach(v => v.classList.toggle('on', +v.dataset.step === step));
@@ -640,6 +824,67 @@
         });
       };
       run(); setInterval(run, 9000);
+    })();
+
+    // Watching a stream: the buttons come up, the chat opens beside it, a message goes out.
+    (() => {
+      const st = document.getElementById('st'), cur = document.getElementById('st-cursor');
+      const step = n => document.querySelectorAll('#st-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
+      const move = (x, y) => { cur.style.left = x + '%'; cur.style.top = y + '%'; };
+      const click = () => { cur.classList.add('click'); setTimeout(() => cur.classList.remove('click'), 150); };
+      const input = document.getElementById('st-input');
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { st.classList.add('dock-up', 'chat-open', 'sent'); step(3); return; }
+      const at = (ms, f) => setTimeout(f, ms);
+      const run = () => {
+        st.className = 'screen stream'; move(30, 40); input.textContent = 'Message Max'; step(0);
+        at(1800, () => { step(1); move(48, 88); });
+        at(2500, () => st.classList.add('dock-up'));
+        at(3400, () => move(62.5, 89));
+        at(4200, () => { click(); st.classList.add('chat-open'); step(2); });
+        at(5000, () => move(82, 66));
+        at(5600, () => { click(); step(3); });
+        const text = 'nice clutch 🔥';
+        for (let i = 1; i <= 7; i++) at(5800 + i * 110, () => { input.textContent = [...text].slice(0, Math.round(i * [...text].length / 7)).join(''); });
+        at(7000, () => { st.classList.add('sent'); input.textContent = 'Message Max'; });
+        at(9000, () => { move(40, 40); st.classList.remove('dock-up'); });
+      };
+      run(); setInterval(run, 10500);
+    })();
+
+    // Profile cards: a few looks, one after another.
+    (() => {
+      const pc = document.getElementById('pc'), label = document.getElementById('pc-label');
+      const looks = [
+        { name: 'Plain', cls: '', c1: '#22252b', c2: '#1b1d22', frame: 'transparent' },
+        { name: 'Midnight · Neon frame', cls: 'glow', c1: '#1e1b4b', c2: '#0f172a', frame: '#a78bfa' },
+        { name: 'Ember · Fire frame · Fire', cls: 'glow fire', c1: '#3b1d12', c2: '#1c1210', frame: '#f97316' },
+        { name: 'Ice blue · Ice frame · Snow', cls: 'glow snow', c1: '#0c2a3f', c2: '#0f1c2b', frame: '#7dd3fc' },
+        { name: 'Midnight · Rainbow frame', cls: 'spin', c1: '#1b1d2e', c2: '#13141c', frame: 'transparent' },
+      ];
+      let n = 0;
+      const show = () => {
+        const l = looks[n++ % looks.length];
+        pc.className = 'pcard ' + l.cls;
+        pc.style.setProperty('--c1', l.c1); pc.style.setProperty('--c2', l.c2); pc.style.setProperty('--frame', l.frame);
+        label.textContent = l.name;
+      };
+      show();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 2600);
+    })();
+
+    // Appearance: the accent colours, one after another.
+    (() => {
+      const am = document.getElementById('am'), sw = document.getElementById('am-sw');
+      const colours = ['#c9f569', '#6ee7b7', '#5eead4', '#7dd3fc', '#8aa8ff', '#c4b5fd', '#f9a8d4', '#ff8a8a', '#fdba74', '#fde68a'];
+      sw.innerHTML = colours.map(c => `<i style="background:${c}"></i>`).join('');
+      let n = 0;
+      const show = () => {
+        const i = n++ % colours.length;
+        am.style.setProperty('--acc', colours[i]);
+        sw.querySelectorAll('i').forEach((el, j) => el.classList.toggle('on', j === i));
+      };
+      show();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 1600);
     })();
     document.getElementById('year').textContent = new Date().getFullYear();
   </script>
