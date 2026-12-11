@@ -49,6 +49,7 @@ class WmfAv1Encoder : public VideoEncoder {
  private:
   HRESULT InitMediaFoundation();
   HRESULT CreateEncoder();
+  HRESULT StartEncoder(bool settings_first);
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
@@ -98,6 +99,12 @@ class WmfAv1Encoder : public VideoEncoder {
   // The hard limit on what goes out (wmf_rate_cap.h): the percent of the bitrate the encoder is asked for now, a key
   // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
   WmfRateCap cap_;
+
+  // Whether the real-time settings went in before the formats too (see StartEncoder), how many frames came out
+  // since the start, and a word for the encoder's name when the encoder only started the old way.
+  bool settings_first_ = false;
+  int delivered_ = 0;
+  std::string start_note_;
   int asked_percent_ = 100;
   bool key_frame_owed_ = false;
   std::string cap_note_;

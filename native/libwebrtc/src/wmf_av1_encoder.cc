@@ -303,6 +303,51 @@ void WmfAv1Encoder::ConfigureCodecApi() {
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
 }
 
+// Creates the encoder and starts it. [settings_first]: the real-time settings also go in before the formats are
+// set. NVIDIA's encoder only keeps the key frame spacing it's given then (it made a key frame about every second
+// otherwise, each of them big; with the settings first it made one a minute and the ones asked for). They go in
+// again after the formats, as before, for an encoder that only takes them then.
+HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
+  HRESULT hr = InitMediaFoundation();
+  if (SUCCEEDED(hr)) hr = CreateEncoder();
+  if (FAILED(hr)) return hr;
+
+  DWORD input_count = 0, output_count = 0;
+  if (SUCCEEDED(encoder_->GetStreamCount(&input_count, &output_count)) &&
+      input_count > 0 && output_count > 0) {
+    std::vector<DWORD> input_ids(input_count), output_ids(output_count);
+    if (SUCCEEDED(encoder_->GetStreamIDs(input_count, input_ids.data(),
+                                         output_count, output_ids.data()))) {
+      input_stream_id_ = input_ids[0];
+      output_stream_id_ = output_ids[0];
+    }
+  }
+
+  if (settings_first) ConfigureCodecApi();
+  // Output type before input type, as most encoders want.
+  hr = ConfigureOutputType();
+  if (SUCCEEDED(hr)) hr = ConfigureInputType();
+  if (FAILED(hr)) return hr;
+  ConfigureCodecApi();
+
+  pending_input_requests_ = 0;
+  frame_timing_.clear();
+  last_timing_ = FrameTiming();
+  sequence_header_.clear();
+
+  encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+  encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+  hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+  if (FAILED(hr)) {
+    RTC_LOG(LS_ERROR) << name_ << ": starting failed: " << HrStr(hr);
+    return hr;
+  }
+  settings_first_ = settings_first;
+  delivered_ = 0;
+  asked_percent_ = 100;
+  return S_OK;
+}
+
 // What may go out at most while WebRTC wants [wanted_bps]: half as much again (the encoder's own swings fit), never
 // under a quarter of the stream's highest bitrate (a share starts low and its first key frame is big) and never over
 // that highest bitrate, which is the bitrate chosen in Go live.
@@ -353,41 +398,16 @@ int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
-  if (FAILED(InitMediaFoundation()) || FAILED(CreateEncoder())) {
+  // The settings before the formats first, so key frames come only when asked for; an encoder that doesn't start
+  // that way starts the way it always did, and its name says so.
+  start_note_.clear();
+  if (FAILED(StartEncoder(/*settings_first=*/true))) {
     Release();
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  DWORD input_count = 0, output_count = 0;
-  if (SUCCEEDED(encoder_->GetStreamCount(&input_count, &output_count)) &&
-      input_count > 0 && output_count > 0) {
-    std::vector<DWORD> input_ids(input_count), output_ids(output_count);
-    if (SUCCEEDED(encoder_->GetStreamIDs(input_count, input_ids.data(),
-                                         output_count, output_ids.data()))) {
-      input_stream_id_ = input_ids[0];
-      output_stream_id_ = output_ids[0];
+    if (FAILED(StartEncoder(/*settings_first=*/false))) {
+      Release();
+      return WEBRTC_VIDEO_CODEC_ERROR;
     }
-  }
-
-  // Output type before input type, as most encoders want.
-  if (FAILED(ConfigureOutputType()) || FAILED(ConfigureInputType())) {
-    Release();
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-  ConfigureCodecApi();
-
-  pending_input_requests_ = 0;
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
-  sequence_header_.clear();
-
-  encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-  encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-  HRESULT hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << name_ << ": starting failed: " << HrStr(hr);
-    Release();
-    return WEBRTC_VIDEO_CODEC_ERROR;
+    start_note_ = "; started without the key frame settings";
   }
 
   initialized_ = true;
@@ -606,6 +626,7 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
     info.template_structure = structure;
   }
   cap_.Sent(image.size());
+  ++delivered_;
   callback_->OnEncodedImage(image, &info);
 }
 
@@ -708,6 +729,21 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
     }
   }
   if (hr == MF_E_NOTACCEPTING) return WEBRTC_VIDEO_CODEC_OK;  // dropped this frame
+  if (FAILED(hr) && settings_first_ && delivered_ == 0) {
+    // Started with the settings before the formats and no frame ever came out: once more the way it always started,
+    // before handing over to the processor.
+    RTC_LOG(LS_WARNING) << name_ << ": encode failed (" << HrStr(hr)
+                        << ") before any frame, starting again without the key frame settings first.";
+    Release();
+    if (SUCCEEDED(StartEncoder(/*settings_first=*/false))) {
+      initialized_ = true;
+      start_note_ = "; started without the key frame settings";
+      key_frame_owed_ = true;
+      return WEBRTC_VIDEO_CODEC_OK;  // this frame is left out
+    }
+    Release();
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+  }
   if (FAILED(hr)) {
     // Hand over to the CPU encoder for the rest of this share (see wmf_av1_factory.cc).
     RTC_LOG(LS_ERROR) << name_ << ": encode failed (" << HrStr(hr)
@@ -744,7 +780,7 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
 
 VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_AV1 (" + name_ + cap_note_ + ")";
+  info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + cap_note_ + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;
