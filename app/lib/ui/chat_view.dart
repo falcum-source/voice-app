@@ -187,6 +187,7 @@ class _ChannelTitle extends StatelessWidget {
             context,
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
+            activity: other.activity,
             person: other.username,
           );
         },
@@ -196,7 +197,8 @@ class _ChannelTitle extends StatelessWidget {
   }
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, String? person}) => Row(
+  /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, Activity? activity, String? person}) => Row(
     children: [
       if (picture != null)
         picture
@@ -222,7 +224,28 @@ class _ChannelTitle extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
-            if (custom != null) CustomStatusLine(custom),
+            if (activity != null)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
+                    size: 14,
+                    color: mutedText,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                    ),
+                  ),
+                ],
+              )
+            else if (custom != null)
+              CustomStatusLine(custom),
           ],
         ),
       ),
