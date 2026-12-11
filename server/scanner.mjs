@@ -9,15 +9,18 @@
 // Its packages are optional: if they aren't installed (or fail to load), pictures go up unchecked and the server logs
 // it once. Off unless SCAN_PICTURES=1. Videos are checked from a few of their frames (see media.mjs).
 //
-// When the Rust copy is there (picture-check/: the same model converted to ONNX, run by a small Rust program, built
-// by the build workflow), it's used instead of TensorFlow: the same scores (within a millionth), about 40 MB of memory
-// instead of about 250 MB, and about twice as fast. Pictures are still read and shrunk to 224 x 224 here, by sharp,
-// exactly as before; the program only runs the model. Without it (or sharp), the TensorFlow thread below runs.
+// When the Rust copy is there (picture-check/: a small Rust program, built by the build workflow), it's used instead of
+// TensorFlow, with a better model: Marqo's nsfw-image-detection-384 (a small ViT, Apache licence), which only says how
+// likely a picture is NSFW. nsfwjs's model refused plenty of harmless pictures (abstract art, a hamster, portraits);
+// this one scores those low. Pictures are read and shrunk here, by sharp (384 x 384, the middle of the picture, as the
+// model was trained); the program only runs the model. Without it (or sharp), the TensorFlow thread below runs
+// (nsfwjs). The program also still runs nsfwjs's model (nsfw_mobilenet_v2.onnx, the same scores as TensorFlow).
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
+// nsfwjs's scores (the TensorFlow thread):
 const BLOCK = 0.8; // porn + hentai at least this: refused
 const REVIEW = 0.4; // porn + hentai at least this, or "sexy" at least REVIEW_SEXY: let through, and reported for review
 const REVIEW_SEXY = 0.85;
@@ -30,26 +33,43 @@ export function verdictOf(scores) {
   return { explicit: Math.round(explicit * 100) / 100, sexy: Math.round(sexy * 100) / 100, verdict };
 }
 
-const SIDE = 224;
-const CLASSES = ['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'];
+// The ViT model's NSFW score (it was trained with label smoothing, so a sure call is about 0.95, not 1):
+const VIT_BLOCK = 0.85;
+const VIT_REVIEW = 0.7;
 
-/** The Rust program and its model, if they're there: next to the server (deploy) or built in picture-check/target. */
-export function findPictureCheck() {
+/** The same for the ViT model's NSFW score: `sexy` is always 0 (it has no such class). */
+export function verdictOfNsfw(nsfw) {
+  const verdict = nsfw >= VIT_BLOCK ? 'block' : nsfw >= VIT_REVIEW ? 'review' : 'ok';
+  return { explicit: Math.round(nsfw * 100) / 100, sexy: 0, verdict, nsfwOnly: true };
+}
+
+const MODELS = {
+  vit: { file: 'nsfw_vit_tiny_384.onnx', side: 384, fit: 'cover', kernel: 'cubic', verdict: ([nsfw]) => verdictOfNsfw(nsfw) },
+  mobilenet: { file: 'nsfw_mobilenet_v2.onnx', side: 224, fit: 'fill', kernel: 'lanczos3',
+    verdict: values => verdictOf(Object.fromEntries(['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'].map((name, i) => [name, values[i]]))) },
+};
+
+/**
+ * The Rust program and its model, if they're there: next to the server (deploy) or built in picture-check/target.
+ * `kind`: 'vit' (used by the server) or 'mobilenet' (nsfwjs's, for the test that compares it with TensorFlow).
+ */
+export function findPictureCheck(kind = 'vit') {
   const at = path => fileURLToPath(new URL(path, import.meta.url));
-  const model = at('./picture-check/model/nsfw_mobilenet_v2.onnx');
+  const model = at(`./picture-check/model/${MODELS[kind].file}`);
   const bin = [at('./picture-check/picture-check'), at('./picture-check/target/release/picture-check')].find(existsSync);
-  return bin && existsSync(model) ? { bin, model } : null;
+  return bin && existsSync(model) ? { bin, model, kind } : null;
 }
 
 // The Rust program, one picture at a time: ask() answers like the TensorFlow thread does ({ backend } for 'load', the
 // worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
-function rustAsker({ bin, model }, { log, off }) {
+function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
+  const { side, fit, kernel, verdict } = MODELS[kind];
   let child = null;
   let starting = null;
   let sharp = null;
   const start = () => starting ??= (async () => {
     sharp ??= (await import('sharp')).default;
-    const c = spawn(bin, [model], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const c = spawn(bin, [model, String(side)], { stdio: ['pipe', 'pipe', 'pipe'] });
     const lines = [];
     const waiting = [];
     let rest = '';
@@ -88,14 +108,14 @@ function rustAsker({ bin, model }, { log, off }) {
     }
     let worst = null;
     for (const page of [...new Set([0, Math.floor(pages / 2), pages - 1])]) {
-      const { data } = await sharp(bytes, { page }).resize(SIDE, SIDE, { fit: 'fill' }).removeAlpha().raw()
+      const { data } = await sharp(bytes, { page }).resize(side, side, { fit, kernel }).removeAlpha().raw()
         .toBuffer({ resolveWithObject: true });
       const { c, next } = await start();
       c.stdin.write(data);
       const line = await next();
       if (line == null) return null;
       const values = line.split(' ').map(Number);
-      const result = verdictOf(Object.fromEntries(CLASSES.map((name, i) => [name, values[i]])));
+      const result = verdict(values);
       if (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2) worst = result;
     }
     return worst;
