@@ -20,6 +20,10 @@ int64_t Open(int64_t engine_id, int width, int height);
 // Shows it once the view has drawn the box, in front with the keyboard.
 void Reveal();
 
+// Gives the game the keyboard back if the box has it, before the box's view stops being drawn (Flutter then moves its
+// focus to the main window's view, which would bring the main window forward over the game).
+void HandBack();
+
 // Closes it (its view is removed from the engine) and gives the game the keyboard back.
 void Close();
 

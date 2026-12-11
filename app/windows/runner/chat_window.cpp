@@ -31,6 +31,14 @@ RECT opened = {0, 0, 0, 0};
 bool moved = false;
 POINT offset = {0, 0};
 std::function<void()> close_asked;
+bool handed_back = false;  // the game was given the keyboard as the box closes (HandBack)
+
+bool OursInFront() {
+  DWORD process = 0;
+  HWND front = GetForegroundWindow();
+  if (front) GetWindowThreadProcessId(front, &process);
+  return front && process == GetCurrentProcessId();
+}
 
 UINT MonitorDpi(HMONITOR monitor) {
   using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -190,6 +198,12 @@ void Reveal() {
   TakeForeground(window);
 }
 
+void HandBack() {
+  if (!window || handed_back || !game || !IsWindow(game) || GetForegroundWindow() != window) return;
+  handed_back = true;
+  SetForegroundWindow(game);  // the box has the keyboard, so Windows lets it
+}
+
 void Close() {
   if (!window) return;
   // Where it was dragged to, for next time (only once it's been moved: until then it opens on the right).
@@ -200,11 +214,7 @@ void Close() {
     moved = true;
     offset = {box.left - monitor.rcMonitor.left, box.top - monitor.rcMonitor.top};
   }
-  const bool had_keyboard = GetForegroundWindow() == window;
-  const bool back_to_game = had_keyboard && game && IsWindow(game);
-  // The game gets the keyboard back first, while the box still has it (so Windows lets it): hiding the box while it's
-  // in front made Windows bring the next window forward, the app's main window, which then opened over the game.
-  if (back_to_game) SetForegroundWindow(game);
+  HandBack();  // if it wasn't already (the box still has the keyboard)
   HWND old = window;
   window = nullptr;
   ShowWindow(old, SW_HIDE);
@@ -216,8 +226,9 @@ void Close() {
   content = nullptr;
   view_id = -1;
   DestroyWindow(old);
-  // And again if something else (the main window, as the view went) took the front meanwhile.
-  if (back_to_game && IsWindow(game) && GetForegroundWindow() != game) TakeForeground(game);
+  // And again if one of the app's windows (the main window, as the view went) took the front meanwhile.
+  if (handed_back && IsWindow(game) && GetForegroundWindow() != game && OursInFront()) TakeForeground(game);
+  handed_back = false;
   game = nullptr;
 }
 

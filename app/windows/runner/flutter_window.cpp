@@ -169,6 +169,9 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "gameChatReveal") {
           chat_window::Reveal();
           result->Success();
+        } else if (method == "gameChatHandBack") {
+          chat_window::HandBack();
+          result->Success();
         } else if (method == "gameChatDrag") {
           chat_window::Drag();
           result->Success();
