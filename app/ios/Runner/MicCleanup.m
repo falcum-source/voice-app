@@ -59,7 +59,7 @@ static void noteTouch(double seconds);
 // Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up (echo and steady noise).
 // It lets taps on the screen and button clicks through, so RNNoise still runs on its sound, at the noise
 // suppression's strength. The rest of the app's own clean-up (the low cut, the gate and its hold-back, the sound
-// chain, the fixes) is left out: on top of Apple's it broke the sound. Set from Dart with the channel's "callMode"
+// chain but its boost and limiter, the fixes) is left out: on top of Apple's it broke the sound. Set from Dart with the channel's "callMode"
 // call (lib/audio_mode.dart, applyAudioMode). The shared screen's sound is still mixed in.
 static atomic_bool gCallMode;
 
@@ -73,6 +73,7 @@ static atomic_bool gCallMode;
   MicChainSettings _settings;
   MicChain _chain;
   BOOL _ready;
+  BOOL _readyForCall; // set up for call mode (boost and limiter only)
 }
 
 - (instancetype)init {
@@ -86,7 +87,11 @@ static atomic_bool gCallMode;
 - (void)setSettings:(MicChainSettings)settings {
   os_unfair_lock_lock(&_lock);
   _settings = settings;
-  if (_ready) mic_chain_set(&_chain, &_settings);
+  if (_ready) {
+    MicChainSettings used = _settings;
+    if (_readyForCall) used.eq = used.level = used.comp = 0;
+    mic_chain_set(&_chain, &used);
+  }
   os_unfair_lock_unlock(&_lock);
 }
 
@@ -103,20 +108,26 @@ static atomic_bool gCallMode;
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
-  if (atomic_load(&gCallMode)) {
-    os_unfair_lock_lock(&_lock);
-    _ready = NO; // starts fresh when it's used again
-    os_unfair_lock_unlock(&_lock);
-    return;
-  }
+  // Call mode: only the boost (the mic level slider) and the limiter after it. The equaliser, automatic volume and
+  // compressor on top of Apple's call processing broke the sound, but without the boost an iPad with a quiet mic was
+  // hard to hear even at 500%.
+  const BOOL call = atomic_load(&gCallMode);
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
   const float rate = frames * 100.0f; // blocks are 10 ms
   float *first = [audioBuffer rawBufferForChannel:0];
   os_unfair_lock_lock(&_lock);
-  if (!_ready || _chain.rate != rate) {
-    mic_chain_init(&_chain, rate, 32768, &_settings);
+  if (call && _settings.boost <= 1.001f) {
+    _ready = NO; // nothing to do; starts fresh when it's used again
+    os_unfair_lock_unlock(&_lock);
+    return;
+  }
+  if (!_ready || _chain.rate != rate || call != _readyForCall) {
+    MicChainSettings used = _settings;
+    if (call) used.eq = used.level = used.comp = 0;
+    mic_chain_init(&_chain, rate, 32768, &used);
     _ready = YES;
+    _readyForCall = call;
   }
   mic_chain_process(&_chain, first, (int)frames);
   os_unfair_lock_unlock(&_lock);
