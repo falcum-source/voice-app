@@ -253,6 +253,17 @@ class Desktop {
     return status == null || status.isEmpty ? null : status;
   }
 
+  /// "Run as administrator" (windows/runner/admin.h): [on] the setting, [now] whether the app runs as administrator
+  /// right now, [possible] whether this Windows account can open it that way itself. Null where it can't be read.
+  static Future<({bool on, bool now, bool possible})?> runAsAdmin() async {
+    final state = await _call<Map<Object?, Object?>>('runAsAdmin');
+    if (state == null) return null;
+    return (on: state['on'] == true, now: state['now'] == true, possible: state['possible'] == true);
+  }
+
+  /// Turns it on or off, for the next time the app opens; false when Windows wouldn't take it.
+  static Future<bool> setRunAsAdmin(bool on) async => await _call<bool>('setRunAsAdmin', {'on': on}) ?? false;
+
   /// Windows' own "Communications" setting (what it does to other sounds when a call starts): 0 mutes them, 1 makes
   /// them 80% quieter (Windows' default), 2 50% quieter, 3 does nothing. Null where it can't be read.
   static Future<int?> windowsDucking() => _call<int>('windowsDucking');

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "admin.h"
 #include "crash_windows.h"
 #include "banner.h"
 #include "chat_window.h"
@@ -111,6 +112,8 @@ bool FlutterWindow::OnCreate() {
   // take seconds, and joining sets it again anyway.
   desktop::DontDuckOtherSoundsSoon();
   desktop::LeaveHiddenPointerOutOfShares();
+  // Run as administrator: a second copy's link or "come forward", and Explorer's messages, still get through.
+  admin::LetNormalAppsReach(GetHandle());
 
   RECT frame = GetClientArea();
 
@@ -251,6 +254,15 @@ bool FlutterWindow::OnCreate() {
           const DWORD length = GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_STATUS", buffer, 2048);
           const std::wstring status = (length > 0 && length < 2048) ? std::wstring(buffer, length) : std::wstring();
           result->Success(flutter::EncodableValue(Utf8FromUtf16(status.c_str())));
+        } else if (method == "runAsAdmin") {
+          // "Run as administrator" (Settings; admin.h): the setting, whether this copy is, and whether it can be.
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("on"), flutter::EncodableValue(admin::Wanted())},
+              {flutter::EncodableValue("now"), flutter::EncodableValue(admin::Elevated())},
+              {flutter::EncodableValue("possible"), flutter::EncodableValue(admin::CanElevate())},
+          }));
+        } else if (method == "setRunAsAdmin") {
+          result->Success(flutter::EncodableValue(admin::SetWanted(BoolArgument(args, "on"))));
         } else if (method == "windowsDucking") {
           result->Success(flutter::EncodableValue(desktop::WindowsDucking()));
         } else if (method == "setWindowsDucking") {

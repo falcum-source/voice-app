@@ -25,6 +25,7 @@ import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
 import '../updater.dart';
+import '../webrtc_library.dart';
 import 'card_customiser.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
@@ -86,6 +87,8 @@ class SettingsScreen extends StatelessWidget {
           ),
           SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
           if (canStartWithWindows) const _StartWithWindowsTile(),
+          // Not the Microsoft Store's copy: Windows starts that one itself, its own way.
+          if (Desktop.available && !storeApp) const _RunAsAdminTile(),
           if (CloseToTray.available) const _CloseToTrayTile(),
           // The in-game overlay's on/off, here too so it's easy to find (its other settings: Voice & audio).
           if (GameOverlay.available) const _GameOverlayTile(),
@@ -135,6 +138,74 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
       }
     },
   );
+}
+
+/// Opens the Windows app as administrator every time (windows/runner/admin.h), so push to talk and the shortcuts are
+/// heard in games that run as administrator. Off until turned on; not shown where this Windows account can't.
+class _RunAsAdminTile extends StatefulWidget {
+  const _RunAsAdminTile();
+  @override
+  State<_RunAsAdminTile> createState() => _RunAsAdminTileState();
+}
+
+class _RunAsAdminTileState extends State<_RunAsAdminTile> {
+  ({bool on, bool now, bool possible})? _state;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final state = await Desktop.runAsAdmin();
+    if (mounted) setState(() => _state = state);
+  }
+
+  Future<void> _set(bool on) async {
+    if (await Desktop.setRunAsAdmin(on)) {
+      await _load();
+    } else if (mounted) {
+      showError(context, 'Windows didn’t allow this. Try again.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = _state;
+    if (state == null || !state.possible) return const SizedBox.shrink();
+    // An update or a restart keeps what the app had (Windows passes it on); only opening it fresh changes it.
+    final pending = state.on == state.now
+        ? ''
+        : state.on
+        ? ' Not running as administrator yet.'
+        : ' Still running as administrator until you quit $appName and open it again.';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AppSwitchTile(
+          secondary: const Icon(Icons.admin_panel_settings_outlined),
+          title: Text('Run $appName as administrator'),
+          subtitle: Text(
+            'For push to talk and shortcuts in games that run as administrator. Windows asks for permission each '
+            'time $appName opens, and files can’t be dragged into it.$pending',
+          ),
+          isThreeLine: true,
+          value: state.on,
+          onChanged: _set,
+        ),
+        if (state.on && !state.now)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: FilledButton.icon(
+              onPressed: WebRtcLibrary.restart,
+              icon: const Icon(Icons.restart_alt_rounded),
+              label: const Text('Restart now as administrator'),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// The in-game overlay's settings (Windows app; game_overlay.dart).

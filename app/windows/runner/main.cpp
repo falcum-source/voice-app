@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include "admin.h"
 #include "crash_windows.h"
 #include "desktop.h"
 #include "flutter_window.h"
@@ -34,19 +35,34 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Opened again while the app is already open (from the Start menu, the desktop, the taskbar, or with an invite or
   // friend link from the website): the open app comes forward (and takes the link), and this copy closes, so there's
   // only ever one window (see links_windows.h). The app restarting itself passes --restart: it waits for the old copy.
+  // So does the copy opened as administrator (--as-admin, see below), for the copy that opened it.
   const std::string link = links::LinkArgument(command_line_arguments);
   bool restarting = false;
+  bool opened_as_admin = false;
   for (auto it = command_line_arguments.begin(); it != command_line_arguments.end();) {
-    if (*it == "--restart") {
+    if (*it == "--restart" || *it == "--as-admin") {
       restarting = true;
+      if (*it == "--as-admin") opened_as_admin = true;
       it = command_line_arguments.erase(it);
     } else {
       ++it;
     }
   }
   if (links::HandOverToRunningApp(link, restarting)) {
+    SetWebRtcLibraryStarting(false);
     ::CoUninitialize();
     return EXIT_SUCCESS;
+  }
+  // "Run as administrator" is on in Settings and this copy isn't: it opens itself again as administrator (Windows
+  // asks for permission) and closes. Only once this copy is the one that stays (after the hand-over above, so opening
+  // the app again or a link never asks). If the user says no, the app opens as it is.
+  if (!opened_as_admin && admin::Wanted() && !admin::Elevated() && admin::CanElevate()) {
+    SetWebRtcLibraryStarting(false);  // the copy opened as administrator picks the library itself
+    if (admin::StartElevated(link)) {
+      ::CoUninitialize();
+      return EXIT_SUCCESS;
+    }
+    SetWebRtcLibraryStarting(true);
   }
   links::Keep(link);
 
