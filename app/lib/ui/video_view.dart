@@ -37,9 +37,16 @@ import 'theme.dart';
 }
 
 class ChatVideo extends StatefulWidget {
-  const ChatVideo(this.message, {super.key, required this.api, this.tile});
-  final ChatMessage message;
+  const ChatVideo(ChatMessage this.message, {super.key, required this.api, this.tile}) : video = null;
+
+  /// A video sent outside a message (with a ticket or its reply).
+  const ChatVideo.sent(ChatPicture this.video, {super.key, required this.api, this.tile}) : message = null;
+  final ChatMessage? message;
+  final ChatPicture? video;
   final Api api;
+
+  /// The sent video (null while a message's is still being sent).
+  ChatPicture? get sent => message?.picture ?? video;
 
   /// In an album: the tile it fills, instead of its own shape.
   final Size? tile;
@@ -70,7 +77,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   void didUpdateWidget(ChatVideo old) {
     super.didUpdateWidget(old);
     // Only a different video drops the player: the same one sent (its stand-in swapped for the sent copy) goes on.
-    final was = old.message.picture?.id, now = widget.message.picture?.id;
+    final was = old.sent?.id, now = widget.sent?.id;
     if (was != null && now != null && was != now && player != null) {
       player!.removeListener(_playingChanged);
       unawaited(player!.dispose());
@@ -86,7 +93,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   }
 
   Future<void> _play() async {
-    final sent = widget.message.picture;
+    final sent = widget.sent;
     if (sent == null || loading) return;
     setState(() {
       loading = true;
@@ -128,7 +135,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 
   /// Saves this video (from its full view; in the chat, holding it does).
   Future<void> _save(BuildContext context) async {
-    final sent = widget.message.picture;
+    final sent = widget.sent;
     if (sent != null) await downloadMedia(context, widget.api, [sent]);
   }
 
@@ -141,9 +148,9 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final m = widget.message;
-    final width = (m.outgoing?.width ?? m.picture?.width ?? 16).toDouble();
-    final height = (m.outgoing?.height ?? m.picture?.height ?? 9).toDouble();
+    final outgoing = widget.message?.outgoing, sent = widget.sent;
+    final width = (outgoing?.width ?? sent?.width ?? 16).toDouble();
+    final height = (outgoing?.height ?? sent?.height ?? 9).toDouble();
     final player = this.player;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -162,11 +169,11 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
             child: player != null
                 ? _Playing(player, onFullScreen: () => _fullScreen(context, player, save: _save))
                 : _Cover(
-                    poster: _posterOf(m.picture),
-                    sending: m.outgoing != null && m.picture == null,
+                    poster: _posterOf(sent),
+                    sending: outgoing != null && sent == null,
                     loading: loading,
                     error: error,
-                    onTap: m.picture == null ? null : _play,
+                    onTap: sent == null ? null : _play,
                   ),
           ),
         );

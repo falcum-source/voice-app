@@ -4171,7 +4171,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
     if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
   };
-  // A ticket's or reply's pictures, as addresses to fetch them from with the same key (below).
+  // A ticket's or reply's pictures and videos, as addresses to fetch them from with the same key (below).
   const ticketPictureLinks = value => {
     try {
       const ids = JSON.parse(value ?? '[]');
@@ -4180,7 +4180,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return [];
     }
   };
-  tx.picture = db.prepare(`SELECT p.image, p.type FROM pictures p WHERE p.id = ? AND (
+  tx.picture = db.prepare(`SELECT p.image, p.type, p.file, p.video FROM pictures p WHERE p.id = ? AND (
       EXISTS (SELECT 1 FROM tickets t, json_each(t.pictures) j WHERE t.pictures IS NOT NULL AND j.value = p.id)
       OR EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) j WHERE r.pictures IS NOT NULL AND j.value = p.id))`);
   app.get('/api/admin/tickets/pictures/:pictureId', limiter(120, 60e3, req => req.ip), (req, res, next) => {
@@ -4189,6 +4189,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       const picture = tx.picture.get(req.params.pictureId);
       if (!picture) fail(404, 'That picture is gone.');
       res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      if (picture.video) return media.send(req, res, next, picture); // a video (kept as a file), streamed in parts
       res.end(Buffer.from(picture.image));
     } catch (error) {
       next(error);

@@ -206,6 +206,52 @@ test('pictures with a ticket and its replies', async () => {
   }
 });
 
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(2048)]);
+async function uploadVideo(channel, token) {
+  const response = await fetch(`${base}/api/channels/${channel}/videos?width=1280&height=720`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + token }, body: MP4,
+  });
+  return (await response.json()).video.id;
+}
+
+test('videos with a ticket and its replies (apps from before videos only see the pictures)', async () => {
+  const [ana, ben] = [await person('vtana'), await person('vtben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clip testers' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'bugs', kind: 'tickets' } })).body.channel.id;
+
+  const [picture, video] = [await upload(channel, ben.token), await uploadVideo(channel, ben.token)];
+  // A video isn't a picture, nor a picture a video.
+  assert.equal((await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token,
+    body: { kind: 'bug', title: 'Lag', body: 'x', pictureIds: [video] } })).status, 404);
+  assert.equal((await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token,
+    body: { kind: 'bug', title: 'Lag', body: 'x', videoIds: [picture] } })).status, 404);
+  const ticket = (await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token,
+    body: { kind: 'bug', title: 'Stream stutters', body: 'See the video.', pictureIds: [picture], videoIds: [video] } })).body.ticket;
+  assert.equal(ticket.pictureCount, 1);
+  assert.equal(ticket.videoCount, 1);
+  let detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual(detail.ticket.pictures.map(p => p.id), [picture]);
+  assert.deepEqual(detail.ticket.videos.map(v => [v.id, v.width, v.height]), [[video, 1280, 720]]);
+  assert.equal((await fetch(`${base}/api/pictures/${video}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 200);
+
+  // At most two videos; a reply can be only a video.
+  const three = await Promise.all(Array.from({ length: 3 }, () => uploadVideo(channel, ben.token)));
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: ben.token, body: { videoIds: three } })).status, 400);
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: ben.token, body: { videoIds: [three[0]] } })).status, 200);
+  detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual(detail.replies.map(r => [r.text, r.pictures, r.videos.map(v => v.id)]), [['', [], [three[0]]]]);
+
+  // Changing only its pictures (as an app from before videos does) keeps its video; changing its videos can drop it.
+  assert.equal((await api('PATCH', `/api/tickets/${ticket.id}`, { token: ben.token, body: { pictureIds: [] } })).status, 200);
+  detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual([detail.ticket.pictures, detail.ticket.videos.map(v => v.id)], [[], [video]]);
+  assert.equal((await api('PATCH', `/api/tickets/${ticket.id}`, { token: ben.token, body: { videoIds: [three[1]] } })).status, 200);
+  detail = (await api('GET', `/api/tickets/${ticket.id}`, { token: ana.token })).body;
+  assert.deepEqual(detail.ticket.videos.map(v => v.id), [three[1]]);
+  assert.equal((await fetch(`${base}/api/pictures/${video}`, { headers: { authorization: 'Bearer ' + ana.token } })).status, 404);
+});
+
 test('each server sets up its own tickets channel: types, private tickets, votes, words and helper roles', async () => {
   const [ana, ben, cy, dee] = [await person('sana'), await person('sben'), await person('scy'), await person('sdee')];
   let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Shop' } })).body.group;

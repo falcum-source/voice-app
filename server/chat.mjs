@@ -1734,8 +1734,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   const shortLabel = (value, max) => (value == null ? null : String(value).trim().slice(0, max) || null);
 
-  // Pictures with a ticket or a reply: ids from the list in its `pictures` column, and as the app shows them.
+  // Pictures and videos with a ticket or a reply: ids from the list in its `pictures` column (both kinds in the one
+  // list), and as the app shows them: `pictures` and `videos` apart, so apps from before videos only see pictures.
   const MAX_TICKET_PICTURES = 6;
+  const MAX_TICKET_VIDEOS = 2;
   const ticketPictureIds = value => {
     try {
       const ids = JSON.parse(value ?? '[]');
@@ -1744,23 +1746,30 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return [];
     }
   };
-  const ticketPictures = value => ticketPictureIds(value).map(pictureShape).filter(Boolean);
-  // The pictures asked for (?pictureIds): each one you uploaded to this channel and haven't sent yet, or (when
-  // changing a ticket) one it already has. Pictures only: no videos, files or voice messages.
+  const ticketPictures = value => ticketPictureIds(value).filter(id => !isVideo(id)).map(pictureShape).filter(Boolean);
+  const ticketVideos = value => ticketPictureIds(value).filter(isVideo).map(pictureShape).filter(Boolean);
+  // The pictures (?pictureIds) and videos (?videoIds) asked for: each one you uploaded to this channel and haven't sent
+  // yet, or (when changing a ticket) one it already has. No files or voice messages. When changing a ticket, a kind
+  // that isn't given keeps what it had (so an app from before videos keeps a ticket's videos when it changes it).
   const chosenPictures = (req, channel, { had = [] } = {}) => {
-    const given = req.body?.pictureIds;
-    if (given == null) return [];
-    if (!Array.isArray(given)) fail(400, 'Those pictures aren’t valid.');
-    const ids = [...new Set(given.map(String))];
-    if (ids.length > MAX_TICKET_PICTURES) fail(400, `Add up to ${MAX_TICKET_PICTURES} pictures.`);
-    for (const id of ids) {
-      if (had.includes(id)) continue;
-      const p = q.pictureInfo.get(id);
-      if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || p.video || p.enc || attachmentKind(id)) {
-        fail(404, 'One of the pictures didn’t upload. Try adding it again.');
+    const editing = req.method === 'PATCH';
+    const pick = (given, video) => {
+      if (given == null) return editing ? had.filter(id => isVideo(id) === video) : [];
+      if (!Array.isArray(given)) fail(400, video ? 'Those videos aren’t valid.' : 'Those pictures aren’t valid.');
+      const ids = [...new Set(given.map(String))];
+      const most = video ? MAX_TICKET_VIDEOS : MAX_TICKET_PICTURES;
+      if (ids.length > most) fail(400, video ? `Add up to ${most} videos.` : `Add up to ${most} pictures.`);
+      for (const id of ids) {
+        if (had.includes(id) && isVideo(id) === video) continue;
+        const p = q.pictureInfo.get(id);
+        if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || Boolean(p.video) !== video || p.enc
+          || attachmentKind(id)) {
+          fail(404, video ? 'One of the videos didn’t upload. Try adding it again.' : 'One of the pictures didn’t upload. Try adding it again.');
+        }
       }
-    }
-    return ids;
+      return ids;
+    };
+    return [...pick(req.body?.pictureIds, false), ...pick(req.body?.videoIds, true)];
   };
   const keepPictures = ids => {
     for (const id of ids) q.attachPicture.run(id);
@@ -1779,7 +1788,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     votes: row.votes ?? 0, voted: Boolean(row.voted),
     ...(row.app_version && { appVersion: row.app_version }), ...(row.platform && { platform: row.platform }),
     channelId: row.channel_id,
-    ...(row.pictures && { pictureCount: ticketPictureIds(row.pictures).length }),
+    ...(row.pictures && (ids => ({ pictureCount: ids.filter(id => !isVideo(id)).length, videoCount: ids.filter(isVideo).length }))(
+      ticketPictureIds(row.pictures))),
   });
 
   function ticketsChannel(req, id, { send = false } = {}) {
@@ -1889,10 +1899,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { ticket, channel, group, settings } = ticketFor(req);
       const mine = ticket.user_id === req.user.id;
       return {
-        ticket: { ...ticketShape(ticket, settings), body: ticket.body, pictures: ticketPictures(ticket.pictures) },
+        ticket: { ...ticketShape(ticket, settings), body: ticket.body, pictures: ticketPictures(ticket.pictures),
+          videos: ticketVideos(ticket.pictures) },
         replies: tq.replies.all(ticket.id).map(r => ({
           id: r.id, author: { id: r.user_id, username: r.username }, text: r.text, createdAt: r.created_at, ...(r.kind && { kind: r.kind }),
-          ...(r.pictures && { pictures: ticketPictures(r.pictures) }),
+          ...(r.pictures && { pictures: ticketPictures(r.pictures), videos: ticketVideos(r.pictures) }),
         })),
         canReply: access(channel, group, req.user.id).send,
         canManage: managesTickets(group, req.user.id, channel),
@@ -1905,7 +1916,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { ticket, channel, group } = ticketFor(req, { send: true });
       mayWriteIn(group, req.user.id);
       const pictures = chosenPictures(req, channel);
-      // Words, pictures, or both.
+      // Words, pictures and videos, or some of them.
       const words = pictures.length && !String(req.body?.text ?? '').trim() ? ''
         : longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
       const at = now();
@@ -1932,15 +1943,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (status !== ticket.status) setTicketStatus(ticket.id, status, req.user.id);
       }
       if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined
-        || req.body?.pictureIds !== undefined) {
+        || req.body?.pictureIds !== undefined || req.body?.videoIds !== undefined) {
         if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
         mayWriteIn(group, req.user.id);
         const kind = req.body.kind === undefined || req.body.kind === ticket.kind ? ticket.kind : ticketKind(settings, req.body.kind);
         const title = req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' });
         const body = req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' });
-        // Its pictures (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
+        // Its pictures and videos (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
         const had = ticketPictureIds(ticket.pictures);
-        const pictures = req.body.pictureIds === undefined ? null : chosenPictures(req, channel, { had });
+        const pictures = req.body.pictureIds === undefined && req.body.videoIds === undefined ? null
+          : chosenPictures(req, channel, { had });
         transaction(() => {
           tq.edit.run(kind, title, body, at, at, ticket.id);
           if (pictures) {
