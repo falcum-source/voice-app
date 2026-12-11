@@ -280,6 +280,54 @@
     .swatches i.on { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px #fff; }
     .pc-label { text-align: center; color: var(--muted); font-size: 14px; margin: 6px 0 0; }
 
+
+    /* iPhone on its side, in a game */
+    .iphone-land { position: relative; aspect-ratio: 19.5 / 9; border-radius: 38px; border: 8px solid #2a2c31; overflow: hidden;
+                   box-shadow: 0 30px 80px rgba(0,0,0,.5); background: #000; }
+    .ip-game { position: absolute; inset: 0; background: radial-gradient(120% 80% at 70% 110%, #3b2a5a 0%, transparent 60%),
+               radial-gradient(90% 70% at 10% 0%, #1f4d4a 0%, transparent 60%), linear-gradient(160deg, #1b2a3a, #14161c 70%); }
+    .ip-game .hud { bottom: 8%; }
+    .ip-stick { position: absolute; left: 13%; bottom: 14%; width: 54px; height: 54px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25);
+                background: radial-gradient(circle, rgba(255,255,255,.25) 0 30%, transparent 31%); }
+    .ip-btns { position: absolute; right: 9%; bottom: 14%; display: flex; gap: 10px; }
+    .ip-btns i { width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,.12); border: 2px solid rgba(255,255,255,.22); }
+    .ip-island { position: absolute; left: 8px; top: 50%; width: 16px; height: 56px; border-radius: 999px; background: #000; transform: translateY(-50%); }
+    .ios-note { position: absolute; top: 6%; left: 50%; width: 58%; display: flex; gap: 10px; align-items: center; padding: 10px 12px;
+                border-radius: 18px; background: rgba(60,62,70,.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+                transform: translate(-50%, -160%); opacity: 0; transition: transform .45s cubic-bezier(.2,.8,.2,1), opacity .45s; }
+    .ios-note.show { transform: translate(-50%, 0); opacity: 1; }
+    .ios-note b { display: block; font-size: 13px; } .ios-note small { display: block; color: #e5e7eb; font-size: 12.5px; }
+    .ios-note em { font-style: normal; color: #b6bbc5; font-size: 11px; margin-left: auto; align-self: flex-start; }
+    .ios-pic { position: relative; flex: none; display: block; } .ios-pic .pfp { display: block; width: 38px; height: 38px; }
+    .ios-pic img { position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 5px; box-shadow: 0 0 0 2px rgba(60,62,70,1); }
+
+
+    /* Search on a computer */
+    .pcwin { position: relative; height: 300px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #151619;
+             box-shadow: 0 30px 80px rgba(0,0,0,.45); font-size: 12px; }
+    .pw-top { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; background: #111215; color: var(--muted); font-size: 11px; }
+    .pw-top i { width: 9px; height: 9px; border-radius: 50%; background: #3a3d43; } .pw-top span { margin-left: 8px; }
+    .pw-body { display: grid; grid-template-columns: 46px 120px 1fr; height: calc(100% - 28px); --acc: var(--accent); }
+    .pw-chat { position: relative; }
+    .pw-view { position: absolute; left: 0; right: 0; bottom: 48px; padding: 0 12px; display: flex; flex-direction: column; gap: 10px;
+               opacity: 0; transition: opacity .35s; }
+    .pw-view.on { opacity: 1; } .pw-view .cm b { color: var(--accent); }
+    .pw-input { position: absolute; left: 10px; right: 10px; bottom: 10px; background: #23262d; border-radius: 999px; padding: 7px 12px; color: #6d727c; }
+    .pw-dim { position: absolute; inset: 0; background: rgba(0,0,0,.35); opacity: 0; transition: opacity .3s; }
+    .pw-search { position: absolute; left: 50%; top: 40px; width: 66%; transform: translate(-50%, -10px) scale(.97); opacity: 0;
+                 transition: opacity .3s, transform .3s; background: #1e2026; border: 1px solid rgba(255,255,255,.1); border-radius: 14px;
+                 padding: 8px; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
+    .pw-search .bar { padding: 9px 12px; font-size: 14px; gap: 0; }
+    .pw-search .bar svg { margin-right: 10px; } .pw-search .bar .caret { margin: 0 1px; }
+    .pw-search .results { display: none; margin-top: 6px; } .pw-search .res { padding: 6px 8px; font-size: 13px; }
+    .pw-search .res span { width: 22px; height: 22px; font-size: 11px; }
+    .pcwin.open .pw-dim { opacity: 1; } .pcwin.open .pw-search { opacity: 1; transform: translate(-50%, 0); }
+    .pcwin.typed .pw-search .results { display: grid; }
+    .pcwin .res.top.pressed { background: rgba(201,245,105,.25); }
+    #sc-keys { margin: 16px 0 0; display: flex; justify-content: center; gap: 8px; }
+    #sc-keys kbd { transition: background .15s, color .15s, transform .15s; }
+    #sc-keys kbd.down { background: var(--accent); color: var(--ink); border-color: var(--accent); transform: translateY(2px); }
+
     @media (max-width: 900px) {
       .feature .wrap { grid-template-columns: 1fr; gap: 32px; }
       .feature:nth-of-type(even) .visual { order: 0; }
@@ -290,6 +338,8 @@
       .phonebox { width: 42%; }
       .toast { width: 80%; }
       .appmock { grid-template-columns: 40px 96px 1fr; }
+      .pw-body { grid-template-columns: 0 0 1fr; } .pw-body .am-rail, .pw-body .am-side { display: none; }
+      .pw-search { width: 90%; }
       .dock .vol, .dock b { display: none; }
       .st-chat { width: 44%; }
     }
@@ -384,7 +434,7 @@
     <section class="feature" id="notifications">
       <div class="wrap">
         <div>
-          <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag">iPhone</span><span class="tag">Browser</span></div>
+          <div class="tags"><span class="tag on">Windows</span><span class="tag">Android</span><span class="tag on">iPhone</span><span class="tag">Browser</span></div>
           <h2>Notifications over your game</h2>
           <p>New messages and calls slide down as a small card at the top of your screen, with the person’s profile picture,
             even while you’re in a game. See who wrote and what they said, or answer a call, without leaving the game.</p>
@@ -392,15 +442,34 @@
             <ul>
               <li>Click the card to open the chat. For a call, press Answer or Decline.</li>
               <li>Drag it up to get rid of it.</li>
-              <li>Settings → Notifications → <em>Destinova style</em>. Turn it off to use Windows’ own notifications.</li>
+              <li>Windows: Settings → Notifications → <em>Destinova style</em>. Turn it off to use Windows’ own notifications.</li>
+              <li>iPhone: messages show the sender’s picture with Destinova’s logo in the corner, even while you’re in a call
+                and playing.</li>
             </ul>
           </div>
         </div>
-        <div class="visual screen" aria-hidden="true">
-          <div class="toast" id="toast"><span class="pfp sam" id="toast-pfp"></span><div><b id="toast-name">Sam</b><small id="toast-text">you on yet? we’re queueing</small></div>
-            <span class="callbtns" id="toast-btns" hidden><i class="no"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i><i class="yes"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i></span></div>
-          <i class="cross"></i>
-          <div class="hud"><i></i><i></i><i></i><i></i></div>
+        <div class="visual">
+          <div class="modes" role="tablist">
+            <button class="on" data-mode="win">Windows</button><button data-mode="ios">iPhone</button>
+          </div>
+          <div class="mode on screen" data-mode="win" aria-hidden="true">
+            <div class="toast" id="toast"><span class="pfp sam" id="toast-pfp"></span><div><b id="toast-name">Sam</b><small id="toast-text">you on yet? we’re queueing</small></div>
+              <span class="callbtns" id="toast-btns" hidden><i class="no"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i><i class="yes"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.6a1 1 0 01-.25 1z"/></svg></i></span></div>
+            <i class="cross"></i>
+            <div class="hud"><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="mode" data-mode="ios" aria-hidden="true">
+            <div class="iphone-land">
+              <div class="ip-game"><i class="cross"></i><div class="hud"><i></i><i></i><i></i></div>
+                <div class="ip-stick"></div><div class="ip-btns"><i></i><i></i></div></div>
+              <span class="ip-island"></span>
+              <div class="ios-note" id="ios-note">
+                <span class="ios-pic"><span class="pfp sam" id="ios-pfp"></span><img src="/icons/Icon-192.png" alt=""></span>
+                <div><b id="ios-name">Sam</b><small id="ios-text">you on yet? we’re queueing</small></div><em>now</em>
+              </div>
+            </div>
+            <p class="pc-label">You stay in the call while you play. Messages show who sent them, with Destinova’s logo in the corner.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -525,17 +594,43 @@
               <li data-s="3">Tap a result to open it</li>
             </ol>
           </div>
-          <div class="mode search" data-mode="pc" aria-hidden="true">
-            <div class="keys"><kbd>Ctrl</kbd> + <kbd>F</kbd></div>
-            <div class="bar">
-              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-              <span>@ja</span><i class="caret"></i><span class="ghost">de</span><kbd class="tab">Tab</kbd>
+          <div class="mode" data-mode="pc" aria-hidden="true">
+            <div class="pcwin" id="sc">
+              <div class="pw-top"><i></i><i></i><i></i><span id="sc-title"># squad-chat</span></div>
+              <div class="pw-body">
+                <div class="am-rail"><i class="on"></i><i></i><i></i></div>
+                <div class="am-side"><b>Squad</b><span># general</span><span class="on"># squad-chat</span><span># clips</span></div>
+                <div class="pw-chat">
+                  <div class="pw-view on" id="sc-chan">
+                    <div class="cm"><span class="pfp small sam"></span><div><b>Sam</b>who’s on tonight?</div></div>
+                    <div class="cm"><span class="pfp small max"></span><div><b>Max</b>after dinner</div></div>
+                  </div>
+                  <div class="pw-view" id="sc-dm">
+                    <div class="cm"><span class="pfp small jade"></span><div><b>Jade</b>queue up?</div></div>
+                  </div>
+                  <div class="pw-input" id="sc-input">Message # squad-chat</div>
+                </div>
+              </div>
+              <div class="pw-dim"></div>
+              <div class="pw-search">
+                <div class="bar">
+                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <span id="sc-typed"></span><i class="caret"></i><span class="ghost" id="sc-ghost"></span>
+                </div>
+                <div class="results">
+                  <div class="res top"><span style="background:#f9a8d4">J</span>Jade<small>Top hit</small></div>
+                  <div class="res"><span style="background:#7dd3fc">J</span>Jamie<small>Friend</small></div>
+                  <div class="res"><span style="background:#fdba74">J</span>Jayden<small>In Squad</small></div>
+                </div>
+              </div>
             </div>
-            <div class="results">
-              <div class="res top"><span style="background:#f9a8d4">J</span>Jade<small>Top hit</small></div>
-              <div class="res"><span style="background:#7dd3fc">J</span>Jamie<small>Friend</small></div>
-              <div class="res"><span style="background:#fdba74">J</span>Jayden<small>In Squad</small></div>
-            </div>
+            <div class="keys" id="sc-keys"><kbd data-k="ctrl">Ctrl</kbd><kbd data-k="f">F</kbd><kbd data-k="tab">Tab</kbd><kbd data-k="enter">Enter</kbd></div>
+            <ol class="steps wide" id="sc-steps">
+              <li data-s="0">Press Ctrl + F anywhere</li>
+              <li data-s="1">Type: @ for people, # for channels, * for servers</li>
+              <li data-s="2">Tab takes the suggestion</li>
+              <li data-s="3">Enter opens it</li>
+            </ol>
           </div>
         </div>
       </div>
@@ -717,7 +812,7 @@
               <tr><td>Voice, servers, DMs and group chats</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td></tr>
               <tr><td>Game sound stays loud</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="n">—</td></tr>
               <tr><td>In-game overlay</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
-              <tr><td>Notifications over games</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
+              <tr><td>Notifications over games</td><td class="y">✓</td><td class="n">—</td><td class="y">✓<small>With profile pictures</small></td><td class="n">—</td></tr>
               <tr><td>Chat over your game</td><td class="y">✓</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>
               <tr><td>Search</td><td class="y">✓<small>Ctrl+F</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓<small>Two-thumb swipe</small></td><td class="y">✓</td></tr>
               <tr><td>Share your screen</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓</td><td class="y">✓<small>On a computer</small></td></tr>
@@ -797,8 +892,9 @@
     // Search: the Phone / Computer tabs, and the phone going through a search on its own.
     (() => {
       document.querySelectorAll('.modes button').forEach(b => b.addEventListener('click', () => {
-        document.querySelectorAll('.modes button').forEach(x => x.classList.toggle('on', x === b));
-        document.querySelectorAll('.mode').forEach(m => m.classList.toggle('on', m.dataset.mode === b.dataset.mode));
+        const box = b.closest('.visual');
+        box.querySelectorAll('.modes button').forEach(x => x.classList.toggle('on', x === b));
+        box.querySelectorAll('.mode').forEach(m => m.classList.toggle('on', m.dataset.mode === b.dataset.mode));
       }));
       const ph = document.getElementById('sp'), $ = id => document.getElementById(id);
       const step = n => document.querySelectorAll('#sp-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
@@ -885,6 +981,53 @@
       };
       show();
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 1600);
+    })();
+
+    // The iPhone's notifications, while in a call and a game.
+    (() => {
+      const note = document.getElementById('ios-note'), $ = id => document.getElementById(id);
+      const msgs = [
+        { who: 'sam', name: 'Sam', text: 'you on yet? we’re queueing' },
+        { who: 'jade', name: 'Jade', text: 'Squad · #squad-chat: gg, one more?' },
+      ];
+      let n = 0;
+      const show = () => {
+        const m = msgs[n++ % msgs.length];
+        $('ios-pfp').className = 'pfp ' + m.who; $('ios-name').textContent = m.name; $('ios-text').textContent = m.text;
+        note.classList.add('show');
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(() => note.classList.remove('show'), 2600);
+      };
+      show();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(show, 3400);
+    })();
+
+    // Search on a computer: Ctrl+F, typing, Tab, Enter.
+    (() => {
+      const w = document.getElementById('sc'), $ = id => document.getElementById(id);
+      const step = n => document.querySelectorAll('#sc-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
+      const key = (...ks) => { ks.forEach(k => document.querySelector(`#sc-keys [data-k=${k}]`).classList.add('down'));
+        setTimeout(() => ks.forEach(k => document.querySelector(`#sc-keys [data-k=${k}]`).classList.remove('down')), 350); };
+      const top = w.querySelector('.res.top');
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        w.classList.add('open', 'typed'); $('sc-typed').textContent = '@ja'; $('sc-ghost').textContent = 'de'; step(1); return;
+      }
+      const at = (ms, f) => setTimeout(f, ms);
+      const run = () => {
+        w.className = 'pcwin'; $('sc-typed').textContent = ''; $('sc-ghost').textContent = ''; top.classList.remove('pressed');
+        $('sc-chan').classList.add('on'); $('sc-dm').classList.remove('on');
+        $('sc-title').textContent = '# squad-chat'; $('sc-input').textContent = 'Message # squad-chat'; step(0);
+        at(900, () => { key('ctrl', 'f'); w.classList.add('open'); });
+        at(1800, () => { step(1); $('sc-typed').textContent = '@'; });
+        at(2050, () => { $('sc-typed').textContent = '@j'; w.classList.add('typed'); $('sc-ghost').textContent = 'amie'; });
+        at(2300, () => { $('sc-typed').textContent = '@ja'; $('sc-ghost').textContent = 'de'; });
+        at(3600, () => { step(2); key('tab'); $('sc-typed').textContent = '@jade'; $('sc-ghost').textContent = ''; });
+        at(4900, () => { step(3); key('enter'); top.classList.add('pressed'); });
+        at(5300, () => {
+          w.classList.remove('open', 'typed'); $('sc-chan').classList.remove('on'); $('sc-dm').classList.add('on');
+          $('sc-title').textContent = 'Jade'; $('sc-input').textContent = 'Message Jade';
+        });
+      };
+      run(); setInterval(run, 8500);
     })();
     document.getElementById('year').textContent = new Date().getFullYear();
   </script>
