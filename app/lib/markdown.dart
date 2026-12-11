@@ -107,7 +107,9 @@ final _parsed = <String, List<MdBlock>>{};
 
 List<MdBlock> _parseBlocks(String text) {
   final blocks = <MdBlock>[];
-  final lines = text.split('\n');
+  // Text pasted on Windows has \r\n line ends: a \r left on a line would stop >>> drop-downs, lists and headings from
+  // matching (. and $ stop at it).
+  final lines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
   var words = <MdLine>[];
   var quote = <MdLine>[];
   void flush() {

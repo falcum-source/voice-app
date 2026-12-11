@@ -41,4 +41,11 @@ void main() {
     expect(plainMarkdown('>>> Voice\n- rooms'), 'Voice\n• rooms');
     expect(parseBlocks('> quote').single, isA<MdQuote>());
   });
+
+  test('Windows line ends (pasted text)', () {
+    final b = parseBlocks('Intro\r\n\r\n>>> Voice\r\n- rooms\r\n- cameras\r\n\r\nend');
+    expect(b.map((x) => x.runtimeType.toString()), ['MdWords', 'MdFold', 'MdWords']);
+    final voice = b[1] as MdFold;
+    expect([voice.title, voice.lines.length, voice.lines[0].bullet, voice.lines[0].text], ['Voice', 2, '•', 'rooms']);
+  });
 }
