@@ -4495,9 +4495,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      let out = html
-        .replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`)
-        .replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`);
+      // No [description]: no line under the title at all (apps would show the site's own otherwise).
+      out = description == null
+        ? out.replace(/\s*<meta (property="og:description"|name="description") content="[^"]*">/g, '')
+        : out.replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
       if (image) {
         out = out
           .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
@@ -4508,7 +4510,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
-      const members = group ? q.memberCount.get(group.id).n : 0;
       // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
       // button) where the server can draw it, else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
@@ -4517,7 +4518,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         ? `${base}/card?v=${drawCard(group).version}`
         : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`You’re invited to ${group.name}`, `Join on Destinova (${members} ${members === 1 ? 'member' : 'members'}).`, image)
+        ? page(`You’re invited to ${group.name}`, null, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {
