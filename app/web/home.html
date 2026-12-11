@@ -3,11 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- The front page (destinovacall.com/). Someone already signed in on this browser goes straight to the app (/app):
-       the web app keeps its sign-in in localStorage as "flutter.token". -->
-  <script>
-    try { if (localStorage.getItem('flutter.token')) location.replace('/app' + location.search + location.hash); } catch (e) {}
-  </script>
+  <!-- The front page (destinovacall.com/). The web app itself is at /app. -->
   <title>Destinova – voice chat that doesn’t silence your game</title>
   <meta name="description" content="Voice chat that doesn’t silence your game. Free on Windows, Android, iPhone and in your browser.">
   <meta property="og:site_name" content="Destinova">
@@ -163,7 +159,7 @@
       <nav>
         <a class="link" href="#features">Features</a>
         <a class="link" href="#download">Download</a>
-        <a class="btn small ghost" href="/app">Sign in</a>
+        <a class="btn small ghost" id="open" href="/app">Sign in</a>
       </nav>
     </div>
   </header>
@@ -303,6 +299,11 @@
       </nav>
     </div>
   </footer>
+  <script>
+    // Someone already signed in on this browser (the web app keeps its sign-in in localStorage as "flutter.token"):
+    // the top button opens Destinova instead of offering to sign in.
+    try { if (localStorage.getItem('flutter.token')) document.getElementById('open').textContent = 'Go to Destinova'; } catch (e) {}
+  </script>
   <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
 </body>
 </html>
