@@ -4255,7 +4255,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
     app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
-      .send(page('Download Destinova', 'Get Destinova for Windows and Android: voice chat that doesn’t silence your game.')));
+      .send(page('Download Destinova', 'Get Destinova for Windows, Android and iOS: voice chat that doesn’t silence your game.')));
     // A download that isn't there (the apps weren't built for this site yet) says so, instead of opening the site.
     app.get('/downloads/{*path}', (_req, res) => res.status(404).type('text')
       .send('This download isn’t available yet. Try again in a few minutes, or ask whoever runs this site.'));
