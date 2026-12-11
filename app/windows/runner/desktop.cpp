@@ -1,5 +1,6 @@
 #include "desktop.h"
 
+#include <audioclient.h>
 #include <audiopolicy.h>
 #include <cguid.h>
 #include <endpointvolume.h>
@@ -1026,11 +1027,81 @@ OutputKind OutputDevice(const std::wstring& id) {
   return kind;
 }
 
+namespace {
+// ---- Calls that don't turn other sounds down ----
+// Windows turns every other app's sound down while a call's stream plays, whatever the Communications tab says on
+// some PCs (a tester's report: "Do nothing" set, yet Windows reported turning everything down for destinova.exe on
+// joining). SetDuckingPreference doesn't stop that: it only keeps the app's *own* sound from being turned down. What
+// does is IAudioClientDuckingControl (Windows 10 build 20348 and newer), set on each stream after it's initialized.
+// The voice engine (libwebrtc.dll) opens its streams itself, so IAudioClient::Initialize is answered here for every
+// stream in the app: the same Windows object serves them all, so its Initialize slot is pointed at ours once.
+
+// IAudioClientDuckingControl (audioclient.h), declared here so older Windows SDKs build too.
+MIDL_INTERFACE("C789D381-A28C-4168-B28F-D3A837924DC3")
+NoDuckingControl : public IUnknown {
+ public:
+  virtual HRESULT STDMETHODCALLTYPE SetDuckingOptionsForCurrentStream(int options) = 0;  // 1: don't duck others
+};
+
+using InitializeFunction = HRESULT(STDMETHODCALLTYPE*)(IAudioClient*, AUDCLNT_SHAREMODE, DWORD, REFERENCE_TIME,
+                                                       REFERENCE_TIME, const WAVEFORMATEX*, LPCGUID);
+std::atomic<InitializeFunction> windows_initialize{nullptr};
+
+HRESULT STDMETHODCALLTYPE InitializeWithoutDucking(IAudioClient* client, AUDCLNT_SHAREMODE mode, DWORD flags,
+                                                   REFERENCE_TIME duration, REFERENCE_TIME period,
+                                                   const WAVEFORMATEX* format, LPCGUID session) {
+  const HRESULT result = windows_initialize.load()(client, mode, flags, duration, period, format, session);
+  if (SUCCEEDED(result)) {
+    NoDuckingControl* ducking = nullptr;
+    if (SUCCEEDED(client->GetService(__uuidof(NoDuckingControl), reinterpret_cast<void**>(&ducking))) && ducking) {
+      ducking->SetDuckingOptionsForCurrentStream(1);  // AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS
+      ducking->Release();
+    }
+  }
+  return result;
+}
+
+// Points [client]'s Initialize slot (3, after IUnknown's three) at ours, once for each kind of object.
+void AnswerInitialize(IAudioClient* client) {
+  void** table = *reinterpret_cast<void***>(client);
+  void* ours = reinterpret_cast<void*>(&InitializeWithoutDucking);
+  if (table[3] == ours) return;
+  DWORD before = 0;
+  if (!VirtualProtect(&table[3], sizeof(void*), PAGE_READWRITE, &before)) return;
+  InitializeFunction expected = nullptr;
+  // The first object's original is kept; a second kind with a different original is left as it is.
+  if (windows_initialize.compare_exchange_strong(expected, reinterpret_cast<InitializeFunction>(table[3])) ||
+      expected == reinterpret_cast<InitializeFunction>(table[3])) {
+    InterlockedExchangePointer(&table[3], ours);
+  }
+  DWORD unused = 0;
+  VirtualProtect(&table[3], sizeof(void*), before, &unused);
+  FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+}
+
+void CallsDontDuckOtherSounds() {
+  IMMDeviceEnumerator* devices = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
+  for (const EDataFlow flow : {eRender, eCapture}) {
+    IMMDevice* device = nullptr;
+    IAudioClient* client = nullptr;
+    if (SUCCEEDED(devices->GetDefaultAudioEndpoint(flow, eConsole, &device)) &&
+        SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client)))) {
+      AnswerInitialize(client);
+    }
+    Release(client);
+    Release(device);
+  }
+  Release(devices);
+}
+}  // namespace
+
 void DontDuckOtherSoundsSoon() {
   // Opening each device's sessions can take seconds (Bluetooth headsets especially): on the window's thread that held
   // up the app's start, so it runs on a thread of its own.
   std::thread([] {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    CallsDontDuckOtherSounds();  // first: before the voice engine opens its streams
     DontDuckOtherSounds(false);  // kept by the call made on the window's thread before joining, not this one's
     if (SUCCEEDED(com)) CoUninitialize();
   }).detach();
