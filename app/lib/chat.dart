@@ -88,6 +88,13 @@ class ChannelChat extends ChangeNotifier {
   /// The newest message when the chat opened: ones arriving while you're in the chat aren't counted as new.
   int _openedNewestSeq = 0;
 
+  /// Once you start typing (or send) in the chat, the "New messages" line goes: you've caught up.
+  void clearUnread() {
+    if (_openedNewestSeq == 0) return;
+    _openedNewestSeq = 0;
+    notifyListeners();
+  }
+
   bool _unseen(ChatMessage m) =>
       openedReadSeq != null && m.seq > openedReadSeq! && m.seq <= _openedNewestSeq && !m.mine && !m.deleted;
 
@@ -335,6 +342,7 @@ class ChannelChat extends ChangeNotifier {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final words = text.trim();
     if (words.isEmpty && picture == null && file == null) return;
+    clearUnread();
     final temp = ChatMessage(
       id: 'pending-${_tempIds++}',
       seq: 0,
@@ -455,6 +463,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// Tells the others you're typing, at most every few seconds; [typing] false when the box is cleared.
   void typingChanged(bool typingNow) {
+    if (typingNow) clearUnread();
     final since = DateTime.now().difference(_typingSent);
     if (typingNow && since < const Duration(seconds: 3)) return;
     if (!typingNow && _typingSent.millisecondsSinceEpoch == 0) return;
