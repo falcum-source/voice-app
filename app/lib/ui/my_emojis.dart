@@ -40,7 +40,7 @@ Future<(Uint8List, String, String)?> pickEmojiPicture(BuildContext context) asyn
       try {
         gif = await cropMoving(bytes, area, width: 128, height: 128);
       } catch (_) {} // one the cropping can't read goes up as it is
-      if (gif.length > 1024 * 1024) throw 'That GIF is too big. It can be up to 1 MB.';
+      if (gif.length > 3 * 1024 * 1024) throw 'That GIF is too big. It can be up to 3 MB.';
       return (gif, 'image/gif', file.name);
     }
     final ready = await emojiPicture(bytes);
@@ -93,7 +93,7 @@ class _MyEmojisListState extends State<MyEmojisList> {
               leading: const Icon(Icons.add_photo_alternate_outlined),
               title: Text('Upload an emoji (${mine.length} of ${MyEmojisList.max})'),
               subtitle: Text(
-                'Use it anywhere: DMs, group chats and every server. PNG, JPEG, WebP or GIF, up to 1 MB. '
+                'Use it anywhere: DMs, group chats and every server. PNG, JPEG or WebP up to 1 MB, GIF up to 3 MB. '
                 '${_touch ? 'Hold' : 'Right-click'} an emoji in a message to save it here.',
                 style: const TextStyle(color: mutedText),
               ),
