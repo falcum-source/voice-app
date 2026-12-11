@@ -572,7 +572,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   if (mediaDir) media.start();
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
-    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
     checkVideo: (...a) => moderation.checkVideo(...a),
@@ -1527,10 +1527,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const only = req.body?.only;
     if (only !== undefined && only !== 'servers' && only !== 'dms') fail(400, 'Mark servers, dms or everything read.');
     let channels = 0;
-    if (only !== 'dms') for (const g of q.groupsOf.all(req.user.id)) channels += chat.readAllIn(g.id, req.user.id);
+    const read = [];
+    if (only !== 'dms') {
+      for (const g of q.groupsOf.all(req.user.id)) {
+        channels += chat.readAllIn(g.id, req.user.id);
+        read.push({ id: g.id, kind: 'server' });
+      }
+    }
     let chats = 0;
-    if (only !== 'servers') for (const g of q.chatsOf.all(req.user.id)) chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+    if (only !== 'servers') {
+      for (const g of q.chatsOf.all(req.user.id)) {
+        chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+        read.push(g);
+      }
+    }
     if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
+    pushRead(read, req.user.id, req.tokenHash);
     return { channels, chats };
   }));
 
@@ -2056,6 +2068,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
       subtitle: `${group.name} · #${channel.name}`, from,
     })));
+  }
+  // Chats someone read (or wrote in) on the device signed in as [session]: their pushes leave Notification Centre on
+  // their iPhones (push.mjs). A DM or group chat once nothing in it is unread; a server once no mention of them or
+  // reply to them is (as the app does for what it has read itself).
+  function pushRead(groups, userId, session) {
+    if (!push.on) return;
+    const targets = [];
+    for (const g of groups) {
+      const target = `${g.kind === 'server' ? 'group' : 'dm'}:${g.id}`;
+      if (!push.shown(userId, target)) continue;
+      const left = chat.unreadOf(g.id, userId);
+      if (g.kind === 'server' ? left.mentions === 0 : !left.unread) targets.push(target);
+    }
+    if (targets.length) push.read(userId, targets, session);
   }
   function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
