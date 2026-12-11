@@ -821,7 +821,7 @@ class PerformanceRecorder extends ChangeNotifier {
       q.label,
       if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
-      'codec ${voice.screenCodec.label}',
+      'codec chosen by the app',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }

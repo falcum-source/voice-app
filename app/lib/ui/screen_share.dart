@@ -46,7 +46,7 @@ Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
     label: choice.label,
     quality: choice.quality,
     withSound: choice.sound,
-    codec: choice.codec,
+    fresh: true,
   );
 }
 
@@ -59,13 +59,10 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
-    this.codec,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
-  /// The codec it goes out in (null where that can't be chosen).
-  final ScreenCodec? codec;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
   final String? cameraId;
@@ -118,10 +115,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   ScreenQuality get _quality => VoiceController.fitting(_picked, _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
-  late ScreenCodec _codec = widget.voice.screenCodec;
   bool _canBetter = false;
-  bool _canAv1 = false;
-  bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -145,14 +139,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       unawaited(_loadSources());
     }
     unawaited(() async {
-      final h265 = await VoiceController.canShareIn('h265'), av1 = await VoiceController.canShareIn('av1');
-      if (mounted && (h265 || av1)) {
-        setState(() {
-          _canBetter = true;
-          _canH265 = h265;
-          _canAv1 = av1;
-        });
-      }
+      if (await VoiceController.canShareIn('av1') && mounted) setState(() => _canBetter = true);
     }());
   }
 
@@ -221,7 +208,6 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           cameraId: camera.deviceId,
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
-          codec: _canBetter ? _codec : null,
         );
       case _ShareKind.screen:
       case _ShareKind.window:
@@ -234,7 +220,6 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
-          codec: _canBetter ? _codec : null,
         );
     }
   }
@@ -345,35 +330,13 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ],
             if (_canBetter) ...[
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  const Text('Codec', style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 12),
-                  DropdownBox<ScreenCodec>(
-                    value: _codec,
-                    items: [
-                      for (final c in ScreenCodec.values)
-                        if (c == _codec ||
-                            c == ScreenCodec.auto ||
-                            c == ScreenCodec.h264 ||
-                            (c == ScreenCodec.av1 && _canAv1) ||
-                            (c == ScreenCodec.h265 && _canH265))
-                          DropdownMenuItem<ScreenCodec>(value: c, child: Text(c.label)),
-                    ],
-                    onChanged: (c) => setState(() => _codec = c ?? _codec),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _codec == ScreenCodec.h264
-                    ? '${_codec.note}.'
-                    : '${_codec.note}. Made on your graphics card. While someone watches who can’t play it, your '
-                          'screen goes out in a codec they play instead.',
-                style: const TextStyle(color: mutedText, fontSize: 12),
+              const Text(
+                'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
+                'H.264 otherwise. It follows who watches while you’re live.',
+                style: TextStyle(color: mutedText, fontSize: 12),
               ),
               for (final failed in VoiceController.codecTrouble.entries)
-                if (_codec != ScreenCodec.h264)
+                if (failed.key == 'av1')
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
