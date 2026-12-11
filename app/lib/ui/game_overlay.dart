@@ -9,6 +9,10 @@
 // screen (phone_chat_box.dart), in a small window of its own above the game with the keyboard (another view of the same
 // app; the main window stays as it is, so Alt+Tab and the taskbar still show the whole app). It closes with its close
 // button, the shortcut again or a click back in the game.
+//
+// While the box has the keyboard, nothing in the main window can take it ([GameChatViews]): opening a server or chat
+// in the box opens it in the main window too, whose message box then asked for the keyboard, and Flutter brings a
+// window whose view takes the keyboard to the front (the whole app came up over the game).
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -192,6 +196,18 @@ class GameChat extends ChangeNotifier {
   bool _busy = false;
   bool _hadKeyboard = false;
 
+  // While the box is open: the main window has the keyboard (it was clicked; the box opens over another app, so not
+  // at first).
+  bool _mainHasKeyboard = false;
+
+  /// Whether what's typed now is for the window [context] is in: while the box is open, for the box, unless the
+  /// main window was clicked. Both are the same app, so each hears the other's keys.
+  static bool keysAreFor(BuildContext context) {
+    final chat = instance;
+    if (!chat.open) return true;
+    return (View.maybeOf(context)?.viewId == chat.viewId) != chat._mainHasKeyboard;
+  }
+
   /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
   /// (it's already there).
   Future<void> toggle() async {
@@ -213,6 +229,7 @@ class GameChat extends ChangeNotifier {
         open = true;
         viewId = view;
         _hadKeyboard = false;
+        _mainHasKeyboard = false;
         notifyListeners();
         windowActive.addListener(_activeChanged);
         // Shown once the box has been drawn (till then its window is invisible). Two frames; at most a quarter
@@ -291,6 +308,12 @@ class GameChatViews extends StatefulWidget {
 class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserver {
   ui.FlutterView? _chat;
 
+  // Around the main window's widgets: while the box is open and the main window doesn't have the keyboard, none of
+  // them can take it (see the top of this file). Set as Windows moves the keyboard, before Flutter's own handling of
+  // it (this is added to the binding before the views are), so the main window's message box gets it back as usual
+  // when the window is clicked.
+  final _mainFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+
   @override
   void initState() {
     super.initState();
@@ -303,7 +326,26 @@ class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     GameChat.instance.removeListener(_update);
+    _mainFocus.dispose();
     super.dispose();
+  }
+
+  // Windows gave a window of the app the keyboard, or took it away.
+  @override
+  void didChangeViewFocus(ui.ViewFocusEvent event) {
+    final chat = GameChat.instance;
+    if (!chat.open) return;
+    if (event.state == ui.ViewFocusState.focused) {
+      chat._mainHasKeyboard = event.viewId != chat.viewId;
+    } else if (event.viewId != chat.viewId) {
+      chat._mainHasKeyboard = false;
+    }
+    _guardMain();
+  }
+
+  void _guardMain() {
+    final chat = GameChat.instance;
+    _mainFocus.descendantsAreFocusable = !chat.open || chat._mainHasKeyboard;
   }
 
   ui.FlutterView? _find() {
@@ -316,6 +358,7 @@ class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserv
   }
 
   void _update() {
+    _guardMain();
     final chat = _find();
     if (chat != _chat) setState(() => _chat = chat);
   }
@@ -330,7 +373,9 @@ class _GameChatViewsState extends State<GameChatViews> with WidgetsBindingObserv
     return ViewCollection(
       views: [
         // The main window's, as runApp has it.
-        WidgetsBinding.instance.wrapWithDefaultView(widget.app),
+        WidgetsBinding.instance.wrapWithDefaultView(
+          Focus.withExternalFocusNode(focusNode: _mainFocus, includeSemantics: false, child: widget.app),
+        ),
         if (chat != null) View(view: chat, child: Builder(builder: widget.chat)),
       ],
     );

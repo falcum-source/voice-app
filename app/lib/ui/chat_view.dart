@@ -60,6 +60,7 @@ import 'media_download.dart';
 import 'picture_full.dart';
 import 'video_view.dart';
 import 'window_active.dart';
+import 'game_overlay.dart' show GameChat;
 import 'settled.dart';
 
 // Bubbles are dark with a thin outline; yours have a tint of the accent colour (green by default).
@@ -543,7 +544,7 @@ class ChatView extends StatefulWidget {
   /// The search for the newest chat on screen (two thumbs dragged down on a phone), as its Ctrl+F does. False when
   /// no chat is on screen; true (doing nothing) when one is but something covers it, such as a dialog.
   static bool openSearch() {
-    final newest = _ChatViewState._open.lastOrNull;
+    final newest = _ChatViewState._newest;
     if (newest == null) return false;
     if (newest.mounted && !newest._isTickets && (ModalRoute.of(newest.context)?.isCurrent ?? true)) {
       unawaited(showMessageSearch(newest.context, newest.widget.state, newest.chat));
@@ -630,6 +631,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The chats open, the newest last: a picture pasted (or dropped on the website) goes to the newest.
   static final _open = <_ChatViewState>[];
+
+  /// The newest chat on screen, in the window that has the keyboard (the in-game chat is a window of its own).
+  static _ChatViewState? get _newest {
+    for (final chat in _open.reversed) {
+      if (chat.mounted && GameChat.keysAreFor(chat.context)) return chat;
+    }
+    return null;
+  }
 
   /// Where each chat was scrolled to when last left (while the app runs), by channel: going back to it (say from a
   /// server to the DM you had open) shows the same place instead of the newest messages. [oldest] is the oldest
@@ -785,7 +794,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
-      wanted: () => _open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true),
+      wanted: () => _newest == this && (ModalRoute.of(context)?.isCurrent ?? true),
       onPictures: _addPictures,
       onDrop: () => setState(() => dropping = false),
       onFiles: (files) =>
@@ -859,8 +868,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // Typing while nothing else takes the keys (say after clicking a message) types into the message box, as if it
   // had been clicked first.
   bool _typedAnywhere(KeyEvent event) {
+    // Typed in the app's other window (the in-game chat over a game, or the main window beside it): not this chat's.
+    if (!mounted || !GameChat.keysAreFor(context)) return false;
     // With messages highlighted: Escape lets them go, Delete deletes them.
-    if (_picking && event is KeyDownEvent && mounted && _open.lastOrNull == this) {
+    if (_picking && event is KeyDownEvent && mounted && _newest == this) {
       final key = event.logicalKey;
       if ((key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.delete) &&
           (ModalRoute.of(context)?.isCurrent ?? true) &&
@@ -875,7 +886,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
       // The search shortcut (Ctrl+F unless changed): the search (the newest chat on screen takes it).
-      if (_open.lastOrNull != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+      if (_newest != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
       unawaited(showMessageSearch(context, widget.state, chat));
       return true;
     }
@@ -884,7 +895,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
     if (_isPaste(event)) {
       // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
-      if (_open.lastOrNull == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
+      if (_newest == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
         unawaited(_pasteClipboard());
       }
       return false;

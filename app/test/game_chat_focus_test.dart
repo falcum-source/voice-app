@@ -1,0 +1,85 @@
+// The in-game chat's own window (ui/game_overlay.dart): while it has the keyboard, nothing in the main window can
+// take it (Flutter brings a window whose view takes the keyboard to the front, over the game).
+import 'dart:ui' show ViewFocusDirection, ViewFocusEvent, ViewFocusState;
+
+import 'package:destinova/ui/game_overlay.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  testWidgets('the main window only takes the keyboard from the in-game chat once Windows gives it', (tester) async {
+    final field = FocusNode();
+    addTearDown(field.dispose);
+    late BuildContext inMain;
+    await tester.pumpWidget(
+      wrapWithView: false,
+      GameChatViews(
+        app: MaterialApp(
+          home: Material(
+            child: Builder(
+              builder: (context) {
+                inMain = context;
+                return TextField(focusNode: field);
+              },
+            ),
+          ),
+        ),
+        chat: (_) => const SizedBox(),
+      ),
+    );
+    final chat = GameChat.instance;
+    void windows(int view, ViewFocusState state) => tester.binding.handleViewFocusChanged(
+      ViewFocusEvent(viewId: view, state: state, direction: ViewFocusDirection.undefined),
+    );
+    void setOpen(bool open) {
+      chat
+        ..open = open
+        ..viewId = open ? 99 : null
+        // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+        ..notifyListeners();
+    }
+
+    addTearDown(() => setOpen(false));
+    final main = tester.view.viewId;
+
+    // No box: as always.
+    field.requestFocus();
+    await tester.pump();
+    expect(field.hasFocus, isTrue);
+    expect(GameChat.keysAreFor(inMain), isTrue);
+    windows(main, ViewFocusState.unfocused); // a game comes in front
+    await tester.pump();
+    expect(field.hasFocus, isFalse);
+
+    // The box opens over the game and gets the keyboard: a chat opening in the main window can't take it.
+    setOpen(true);
+    windows(99, ViewFocusState.focused);
+    field.requestFocus();
+    await tester.pump();
+    expect(field.hasFocus, isFalse);
+    expect(GameChat.keysAreFor(inMain), isFalse);
+
+    // The main window clicked: it has the keyboard again, and its message box is back as it was.
+    windows(99, ViewFocusState.unfocused);
+    windows(main, ViewFocusState.focused);
+    await tester.pump();
+    expect(field.hasFocus, isTrue);
+    expect(GameChat.keysAreFor(inMain), isTrue);
+
+    // Back in the box.
+    windows(main, ViewFocusState.unfocused);
+    windows(99, ViewFocusState.focused);
+    await tester.pump();
+    field.requestFocus();
+    await tester.pump();
+    expect(field.hasFocus, isFalse);
+
+    // The box closed: as always.
+    setOpen(false);
+    expect(GameChat.keysAreFor(inMain), isTrue);
+    windows(main, ViewFocusState.focused);
+    field.requestFocus();
+    await tester.pump();
+    expect(field.hasFocus, isTrue);
+  });
+}
