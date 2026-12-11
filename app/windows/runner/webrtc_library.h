@@ -22,4 +22,9 @@
 // Call first thing in wWinMain, before anything loads the plugins.
 void PickWebRtcLibrary();
 
+// This copy won't be the app after all (it hands over to the one that's open, or opens itself again as
+// administrator): false takes back the "-starting" it wrote, so the next start doesn't take it for a start that
+// failed. True writes it again (it carries on as the app after all). Nothing without a trial library.
+void SetWebRtcLibraryStarting(bool starting);
+
 #endif  // RUNNER_WEBRTC_LIBRARY_H_
