@@ -547,6 +547,17 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // Saved profile looks: a profile picture and/or banner kept aside, to switch back to later (Settings → Profile).
+  db.exec(`CREATE TABLE IF NOT EXISTS profile_saves (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    avatar BLOB,
+    avatar_type TEXT,
+    banner BLOB,
+    banner_type TEXT,
+    created_at INTEGER NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS profile_saves_by_user ON profile_saves(user_id, created_at)');
   // Why the apps closed unexpectedly (Android keeps a record of it; the app sends it at its next start), for finding
   // crashes nobody can show us. Only the newest few hundred are kept.
   db.exec(`CREATE TABLE IF NOT EXISTS crash_reports (

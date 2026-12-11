@@ -20,6 +20,7 @@ import { createCops } from './cops.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
+import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
@@ -28,6 +29,7 @@ import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOU
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { createPush } from './push.mjs';
+import { aloneWatch } from './alone.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -99,7 +101,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -273,6 +275,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
+    profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner
+      FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
+    profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
+    profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
+    addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, created_at)
+      SELECT ?, u.id, a.image, a.type, b.image, b.type, ? FROM users u
+      LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
+    dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
+    avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
     profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
@@ -1452,6 +1463,45 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     res.set('content-type', banner.type).end(Buffer.from(banner.image));
   });
 
+  // ---------- Saved profile looks ----------
+  // Your profile picture and banner as they are now, kept aside (up to MAX_PROFILE_SAVES) so you can switch back to
+  // them later without uploading them again. Using one puts both back as they were saved: one saved without a banner
+  // takes your banner off (the banner colour stays).
+  const MAX_PROFILE_SAVES = 12;
+  const saveShape = row => ({ id: row.id, at: row.created_at, avatar: !!row.has_avatar, banner: !!row.has_banner });
+  app.get('/api/me/profile-saves', auth, route(req =>
+    ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES })));
+  app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id)) fail(400, 'Add a profile picture or banner first.');
+    if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
+      fail(400, `You can keep up to ${MAX_PROFILE_SAVES} saved looks. Delete one first.`);
+    }
+    const id = randomUUID();
+    q.addProfileSave.run(id, now(), req.user.id);
+    return { save: saveShape(q.profileSaves.all(req.user.id).find(s => s.id === id)) };
+  }));
+  app.get('/api/me/profile-saves/:id/:part', auth, (req, res, next) => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    const part = req.params.part === 'avatar' || req.params.part === 'banner' ? req.params.part : null;
+    if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
+  });
+  app.post('/api/me/profile-saves/:id/use', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    if (!save) fail(404, 'That saved look is gone.');
+    // Checked again: a picture Destinova's moderators blocked since it was saved can't come back this way.
+    if (save.avatar) await moderation.checkPicture(Buffer.from(save.avatar), save.avatar_type, req.user, { where: 'a profile picture' });
+    if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, req.user, { where: 'a profile banner' });
+    transaction(() => {
+      if (save.avatar) q.putAvatar.run(req.user.id, save.avatar, save.avatar_type, now());
+      else q.dropAvatar.run(req.user.id);
+      if (save.banner) q.putBanner.run(req.user.id, save.banner, save.banner_type, now());
+      else q.dropBanner.run(req.user.id);
+    });
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
+
   // ---------- Servers ----------
   app.get('/api/groups', auth, route(async req => {
     const rows = q.groupsOf.all(req.user.id);
@@ -2330,7 +2380,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Server emojis and icon ----------
   // A server's own emojis (up to 50), put up by people who may change its settings: a name (2–32 letters, digits or
-  // _) and a picture (PNG, JPEG, WebP or GIF, up to 1 MB). Messages and reactions use them as :name:, so apps that
+  // _) and a picture (PNG, JPEG or WebP up to 1 MB, a GIF up to 3 MB). Messages and reactions use them as :name:, so apps that
   // don't know them show the name. Anyone in the server can see them.
   const MAX_EMOJIS = 50;
   const eq = {
@@ -2362,11 +2412,23 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const pictureBody = express.raw({ type: () => true, limit: MAX_SERVER_PICTURE_BYTES });
   const readServerPicture = (req, res, next) => pictureBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Pictures here can be up to 1 MB.') : error));
+  // An emoji (a server's or your own): a GIF can be up to 3 MB, any other picture up to 1 MB.
+  const MAX_GIF_EMOJI_BYTES = 3 * 1024 * 1024;
+  const emojiBody = express.raw({ type: () => true, limit: MAX_GIF_EMOJI_BYTES });
+  const readEmojiPicture = (req, res, next) => emojiBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Emojis can be up to 3 MB (a GIF) or 1 MB.') : error));
   const pictureIn = req => {
     const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const type = bytes.length && imageType(bytes);
     if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
     return { bytes, type };
+  };
+  const emojiPictureIn = req => {
+    const picture = pictureIn(req);
+    if (picture.type !== 'image/gif' && picture.bytes.length > MAX_SERVER_PICTURE_BYTES) {
+      fail(413, 'That picture is too big. Emojis can be up to 1 MB (a GIF up to 3 MB).');
+    }
+    return picture;
   };
   const sendPicture = (req, res, picture, version) => {
     const etag = `"${version}"`;
@@ -2381,10 +2443,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   // POST the picture's bytes, with the name in ?name=.
-  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const name = emojiName(req.query.name);
-    const { bytes, type } = pictureIn(req);
+    const { bytes, type } = emojiPictureIn(req);
     if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
     if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
@@ -2476,9 +2538,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Yours, and those of the servers you're in (by server).
   app.get('/api/me/custom-emojis', auth, route(req => myEmojis(req.user.id)));
   // POST the picture's bytes, with the name in ?name=.
-  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const name = emojiName(req.query.name);
-    const { bytes, type } = pictureIn(req);
+    const { bytes, type } = emojiPictureIn(req);
     roomForEmoji(req.user.id);
     if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
@@ -2605,6 +2667,34 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const banner = group && eq.banner.get(group.id);
     if (!banner) return next(new ApiError(404, 'No banner.'));
     res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
+  });
+  // The invite as a picture of the app's invite card (invite-card.mjs), what the link shows in Discord and other apps.
+  // Kept for the same server and look (the counts included), so a link shared in a busy chat is drawn once.
+  const cards = new Map();
+  const inviteCardFacts = group => {
+    const members = q.members.all(group.id);
+    return { name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      bannerAt: eq.bannerAt.get(group.id)?.updated_at ?? 0, iconAt: eq.iconAt.get(group.id)?.updated_at ?? 0,
+      button: inviteButtonOf(rq.settings.get(group.id)) };
+  };
+  const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
+  app.get('/invite/:code/card.png', async (req, res, next) => {
+    try {
+      const group = q.groupByCode.get(codeOf(req.params.code));
+      if (!group) return next(new ApiError(404, 'No such invite.'));
+      const facts = inviteCardFacts(group);
+      const key = `${group.id}:${cardVersion(facts)}`;
+      let png = cards.get(key);
+      if (!png) {
+        png = await inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+          icon: facts.iconAt ? eq.icon.get(group.id)?.image : null });
+        if (!png) return next(new ApiError(404, 'No card.'));
+        cards.set(key, png);
+        if (cards.size > 200) cards.delete(cards.keys().next().value);
+      }
+      res.set({ 'cache-control': 'public, max-age=3600', 'content-type': 'image/png' }).end(png);
+    } catch (e) { next(e); }
   });
 
   // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
@@ -3148,6 +3238,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (voiceStates.size > 20000) voiceStates.clear();
     voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
     groupChanged(group.id);
+  }));
+
+  // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
+  // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
+  const alone = aloneWatch({
+    liveKit, limitMs: aloneMs, now,
+    onRemoved: name => {
+      const room = q.room.get(name.slice(voiceRoom('').length));
+      if (room) groupChanged(room.group_id);
+    },
+  });
+  if (liveKit?.rooms) setInterval(() => void alone.check(), aloneCheckMs).unref();
+  app.post('/api/rooms/:roomId/stay', auth, route(req => {
+    const { room } = roomFor(req);
+    alone.stay(voiceRoom(room.id), req.user.id);
   }));
 
   // The app has just connected to a room's voice: everyone with the group open sees you there at once.
@@ -4072,10 +4177,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       const members = group ? q.memberCount.get(group.id).n : 0;
+      // The picture: the app's invite card (banner, picture, name, counts, Join button) where the server can draw it,
+      // else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
-      const banner = bannerAt && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}/banner?v=${bannerAt.toString(36)}`;
+      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}`;
+      const image = group && (canDrawCards()
+        ? `${base}/card.png?v=${cardVersion(inviteCardFacts(group))}`
+        : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, banner)
+        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {

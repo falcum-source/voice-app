@@ -68,10 +68,14 @@ on:
         description: 'With "apps" (test builds only): the Windows app''s WebRTC library from another release than webrtc-win-h264, e.g. webrtc-win-h264-next (a library built from a branch with libwebrtc.yml, to try encoder changes). The next test build goes back to the usual one'
         type: string
         default: ''
+      webrtc_from_run:
+        description: 'With "apps", releases too: the Windows app''s libwebrtc.dll taken exactly as it was in an earlier build''s Windows installer, to put a library testers tried live. That build''s run id, then /folder (default webrtc-trial, its first trial library; webrtc-trial-2 for the second; . for its usual one)'
+        type: string
+        default: ''
       webrtc_trial:
         description: 'Test Windows apps: trial WebRTC libraries to compare with the usual one (Settings → Performance picks one; from the next start). The releases they come from, space separated; empty for none. One that doesn''t exist is skipped. What each should fix: .github/webrtc-libraries.json'
         type: string
-        default: webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies
+        default: webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies webrtc-win-bitrate-cap
       intel_mac:
         description: Build the iPhone app on GitHub's Intel Macs instead of the Apple Silicon ones (both Xcode 26), if those are too busy to start
         type: boolean
@@ -215,6 +219,8 @@ jobs:
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
           if [ -d server/update-notes ]; then cp -r server/update-notes out/; fi
+          # The font the picture of a shared invite link is drawn with (server/invite-card.mjs).
+          cp -r server/fonts out/
           printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
@@ -480,6 +486,8 @@ jobs:
   windows:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows)
     runs-on: windows-latest
+    # actions: read for "webrtc_from_run" (an earlier run's installer).
+    permissions: { contents: read, actions: read }
     defaults: { run: { working-directory: app } }
     env:
       # Code signing with Azure Artifact Signing (secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
@@ -593,6 +601,31 @@ jobs:
           if (-not (Test-Path $dll)) { throw "libwebrtc.dll isn't in $env:APP_TAG's installer" }
           Copy-Item $dll build\windows\x64\runner\Release\libwebrtc.dll -Force
           Write-Host "Using $env:APP_TAG's libwebrtc.dll ($((Get-FileHash $dll).Hash))"
+      # "webrtc_from_run": the exact libwebrtc.dll an earlier build carried (e.g. the trial library testers said works),
+      # not a rebuild of it. Taken from that run's installer, installed silently into a folder of its own here.
+      - name: WebRTC library from an earlier build
+        if: github.event_name == 'workflow_dispatch' && inputs.webrtc_from_run != '' && env.APP_TAG == ''
+        timeout-minutes: 10
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}', FROM: '${{ inputs.webrtc_from_run }}' }
+        run: |
+          $run, $folder = $env:FROM -split '/', 2
+          if (-not $folder) { $folder = 'webrtc-trial' }
+          $work = Join-Path $env:RUNNER_TEMP 'webrtc-from-run'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          gh run download $run -R $env:GITHUB_REPOSITORY -n destinova-windows-installer -D $work
+          if ($LASTEXITCODE -ne 0) { throw "No Windows installer in run $run" }
+          $dir = Join-Path $work 'installed'
+          $setup = Start-Process (Join-Path $work 'DestinovaSetup.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=$dir" -PassThru
+          if (-not $setup.WaitForExit(300000)) { $setup | Stop-Process -Force; throw "Run $run's installer didn't finish" }
+          Start-Sleep -Seconds 3
+          Get-Process destinova -ErrorAction SilentlyContinue | Stop-Process -Force
+          $from = if ($folder -eq '.') { $dir } else { Join-Path $dir $folder }
+          $dll = Join-Path $from 'libwebrtc.dll'
+          if (-not (Test-Path $dll)) { throw "libwebrtc.dll isn't in $folder of run $run's installer" }
+          $name = Get-Content (Join-Path $from 'name.txt') -Raw -ErrorAction SilentlyContinue
+          Copy-Item $dll build\windows\x64\runner\Release\libwebrtc.dll -Force
+          Write-Host "Using run $run's $folder libwebrtc.dll: $name ($((Get-FileHash $dll).Hash))"
       # The Microsoft C++ runtime the app needs, so it also starts on PCs that don't have it installed.
       - name: Add the C++ runtime
         shell: pwsh
@@ -613,7 +646,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: '${{ github.token }}'
-          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies' }}"
+          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.webrtc_trial || 'webrtc-win-h264-next webrtc-win-h264-keyframes webrtc-win-h265-copies webrtc-win-bitrate-cap' }}"
           WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}"
         run: ../.github/add-webrtc-trial.ps1
       # Signs the app's own files (destinova.exe, libwebrtc.dll, the plugins' and FFmpeg's DLLs): every .exe/.dll that

@@ -155,7 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListenableBuilder(
       listenable: Listenable.merge([state, state.voice]),
       builder: (context, _) {
-        final wide = MediaQuery.sizeOf(context).width >= 820;
+        final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
         state.wideLayout = wide;
         return wide ? _WideLayout(state) : _PhoneLayout(state);
       },
@@ -1261,7 +1261,7 @@ class _RailItem extends StatelessWidget {
 
 void openFriendsScreen(BuildContext context, AppState state) {
   state.loadFriends().catchError((Object _) {});
-  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => FriendsScreen(state)));
+  Navigator.push(context, PhonePageRoute<void>(builder: (_) => FriendsScreen(state)));
 }
 
 /// The server list in the phone menu.

@@ -1,7 +1,8 @@
 {
   "_": "What each Windows WebRTC library should fix, shown to testers under Usual and Trial in Settings → Performance (add-webrtc-trial.ps1). Key: the library's release tag. Change it here when a library is rebuilt for something else.",
   "webrtc-win-h264": "H.264 streams as before 9 December: the encoder no longer changes its own bitrate, which made a key frame about every second (blocky, heavier)",
-  "webrtc-win-h264-next": "H.264 and AV1 streams: key frames only when asked for, not one a second (less blocky in games; the sharer on this one, the report counts them). AV1 on the graphics card, encoded and decoded (Go live, Codec: AV1 or Automatic). H.265 as before",
+  "webrtc-win-h264-next": "AV1 on the graphics card, encoded and decoded: with this one a shared screen goes out in AV1 when everyone watching plays it (the sharer on this one; RTX 40, RX 7000, Arc or newer). H.264 and H.265 as on the usual one",
   "webrtc-win-h264-keyframes": "Blocky H.264 streams in games: far fewer key frames (the sharer on this one). The report says why each key frame came",
-  "webrtc-win-h265-copies": "H.265 streams with 720p and 360p copies: viewers can pick 720p or 360p under Watch in (the sharer on this one, sharing in H.265)"
+  "webrtc-win-h265-copies": "H.265 streams with 720p and 360p copies: viewers can pick 720p or 360p under Watch in (the sharer on this one, sharing in H.265)",
+  "webrtc-win-bitrate-cap": "Trial 1 with a hard limit on the bitrate: an AV1 or H.264 stream never sends more than the bitrate set in Go live, also when the picture changes a lot (the sharer on this one; the report says what the limit did)"
 }

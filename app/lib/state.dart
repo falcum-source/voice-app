@@ -18,6 +18,7 @@ import 'live.dart';
 import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
+import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
 import 'push.dart';
@@ -39,6 +40,7 @@ class AppState extends ChangeNotifier {
           .catchError((Object _) {})
           .then((_) => loadDms().catchError((Object _) {})),
     );
+    voice.onStayAlone = (roomId) => unawaited(api.stayInVoice(roomId).catchError((Object _) {}));
     // Muted or deafened in a server's room: everyone with the server open sees it (a DM call shows only to those in it).
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
       if (!voice.dmCall) unawaited(api.voiceState(roomId, micOff: micOff, deafened: deafened).catchError((Object _) {}));
@@ -793,6 +795,16 @@ class AppState extends ChangeNotifier {
     }
     Avatars.instance.put(user!.username, bytes);
     notifyListeners();
+  }
+
+  /// Switches to a saved look ([ProfileSave]): its picture ([avatar], already fetched for its tile; null for none)
+  /// and banner ([banner]) become yours again. Gives your profile as it is now.
+  Future<ProfileLook> useProfileSave(String id, {Uint8List? avatar, Uint8List? banner}) async {
+    final look = await api.useProfileSave(id);
+    Avatars.instance.put(user!.username, avatar);
+    if (look.banner case final version? when banner != null) Banners.instance.put(user!.id, version, banner);
+    notifyListeners();
+    return look;
   }
 
   /// A new username for you (name, and the 4 numbers after the # if [tag] is given). Your picture moves with you

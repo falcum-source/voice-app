@@ -1,6 +1,6 @@
 // Why the Android or Windows app last closed unexpectedly (see MainActivity.kt and windows/runner/crash_windows.h):
-// looked up at each start. A new one is sent to the server for us to read, kept on the device, and shown with a
-// "Copy report" button so the person can send it to us themselves (in Discord, for example).
+// looked up at each start. A new one is sent to the server for us to read and kept on the device; on Android it is
+// also shown with a "Copy report" button (Windows sends it quietly; see main.dart).
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';

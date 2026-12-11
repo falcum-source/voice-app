@@ -11,7 +11,7 @@ bool get _touch => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetP
 
 /// A page (a chat, the members) that slides in from the right on a phone and goes back with a swipe to the right
 /// that starts anywhere on it. Elsewhere it's an ordinary page.
-class SwipeBackRoute<T> extends MaterialPageRoute<T> {
+class SwipeBackRoute<T> extends PhonePageRoute<T> {
   SwipeBackRoute({required super.builder});
 
   @override
@@ -140,6 +140,36 @@ class _SwipeBackDetectorState extends State<_SwipeBackDetector> {
       onHorizontalDragCancel: () => _end(0),
       child: widget.child,
     );
+  }
+}
+
+/// Wide enough for the PC layout (home_screen.dart's breakpoint): a chat, the members and the call show beside the
+/// lists there, not as pages of their own.
+const wideLayoutWidth = 820.0;
+
+/// A page only the phone layout opens (a chat, the members, Friends, the call), which the PC layout shows in its main
+/// area instead. A Windows window made narrow uses the phone layout; made wide again, such pages close by themselves
+/// (without closing their chat, which then shows beside the lists), or they'd stay over the PC layout with the same
+/// chat open twice. [onWide] runs as the page closes that way (e.g. to show the call in the main area).
+class PhonePageRoute<T> extends MaterialPageRoute<T> {
+  PhonePageRoute({required super.builder, this.onWide});
+  final VoidCallback? onWide;
+  bool _closingForWide = false;
+
+  @override
+  Widget buildContent(BuildContext context) {
+    final page = super.buildContent(context);
+    if (!_closingForWide && MediaQuery.sizeOf(context).width >= wideLayoutWidth) {
+      _closingForWide = true;
+      // After the frame: not in the middle of building, and the page may be under another one (Settings).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final nav = navigator;
+        if (nav == null || !isActive) return;
+        onWide?.call();
+        nav.removeRoute(this);
+      });
+    }
+    return page;
   }
 }
 

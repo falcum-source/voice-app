@@ -2252,6 +2252,29 @@ class Api {
     }
   }
 
+  /// Your saved looks (a profile picture and/or banner kept aside to switch back to), newest first, and how many you
+  /// can keep.
+  Future<(List<ProfileSave>, int)> profileSaves() async {
+    final json = await _send('GET', '/api/me/profile-saves');
+    return (
+      [for (final s in (json['saves'] as List?) ?? const []) ProfileSave.fromJson(s as Map<String, dynamic>)],
+      (json['max'] as num?)?.toInt() ?? 12,
+    );
+  }
+
+  /// Keeps your profile picture and banner as they are now as a saved look.
+  Future<ProfileSave> addProfileSave() async =>
+      ProfileSave.fromJson((await _send('POST', '/api/me/profile-saves'))['save'] as Map<String, dynamic>);
+
+  /// A saved look's profile picture or banner ([part]: 'avatar' or 'banner'); null if it has none.
+  Future<Uint8List?> profileSavePicture(String id, String part) => _bytes('GET', '/api/me/profile-saves/$id/$part');
+
+  /// Puts a saved look's profile picture and banner back (one it has none of is removed). Gives your profile now.
+  Future<ProfileLook> useProfileSave(String id) async =>
+      ProfileLook.fromJson((await _send('POST', '/api/me/profile-saves/$id/use'))['profile'] as Map<String, dynamic>);
+
+  Future<void> deleteProfileSave(String id) => _send('DELETE', '/api/me/profile-saves/$id');
+
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
@@ -2504,7 +2527,7 @@ class Api {
   Future<Group> addGroupGifEmoji(String groupId, String url, String name) =>
       _groupFrom(_send('POST', '/api/me/custom-emojis/gif', {'url': url, 'name': name, 'groupId': groupId}));
 
-  /// Puts up an emoji of your own (PNG, JPEG, WebP or GIF, up to 1 MB).
+  /// Puts up an emoji of your own (PNG, JPEG or WebP up to 1 MB, GIF up to 3 MB).
   Future<MyEmojis> addMyEmoji(String name, Uint8List bytes, String type) async => MyEmojis.fromJson(
     jsonDecode(
           utf8.decode(
@@ -2714,6 +2737,9 @@ class Api {
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
+
+  /// "Stay" in the "Still there?" popup: the server's own time alone in [roomId] starts again too (server/alone.mjs).
+  Future<void> stayInVoice(String roomId) => _send('POST', '/api/rooms/$roomId/stay');
 
   /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
   Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
@@ -3466,6 +3492,21 @@ class ProfileLook {
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
     banner: json['banner'] as String?,
     cardStyle: json['cardStyle'] as String?,
+  );
+}
+
+/// A saved look: a profile picture and/or banner kept aside (Settings → Profile) to switch back to.
+class ProfileSave {
+  const ProfileSave({required this.id, required this.at, required this.avatar, required this.banner});
+  final String id;
+  final DateTime at;
+  final bool avatar;
+  final bool banner;
+  factory ProfileSave.fromJson(Map<String, dynamic> json) => ProfileSave(
+    id: json['id'] as String,
+    at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num?)?.toInt() ?? 0),
+    avatar: json['avatar'] == true,
+    banner: json['banner'] == true,
   );
 }
 

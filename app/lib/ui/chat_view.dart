@@ -187,6 +187,7 @@ class _ChannelTitle extends StatelessWidget {
             context,
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
+            activity: other.activity,
             person: other.username,
           );
         },
@@ -196,7 +197,8 @@ class _ChannelTitle extends StatelessWidget {
   }
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
-  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, String? person}) => Row(
+  /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
+  Widget _row(BuildContext context, Widget? picture, {CustomStatus? custom, Activity? activity, String? person}) => Row(
     children: [
       if (picture != null)
         picture
@@ -222,7 +224,28 @@ class _ChannelTitle extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
             ),
-            if (custom != null) CustomStatusLine(custom),
+            if (activity != null)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
+                    size: 14,
+                    color: mutedText,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                    ),
+                  ),
+                ],
+              )
+            else if (custom != null)
+              CustomStatusLine(custom),
           ],
         ),
       ),
@@ -2879,6 +2902,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
+          onReact: (emoji) => _react(m, emoji).catchError((Object e) {
+            if (mounted) showError(context, e);
+          }),
           onEdit: _editable(m) ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
@@ -3909,7 +3935,7 @@ class _Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (message.kind == 'audit') return _AuditLine(message, api: api, group: group);
+    if (message.kind == 'audit') return _AuditLine(message, api: api, group: group, onPerson: onPerson);
     if (message.kind == 'update') return _UpdatePost(message);
     if (message.kind == 'level') return _LevelUpNotice(message);
     final joined = message.kind == 'join';
@@ -4034,10 +4060,28 @@ class _LevelUpNotice extends StatelessWidget {
 
 /// A line of a server's audit log: who did what, and when.
 class _AuditLine extends StatelessWidget {
-  const _AuditLine(this.message, {required this.api, this.group});
+  const _AuditLine(this.message, {required this.api, this.group, this.onPerson});
   final ChatMessage message;
   final Api api;
   final Group? group;
+
+  /// Opens the card of whoever did it: their name can be tapped.
+  final void Function(ChatMessage message)? onPerson;
+
+  InlineSpan _name() {
+    final text = group?.nameOf(message.username) ?? shownName(message.username);
+    final style = nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white));
+    final open = onPerson == null || message.userId.isEmpty ? null : () => onPerson!(message);
+    if (open == null) return TextSpan(text: text, style: style);
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(onTap: open, child: Text(text, style: style)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4059,10 +4103,7 @@ class _AuditLine extends StatelessWidget {
                 Text.rich(
                   TextSpan(
                     children: [
-                      TextSpan(
-                        text: group?.nameOf(message.username) ?? shownName(message.username),
-                        style: nameStyleOf(message.username, const TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
-                      ),
+                      _name(),
                       TextSpan(text: ' ${message.text}'),
                     ],
                   ),
@@ -4248,6 +4289,7 @@ class _MessageRow extends StatefulWidget {
     required this.onReply,
     this.onEdit,
     required this.onReactions,
+    required this.onReact,
     required this.onForward,
     required this.onDelete,
     required this.onReport,
@@ -4274,6 +4316,9 @@ class _MessageRow extends StatefulWidget {
   /// Your own message: changes it (null for others' messages).
   final VoidCallback? onEdit;
   final VoidCallback onReactions;
+
+  /// Adds this reaction for you (a tap on one in the badge when you haven't reacted yet).
+  final void Function(String emoji) onReact;
   final VoidCallback onForward;
   final VoidCallback onDelete;
   final VoidCallback onReport;
@@ -4400,7 +4445,7 @@ class _MessageRowState extends State<_MessageRow> {
             opacity: widget.hidden ? 0 : 1,
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxBubble),
-              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions),
+              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
             ),
           ),
         ),
@@ -4751,11 +4796,12 @@ int _emojiCount(String text) {
 
 /// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its top corner.
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions});
+  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
   final ChannelChat chat;
   final bool lifted;
   final VoidCallback? onReactions;
+  final void Function(String emoji)? onReact;
 
   @override
   Widget build(BuildContext context) {
@@ -5045,8 +5091,26 @@ class _Bubble extends StatelessWidget {
     // Reactions sit as a small badge on the bubble's top corner (on the side facing the middle), as in iMessage.
     final shown = [for (final r in m.reactions) r.emoji];
     final count = m.reactions.fold(0, (n, r) => n + r.users.length);
+    // Without a reaction of your own, tapping one of the emojis adds it for you (holding or right-clicking the
+    // badge still shows who reacted). With one, a tap shows who reacted, where you can also take yours off.
+    final joining = onReact != null && !m.reactions.any((r) => r.mine);
+    Widget emojiIn(String e) {
+      final glyph = EmojiGlyph(e, size: 14, group: group);
+      if (!joining) return glyph;
+      return Tooltip(
+        message: 'React with this',
+        waitDuration: const Duration(milliseconds: 600),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onReact!(e),
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 1), child: glyph),
+        ),
+      );
+    }
     final badge = GestureDetector(
       onTap: onReactions,
+      onLongPress: joining ? onReactions : null,
+      onSecondaryTap: joining ? onReactions : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
@@ -5057,7 +5121,7 @@ class _Bubble extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final e in shown.take(3)) EmojiGlyph(e, size: 14, group: group),
+            for (final e in shown.take(3)) emojiIn(e),
             if (count > 1)
               Padding(
                 padding: const EdgeInsets.only(left: 3),
@@ -5293,28 +5357,72 @@ class _LinkTextState extends State<_LinkText> {
     final open = _opened.contains(block);
     final points = inside.where((l) => l.bullet != null).length;
     final name = parseInline(title).map((s) => s.text).join();
+    const time = Duration(milliseconds: 240);
+    // No box: the title in bold with a turning arrow; what's inside slides open and fades in under a thin line.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: OutlinedButton.icon(
-            onPressed: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
-            icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
-            label: Text(points > 0 ? '$name ($points)' : name),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: accent,
-              side: BorderSide(color: accent.withValues(alpha: .45)),
-              visualDensity: VisualDensity.compact,
+        MouseRegion(
+          cursor: inside.isEmpty ? MouseCursor.defer : SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: inside.isEmpty ? null : () => setState(() => open ? _opened.remove(block) : _opened.add(block)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedRotation(
+                    turns: open ? .25 : 0,
+                    duration: time,
+                    curve: Curves.easeOutCubic,
+                    child: Icon(Icons.chevron_right_rounded, size: 20, color: accent),
+                  ),
+                  const SizedBox(width: 2),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(
+                        style: style.copyWith(fontWeight: FontWeight.w800, color: accent),
+                        children: [
+                          TextSpan(text: name),
+                          if (points > 0)
+                            TextSpan(
+                              text: '  $points',
+                              style: TextStyle(fontWeight: FontWeight.w600, color: accent.withValues(alpha: .6)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-        if (open)
-          Padding(
-            padding: const EdgeInsets.only(left: 6, top: 2),
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: open ? 1 : 0),
+          duration: time,
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) => t == 0
+              ? const SizedBox.shrink()
+              : ClipRect(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    heightFactor: t,
+                    widthFactor: 1,
+                    child: Opacity(opacity: t, child: child),
+                  ),
+                ),
+          child: Container(
+            margin: const EdgeInsets.only(left: 9, top: 2, bottom: 2),
+            padding: const EdgeInsets.only(left: 10),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: accent.withValues(alpha: .35), width: 2)),
+            ),
             child: Text.rich(TextSpan(style: style, children: spans)),
           ),
+        ),
       ],
     );
   }

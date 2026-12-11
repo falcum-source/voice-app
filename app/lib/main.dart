@@ -117,9 +117,11 @@ void launch(AppState state) {
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Windows: a freeze is written down with where it was stuck (freeze_watch.dart), sent like a crash.
   FreezeWatch.start();
-  // Android and Windows: if the app closed unexpectedly last time, says so, with the report to copy (and sends it to us).
+  // Android and Windows: if the app closed unexpectedly last time, sends the report to us and keeps it (Settings, "Last
+  // crash report"). Android says so with the report to copy; Windows sends it quietly, as a restart or shutdown of the
+  // computer can look like a crash there.
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
-    if (report != null) app.showCrash(report);
+    if (report != null && defaultTargetPlatform != TargetPlatform.windows) app.showCrash(report);
   }));
   // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
   // once (the first start) to allow Destinova to install its updates.

@@ -559,6 +559,14 @@ test('servers can have their own emojis and an icon', async () => {
   assert.equal((await upload(owner.token, 'x')).status, 400, 'names are 2 or more');
   assert.equal((await upload(owner.token, 'nope', Buffer.from('nope'))).status, 400, 'only pictures');
   assert.equal((await upload(member.token, 'mine')).status, 403, 'needs Manage server');
+  // A GIF can be up to 3 MB; any other picture up to 1 MB.
+  const gifOf = size => Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(size - 6)]);
+  assert.equal((await upload(owner.token, 'big_png', Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)]))).status, 413);
+  assert.equal((await upload(owner.token, 'huge_gif', gifOf(3 * 1024 * 1024 + 1))).status, 413);
+  res = await upload(owner.token, 'big_gif', gifOf(2.5 * 1024 * 1024));
+  assert.equal(res.status, 200);
+  const bigGifId = (await res.json()).group.emojis.find(e => e.name === 'big_gif').id;
+  assert.equal((await api('DELETE', `/api/emojis/${bigGifId}`, { token: owner.token })).status, 200);
 
   // Members see it, and can fetch its picture.
   g = (await api('GET', `/api/groups/${group.id}`, { token: member.token })).body.group;
@@ -593,7 +601,7 @@ test('servers can have their own emojis and an icon', async () => {
   const inServer = (await api('GET', `/api/users/${owner.user.id}?server=${group.id}`, { token: member.token })).body;
   assert.ok(inServer.serverJoinedAt > 0 && inServer.serverJoinedAt <= Date.now());
   assert.equal((await fetch(`${base}/api/groups/${group.id}/icon`, { headers: { authorization: 'Bearer ' + member.token } })).status, 200);
-  // A moving GIF icon can be up to 5 MB (emojis stay at 1 MB).
+  // A moving GIF icon can be up to 5 MB (GIF emojis up to 3 MB).
   const bigGif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(3 * 1024 * 1024)]);
   res = await fetch(`${base}/api/groups/${group.id}/icon`, { method: 'PUT', body: bigGif,
     headers: { 'content-type': 'image/gif', authorization: 'Bearer ' + owner.token } });

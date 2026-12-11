@@ -586,7 +586,7 @@ void openCurrentCall(BuildContext context, AppState state) {
     final chat = state.chat!;
     navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
   } else {
-    navigator.push(MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
+    navigator.push(PhonePageRoute<void>(builder: (_) => VoiceScreen(state), onWide: () => unawaited(state.openCall())));
   }
 }
 

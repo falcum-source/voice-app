@@ -136,6 +136,14 @@ HWND presses_window = nullptr;  // on the window's thread: gets the presses from
 constexpr UINT kPressMessage = WM_APP + 0x51;
 constexpr UINT kUpdateHooksMessage = WM_APP + 0x52;
 constexpr UINT kToggleMessage = WM_APP + 0x53;
+// The mute, deafen and in-game chat shortcuts, also registered with Windows (RegisterHotKey) where they can be:
+// Windows doesn't show the hooks the keys pressed in a window of an app run as administrator (many games with
+// anti-cheat, e.g. Zenless Zone Zero), but it still delivers a registered shortcut. The game doesn't get that key
+// then. Not for a key that types something without Ctrl or Alt (it would stop typing it everywhere), a mouse button,
+// or a shortcut another app already has: those stay with the hook only. (Push to talk needs the key let go too, so
+// it stays with the hook.)
+constexpr int kHotkeyId = 1;  // + which: 0 mute, 1 deafen, 2 the in-game chat
+int hotkeys[3] = {0, 0, 0};  // the shortcuts registered now (packed), or 0
 
 bool IsMouseKey(int key) { return key == VK_MBUTTON || key == VK_XBUTTON1 || key == VK_XBUTTON2; }
 
@@ -296,7 +304,32 @@ LRESULT CALLBACK PressesProc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     if (on_toggle && !on_capture) on_toggle(static_cast<int>(wparam));
     return 0;
   }
+  const int which = static_cast<int>(wparam) - kHotkeyId;
+  if (message == WM_HOTKEY && which >= 0 && which < 3) {
+    if (on_toggle && !on_capture) on_toggle(which);
+    return 0;
+  }
   return DefWindowProcW(window, message, wparam, lparam);
+}
+
+// Registers the shortcuts with Windows where they can be (see kHotkeyId), else takes them away. On the window's
+// thread, with [presses_window] made.
+void UpdateHotkeys() {
+  for (int i = 0; i < 3; i++) {
+    const int key = toggle_keys[i] & 0xffff;
+    const int mods = toggle_keys[i] >> 16;
+    const bool types = (mods & (1 | 4)) == 0 && MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_CHAR) != 0;
+    const int wanted = key != 0 && !on_capture && !IsMouseKey(key) && !IsModifier(key) && !types ? toggle_keys[i] : 0;
+    if (wanted == hotkeys[i]) continue;
+    if (hotkeys[i]) UnregisterHotKey(presses_window, kHotkeyId + i);
+    hotkeys[i] = 0;
+    if (!wanted || !presses_window) continue;
+    UINT flags = MOD_NOREPEAT;
+    if (mods & 1) flags |= MOD_CONTROL;
+    if (mods & 2) flags |= MOD_SHIFT;
+    if (mods & 4) flags |= MOD_ALT;
+    if (RegisterHotKey(presses_window, kHotkeyId + i, flags, static_cast<UINT>(key))) hotkeys[i] = wanted;
+  }
 }
 
 // The hooks are only in while something listens (on the window's thread).
@@ -304,12 +337,9 @@ void UpdateHooks() {
   hooked_talk_key = talk_key;
   hooked_capture = static_cast<bool>(on_capture);
   hooked_capture_combo = capture_combo;
-  hooked_toggles[0] = toggle_keys[0];
-  hooked_toggles[1] = toggle_keys[1];
-  hooked_toggles[2] = toggle_keys[2];
   const bool wanted =
       talk_key != 0 || toggle_keys[0] != 0 || toggle_keys[1] != 0 || toggle_keys[2] != 0 || on_capture;
-  if (!wanted && !hook_thread) return;
+  if (!wanted && !hook_thread && !hotkeys[0] && !hotkeys[1] && !hotkeys[2]) return;
   if (!presses_window) {
     WNDCLASSW type = {};
     type.lpfnWndProc = PressesProc;
@@ -319,6 +349,9 @@ void UpdateHooks() {
     presses_window = CreateWindowExW(0, type.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
                                      type.hInstance, nullptr);
   }
+  UpdateHotkeys();
+  // A shortcut registered with Windows isn't also heard by the hook (it would toggle twice).
+  for (int i = 0; i < 3; i++) hooked_toggles[i] = hotkeys[i] ? 0 : toggle_keys[i];
   if (!hook_thread) {
     HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!ready) return;

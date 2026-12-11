@@ -56,11 +56,21 @@ String exeOf(String path) {
   return lower.substring(lower.lastIndexOf(r'\') + 1);
 }
 
-/// The name to offer for a running app: its own name for itself, else its file name without ".exe".
+/// The name to offer for a running app: its own name for itself, else its file name without ".exe" (with spaces put
+/// back: "Zenless Zone Zero" for ZenlessZoneZero.exe).
 String appNameOf(RunningApp app) {
-  if (app.name.isNotEmpty) return app.name;
+  if (app.name.isNotEmpty) return spacedName(app.name);
   final file = app.path.substring(app.path.lastIndexOf(r'\') + 1);
-  return file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
+  return spacedName(file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file);
+}
+
+/// A name written without spaces in joined-up capitals ("ZenlessZoneZero") with its spaces put back ("Zenless Zone
+/// Zero"). Names with spaces, all capitals ("VALORANT") or starting small ("iRacing") stay as they are.
+@visibleForTesting
+String spacedName(String name) {
+  final s = name.trim();
+  if (s.contains(' ') || !RegExp(r'^[A-Z]').hasMatch(s)) return s;
+  return s.replaceAllMapped(RegExp(r'([a-z])(?=[A-Z])'), (m) => '${m[1]} ');
 }
 
 class _ActivityWatcher {
@@ -212,6 +222,9 @@ const _knownGames = {
   'deadbydaylight-win64-shipping.exe': 'Dead by Daylight',
   'marvel-win64-shipping.exe': 'Marvel Rivals',
   'eurotrucks2.exe': 'Euro Truck Simulator 2',
+  'zenlesszonezero.exe': 'Zenless Zone Zero',
+  'genshinimpact.exe': 'Genshin Impact',
+  'starrail.exe': 'Honkai: Star Rail',
 };
 
 /// Game stores' library folders (lower case, as in a path): a program in a folder inside one is a game, named after
@@ -275,20 +288,20 @@ String? gameName(String path, String title, {bool windowsSaysGame = false, Strin
   // Engines' generic names ("UnityWndClass", "Unreal Engine") aren't the game's: then the file name.
   bool generic(String s) => RegExp(r'unity|unreal|engine|shipping|win64|launcher', caseSensitive: false).hasMatch(s);
   final own = ownName.trim(), shown = title.trim();
-  if (own.isNotEmpty && !generic(own)) return own;
-  if (shown.isNotEmpty && shown.length <= 40 && !generic(shown)) return shown;
+  if (own.isNotEmpty && !generic(own)) return spacedName(own);
+  if (shown.isNotEmpty && shown.length <= 40 && !generic(shown)) return spacedName(shown);
   final file = path.substring(path.lastIndexOf(r'\') + 1);
   final bare = file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
-  return bare
+  return spacedName(bare
       .replaceAll(RegExp(r'[-_](win64|win32|shipping|x64|dx1[12])', caseSensitive: false), '')
-      .replaceAll('_', ' ');
+      .replaceAll('_', ' '));
 }
 
 // The window's title when it's the folder's name written better ("Baldur's Gate 3" for "Baldurs Gate 3"), else the
 // folder's name.
 String _nicer(String folder, String title) {
   String letters(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
-  final name = folder.replaceAll('_', ' ').trim();
+  final name = spacedName(folder.replaceAll('_', ' '));
   if (title.isNotEmpty && letters(title) == letters(name)) return title;
   return name;
 }

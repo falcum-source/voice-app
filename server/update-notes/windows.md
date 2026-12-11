@@ -1,36 +1,26 @@
-<!-- id: 2026-12-10-release -->
+<!-- id: 2026-12-11-release -->
 ## Added
-- Pin DMs and group chats to the top of Home (right-click a chat).
-- Custom fonts: pick the app's font, and a font for your name that everyone sees.
-- Mark as read: right-click the Home icon to clear servers, DMs or everything.
-- Your profile card shows what you're playing (can be turned off in Privacy & safety).
-- Noise suppression strengths (Off to Strong) and noise removal choices, as on iOS.
-- Welcome tour and community guidelines for new accounts.
-- Ringtone when someone calls you in a DM or group chat.
-- Type # to link a channel, and @ to mention people in one-to-one DMs.
-- Drop-downs in messages: a line starting with >>> folds the lines under it.
-- Select several messages by dragging over them, then reply, forward or delete them together.
-- Voice rooms can set who can join apart from who can see them.
-- You leave voice after 5 minutes alone, with a "Still there?" popup first.
-- Drag the edge of the side column or the DM call panel to resize it.
-- Stream sounds, viewer count in the call panel and stream health on the live bar.
-- Full screen streams are true full screen, with the call buttons in a dock at the bottom.
-- Check for updates in the tray icon's menu.
-- Animated server icons up to 5 MB.
+- In-game overlay: who's in your call and who's talking, over the game (on/off in Settings).
+- In-game chat: a shortcut opens your messages over the game.
+- Notifications in the app's own style, sliding down at the top of the screen.
+- Calls ring outside the app with Answer and Decline.
+- Full screen streams: a chat button opens your DMs in a small box you can drag and minimize, with a Servers tab.
+- Invites can pick the channel new people open in.
+- Pixel card style, and a Pixel frame.
+- Activity finds games wherever they're installed.
 
 ## Fixed
-- Shared screen sound is stereo, full quality and in step with the picture.
-- Going live no longer makes your mic cut out or sound doubled.
-- A picked stream quality holds at any size.
-- Undeafening keeps your mic muted if it was.
-- No grain over the see-through window.
-- Smoother volume sliders, in 1% steps.
-- Sending a message always brings the chat down to the newest messages.
-- Smaller fixes to pins, mentions, middle-click scrolling, zoomed pictures and /search.
+- Less blocky H.264 streams (graphics card encoder back to how it was before 9 December).
+- The codec for going live is picked by the app; the H.265 option is gone for now.
+- A stream never goes out bigger than the screen or window shared.
+- Closing the app whose window you stream ends the stream.
+- Screen sound with Wave Link catches games started from Steam or other launchers.
+- Spamming the mute or deafen shortcut no longer crashes the app; the shortcuts do nothing while you type.
+- Voice rooms show who's in them again for people not in the room.
+- Smoother drag-select, dialog blur and call bar.
 
 ## To test
-- Fonts, pinning chats and Mark as read.
-- Noise suppression strengths.
-- Going live with sound: mic stays clear, screen sound in sync.
-- Ringtone and the "Still there?" popup.
-- What you're playing on your profile card.
+- In-game overlay and in-game chat.
+- New notifications and calls ringing outside the app.
+- Streaming quality in H.264.
+- The chat box on a full screen stream.

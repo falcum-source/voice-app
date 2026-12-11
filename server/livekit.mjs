@@ -129,6 +129,12 @@ export function liveKit(config) {
         return null;
       }
     },
+    // The names of the rooms running right now (some may be empty).
+    async rooms() {
+      if (!ready) return [];
+      const listed = await call('ListRooms', {}, { roomList: true });
+      return (listed?.rooms ?? []).map(r => r.name);
+    },
     // Drops what's remembered about a room, so the next look asks LiveKit again.
     forget(room) { occupantCache.delete(room); },
     // Who is in a room right now: identities (our user ids) only.

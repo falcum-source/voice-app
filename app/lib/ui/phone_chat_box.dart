@@ -174,7 +174,8 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
                 : ListView(
                     padding: const EdgeInsets.all(8),
                     children: [
-                      for (final g in state.groups)
+                      // In the server list's order (folders' servers in their place).
+                      for (final g in state.rail.expand((e) => e.servers))
                         _boxRow(
                           leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 34),
                           title: g.name,

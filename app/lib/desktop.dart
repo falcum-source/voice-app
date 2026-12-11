@@ -154,6 +154,10 @@ class Desktop {
     return view == null || view < 0 ? null : view;
   }
 
+  /// Gives the game the keyboard back from the in-game chat's box (if the box has it), before the box stops being
+  /// drawn: Flutter then moves its focus to the main window, which would otherwise come forward over the game.
+  static Future<void> handBackGameChat() => _call('gameChatHandBack');
+
   /// Moves the in-game chat's window with the mouse (from its top bar, while the button is down).
   static Future<void> dragGameChat() => _call('gameChatDrag');
 

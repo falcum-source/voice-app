@@ -13,13 +13,13 @@ String shown(ServerLayout l, List<GroupSummary> groups) => l
 void main() {
   final groups = servers(['a', 'b', 'c', 'd']);
 
-  test('servers not placed yet come in their own order, at the end', () {
-    expect(shown(ServerLayout(), groups), 'a b c d');
-    expect(shown(ServerLayout(['c', 'gone', 'a']), groups), 'c a b d');
+  test('servers not placed yet come at the top, newest first', () {
+    expect(shown(ServerLayout(), groups), 'd c b a');
+    expect(shown(ServerLayout(['c', 'gone', 'a']), groups), 'd b c a');
   });
 
   test('dropping a server onto another makes a folder there; onto a folder adds it', () {
-    var l = ServerLayout().moved(groups, 'd', const DropOnto('b'))!;
+    var l = ServerLayout(['a', 'b', 'c', 'd']).moved(groups, 'd', const DropOnto('b'))!;
     expect(shown(l, groups), 'a [b d] c');
     final id = l.items.whereType<ServerFolder>().single.id;
     l = l.moved(groups, 'a', DropOnto(ServerLayout.folderKey(id)))!;
@@ -27,7 +27,7 @@ void main() {
   });
 
   test('moving servers beside others, in and out of folders', () {
-    var l = ServerLayout().moved(groups, 'c', const DropOnto('a'))!; // [a c] b d
+    var l = ServerLayout(['a', 'b', 'c', 'd']).moved(groups, 'c', const DropOnto('a'))!; // [a c] b d
     expect(shown(l, groups), '[a c] b d');
     l = l.moved(groups, 'd', const DropBeside('a'))!; // into the folder, before a
     expect(shown(l, groups), '[d a c] b');
@@ -40,7 +40,7 @@ void main() {
   });
 
   test('folders move but never go in folders', () {
-    var l = ServerLayout().moved(groups, 'b', const DropOnto('a'))!; // [a b] c d
+    var l = ServerLayout(['a', 'b', 'c', 'd']).moved(groups, 'b', const DropOnto('a'))!; // [a b] c d
     final key = ServerLayout.folderKey(l.items.whereType<ServerFolder>().single.id);
     expect(l.moved(groups, key, const DropOnto('c')), isNull);
     l = l.moved(groups, key, const DropBeside('d', after: true))!;
@@ -48,7 +48,7 @@ void main() {
   });
 
   test('a folder is saved and read back, and taking it away leaves its servers in its place', () {
-    var l = ServerLayout().moved(groups, 'c', const DropOnto('b'))!;
+    var l = ServerLayout(['a', 'b', 'c', 'd']).moved(groups, 'c', const DropOnto('b'))!;
     final f = l.items.whereType<ServerFolder>().single
       ..name = 'Games'
       ..color = 0x3498DB

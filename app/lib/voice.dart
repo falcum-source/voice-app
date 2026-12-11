@@ -94,18 +94,6 @@ enum StreamView {
   final VideoQuality quality;
 }
 
-/// The codec you choose to share your screen in (the Windows app; see VoiceController.screenCodec).
-enum ScreenCodec {
-  auto('Automatic', 'The sharpest your graphics card makes and everyone watching plays: AV1, then H.265, then H.264'),
-  av1('AV1', 'Sharpest at the same bitrate; needs a recent graphics card (RTX 40, RX 7000, Arc or newer)'),
-  h265('H.265', 'Sharper than H.264 at the same bitrate'),
-  h264('H.264', 'Plays everywhere');
-
-  const ScreenCodec(this.label, this.note);
-  final String label;
-  final String note;
-}
-
 /// What was agreed for a shared screen you watch (see VoiceController.streamArrival).
 class StreamArrival {
   const StreamArrival({this.codec, this.heldBack = false, this.muted = false, this.plays, this.turnedDown = false});
@@ -752,13 +740,10 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
-      // Before the codec choice there was only "Share in H.265".
-      screenCodec =
-          ScreenCodec.values.where((c) => c.name == prefs.getString('screenCodec')).firstOrNull ??
-          ((prefs.getBool('screenH265') ?? false) ? ScreenCodec.h265 : ScreenCodec.h264);
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
         _codecFailed.add('av1');
+        _codecGone.add('av1');
         codecTrouble['av1'] = 'this graphics card has no AV1 encoder';
       }
       final kbps = prefs.getInt('screenKbps');
@@ -1170,10 +1155,15 @@ class VoiceController extends ChangeNotifier {
     onLeftAlone?.call();
   }
 
-  /// "Stay" in the "Still there?" popup: the time alone starts again.
+  /// Tells the server you chose to stay (it takes people alone too long out itself; see server/alone.mjs).
+  void Function(String roomId)? onStayAlone;
+
+  /// "Stay" in the "Still there?" popup: the time alone starts again, here and on the server.
   void stayAlone() {
     _stopAloneTimer();
     _checkAlone();
+    final id = roomId;
+    if (_room != null && !dmCall && id != null) onStayAlone?.call(id);
   }
 
   void _stopAloneTimer() {
@@ -1485,6 +1475,9 @@ class VoiceController extends ChangeNotifier {
   /// whether everyone watching can play it (see [_watchersPlay]). The Windows app lists what its graphics card
   /// can also encode, which is what plays there without loading the processor.
   static List<String>? _plays;
+
+  /// For the performance report: the codecs this app tells the room it plays.
+  static List<String>? get playsHere => _plays;
   static Future<void>? _playsRead;
 
   Future<void> _readPlays() => _playsRead ??= () async {
@@ -1511,11 +1504,14 @@ class VoiceController extends ChangeNotifier {
 
   Timer? _playCheck;
   final _playStuck = <String, ({int packets, int times})>{};
+  final _playNothing = <String, int>{};
   final _playFine = <String>{};
 
   /// A watched H.265 or AV1 screen that arrives but never shows a frame (a WebRTC library or graphics driver whose
   /// decoder doesn't work): after 6 seconds of that, this app tells the room it doesn't play that codec, and the
-  /// sharer's app changes to one it does (see [_checkScreenCodec]). Stops once every watched one has shown a frame.
+  /// sharer's app changes to one it does (see [_checkScreenCodec]). The same for one that doesn't arrive at all for
+  /// 8 seconds while it's on screen: the voice server sends a codec only to an app that took it when connecting,
+  /// and Chrome lists H.265 as played without always taking it. Stops once every watched one has shown a frame.
   void _checkWatchedPlays() {
     if (_playCheck != null || _watchedInBetter().isEmpty) return;
     var reading = false;
@@ -1527,6 +1523,7 @@ class VoiceController extends ChangeNotifier {
         timer.cancel();
         if (_playCheck == timer) _playCheck = null;
         _playStuck.clear();
+        _playNothing.clear();
         if (watched.isEmpty) _playFine.clear();
         return;
       }
@@ -1535,25 +1532,30 @@ class VoiceController extends ChangeNotifier {
         for (final pub in todo) {
           final stats = await pub.track?.receiver?.getStats() ?? const <rtc.StatsReport>[];
           final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
-          if (v == null) continue;
-          num n(String key) => v[key] is num ? v[key] as num : num.tryParse('${v[key]}') ?? 0;
+          num n(String key) => v?[key] is num ? v![key] as num : num.tryParse('${v?[key]}') ?? 0;
           if (n('framesDecoded') > 0) {
             _playFine.add(pub.sid);
             _playStuck.remove(pub.sid);
+            _playNothing.remove(pub.sid);
             continue;
           }
-          // Only while it really arrives: the voice server sends nothing for a screen that isn't shown.
-          final before = _playStuck[pub.sid];
+          // Nothing of it arrives, though it's on screen (the voice server sends nothing for one that isn't shown).
           final packets = n('packetsReceived').toInt();
+          final nothing = packets == 0 && pub.enabled && !reconnecting ? (_playNothing[pub.sid] ?? 0) + 1 : 0;
+          _playNothing[pub.sid] = nothing;
+          // It arrives without a frame showing (only counted while more of it comes in).
+          final before = _playStuck[pub.sid];
           final times = packets > (before?.packets ?? 0) ? (before?.times ?? 0) + 1 : 0;
           _playStuck[pub.sid] = (packets: packets, times: times);
-          if (times >= 3 && packets > 100) {
+          if (times >= 3 && packets > 100 || nothing >= 4) {
             final codec = pub.mimeType.toLowerCase().substring(6);
             _wontPlay.add(codec);
-            playTrouble =
-                '${_codecName(codec)} arrived but never showed a frame here '
-                '(${v['decoderImplementation'] ?? 'no decoder'}), so this app asks for another codec until it’s '
-                'opened again';
+            playTrouble = nothing >= 4
+                ? '${_codecName(codec)} never arrived here (the voice server sends it only to an app that takes '
+                      'it), so this app asks for another codec until it’s opened again'
+                : '${_codecName(codec)} arrived but never showed a frame here '
+                      '(${v?['decoderImplementation'] ?? 'no decoder'}), so this app asks for another codec until '
+                      'it’s opened again';
             debugPrint('Watching: $playTrouble');
             _plays = _plays?.where((c) => c != codec).toList();
             _announceWatching();
@@ -1569,7 +1571,8 @@ class VoiceController extends ChangeNotifier {
     });
   }
 
-  /// The screens you watch that are shared in H.265 or AV1 (and that this app hasn't given up on playing).
+  /// The screens you watch that are shared in H.265 or AV1 (and that this app hasn't given up on playing), also
+  /// one that hasn't arrived yet.
   List<RemoteTrackPublication> _watchedInBetter() {
     final room = _room;
     if (room == null) return const [];
@@ -1579,7 +1582,7 @@ class VoiceController extends ChangeNotifier {
       for (final person in room.remoteParticipants.values)
         if (_watching.contains(person.identity))
           for (final p in person.videoTrackPublications)
-            if (p.source == TrackSource.screenShareVideo && p.subscribed && better(p.mimeType.toLowerCase())) p,
+            if (p.source == TrackSource.screenShareVideo && better(p.mimeType.toLowerCase())) p,
     ];
   }
   final _announced = Expando<String>();
@@ -2049,19 +2052,12 @@ class VoiceController extends ChangeNotifier {
   /// The bitrate a screen shared at [quality] goes out at, before the call's limit (kbit/s).
   int kbpsFor(ScreenQuality quality) => screenKbps ?? quality.kbps;
 
-  /// The codec your screen is shared in (the Windows app, where [canShareIn] a better one than H.264); saved on this
-  /// device. AV1 and H.265 are sharper at the same bitrate and made on the graphics card. Only one stream ever goes
-  /// out: while someone watches who can't play it, the screen is shared in the best codec they all play instead (see
-  /// [_checkScreenCodec]). [ScreenCodec.auto] takes the best this computer, the voice server and the viewers can do.
-  ScreenCodec screenCodec = ScreenCodec.h264;
-
-  /// The codecs better than H.264 that [screenCodec] allows, best first.
-  List<String> get _chosenCodecs => switch (screenCodec) {
-    ScreenCodec.auto => const ['av1', 'h265'],
-    ScreenCodec.av1 => const ['av1'],
-    ScreenCodec.h265 => const ['h265'],
-    ScreenCodec.h264 => const [],
-  };
+  /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first. Nobody chooses: the
+  /// app takes the best one this computer's graphics card makes, the voice server takes and everyone watching plays,
+  /// and H.264 otherwise. Only one stream ever goes out: while someone watches who can't play it, the screen is
+  /// shared in a codec they all play instead (see [_checkScreenCodec]). H.265 is left out until it works again
+  /// (add 'h265' after 'av1' to bring it back).
+  static const _autoCodecs = ['av1'];
 
   /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
   /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and
@@ -2077,11 +2073,11 @@ class VoiceController extends ChangeNotifier {
     _ => 'H.264',
   };
 
-  /// The better codec a screen shared now would go out in, null for H.264: the best one you chose that this
+  /// The better codec a screen shared now would go out in, null for H.264: the best of [_autoCodecs] that this
   /// computer, the voice server and everyone watching can do, and that didn't fail earlier. From what's known
   /// already (see [_betterCodec]).
   String? _betterCodecNow(LocalParticipant local) {
-    for (final codec in _chosenCodecs) {
+    for (final codec in _autoCodecs) {
       if (_codecFailed.contains(codec) || !(_encodes[codec] ?? false)) continue;
       if (_serverTakes(local, codec) && _watchersPlay(codec)) return codec;
     }
@@ -2089,7 +2085,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   Future<String?> _betterCodec(LocalParticipant local) async {
-    for (final codec in _chosenCodecs) {
+    for (final codec in _autoCodecs) {
       await canShareIn(codec);
     }
     return _betterCodecNow(local);
@@ -2099,7 +2095,7 @@ class VoiceController extends ChangeNotifier {
   /// not from this kind of device.
   String? _liveCodec;
 
-  /// For the performance report: why a screen you chose a better codec for goes out in a lesser one now (null: it
+  /// For the performance report: why your screen goes out in a lesser codec than the best one now (null: it
   /// doesn't).
   String? get screenCodecNote {
     final room = _room;
@@ -2107,11 +2103,12 @@ class VoiceController extends ChangeNotifier {
     final live = _liveCodec;
     if (room == null || me == null || live == null) return null;
     final lines = <String>[];
-    for (final codec in _chosenCodecs) {
+    for (final codec in _autoCodecs) {
       if (codec == live) break;
       final name = _codecName(codec);
       if (_codecFailed.contains(codec)) {
-        lines.add('$name given up on until the app is opened again: ${codecTrouble[codec] ?? '?'}');
+        final until = _codecGone.contains(codec) ? '' : ' until you go live again';
+        lines.add('$name given up on$until: ${codecTrouble[codec] ?? '?'}');
         continue;
       }
       if (!(_encodes[codec] ?? false)) {
@@ -2178,16 +2175,6 @@ class VoiceController extends ChangeNotifier {
     });
   }
 
-  Future<void> setScreenCodec(ScreenCodec codec) async {
-    screenCodec = codec;
-    notifyListeners();
-    try {
-      await (await SharedPreferences.getInstance()).setString('screenCodec', codec.name);
-    } catch (e) {
-      debugPrint('Saving screen codec: $e');
-    }
-  }
-
   /// Whether this computer can share in [codec] ("h265" or "av1"): the Windows app, whose WebRTC library lists it.
   /// For H.265 that means a graphics card that encodes it; AV1 is always listed (the processor can make it too, far
   /// too heavily for a game), so whether the graphics card makes it shows only once it's shared (see
@@ -2208,9 +2195,6 @@ class VoiceController extends ChangeNotifier {
     }
     return _encodes[codec] ?? false;
   }
-
-  /// Whether this computer offers a codec better than H.264 at all (so the codec choice is worth showing).
-  static Future<bool> canShareBetter() async => await canShareIn('h265') || await canShareIn('av1');
 
   static final _encodes = <String, bool>{};
   static Future<void>? _encodesRead;
@@ -2238,8 +2222,15 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The better codecs your screen didn't go out in (see [_checkScreenEncoder]): shares skip them until the app is
-  /// opened again. Your choice is kept.
+  /// opened again or you go live yourself again. Your choice is kept.
   static final _codecFailed = <String>{};
+
+  /// Those of them that can't work on this computer with this WebRTC library (no AV1 encoder on the graphics card):
+  /// not tried again when you go live.
+  static final _codecGone = <String>{};
+
+  /// For the performance report: whether [codec] was given up on for good on this computer.
+  static bool codecGone(String codec) => _codecGone.contains(codec);
 
   /// Why each of those was given up on: shown in the share picker and the performance report.
   static final codecTrouble = <String, String>{};
@@ -2311,6 +2302,7 @@ class VoiceController extends ChangeNotifier {
         _codecFailed.add(codec);
         codecTrouble[codec] = trouble;
         if (noAv1) {
+          _codecGone.add(codec);
           unawaited(() async {
             try {
               await (await SharedPreferences.getInstance()).setString('screenAv1None', _av1NoneKey);
@@ -2839,6 +2831,7 @@ class VoiceController extends ChangeNotifier {
   /// (see [_screenCodec]). Sharing again while live switches over.
   /// [withSound]: whether the screen's sound goes too (also becomes your default; see [shareScreenSound]).
   /// [window]: [sourceId] is an app's window; closing that app ends the stream (see [_watchSharedWindow]).
+  /// [fresh]: you went live yourself (the Go live dialog), not the app sharing the same screen again.
   Future<void> setScreenShare(
     bool on, {
     String? sourceId,
@@ -2847,7 +2840,7 @@ class VoiceController extends ChangeNotifier {
     String? label,
     ScreenQuality? quality,
     bool? withSound,
-    ScreenCodec? codec,
+    bool fresh = false,
   }) async {
     final local = _room?.localParticipant;
     if (local == null) return;
@@ -2887,7 +2880,12 @@ class VoiceController extends ChangeNotifier {
       }
       if (quality != null && quality != screenQuality) await setScreenQuality(quality);
       if (withSound != null && withSound != shareScreenSound) await setShareScreenSound(withSound);
-      if (codec != null && codec != screenCodec) await setScreenCodec(codec);
+      // Going live yourself tries a codec again that didn't start earlier (a graphics card encoder can be busy for
+      // a moment): only a graphics card without an AV1 encoder stays given up on.
+      if (fresh) {
+        _codecFailed.removeWhere((c) => !_codecGone.contains(c));
+        codecTrouble.removeWhere((c, _) => !_codecGone.contains(c));
+      }
       final q = screenQuality;
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
@@ -3366,6 +3364,7 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<TrackPublishedEvent>((_) {
           _checkStreams(room);
+          _checkWatchedPlays();
           _applyListening();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -3589,6 +3588,7 @@ class VoiceController extends ChangeNotifier {
     _playCheck?.cancel();
     _playCheck = null;
     _playStuck.clear();
+    _playNothing.clear();
     _playFine.clear();
     watchingOwnScreen = false;
     _live = null;

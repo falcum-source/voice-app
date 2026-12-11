@@ -249,6 +249,10 @@ class GameChat extends ChangeNotifier {
 
   Future<void> _close() async {
     windowActive.removeListener(_activeChanged);
+    // The game gets the keyboard back first: once the box's view goes, Flutter gives its focus to the main window,
+    // which brought the main window over the game (or in front on another screen, so the shortcut no longer opened
+    // the box).
+    await Desktop.handBackGameChat();
     // The box stops being drawn first, then its window and view go.
     open = false;
     viewId = null;

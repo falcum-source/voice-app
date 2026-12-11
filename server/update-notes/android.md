@@ -1,26 +1,16 @@
-<!-- id: 2026-12-10-release -->
+<!-- id: 2026-12-11-release -->
 ## Added
-- Pin DMs and group chats to the top of Home (hold a chat).
-- Custom fonts: pick the app's font, and a font for your name that everyone sees.
-- Mark as read: hold the Home icon to clear servers, DMs or everything.
-- Noise suppression strengths (Off to Strong) and noise removal choices, as on iOS.
-- Welcome tour and community guidelines for new accounts.
-- Ringtone when someone calls you in a DM or group chat.
-- Type # to link a channel, and @ to mention people in one-to-one DMs.
-- Drop-downs in messages: a line starting with >>> folds the lines under it.
-- Voice rooms can set who can join apart from who can see them.
-- You leave voice after 5 minutes alone, with a "Still there?" popup first.
-- Stream sounds, and full screen streams are true full screen.
-- Animated server icons up to 5 MB.
+- Calls ring outside the app with Answer and Decline.
+- Full screen streams: a chat button opens your DMs in a small box, with a Servers tab.
+- Invites can pick the channel new people open in.
+- Pixel card style, and a Pixel frame.
 
 ## Fixed
-- A shared screen's sound stays in step with its picture.
-- Undeafening keeps your mic muted if it was.
-- Smoother volume sliders, in 1% steps.
-- Sending a message always brings the chat down to the newest messages.
-- Smaller fixes to pins, mentions, zoomed pictures and /search.
+- Holding a server in the left bar drags it into a folder again.
+- Voice rooms show who's in them again for people not in the room.
+- Spamming the mute or deafen button no longer crashes the app.
+- Smoother drag-select, dialog blur and call bar.
 
 ## To test
-- Fonts, pinning chats and Mark as read.
-- Voice with the noise suppression strengths.
-- Ringtone and the "Still there?" popup.
+- Calls ringing outside the app.
+- Picking an invite's channel.
