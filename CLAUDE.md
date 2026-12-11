@@ -14,8 +14,10 @@
   `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release]=true' -f 'inputs[apps]=true'`
 - Test apps (they talk to the test server and update from it) are built with `-f 'inputs[apps]=true'` and without
   `release`. **Every push to `main` that changes the app also builds a Windows-only test app** (the user wants this
-  every time, without asking): right after the push, run
-  `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[apps]=true' -f 'inputs[android]=false'`.
+  every time): build.yml does it by itself, in the push's own run (its `changes` job checks `app/`, `native/` and
+  `.github/*.ps1`), together with the test site. Don't start a second run for it: that only builds the site twice.
+  Give the user that one run's link. (By hand, if ever needed:
+  `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[apps]=true' -f 'inputs[android]=false'`.)
 - iPhone: not built unless asked: `-f 'inputs[ios]=true'`. **The user wants iPhone builds to be live builds only**: when
   they say to push or build for iPhone, build it with a release (live server), never a test one. A full release with
   the iPhone: add `-f 'inputs[ios]=true'` to the release command. To build only the iPhone app that's live now (the

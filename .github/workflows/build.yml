@@ -3,8 +3,9 @@
 #     tried without bothering real users;
 #   - the LIVE site (destinovacall.com, branch deploy): only updated when the workflow is started by hand with
 #     "release" ticked, once the test site is good.
-# The Android and Windows apps are built only when started by hand with "apps" ticked: with "release" for everyone
-# (they talk to the live server), without it as test apps (they talk to the test server and update from it).
+# The Android and Windows apps are built when started by hand with "apps" ticked: with "release" for everyone
+# (they talk to the live server), without it as test apps (they talk to the test server and update from it). A push to
+# main that changes the app also builds the Windows test app, in the same run (see the "changes" job).
 # Repository variables API_URL and TEST_API_URL (Settings → Secrets and variables → Actions → Variables) can change
 # the two servers' addresses. Builds can be downloaded from the run's "Artifacts".
 name: Build
@@ -112,6 +113,26 @@ env:
   APP_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag || '' }}
 
 jobs:
+  # Whether a push to main changed the Windows app's code: then this run builds and publishes the Windows test app too
+  # (wanted for every such push), instead of a second run started by hand that would build the site all over again.
+  changes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs: { app: '${{ steps.diff.outputs.app }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: diff
+        shell: bash
+        env: { BEFORE: '${{ github.event.before }}' }
+        run: |
+          if git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null; then
+            changed=$(git diff --name-only "$BEFORE" HEAD -- app native .github/*.ps1 ':!app/ios' ':!app/android' ':!app/macos' ':!**.md')
+          else
+            changed=unknown # (a forced push or a new branch: build it to be safe)
+          fi
+          echo "$changed"
+          echo "app=$([ -n "$changed" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   # The server's tests and the browser version, in one job: every job is billed as at least a whole minute.
   web:
     name: server tests + web
@@ -267,7 +288,8 @@ jobs:
     # This run's site may have been replaced by a newer push's (GitHub cancels a waiting deploy-site when another
     # queues): the apps still go out, onto that newer site.
     if: >-
-      always() && github.event_name == 'workflow_dispatch' && inputs.apps && github.ref == 'refs/heads/main' &&
+      always() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.apps) || (github.event_name == 'push' && needs.windows.result == 'success')) &&
       (needs.deploy-site.result == 'success' || needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)) &&
       (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows)) &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
@@ -297,7 +319,7 @@ jobs:
             .github/update-build.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
-        if: inputs.windows
+        if: inputs.windows || github.event_name == 'push'
         with: { name: destinova-windows-installer, path: apps }
       - uses: actions/download-artifact@v4
         if: inputs.android
@@ -307,7 +329,7 @@ jobs:
       # provider is throttled there), while GitHub's work. The site keeps its own copies too.
       - name: Put the apps on GitHub
         if: env.RELEASE == 'true'
-        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}' }
+        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}' }
         run: |
           tag="v$APP_VERSION"
           files=()
@@ -334,7 +356,7 @@ jobs:
       # "name" is the version people see, "build" what newer apps compare. "version" (0.1.<build>) is for apps from
       # before release numbers (up to 0.1.211), which compare it with their own.
       - name: Announce the newest version and publish to the deploy branch
-        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
+        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           top="$PWD"
@@ -486,16 +508,20 @@ jobs:
           if-no-files-found: warn
 
   windows:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows)
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows) ||
+      (github.event_name == 'push' && needs.changes.outputs.app == 'true'))
     runs-on: windows-latest
     # actions: read for "webrtc_from_run" (an earlier run's installer).
     permissions: { contents: read, actions: read }
     defaults: { run: { working-directory: app } }
     env:
       # Code signing with Azure Artifact Signing (secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
-      # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE). Only for builds started by hand (not pull
-      # requests), and skipped while the secrets aren't set: the app is then built unsigned, as before.
-      SIGN: ${{ github.event_name == 'workflow_dispatch' && secrets.AZURE_SIGNING_ENDPOINT != '' && 'true' || 'false' }}
+      # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE). Not for pull requests, and
+      # skipped while the secrets aren't set: the app is then built unsigned, as before.
+      SIGN: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ENDPOINT != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Older release's app code
