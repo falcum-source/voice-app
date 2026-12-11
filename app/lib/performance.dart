@@ -1022,6 +1022,9 @@ class PerformanceRecorder extends ChangeNotifier {
     if (VoiceController.playTrouble case final trouble?) b.writeln('Watching: $trouble');
     final serverCodecs = voice.serverVideoCodecs;
     if (serverCodecs != null) b.writeln('Voice server takes: $serverCodecs');
+    if (VoiceController.playsHere case final plays? when plays.isNotEmpty) {
+      b.writeln('This app says it plays: ${plays.join(', ')}');
+    }
     final webrtc = WebRtcLibrary.reportLine;
     if (webrtc != null) b.writeln('WebRTC library: $webrtc');
     b.writeln();
