@@ -19,12 +19,20 @@
 // bar with your name, the message box, the server pictures): some of the flakes that fall onto one stay there.
 //
 // No snow is drawn over what's wrapped in [SnowShield] (shared screens, so streams aren't covered).
+//
+// On a phone or tablet (Android, iPhone, iPad) the falling snow isn't drawn by Flutter at all: every frame drawn here
+// redraws the whole screen, blurs included, which is what made the snow dear there (about 11 ms a frame on a tablet).
+// Instead the device's own system draws it in a see-through layer over the app ([_NativeSnow]: SnowView.kt on Android,
+// SnowOverlay in AppDelegate.swift on iOS), with the same flakes, amount, size, speed and quality, and no snow over
+// shared screens. The pile and the snow on the bars aren't part of that. Where the app has no such layer (an older
+// build), the snow below is drawn as before.
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/services.dart' show MethodChannel, MissingPluginException;
 import 'package:flutter/widgets.dart';
 
 import 'theme.dart';
@@ -47,7 +55,12 @@ class SeasonalOverlay extends StatelessWidget {
         return false;
       },
       child: Listener(
-        onPointerDown: snowing && _onPhone ? (_) => _SnowfallState._active?._woke() : null,
+        onPointerDown: snowing && _onPhone
+            ? (_) {
+                _SnowfallState._active?._woke();
+                _NativeSnowState._active?._woke();
+              }
+            : null,
         onPointerHover: sweeping ? (event) => _sweep(event.localPosition) : null,
         onPointerMove: sweeping ? (event) => _sweep(event.localPosition) : null,
         child: Stack(
@@ -55,7 +68,11 @@ class SeasonalOverlay extends StatelessWidget {
             Positioned.fill(child: child),
             Positioned.fill(
               child: IgnorePointer(
-                child: snowing ? RepaintBoundary(child: _Snowfall(pile: look.snowPile)) : const SizedBox.shrink(),
+                child: !snowing
+                    ? const SizedBox.shrink()
+                    : _onPhone
+                    ? _NativeSnow(pile: look.snowPile)
+                    : RepaintBoundary(child: _Snowfall(pile: look.snowPile)),
               ),
             ),
           ],
@@ -297,6 +314,93 @@ class _SnowLedgeState extends State<SnowLedge> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// The snow on a phone or tablet: drawn by the device's own system over the app (see the top of this file), told
+/// what to draw through the "destinova/snow" channel. Nothing is drawn here, so no frame is ever asked of Flutter:
+/// twice a second a timer looks whether anything changed (sharing your screen, a shared screen on screen, a phone
+/// left alone for [_restAfter] seconds) and only then tells the system.
+class _NativeSnow extends StatefulWidget {
+  const _NativeSnow({required this.pile});
+  final bool pile;
+
+  @override
+  State<_NativeSnow> createState() => _NativeSnowState();
+}
+
+class _NativeSnowState extends State<_NativeSnow> {
+  static const _channel = MethodChannel('destinova/snow');
+  static _NativeSnowState? _active;
+  static bool _missing = false; // this build has no such layer: Flutter draws the snow
+
+  Timer? _timer;
+  String? _sent;
+  DateTime _touched = DateTime.now();
+  bool _falling = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _active = this;
+    if (_missing) return;
+    Appearance.instance.addListener(_send);
+    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _send());
+    _send();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    Appearance.instance.removeListener(_send);
+    if (_active == this) _active = null;
+    if (!_missing) unawaited(_channel.invokeMethod<void>('set', {'on': false}).catchError((Object _) {}));
+    super.dispose();
+  }
+
+  // The screen was touched: snow falls again.
+  void _woke() {
+    _touched = DateTime.now();
+    if (!_falling) _send();
+  }
+
+  void _send() {
+    if (_missing || !mounted) return;
+    final look = Appearance.instance;
+    final paused = look.snowPauseSharing && (SeasonalOverlay.sharingScreen?.call() ?? false);
+    _falling = DateTime.now().difference(_touched).inSeconds < _restAfter;
+    // Where the shared screens are: no snow there. The layer covers the app's whole window, as Flutter does.
+    final shields = <double>[];
+    for (final shield in _SnowShieldState.all) {
+      final r = shield.locate(Offset.zero);
+      if (r != null) {
+        shields.addAll([r.left.floorToDouble(), r.top.floorToDouble(), r.right.ceilToDouble(), r.bottom.ceilToDouble()]);
+      }
+    }
+    final args = <String, Object>{
+      'on': !paused,
+      'amount': look.snowAmount,
+      'size': look.snowSize,
+      'speed': look.snowSpeed,
+      'quality': look.snowQuality,
+      'falling': _falling,
+      'shields': shields,
+    };
+    final key = args.toString();
+    if (key == _sent) return;
+    _sent = key;
+    unawaited(
+      _channel.invokeMethod<void>('set', args).catchError((Object e) {
+        if (e is MissingPluginException && mounted) {
+          _timer?.cancel();
+          setState(() => _missing = true);
+        }
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _missing ? RepaintBoundary(child: _Snowfall(pile: widget.pile)) : const SizedBox.shrink();
 }
 
 class _Snowfall extends StatefulWidget {

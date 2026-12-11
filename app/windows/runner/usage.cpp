@@ -5,7 +5,9 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -281,6 +283,193 @@ Usage ReadUsage() {
   usage.gpu = state.gpu;
   usage.gpu_memory_mb = state.gpu_memory_mb;
   return usage;
+}
+
+namespace {
+
+// A thread's own name (Windows 10 1607 and newer; WebRTC names its threads), or "".
+std::wstring ThreadName(HANDLE thread) {
+  using Get = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+  static const Get get = reinterpret_cast<Get>(
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription")));
+  if (!get) return L"";
+  PWSTR text = nullptr;
+  std::wstring name;
+  if (SUCCEEDED(get(thread, &text)) && text) {
+    name = text;
+    LocalFree(text);
+  }
+  return name;
+}
+
+// The program file a thread was started from ("libwebrtc.dll", "flutter_windows.dll", a driver's), or "".
+std::wstring ThreadModule(HANDLE thread) {
+  using Query = LONG(WINAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+  static const Query query = reinterpret_cast<Query>(
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread")));
+  if (!query) return L"";
+  void* start = nullptr;
+  const int kWin32StartAddress = 9;  // ThreadQuerySetWin32StartAddress
+  if (query(thread, kWin32StartAddress, &start, static_cast<ULONG>(sizeof(start)), nullptr) != 0 || !start) return L"";
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          static_cast<LPCWSTR>(start), &module) ||
+      !module) {
+    return L"";
+  }
+  wchar_t path[MAX_PATH] = {};
+  const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+  const std::wstring name(path, length);
+  const size_t slash = name.find_last_of(L"\\/");
+  return slash == std::wstring::npos ? name : name.substr(slash + 1);
+}
+
+std::string ThreadLabel(HANDLE thread) {
+  const std::wstring name = ThreadName(thread);
+  const std::wstring module = ThreadModule(thread);
+  if (name.empty() && module.empty()) return "unnamed";
+  if (name.empty()) return Utf8FromUtf16(module.c_str());
+  if (module.empty()) return Utf8FromUtf16(name.c_str());
+  return Utf8FromUtf16((name + L" (" + module + L")").c_str());
+}
+
+const double kMb = 1024.0 * 1024.0;
+
+// Only used from the window's thread (the "usageDetail" call).
+class DetailReader {
+ public:
+  UsageDetail Read() {
+    UsageDetail detail;
+    ReadThreads(detail);
+    ReadMemory(detail);
+    return detail;
+  }
+
+ private:
+  void ReadThreads(UsageDetail& detail) {
+    const auto now = std::chrono::steady_clock::now();
+    const double wall = have_last_ ? std::chrono::duration<double>(now - last_time_).count() * 1e7 : 0;  // 100 ns
+    const DWORD process = GetCurrentProcessId();
+    std::map<std::string, uint64_t> spent_by_label;
+    std::map<DWORD, uint64_t> ticks_now;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+      THREADENTRY32 entry = {};
+      entry.dwSize = sizeof(entry);
+      if (Thread32First(snapshot, &entry)) {
+        do {
+          if (entry.th32OwnerProcessID != process) continue;
+          const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
+          if (!thread) continue;
+          FILETIME created, exited, kernel, user;
+          if (GetThreadTimes(thread, &created, &exited, &kernel, &user)) {
+            const uint64_t ticks = Ticks(kernel) + Ticks(user);
+            ticks_now[entry.th32ThreadID] = ticks;
+            const auto before = ticks_.find(entry.th32ThreadID);
+            // A thread not seen before, or its number used again by a new one: counted from the next reading.
+            if (before != ticks_.end() && ticks > before->second) {
+              spent_by_label[ThreadLabel(thread)] += ticks - before->second;
+            }
+          }
+          CloseHandle(thread);
+        } while (Thread32Next(snapshot, &entry));
+      }
+      CloseHandle(snapshot);
+    }
+    detail.thread_count = static_cast<int>(ticks_now.size());
+    if (wall > 0) {
+      for (const auto& [label, spent] : spent_by_label) {
+        const double percent = 100.0 * static_cast<double>(spent) / wall;
+        if (percent >= 0.5) detail.threads.push_back({label, percent});
+      }
+      std::sort(detail.threads.begin(), detail.threads.end(),
+                [](const ThreadUse& a, const ThreadUse& b) { return a.percent > b.percent; });
+      if (detail.threads.size() > 12) detail.threads.resize(12);
+    }
+    ticks_ = std::move(ticks_now);
+    have_last_ = true;
+    last_time_ = now;
+  }
+
+  void ReadMemory(UsageDetail& detail) {
+    PROCESS_MEMORY_COUNTERS counters = {};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+      detail.working_set_mb = static_cast<double>(counters.WorkingSetSize) / kMb;
+    }
+    // Everything the app has in use, block by block: its own (private), program files, and mapped files.
+    uint64_t own = 0, image = 0, mapped = 0;
+    std::map<const void*, uint64_t> own_by_block;  // by the allocation each part belongs to
+    MEMORY_BASIC_INFORMATION info = {};
+    const unsigned char* at = nullptr;
+    while (VirtualQuery(at, &info, sizeof(info)) == sizeof(info)) {
+      if (info.State == MEM_COMMIT) {
+        const uint64_t size = static_cast<uint64_t>(info.RegionSize);
+        if (info.Type == MEM_PRIVATE) {
+          own += size;
+          own_by_block[info.AllocationBase] += size;
+        } else if (info.Type == MEM_IMAGE) {
+          image += size;
+        } else {
+          mapped += size;
+        }
+      }
+      const unsigned char* next = static_cast<const unsigned char*>(info.BaseAddress) + info.RegionSize;
+      if (next <= at) break;
+      at = next;
+    }
+    uint64_t big = 0;
+    int big_count = 0;
+    for (const auto& block : own_by_block) {
+      if (block.second >= 16ull * 1024 * 1024) {
+        big += block.second;
+        big_count++;
+      }
+    }
+    detail.private_mb = static_cast<double>(own) / kMb;
+    detail.image_mb = static_cast<double>(image) / kMb;
+    detail.mapped_mb = static_cast<double>(mapped) / kMb;
+    detail.big_blocks_mb = static_cast<double>(big) / kMb;
+    detail.big_blocks = big_count;
+
+    // Windows' heaps (what native code's new and malloc use).
+    struct Summary {
+      DWORD cb;
+      SIZE_T allocated;
+      SIZE_T committed;
+      SIZE_T reserved;
+      SIZE_T max_reserve;
+    };
+    using GetSummary = BOOL(WINAPI*)(HANDLE, DWORD, Summary*);
+    static const GetSummary get_summary = reinterpret_cast<GetSummary>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "HeapSummary")));
+    HANDLE heaps[256] = {};
+    const DWORD count = GetProcessHeaps(256, heaps);
+    if (get_summary && count > 0 && count <= 256) {
+      uint64_t committed = 0, allocated = 0;
+      for (DWORD i = 0; i < count; i++) {
+        Summary summary = {};
+        summary.cb = sizeof(summary);
+        if (get_summary(heaps[i], 0, &summary)) {
+          committed += static_cast<uint64_t>(summary.committed);
+          allocated += static_cast<uint64_t>(summary.allocated);
+        }
+      }
+      detail.heaps_mb = static_cast<double>(committed) / kMb;
+      detail.heaps_used_mb = static_cast<double>(allocated) / kMb;
+    }
+  }
+
+  bool have_last_ = false;
+  std::chrono::steady_clock::time_point last_time_;
+  std::map<DWORD, uint64_t> ticks_;
+};
+
+}  // namespace
+
+UsageDetail ReadUsageDetail() {
+  static DetailReader* reader = new DetailReader();
+  return reader->Read();
 }
 
 void StopUsage() {

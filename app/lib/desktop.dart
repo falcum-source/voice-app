@@ -269,6 +269,17 @@ class Desktop {
   static Future<Map<Object?, Object?>?> usage() async =>
       available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
 
+  /// Where the app's processor time (per thread) and memory go (windows/runner/usage.cpp, ReadUsageDetail): dearer
+  /// than [usage], so only asked for while the performance report records. Null where that can't be read.
+  static Future<Map<Object?, Object?>?> usageDetail() async {
+    if (!available) return null;
+    try {
+      return await _channel.invokeMethod<Map<Object?, Object?>>('usageDetail');
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
   /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.
   static Future<List<RunningApp>> runningApps() async {

@@ -45,6 +45,27 @@ Future<AppUsage?> readAppUsage() async {
   return null;
 }
 
+Future<UsageDetail?> readUsageDetail() async {
+  if (!Platform.isWindows) return null;
+  final got = await Desktop.usageDetail();
+  if (got == null) return null;
+  return UsageDetail(
+    threads: [
+      for (final e in (got['threads'] as List<Object?>?) ?? const [])
+        if (e is Map) (name: e['name'] as String? ?? '?', percent: _number(e['percent']) ?? 0),
+    ],
+    threadCount: (got['threadCount'] as num?)?.toInt() ?? 0,
+    workingSetMb: _number(got['workingSetMb']),
+    privateMb: _number(got['privateMb']),
+    heapsMb: _number(got['heapsMb']),
+    heapsUsedMb: _number(got['heapsUsedMb']),
+    bigBlocksMb: _number(got['bigBlocksMb']),
+    bigBlocks: (got['bigBlocks'] as num?)?.toInt() ?? 0,
+    imageMb: _number(got['imageMb']),
+    mappedMb: _number(got['mappedMb']),
+  );
+}
+
 // iPhone and iPad: the app's processor time from iOS (getrusage), since the reading before.
 ({double seconds, DateTime at})? _lastIos;
 

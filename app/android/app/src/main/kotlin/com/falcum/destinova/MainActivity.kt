@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.ViewGroup
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -28,6 +29,9 @@ import java.io.StringWriter
 class MainActivity : FlutterActivity() {
     // Whether you're in a voice room (set from lib/voice.dart).
     private var inVoice = false
+
+    // The falling snow, drawn by Android over the app (SnowView.kt); null while it's off.
+    private var snow: SnowView? = null
 
     // Back on the app's first screen would close it, and closing it hangs up. While you're in voice it goes to the
     // background instead, like Home, so the call keeps going.
@@ -98,6 +102,34 @@ class MainActivity : FlutterActivity() {
         // Choosing the speaker, earpiece, headphones or Bluetooth, and the microphone (AudioRoutes.kt).
         AudioRoutes.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // The app asks at its start why it last closed (see lib/crash_reports.dart).
+        // The falling snow (lib/ui/snowfall.dart): "set" with on, amount, size, speed, quality, falling and shields.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/snow").setMethodCallHandler { call, result ->
+            if (call.method != "set") {
+                result.notImplemented()
+            } else {
+                if (call.argument<Boolean>("on") == true) {
+                    val view = snow ?: SnowView(this).also {
+                        snow = it
+                        addContentView(
+                            it,
+                            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                        )
+                    }
+                    view.set(
+                        amount = call.argument<Number>("amount")?.toFloat() ?: 1f,
+                        size = call.argument<Number>("size")?.toFloat() ?: 1f,
+                        speed = call.argument<Number>("speed")?.toFloat() ?: 1f,
+                        quality = call.argument<String>("quality") ?: "medium",
+                        falling = call.argument<Boolean>("falling") != false,
+                        shields = (call.argument<List<Number>>("shields") ?: emptyList()).map { it.toFloat() }.toFloatArray(),
+                    )
+                } else {
+                    snow?.let { (it.parent as? ViewGroup)?.removeView(it) }
+                    snow = null
+                }
+                result.success(true)
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/crashes").setMethodCallHandler { call, result ->
             if (call.method != "since") return@setMethodCallHandler result.notImplemented()
             val since = call.argument<Number>("since")?.toLong() ?: 0L
