@@ -40,7 +40,7 @@ enum CardDecor {
   String get label => switch (this) {
     none => 'None',
     snow => 'Snow',
-    lights => 'Lights',
+    lights => 'Fairy lights',
     lightning => 'Lightning',
     smoke => 'Smoke',
     fire => 'Flames',
@@ -55,12 +55,9 @@ enum CardDecor {
 }
 
 class CardStyle {
-  const CardStyle(this.id, this.name, this.group, {this.colors, this.frame, this.turning = false, this.glow = false, this.blocky = false, this.fromBanner = false, this.decor = CardDecor.none});
+  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.blocky = false, this.fromBanner = false, this.decor = CardDecor.none});
   final String id;
   final String name;
-
-  /// The class it's listed under in the picker (Basic, Framed, Christmas...); see [cardStyleGroups].
-  final String group;
 
   /// The background, top to bottom; null: the app's own panel colour.
   final List<Color>? colors;
@@ -116,20 +113,22 @@ const _rainbow = [
   Color(0xFFFF5F6D),
 ];
 
+/// The ready-made styles. A card is saved by one's id, or as a mix of their parts (see [CardParts]), so none may be
+/// taken out or given another id. Their names are from when a style was picked whole; the Customise menu lists each
+/// background and frame under a name of its own ([CardParts.colourGroups], [CardParts.frameGroups]).
 const cardStyles = [
-  CardStyle('plain', 'Plain', 'Basic'),
-  CardStyle('banner', 'Banner colour', 'Basic', fromBanner: true),
-  CardStyle('midnight', 'Midnight', 'Basic', colors: [Color(0xFF1B2140), Color(0xFF07080F)]),
-  CardStyle('sunset', 'Sunset', 'Basic', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
-  CardStyle('ocean', 'Ocean', 'Basic', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
-  CardStyle('forest', 'Forest', 'Basic', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
+  CardStyle('plain', 'Plain'),
+  CardStyle('banner', 'Banner colour', fromBanner: true),
+  CardStyle('midnight', 'Midnight', colors: [Color(0xFF1B2140), Color(0xFF07080F)]),
+  CardStyle('sunset', 'Sunset', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
+  CardStyle('ocean', 'Ocean', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
+  CardStyle('forest', 'Forest', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
   // Your own gradient; this one is only its sample before you pick colours.
-  CardStyle('custom', 'Custom gradient', 'Basic', colors: [Color(0xFF5A2F78), Color(0xFF1A0E26)]),
-  CardStyle('sakura', 'Sakura', 'Framed', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
+  CardStyle('custom', 'Custom gradient', colors: [Color(0xFF5A2F78), Color(0xFF1A0E26)]),
+  CardStyle('sakura', 'Sakura', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
   CardStyle(
     'gold',
     'Gold',
-    'Framed',
     colors: [Color(0xFF2A2210), Color(0xFF0F0C06)],
     frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFF4CF), Color(0xFFB8860B), Color(0xFFFFE39A)],
     turning: true,
@@ -137,17 +136,15 @@ const cardStyles = [
   CardStyle(
     'neon',
     'Neon',
-    'Framed',
     colors: [Color(0xFF12051F), Color(0xFF05020A)],
     frame: [Color(0xFF00F0FF), Color(0xFFFF00E5), Color(0xFF00F0FF)],
     turning: true,
     glow: true,
   ),
-  CardStyle('holo', 'Holo', 'Framed', colors: [Color(0xFF1C1A2E), Color(0xFF0C0B14)], frame: _rainbow, turning: true, glow: true),
+  CardStyle('holo', 'Holo', colors: [Color(0xFF1C1A2E), Color(0xFF0C0B14)], frame: _rainbow, turning: true, glow: true),
   CardStyle(
     'ember',
     'Ember',
-    'Framed',
     colors: [Color(0xFF3A1206), Color(0xFF120503)],
     frame: [Color(0xFFFF4500), Color(0xFFFFB347), Color(0xFFFF4500)],
     turning: true,
@@ -155,7 +152,6 @@ const cardStyles = [
   ),
   CardStyle(
     'christmas',
-    'Christmas',
     'Christmas',
     colors: [Color(0xFF8E1B24), Color(0xFF2A0709)],
     frame: [Color(0xFFFFD36B), Color(0xFFB8860B), Color(0xFFFFF1C4), Color(0xFFB8860B), Color(0xFFFFD36B)],
@@ -165,7 +161,6 @@ const cardStyles = [
   CardStyle(
     'evergreen',
     'Evergreen',
-    'Christmas',
     colors: [Color(0xFF1F5A34), Color(0xFF07160C)],
     frame: [Color(0xFFE53935), Color(0xFFFFD36B), Color(0xFFE53935)],
     turning: true,
@@ -175,7 +170,6 @@ const cardStyles = [
   CardStyle(
     'candy-cane',
     'Candy cane',
-    'Christmas',
     colors: [Color(0xFF3A1016), Color(0xFF12060A)],
     frame: [..._candy, ..._candy, ..._candy, ..._candy, ..._candy, ..._candy, Color(0xFFE8263A)],
     turning: true,
@@ -183,16 +177,14 @@ const cardStyles = [
   CardStyle(
     'gingerbread',
     'Gingerbread',
-    'Christmas',
     colors: [Color(0xFF6B3E1E), Color(0xFF26140A)],
     frame: [Color(0xFFFFFFFF), Color(0xFFF3E6D8), Color(0xFFFFFFFF)],
     decor: CardDecor.lights,
   ),
-  CardStyle('snowfall', 'Snowfall', 'Winter', colors: [Color(0xFF233A63), Color(0xFF0A1122)], decor: CardDecor.snow),
+  CardStyle('snowfall', 'Snowfall', colors: [Color(0xFF233A63), Color(0xFF0A1122)], decor: CardDecor.snow),
   CardStyle(
     'frost',
     'Frost',
-    'Winter',
     colors: [Color(0xFF3F6E8C), Color(0xFF101E2B)],
     frame: [Color(0xFFBFEFFF), Color(0xFFFFFFFF), Color(0xFF7FCBEA), Color(0xFFFFFFFF), Color(0xFFBFEFFF)],
     turning: true,
@@ -202,7 +194,6 @@ const cardStyles = [
   CardStyle(
     'aurora',
     'Aurora',
-    'Winter',
     colors: [Color(0xFF0B2A2E), Color(0xFF060A14)],
     frame: [Color(0xFF3DFFB0), Color(0xFF2FC4FF), Color(0xFFA66BFF), Color(0xFF2FC4FF), Color(0xFF3DFFB0)],
     turning: true,
@@ -211,29 +202,26 @@ const cardStyles = [
   CardStyle(
     'storm',
     'Storm',
-    'Elements',
     colors: [Color(0xFF2A3050), Color(0xFF0A0C16)],
     frame: [Color(0xFFB9C8FF), Color(0xFF5F6CFF), Color(0xFFFFFFFF), Color(0xFF5F6CFF), Color(0xFFB9C8FF)],
     turning: true,
     glow: true,
     decor: CardDecor.lightning,
   ),
-  CardStyle('smoke', 'Smoke', 'Elements', colors: [Color(0xFF3A3A42), Color(0xFF101013)], decor: CardDecor.smoke),
+  CardStyle('smoke', 'Smoke', colors: [Color(0xFF3A3A42), Color(0xFF101013)], decor: CardDecor.smoke),
   CardStyle(
     'inferno',
     'Inferno',
-    'Elements',
     colors: [Color(0xFF4A1606), Color(0xFF140402)],
     frame: [Color(0xFFFF2A00), Color(0xFFFFB000), Color(0xFFFF2A00)],
     turning: true,
     glow: true,
     decor: CardDecor.fire,
   ),
-  CardStyle('waves', 'Waves', 'Elements', colors: [Color(0xFF125C7C), Color(0xFF061628)], decor: CardDecor.water),
+  CardStyle('waves', 'Waves', colors: [Color(0xFF125C7C), Color(0xFF061628)], decor: CardDecor.water),
   CardStyle(
     'dice',
     'Lucky dice',
-    'Games',
     colors: [Color(0xFF1E5A34), Color(0xFF0A1E12)],
     frame: [Color(0xFFFFFFFF), Color(0xFFE8E8E8), Color(0xFFFFFFFF)],
     decor: CardDecor.dice,
@@ -241,7 +229,6 @@ const cardStyles = [
   CardStyle(
     'jackpot',
     'Jackpot',
-    'Games',
     colors: [Color(0xFF5A0E1A), Color(0xFF16040A)],
     frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFF4CF), Color(0xFFB8860B), Color(0xFFFFE39A)],
     turning: true,
@@ -251,7 +238,6 @@ const cardStyles = [
   CardStyle(
     'royal-flush',
     'Royal flush',
-    'Games',
     colors: [Color(0xFF0F5A32), Color(0xFF04200F)],
     frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFE39A)],
     decor: CardDecor.cards,
@@ -259,17 +245,15 @@ const cardStyles = [
   CardStyle(
     'roulette',
     'Roulette',
-    'Games',
     colors: [Color(0xFF2E0B12), Color(0xFF09070A)],
     frame: [..._roulette, ..._roulette, ..._roulette, ..._roulette, ..._roulette, ..._roulette, Color(0xFFC8202F)],
     turning: true,
     decor: CardDecor.roulette,
   ),
-  CardStyle('shootout', 'Shootout', 'Games', colors: [Color(0xFF4A3420), Color(0xFF150D06)], decor: CardDecor.bullets),
+  CardStyle('shootout', 'Shootout', colors: [Color(0xFF4A3420), Color(0xFF150D06)], decor: CardDecor.bullets),
   CardStyle(
     'pixel',
     'Pixel',
-    'Games',
     colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)],
     frame: [Color(0xFFFF4FA3), Color(0xFF8A5CFF), Color(0xFFFFE066)],
     turning: true,
@@ -281,11 +265,6 @@ const cardStyles = [
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
 
 const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
-
-/// The classes of styles, in the order the picker shows them, each with its styles.
-final List<(String, List<CardStyle>)> cardStyleGroups = [
-  for (final group in {for (final s in cardStyles) s.group}) (group, [for (final s in cardStyles) if (s.group == group) s]),
-];
 
 /// The style called [id]; Plain for none or one this app doesn't know.
 CardStyle cardStyleOf(String? id) {
@@ -307,7 +286,6 @@ CardStyle customCardStyle(int top, int bottom) {
   return CardStyle(
     'custom-${hex(top)}-${hex(bottom)}',
     'Custom gradient',
-    'Basic',
     colors: [Color.lerp(rgb(top), Colors.black, .4)!, Color.lerp(rgb(bottom), Colors.black, .72)!],
   );
 }
@@ -316,6 +294,14 @@ CardStyle customCardStyle(int top, int bottom) {
 (int, int)? customCardColors(String? id) {
   final m = RegExp(r'^custom-([0-9a-f]{6})-([0-9a-f]{6})$').firstMatch(id ?? '');
   return m == null ? null : (int.parse(m[1]!, radix: 16), int.parse(m[2]!, radix: 16));
+}
+
+/// A background or a frame to pick in the Customise menu: the ready-made style it's taken from ([id]) and what it's
+/// called there, after what it looks like and not the style it came with (the Christmas style's frame is plain gold).
+class CardPick {
+  const CardPick(this.id, this.name);
+  final String id;
+  final String name;
 }
 
 /// A card put together in the Customise menu: its colours (any style's background, or your own gradient), a frame
@@ -340,9 +326,101 @@ class CardParts {
 
   static const customColours = 'custom';
 
-  /// The styles whose backgrounds can be picked (Plain first), and those whose frames can.
+  /// In [frameGroups], the choice of no frame.
+  static const noFrame = 'none';
+
+  /// The styles whose backgrounds a card can have (Plain first), and those whose frames it can. The menu lists only
+  /// some of them ([colourGroups], [frameGroups]): the rest look the same as one that's listed.
   static final backgrounds = [for (final s in cardStyles) if (!s.custom) s];
   static final frames = [for (final s in cardStyles) if (s.frame != null) s];
+
+  /// The Colours step of the menu, section by section.
+  static const colourGroups = [
+    ('Basic', [CardPick('plain', 'Plain'), CardPick('banner', 'Banner colour'), CardPick(customColours, 'Custom gradient')]),
+    (
+      'Blue',
+      [
+        CardPick('midnight', 'Midnight'),
+        CardPick('snowfall', 'Blue'),
+        CardPick('frost', 'Ice blue'),
+        CardPick('ocean', 'Ocean'),
+        CardPick('aurora', 'Deep teal'),
+      ],
+    ),
+    (
+      'Red and purple',
+      [
+        CardPick('christmas', 'Red'),
+        CardPick('jackpot', 'Wine'),
+        CardPick('ember', 'Ember'),
+        CardPick('sunset', 'Sunset'),
+        CardPick('pixel', 'Indigo'),
+      ],
+    ),
+    (
+      'Earthy and dark',
+      [
+        CardPick('forest', 'Forest'),
+        CardPick('gingerbread', 'Caramel'),
+        CardPick('gold', 'Bronze'),
+        CardPick('smoke', 'Graphite'),
+        CardPick('neon', 'Black'),
+      ],
+    ),
+  ];
+
+  /// The Frame step of the menu, section by section.
+  static const frameGroups = [
+    ('Simple', [CardPick(noFrame, 'No frame'), CardPick('gingerbread', 'White'), CardPick('sakura', 'Pink'), CardPick('gold', 'Gold')]),
+    (
+      'Glowing',
+      [
+        CardPick('jackpot', 'Gold glow'),
+        CardPick('neon', 'Neon'),
+        CardPick('holo', 'Rainbow'),
+        CardPick('ember', 'Fire'),
+        CardPick('frost', 'Ice'),
+        CardPick('aurora', 'Aurora'),
+      ],
+    ),
+    ('Patterned', [CardPick('candy-cane', 'Candy cane'), CardPick('roulette', 'Red and black'), CardPick('pixel', 'Pixel')]),
+  ];
+
+  /// The Effect step of the menu, section by section.
+  static const effectGroups = [
+    ('Nature', [CardDecor.none, CardDecor.snow, CardDecor.lightning, CardDecor.smoke, CardDecor.fire, CardDecor.water]),
+    (
+      'Fun and games',
+      [CardDecor.lights, CardDecor.dice, CardDecor.slots, CardDecor.cards, CardDecor.roulette, CardDecor.bullets, CardDecor.pixels],
+    ),
+  ];
+
+  /// The backgrounds and the frames the menu leaves out, each with the listed one that looks the same.
+  static const _sameColours = {
+    'evergreen': 'forest',
+    'dice': 'forest',
+    'royal-flush': 'forest',
+    'storm': 'midnight',
+    'holo': 'neon',
+    'waves': 'ocean',
+    'sakura': 'sunset',
+    'inferno': 'ember',
+    'candy-cane': 'ember',
+    'roulette': 'ember',
+    'shootout': 'gold',
+  };
+  static const _sameFrames = {
+    'christmas': 'gold',
+    'royal-flush': 'gold',
+    'inferno': 'ember',
+    'evergreen': 'ember',
+    'storm': 'frost',
+    'dice': 'gingerbread',
+  };
+
+  /// These parts as the menu lists them: a background or a frame it leaves out becomes the one that looks the same.
+  CardParts get listed =>
+      CardParts(colours: _sameColours[colours] ?? colours, gradient: gradient, frame: _sameFrames[frame] ?? frame, decor: decor);
 
   bool get custom => colours == customColours;
 
@@ -397,7 +475,6 @@ class CardParts {
     final f = frames.where((s) => s.id == frame).firstOrNull;
     return CardStyle(
       id ?? 'plain',
-      'Custom',
       'Custom',
       colors: bg.colors,
       fromBanner: bg.fromBanner,

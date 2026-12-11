@@ -1960,7 +1960,7 @@ class _ProfileState extends State<_Profile> {
                 children: [
                   CardStyleSample(
                     style: cardStyleOf(look.cardStyle),
-                    label: cardStyleOf(look.cardStyle).name,
+                    label: 'Your card',
                     banner: ProfileBanner.colorOf(name, look),
                     selected: false,
                     onTap: () => _customiseCard(name),
