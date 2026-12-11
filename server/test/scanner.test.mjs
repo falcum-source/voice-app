@@ -44,10 +44,10 @@ test('the picture check runs in Rust when it’s built', { skip: (!findPictureCh
   }
 });
 
-test('the Rust picture check gives the TensorFlow one’s scores', { skip: (!findPictureCheck() || !installed) && 'needs both', timeout: 300e3 }, async () => {
+test('the Rust picture check gives the TensorFlow one’s scores', { skip: (!findPictureCheck('mobilenet') || !installed) && 'needs both', timeout: 300e3 }, async () => {
   const sharp = (await import('sharp')).default;
   const quiet = { error: () => {}, log: () => {} };
-  const rust = pictureScanner({ log: quiet });
+  const rust = pictureScanner({ log: quiet, rust: findPictureCheck('mobilenet') });
   const tf = pictureScanner({ log: quiet, rust: null });
   try {
     for (const [i, background] of ['#3366cc', '#f2c9a0', '#202020', '#ffffff'].entries()) {

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
-import { verdictOf } from '../scanner.mjs';
+import { verdictOf, verdictOfNsfw } from '../scanner.mjs';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4b40000000049454e44ae426082', 'hex');
 const verdicts = new Map(); // a picture's last byte → what the stand-in classifier says
@@ -41,6 +41,9 @@ test('the classifier’s scores become a verdict', () => {
   assert.equal(verdictOf({ Porn: 0.5, Hentai: 0.1 }).verdict, 'review');
   assert.equal(verdictOf({ Sexy: 0.9 }).verdict, 'review');
   assert.equal(verdictOf({ Porn: 0.6, Hentai: 0.3 }).verdict, 'block');
+  assert.equal(verdictOfNsfw(0.57).verdict, 'ok');
+  assert.equal(verdictOfNsfw(0.75).verdict, 'review');
+  assert.equal(verdictOfNsfw(0.9).verdict, 'block');
 });
 
 test('reports, decisions and suspensions', async () => {
