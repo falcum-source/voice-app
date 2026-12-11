@@ -68,7 +68,7 @@ test('servers can have a banner, shown on invites too', async () => {
   assert.equal((await api('GET', `/api/invites/${group.inviteCode}`, { token: outsider.token })).body.invite.banner, version);
   page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
   // The app's invite card as a picture where the server can draw it (sharp), else the banner alone.
-  if (canDrawCards()) assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/card\\.png\\?v=[\\w-]+"`));
+  if (canDrawCards()) assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/card\\?v=[\\w-]+"`));
   else assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/banner\\?v=${version}"`));
   assert.doesNotMatch(page, /og:image:width/);
   assert.match(page, /twitter:card" content="summary_large_image"/);
@@ -94,12 +94,29 @@ test('a shared invite link shows the app’s invite card as its picture', { skip
   const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Card server' } })).body;
   const page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
   const url = /og:image" content="https:\/\/[^/]+([^"]+)"/.exec(page)[1].replaceAll('&amp;', '&');
-  assert.match(url, /\/card\.png\?v=/);
+  assert.match(url, /\/card\?v=/);
+  assert.match(page, /og:title" content="You’re invited to Card server"/);
   assert.match(page, /twitter:card" content="summary_large_image"/);
   const card = await fetch(base + url);
   assert.equal(card.status, 200);
   assert.equal(card.headers.get('content-type'), 'image/png');
   const bytes = Buffer.from(await card.arrayBuffer());
   assert.equal(bytes.readUInt32BE(16), 1200, '400 wide, drawn three times as big');
-  assert.equal((await fetch(`${base}/invite/NOTACODE/card.png`)).status, 404);
+  assert.equal((await fetch(`${base}/invite/NOTACODE/card`)).status, 404);
+});
+
+test('a moving banner makes a moving card', { skip: !canDrawCards() && 'sharp isn’t installed' }, async () => {
+  const sharp = (await import('sharp')).default;
+  const frame = background => sharp({ create: { width: 60, height: 20, channels: 3, background } }).png().toBuffer();
+  const gif = await sharp([await frame('#ff0000'), await frame('#0000ff')], { join: { animated: true } }).gif({ delay: 200 }).toBuffer();
+  const owner = await signup('gifcardowner');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Moving' } })).body;
+  assert.equal((await putBanner(group.id, owner.token, gif)).status, 200);
+  const page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
+  const url = /og:image" content="https:\/\/[^/]+([^"]+)"/.exec(page)[1].replaceAll('&amp;', '&');
+  const card = await fetch(base + url);
+  assert.equal(card.headers.get('content-type'), 'image/gif');
+  const meta = await sharp(Buffer.from(await card.arrayBuffer())).metadata();
+  assert.equal(meta.pages, 2);
+  assert.equal(meta.width, 600);
 });

@@ -190,6 +190,7 @@ class _ChannelTitle extends StatelessWidget {
             activity: other.activity,
             streaming: other.streaming != null,
             person: other.username,
+            onTap: () => personMenu(context, state, other),
           );
         },
       );
@@ -201,6 +202,7 @@ class _ChannelTitle extends StatelessWidget {
   /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
   /// [streaming]: they're sharing their screen in a call right now; shown before all of that ("Streaming Hollow
   /// Knight" when they're in a game, else "Streaming now").
+  /// [onTap]: in a DM, opens the other person's card from their picture and name (like the Profile button beside it).
   Widget _row(
     BuildContext context,
     Widget? picture, {
@@ -208,88 +210,104 @@ class _ChannelTitle extends StatelessWidget {
     Activity? activity,
     bool streaming = false,
     String? person,
-  }) => Row(
-    children: [
-      if (picture != null)
-        picture
-      else
-        Icon(
-          switch (chat.kind) {
-            'dm' => Icons.alternate_email,
-            'group' => Icons.group_rounded,
-            _ => Icons.tag,
-          },
-          color: mutedText,
-          size: 22,
-        ),
-      SizedBox(width: picture != null ? 10 : 6),
-      Flexible(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              chat.channelName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
-            ),
-            if (streaming)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.live_tv_rounded, size: 14, color: danger),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      activity != null && activity.kind != 'using' ? 'Streaming ${activity.name}' : 'Streaming now',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+    VoidCallback? onTap,
+  }) {
+    final who = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (picture != null)
+          picture
+        else
+          Icon(
+            switch (chat.kind) {
+              'dm' => Icons.alternate_email,
+              'group' => Icons.group_rounded,
+              _ => Icons.tag,
+            },
+            color: mutedText,
+            size: 22,
+          ),
+        SizedBox(width: picture != null ? 10 : 6),
+        Flexible(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                chat.channelName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
+              ),
+              if (streaming)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.live_tv_rounded, size: 14, color: danger),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        activity != null && activity.kind != 'using' ? 'Streaming ${activity.name}' : 'Streaming now',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                      ),
                     ),
-                  ),
-                ],
-              )
-            else if (activity != null)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
-                    size: 14,
-                    color: mutedText,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
-                    ),
-                  ),
-                ],
-              )
-            else if (custom != null)
-              CustomStatusLine(custom),
-          ],
-        ),
-      ),
-      if (!chat.isServer)
-        ListenableBuilder(
-          listenable: chat.api.e2ee,
-          builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
-              ? const Padding(
-                  padding: EdgeInsets.only(left: 6),
-                  child: Tooltip(
-                    message: 'End-to-end encrypted: only the people here can read these messages.',
-                    child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
-                  ),
+                  ],
                 )
-              : const SizedBox.shrink(),
+              else if (activity != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      activity.kind == 'using' ? Icons.apps_rounded : Icons.sports_esports_rounded,
+                      size: 14,
+                      color: mutedText,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        activity.kind == 'using' ? activity.name : 'Playing ${activity.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+                      ),
+                    ),
+                  ],
+                )
+              else if (custom != null)
+                CustomStatusLine(custom),
+            ],
+          ),
         ),
-    ],
-  );
+      ],
+    );
+    return Row(
+      children: [
+        Flexible(
+          child: onTap == null
+              ? who
+              : MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: who),
+                ),
+        ),
+        if (!chat.isServer)
+          ListenableBuilder(
+            listenable: chat.api.e2ee,
+            builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
+                ? const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Tooltip(
+                      message: 'End-to-end encrypted: only the people here can read these messages.',
+                      child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+      ],
+    );
+  }
 }
 
 /// Under a DM's or group chat's header, when its messages aren't end-to-end encrypted: why, and on a device that

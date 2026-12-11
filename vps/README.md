@@ -63,6 +63,10 @@ The apps don't need an update: they use the same addresses.
 - Status: `systemctl status destinova@live destinova@test livekit caddy`
 - Logs: `journalctl -u destinova@live -f` (or `destinova@test`, `livekit`, `caddy`)
 - After editing a site's settings: `systemctl restart destinova@live`
+- The voice server tells both sites the moment someone joins or leaves voice (the `webhook` part of
+  `/etc/livekit.yaml`, written by `setup.sh`), so everyone's list is right at once. Without it the sites still work:
+  they hear it from the apps and look every 25 seconds. A change to `/etc/livekit.yaml` needs
+  `systemctl restart livekit`, which drops everyone in voice for a moment (their apps reconnect).
 - Updating the server's software: `apt upgrade`, and run `setup.sh` again (updates LiveKit and Caddy too; keeps
   everything). apt leaves Caddy alone (it's held), because Caddy here has an add-on apt's copy doesn't.
 - Videos sent in chats are files in `/var/lib/destinova/<site>/media` (not in the database or its daily copies;
