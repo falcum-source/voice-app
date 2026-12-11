@@ -303,10 +303,10 @@ void WmfAv1Encoder::ConfigureCodecApi() {
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
 }
 
-// Creates the encoder and starts it. [settings_first]: the real-time settings also go in before the formats are
-// set. NVIDIA's encoder only keeps the key frame spacing it's given then (it made a key frame about every second
-// otherwise, each of them big; with the settings first it made one a minute and the ones asked for). They go in
-// again after the formats, as before, for an encoder that only takes them then.
+// Creates the encoder and starts it. [settings_first]: the key frame spacing also goes in before the formats are
+// set. NVIDIA's encoder only keeps it when it's given then (it made a key frame about every second otherwise, each
+// of them big; given first it made one a minute and the ones asked for). All the real-time settings go in after the
+// formats, as before.
 HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   HRESULT hr = InitMediaFoundation();
   if (SUCCEEDED(hr)) hr = CreateEncoder();
@@ -323,7 +323,12 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
     }
   }
 
-  if (settings_first) ConfigureCodecApi();
+  if (settings_first) {
+    // Only the key frame spacing: with all the settings in first the stream skipped about once a second for
+    // viewers, on the same encoders that showed it smoothly with them after the formats.
+    Microsoft::WRL::ComPtr<ICodecAPI> api;
+    if (SUCCEEDED(encoder_.As(&api))) SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
+  }
   // Output type before input type, as most encoders want.
   hr = ConfigureOutputType();
   if (SUCCEEDED(hr)) hr = ConfigureInputType();
@@ -344,6 +349,10 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   }
   settings_first_ = settings_first;
   delivered_ = 0;
+  seen_intra_ = seen_repeats_ = seen_frames_ = 0;
+  seen_longest_ms_ = seen_last_ms_ = seen_since_ms_ = 0;
+  seen_biggest_ = 0;
+  seen_note_.clear();
   asked_percent_ = 100;
   return S_OK;
 }
@@ -565,6 +574,11 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
                  obu.content < obu.end) {
         const uint8_t first = data[obu.content];
         is_keyframe = (first & 0x80) == 0 && ((first >> 5) & 0x3) == 0;
+        if ((first & 0x80) != 0) {
+          ++seen_repeats_;  // show_existing_frame: an earlier frame shown again
+        } else if (((first >> 5) & 0x3) >= 2) {
+          ++seen_intra_;  // an intra-only or switch frame
+        }
         break;  // one frame per sample; what follows is its tiles
       }
     }
@@ -627,6 +641,29 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
   }
   cap_.Sent(image.size());
   ++delivered_;
+  {
+    const int64_t now_ms = webrtc::TimeMillis();
+    if (seen_last_ms_ != 0) seen_longest_ms_ = std::max(seen_longest_ms_, now_ms - seen_last_ms_);
+    seen_last_ms_ = now_ms;
+    if (!is_keyframe) seen_biggest_ = std::max(seen_biggest_, image.size());
+    ++seen_frames_;
+    if (seen_since_ms_ == 0) seen_since_ms_ = now_ms;
+    if (now_ms - seen_since_ms_ >= 30000) {
+      char text[200];
+      std::snprintf(text, sizeof(text),
+                    "; last half minute: %d frames, %d intra frames that aren't key frames, %d shown again, "
+                    "longest wait %d ms, biggest %d kB",
+                    seen_frames_, seen_intra_, seen_repeats_, static_cast<int>(seen_longest_ms_),
+                    static_cast<int>(seen_biggest_ / 1000));
+      seen_note_ = text;
+      seen_intra_ = 0;
+      seen_repeats_ = 0;
+      seen_longest_ms_ = 0;
+      seen_biggest_ = 0;
+      seen_frames_ = 0;
+      seen_since_ms_ = now_ms;
+    }
+  }
   callback_->OnEncodedImage(image, &info);
 }
 
@@ -780,7 +817,7 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
 
 VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + cap_note_ + ")";
+  info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + cap_note_ + seen_note_ + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;

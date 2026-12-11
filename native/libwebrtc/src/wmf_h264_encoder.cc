@@ -274,10 +274,10 @@ void WmfH264Encoder::ConfigureCodecApi() {
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
 }
 
-// Creates the encoder and starts it. [settings_first]: the real-time settings also go in before the formats are
-// set. NVIDIA's encoder only keeps the key frame spacing it's given then (it made a key frame about every second
-// otherwise, each of them big; with the settings first it made one a minute and the ones asked for). They go in
-// again after the formats, as before, for an encoder that only takes them then.
+// Creates the encoder and starts it. [settings_first]: the key frame spacing also goes in before the formats are
+// set. NVIDIA's encoder only keeps it when it's given then (it made a key frame about every second otherwise, each
+// of them big; given first it made one a minute and the ones asked for). All the real-time settings go in after the
+// formats, as before.
 HRESULT WmfH264Encoder::StartEncoder(bool settings_first) {
   HRESULT hr = InitMediaFoundation();
   if (SUCCEEDED(hr)) hr = CreateEncoder();
@@ -294,7 +294,12 @@ HRESULT WmfH264Encoder::StartEncoder(bool settings_first) {
     }
   }
 
-  if (settings_first) ConfigureCodecApi();
+  if (settings_first) {
+    // Only the key frame spacing: with all the settings in first the stream skipped about once a second for
+    // viewers, on the same encoders that showed it smoothly with them after the formats.
+    Microsoft::WRL::ComPtr<ICodecAPI> api;
+    if (SUCCEEDED(encoder_.As(&api))) SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
+  }
   // Output type before input type, as most encoders want.
   hr = ConfigureOutputType();
   if (SUCCEEDED(hr)) hr = ConfigureInputType();

@@ -105,6 +105,18 @@ class WmfAv1Encoder : public VideoEncoder {
   bool settings_first_ = false;
   int delivered_ = 0;
   std::string start_note_;
+
+  // What came out in the last half minute, for the encoder's name (to find what makes a stream skip): frames that
+  // start anew without being key frames, frames that only show an earlier one again, the longest wait between two
+  // frames and the biggest frame that wasn't a key frame.
+  int seen_intra_ = 0;
+  int seen_repeats_ = 0;
+  int64_t seen_longest_ms_ = 0;
+  size_t seen_biggest_ = 0;
+  int seen_frames_ = 0;
+  int64_t seen_last_ms_ = 0;
+  int64_t seen_since_ms_ = 0;
+  std::string seen_note_;
   int asked_percent_ = 100;
   bool key_frame_owed_ = false;
   std::string cap_note_;
