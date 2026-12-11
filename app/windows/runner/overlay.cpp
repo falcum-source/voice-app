@@ -36,6 +36,10 @@ Settings settings;
 std::wstring room_title;
 std::vector<Member> members;
 std::map<std::string, std::unique_ptr<Gdiplus::Bitmap>> pictures;
+// What it was last drawn for: the twice-a-second check only draws again when something changed (else it's only kept
+// on top), so it costs next to nothing while nobody talks.
+bool changed = true;
+HMONITOR drawn_on = nullptr;
 
 bool StartGdiplus() {
   if (gdiplus_token) return true;
@@ -157,6 +161,10 @@ void Render() {
   }
 
   HMONITOR monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+  if (!changed && monitor == drawn_on && IsWindowVisible(window)) {
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return;
+  }
   MONITORINFO screen = {sizeof(screen)};
   if (!GetMonitorInfoW(monitor, &screen)) return;
   const float s = DpiOf(monitor) / 96.0f * static_cast<float>(std::clamp(settings.size, 0.5, 2.0));
@@ -304,6 +312,8 @@ void Render() {
   ReleaseDC(nullptr, screen_dc);
   // Above the game (which may have put itself on top since), without taking the keyboard from it.
   SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  changed = false;
+  drawn_on = monitor;
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -372,6 +382,7 @@ void SetPicture(const std::string& key, int width, int height, const std::vector
   }
   picture->UnlockBits(&data);
   pictures[key] = std::move(picture);
+  changed = true;
   Render();
 }
 
@@ -379,6 +390,7 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   settings = given;
   room_title = title;
   members = list;
+  changed = true;
   if (settings.on) Create();
   if (!settings.on && window) {
     DestroyWindow(window);
