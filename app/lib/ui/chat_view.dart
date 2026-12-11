@@ -300,19 +300,6 @@ class _ChannelTitle extends StatelessWidget {
                   child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: who),
                 ),
         ),
-        if (!chat.isServer)
-          ListenableBuilder(
-            listenable: chat.api.e2ee,
-            builder: (context, _) => chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted
-                ? const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Tooltip(
-                      message: 'End-to-end encrypted: only the people here can read these messages.',
-                      child: Icon(Icons.lock_rounded, size: 16, color: mutedText),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
       ],
     );
   }
