@@ -24,16 +24,61 @@ void watchWindowActive() {
   if (now != null) windowActive.value = now == AppLifecycleState.resumed;
 }
 
-/// Animations and GIFs inside [child] only move while the app is the window you're using.
-class WhileActive extends StatelessWidget {
-  const WhileActive({super.key, required this.child});
+/// True while a chat's messages are scrolling, and for a moment after ([noteChatScrolled]).
+final chatScrolling = ValueNotifier<bool>(false);
+Timer? _chatScrollQuiet;
+
+/// A chat's message list moved: pictures that move ([WhileActive] with `stillWhileScrolling`) hold still until it
+/// has stopped for a moment. Each GIF frame is decoded on the processor, and on top of drawing the scrolling list
+/// (a DM full of GIFs) that took a core or more.
+void noteChatScrolled() {
+  if (!chatScrolling.value) chatScrolling.value = true;
+  _chatScrollQuiet?.cancel();
+  _chatScrollQuiet = Timer(const Duration(milliseconds: 250), () => chatScrolling.value = false);
+}
+
+/// Animations and GIFs inside [child] only move while the app is the window you're using; with
+/// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
+/// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
+class WhileActive extends StatefulWidget {
+  const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
   final Widget child;
+  final bool stillWhileScrolling;
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: windowActive,
-    builder: (context, active, child) => TickerMode(enabled: active, child: child!),
-    child: child,
+  State<WhileActive> createState() => _WhileActiveState();
+}
+
+class _WhileActiveState extends State<WhileActive> {
+  bool _fresh = true;
+  Timer? _settle;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.stillWhileScrolling) {
+      _settle = Timer(const Duration(milliseconds: 400), () {
+        if (!mounted) return;
+        _fresh = false;
+        if (chatScrolling.value) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _settle?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.stillWhileScrolling ? Listenable.merge([windowActive, chatScrolling]) : windowActive,
+    builder: (context, child) => TickerMode(
+      enabled: windowActive.value && (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+      child: child!,
+    ),
+    child: widget.child,
   );
 }
 
@@ -215,12 +260,20 @@ class PacedBinding extends WidgetsFlutterBinding {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
+  /// Frames a second at most while a list scrolls, on screens faster than this (240 Hz): a list scrolling at 120
+  /// still looks smooth, and drawing every one of 240 frames took a whole extra processor core (a DM full of GIFs
+  /// with the mini player open). Screens at 144 Hz or below aren't held back.
+  static const scrollFps = 120;
+
   /// How long after the last mouse move, scroll or key frames keep coming at full rate.
   static const _inputGrace = Duration(milliseconds: 600);
 
   /// After a scroll, longer: a list flung with the touchpad glides on for a while, and should glide at full rate.
   static const _scrollGrace = Duration(milliseconds: 2500);
   static const _calmGap = Duration(microseconds: 1000000 ~/ calmFps);
+  // A little under a 120th of a second: the timer that lets the next frame through fires before the second screen
+  // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
+  static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
   /// Uses it instead of Flutter's own binding (on Windows only). Called first thing in main.
   static void ensureInitialized() {
@@ -235,7 +288,20 @@ class PacedBinding extends WidgetsFlutterBinding {
   final _clock = Stopwatch()..start();
   Duration _lastFrame = Duration.zero;
   Duration _fullUntil = Duration.zero;
+  Duration _scrollUntil = Duration.zero;
   Timer? _held;
+
+  /// Whether the screen the window is on refreshes faster than [scrollFps] (read each time: the window can move to
+  /// another screen).
+  bool get _fastScreen {
+    final views = platformDispatcher.views;
+    if (views.isEmpty) return false;
+    try {
+      return views.first.display.refreshRate > scrollFps + 5;
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   void initInstances() {
@@ -250,11 +316,12 @@ class PacedBinding extends WidgetsFlutterBinding {
 
   @override
   void handlePointerEvent(PointerEvent event) {
-    final scrolling = event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
+    final scrolling =
+        event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
-    _touched(scrolling ? _scrollGrace : _inputGrace);
+    _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }
@@ -327,16 +394,18 @@ class PacedBinding extends WidgetsFlutterBinding {
       final from = wheel.event!;
       if (wheel.left != Offset.zero) gliding = true;
       if (step == Offset.zero) continue;
-      _touched(_scrollGrace);
-      super.handlePointerEvent(PointerScrollEvent(
-        viewId: from.viewId,
-        timeStamp: from.timeStamp,
-        kind: from.kind,
-        device: from.device,
-        position: from.position,
-        scrollDelta: step,
-        embedderId: from.embedderId,
-      ));
+      _touched(grace: _scrollGrace, scrolling: true);
+      super.handlePointerEvent(
+        PointerScrollEvent(
+          viewId: from.viewId,
+          timeStamp: from.timeStamp,
+          kind: from.kind,
+          device: from.device,
+          position: from.position,
+          scrollDelta: step,
+          embedderId: from.embedderId,
+        ),
+      );
     }
     if (!gliding) {
       _wheelFrame = false;
@@ -346,15 +415,38 @@ class PacedBinding extends WidgetsFlutterBinding {
   }
 
   /// Something you did: a frame held back comes at once, and frames come at full rate for a moment.
-  void _touched([Duration grace = _inputGrace]) {
+  void _touched({Duration grace = _inputGrace, bool scrolling = false}) {
     // A short grace doesn't cut a longer one still running (moving the mouse while a list glides).
     final until = _clock.elapsed + grace;
     if (until > _fullUntil) _fullUntil = until;
+    if (scrolling && until > _scrollUntil) _scrollUntil = until;
     if (_held != null) {
       _held!.cancel();
       _held = null;
-      super.scheduleFrame();
+      _ask();
     }
+  }
+
+  /// How long after the last frame the next may start: none while you use the app, a 120th of a second while a list
+  /// scrolls on a fast screen, a 60th when nothing is touched.
+  Duration _gap(Duration now) {
+    if (now < _scrollUntil && _fastScreen) return _scrollGap;
+    if (now < _fullUntil) return Duration.zero;
+    return _calmGap;
+  }
+
+  /// Lets a frame asked for through, now or once [_gap] has passed since the last one.
+  void _ask() {
+    final now = _clock.elapsed;
+    final wait = _gap(now) - (now - _lastFrame);
+    if (wait <= Duration.zero) {
+      super.scheduleFrame();
+      return;
+    }
+    _held = Timer(wait, () {
+      _held = null;
+      super.scheduleFrame();
+    });
   }
 
   @override
@@ -381,16 +473,7 @@ class PacedBinding extends WidgetsFlutterBinding {
   void scheduleFrame() {
     if (hasScheduledFrame || !framesEnabled || _held != null) return;
     if (!_animationAsking) FrameAsks._asked();
-    final now = _clock.elapsed;
-    final wait = _calmGap - (now - _lastFrame);
-    if (wait <= Duration.zero || now < _fullUntil) {
-      super.scheduleFrame();
-      return;
-    }
-    _held = Timer(wait, () {
-      _held = null;
-      super.scheduleFrame();
-    });
+    _ask();
   }
 }
 
