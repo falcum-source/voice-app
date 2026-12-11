@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { canDrawCards } from '../invite-card.mjs';
 
 const webDir = mkdtempSync(join(tmpdir(), 'destinova-web-'));
 writeFileSync(join(webDir, 'index.html'), `<html><head>
@@ -46,8 +47,10 @@ test('servers can have a banner, shown on invites too', async () => {
   // No banner at first: the invite card shows the site's own picture.
   assert.equal((await api('GET', `/api/invites/${group.inviteCode}`, { token: outsider.token })).body.invite.banner, undefined);
   let page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
-  assert.match(page, /Icon-512\.png/);
-  assert.match(page, /twitter:card" content="summary"/);
+  if (!canDrawCards()) { // with sharp, the card is drawn without a banner (see below)
+    assert.match(page, /Icon-512\.png/);
+    assert.match(page, /twitter:card" content="summary"/);
+  }
 
   assert.equal((await putBanner(group.id, member.token)).status, 403, 'needs Manage server');
   assert.equal((await putBanner(group.id, owner.token, Buffer.from('nope'))).status, 400, 'only pictures');
@@ -64,7 +67,9 @@ test('servers can have a banner, shown on invites too', async () => {
   // Someone with the invite sees it before joining, in the app and on the shared link's card (without signing in).
   assert.equal((await api('GET', `/api/invites/${group.inviteCode}`, { token: outsider.token })).body.invite.banner, version);
   page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
-  assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/banner\\?v=${version}"`));
+  // The app's invite card as a picture where the server can draw it (sharp), else the banner alone.
+  if (canDrawCards()) assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/card\\.png\\?v=[\\w-]+"`));
+  else assert.match(page, new RegExp(`og:image" content="https://[^"]+/invite/${group.inviteCode}/banner\\?v=${version}"`));
   assert.doesNotMatch(page, /og:image:width/);
   assert.match(page, /twitter:card" content="summary_large_image"/);
   const open = await fetch(`${base}/invite/${group.inviteCode}/banner`);
@@ -82,4 +87,19 @@ test('servers can have a banner, shown on invites too', async () => {
   const g = (await api('DELETE', `/api/groups/${group.id}/banner`, { token: owner.token })).body.group;
   assert.equal(g.banner, undefined);
   assert.equal((await fetch(`${base}/api/groups/${group.id}/banner`, { headers: { authorization: 'Bearer ' + member.token } })).status, 404);
+});
+
+test('a shared invite link shows the app’s invite card as its picture', { skip: !canDrawCards() && 'sharp isn’t installed' }, async () => {
+  const owner = await signup('cardowner');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Card server' } })).body;
+  const page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
+  const url = /og:image" content="https:\/\/[^/]+([^"]+)"/.exec(page)[1].replaceAll('&amp;', '&');
+  assert.match(url, /\/card\.png\?v=/);
+  assert.match(page, /twitter:card" content="summary_large_image"/);
+  const card = await fetch(base + url);
+  assert.equal(card.status, 200);
+  assert.equal(card.headers.get('content-type'), 'image/png');
+  const bytes = Buffer.from(await card.arrayBuffer());
+  assert.equal(bytes.readUInt32BE(16), 1200, '400 wide, drawn three times as big');
+  assert.equal((await fetch(`${base}/invite/NOTACODE/card.png`)).status, 404);
 });
