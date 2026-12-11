@@ -110,12 +110,19 @@ class ServerLayout {
 
   ServerFolder? folder(String id) => items.whereType<ServerFolder>().where((f) => f.id == id).firstOrNull;
 
-  /// The list as it shows: your servers in your order, folders with at least one of them, and servers not placed
-  /// yet (just joined) at the end.
+  /// The list as it shows: servers not placed yet (just joined) at the top, newest first ([groups] comes oldest
+  /// first, in the order you joined), then your servers in your order and folders with at least one of them.
   List<RailEntry> arrange(List<GroupSummary> groups) {
     final byId = {for (final g in groups) g.id: g};
+    final placed = <String>{
+      for (final item in items)
+        if (item is String) item else if (item is ServerFolder) ...item.servers,
+    };
     final used = <String>{};
     final out = <RailEntry>[];
+    for (final g in groups.reversed) {
+      if (!placed.contains(g.id) && used.add(g.id)) out.add(RailEntry(null, [g]));
+    }
     for (final item in items) {
       if (item is String) {
         final g = byId[item];
@@ -127,9 +134,6 @@ class ServerLayout {
         ];
         if (inside.isNotEmpty) out.add(RailEntry(item, inside));
       }
-    }
-    for (final g in groups) {
-      if (used.add(g.id)) out.add(RailEntry(null, [g]));
     }
     return out;
   }
