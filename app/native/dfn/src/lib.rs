@@ -1,5 +1,8 @@
 //! DeepFilterNet 3 behind a small C interface (dfn.h). Nothing here may unwind into C: every call catches a panic and
 //! reports a failure instead.
+// The microphone's sound chain in Rust (mic_chain_rs.h), linked into the apps with this library.
+pub mod mic_chain;
+
 use std::os::raw::c_int;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
