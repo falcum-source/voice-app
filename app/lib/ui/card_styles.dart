@@ -1154,65 +1154,183 @@ class _Frame extends CustomPainter {
       final w = widthAt(i / points) * .55 * (i.isEven ? 1 : -1);
       canvas.drawLine(spine[i] + normals[i] * w, spine[i + 2] + normals[i + 2] * w * .7, streak);
     }
-    // The head, drawn pointing along +x, then turned to face the way it swims.
+    // The head in side view, drawn pointing along +x, turned to face the way it swims and kept upright (flipped
+    // when it swims leftwards).
     final head = spine[0];
     final ahead = along(time + .004) - head;
     final angle = atan2(ahead.dy, ahead.dx);
+    final flip = cos(angle) < 0;
+    // The belly side, for the legs (the same side as the head's lower jaw).
+    final belly = flip ? -1.0 : 1.0;
+    final fill = Paint()..color = bodyColor;
+    final edge = Paint()
+      ..color = coreColor.withValues(alpha: .85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1 * scale
+      ..strokeJoin = StrokeJoin.miter
+      ..strokeCap = StrokeCap.round;
+    // Legs: two pairs, each bent, with three claws.
+    for (final i in [12, 34]) {
+      final w = widthAt(i / points);
+      final n = normals[i] * belly;
+      final back = (spine[i + 1] - spine[i - 1]);
+      final along1 = back.distance == 0 ? const Offset(1, 0) : back / back.distance; // towards the tail
+      for (final (offset, reach) in [(-2.0, 1.0), (2.0, .85)]) {
+        final hip = spine[i] + n * w * .6 + along1 * offset * scale;
+        final knee = hip + n * 16 * scale * reach + along1 * 8 * scale;
+        final foot = knee + n * 8 * scale - along1 * 10 * scale;
+        canvas.drawPath(
+          Path()
+            ..moveTo(hip.dx, hip.dy)
+            ..lineTo(knee.dx, knee.dy)
+            ..lineTo(foot.dx, foot.dy),
+          Paint()
+            ..color = bodyColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 4.6 * scale * reach
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+        for (var c = -1; c <= 1; c++) {
+          final dir = Offset.fromDirection((-along1).direction + c * .5, 1);
+          canvas.drawLine(foot, foot + dir * 6 * scale + n * 2 * scale, edge..strokeWidth = 1.6 * scale);
+        }
+      }
+    }
     canvas.save();
     canvas.translate(head.dx, head.dy);
     canvas.rotate(angle);
-    canvas.scale(scale * 1.5);
-    final skull = Path()
-      ..moveTo(26, 0) // snout
-      ..lineTo(18, -7)
-      ..lineTo(6, -11)
-      ..lineTo(-6, -14)
-      ..lineTo(-10, -8)
-      ..lineTo(-12, 0)
-      ..lineTo(-10, 8)
-      ..lineTo(-6, 14)
-      ..lineTo(6, 11)
-      ..lineTo(18, 7)
-      ..close();
-    canvas.drawPath(skull, Paint()..color = glowColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
-    canvas.drawPath(skull, Paint()..color = bodyColor);
-    canvas.drawPath(
-      skull,
-      Paint()
-        ..color = coreColor.withValues(alpha: .8)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2
-        ..strokeJoin = StrokeJoin.miter,
-    );
+    canvas.scale(scale * 1.7, scale * 1.7 * (flip ? -1 : 1));
+    final open = 4 + 3 * sin(time * 4 * 2 * pi); // the jaw opening and closing a little
     final wave = sin(time * 8 * 2 * pi);
-    final lines = Paint()
+    final glowPaint = Paint()..color = glowColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+    // Mane: flame-like spikes behind the head, above and below the neck.
+    final mane = Path();
+    for (var k = 0; k < 6; k++) {
+      final x = -6.0 - k * 5;
+      mane
+        ..moveTo(x + 4, -6)
+        ..lineTo(x - 10 - k * 1.5, -16 - (k.isEven ? 6 : 0) + wave * 1.5)
+        ..lineTo(x - 2, -6)
+        ..moveTo(x + 4, 6)
+        ..lineTo(x - 8 - k * 1.5, 13 + (k.isEven ? 4 : 0) - wave * 1.5)
+        ..lineTo(x - 2, 6);
+    }
+    canvas.drawPath(mane, glowPaint);
+    canvas.drawPath(mane, Paint()..color = coreColor.withValues(alpha: .85));
+    // Antlers: sweeping back with two tines each.
+    final antler = Paint()
+      ..color = coreColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+    for (final (dx, lift) in [(0.0, 0.0), (5.0, 3.0)]) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(-2 + dx, -11)
+          ..quadraticBezierTo(-12 + dx, -26 - lift, -30 + dx, -28 - lift)
+          ..moveTo(-10 + dx, -20 - lift * .5)
+          ..lineTo(-8 + dx, -30 - lift)
+          ..moveTo(-20 + dx, -25 - lift)
+          ..lineTo(-20 + dx, -34 - lift),
+        antler..strokeWidth = dx == 0 ? 2.2 : 1.5,
+      );
+    }
+    // Upper jaw and skull: a long snout with a ridge over the eye.
+    final upper = Path()
+      ..moveTo(-10, -9)
+      ..lineTo(-2, -13)
+      ..lineTo(6, -14) // brow
+      ..lineTo(10, -9)
+      ..lineTo(24, -7)
+      ..lineTo(34, -5)
+      ..lineTo(39, -2) // nose
+      ..lineTo(37, 1)
+      ..lineTo(22, 1)
+      ..lineTo(6, 3)
+      ..lineTo(-8, 6)
+      ..close();
+    // Lower jaw, hinged near the back of the mouth.
+    final lower = Path()
+      ..moveTo(4, 4)
+      ..lineTo(33, 3 + open)
+      ..lineTo(31, 6 + open)
+      ..lineTo(18, 9 + open * .6)
+      ..lineTo(2, 11)
+      ..lineTo(-6, 8)
+      ..close();
+    canvas.drawPath(upper, glowPaint);
+    canvas.drawPath(lower, glowPaint);
+    // The inside of the mouth, dark, between the jaws.
+    canvas.drawPath(
+      Path()
+        ..moveTo(4, 2)
+        ..lineTo(36, 1)
+        ..lineTo(33, 3 + open)
+        ..close(),
+      Paint()..color = const Color(0xFF14060A),
+    );
+    // Fangs and teeth.
+    final teeth = Path();
+    for (final x in [32.0, 26.0, 20.0, 14.0]) {
+      final long = x == 32 || x == 20;
+      teeth
+        ..moveTo(x, 1)
+        ..lineTo(x - 1.2, 1 + (long ? 4.5 : 2.5))
+        ..lineTo(x - 2.4, 1)
+        ..moveTo(x - 2, 3 + open * (x - 4) / 29)
+        ..lineTo(x - 3.2, 3 + open * (x - 4) / 29 - (long ? 3.5 : 2))
+        ..lineTo(x - 4.4, 3 + open * (x - 4) / 29);
+    }
+    canvas.drawPath(teeth, Paint()..color = Colors.white);
+    canvas.drawPath(lower, fill);
+    canvas.drawPath(lower, edge..strokeWidth = 1.1);
+    canvas.drawPath(upper, fill);
+    canvas.drawPath(upper, edge);
+    // The ridge over the eye and a nostril.
+    canvas.drawPath(
+      Path()
+        ..moveTo(-2, -11)
+        ..lineTo(4, -15)
+        ..lineTo(7, -11)
+        ..lineTo(12, -13)
+        ..lineTo(14, -9),
+      edge..strokeWidth = 1.4,
+    );
+    canvas.drawCircle(const Offset(35, -3), .9, Paint()..color = const Color(0xFF14060A));
+    // A slanted eye.
+    final eye = Path()
+      ..moveTo(3, -7)
+      ..quadraticBezierTo(8, -11, 13, -8)
+      ..quadraticBezierTo(8, -5.5, 3, -7)
+      ..close();
+    canvas.drawPath(eye, Paint()..color = eyeColor.withValues(alpha: .8)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+    canvas.drawPath(eye, Paint()..color = eyeColor);
+    canvas.drawLine(const Offset(8.5, -9.5), const Offset(8, -6.2), Paint()..color = const Color(0xFF14060A)..strokeWidth = 1);
+    // A spiky beard under the jaw.
+    final beard = Path();
+    for (var k = 0; k < 4; k++) {
+      final x = 14.0 - k * 5;
+      beard
+        ..moveTo(x, 9 + open * .4)
+        ..lineTo(x - 7, 17 + k * 1.5 + open * .4 - wave)
+        ..lineTo(x - 3, 9 + open * .3);
+    }
+    canvas.drawPath(beard, Paint()..color = coreColor.withValues(alpha: .85));
+    // Long barbels from the nose, flowing back along the body.
+    final barbel = Paint()
       ..color = coreColor.withValues(alpha: .85)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
+      ..strokeWidth = 1
       ..strokeCap = StrokeCap.round;
-    // Horns sweeping back, and a spiky mane.
-    for (final side in [-1.0, 1.0]) {
-      canvas.drawPath(
-        Path()
-          ..moveTo(-4, side * 11)
-          ..quadraticBezierTo(-16, side * 20, -30, side * (16 + 2 * wave)),
-        lines..strokeWidth = 2.2,
-      );
-      for (var k = 0; k < 4; k++) {
-        canvas.drawLine(Offset(-8 - k * 3.0, side * (9 - k)), Offset(-20 - k * 5.0, side * (18 + k * 3 - wave * 2)), lines..strokeWidth = 1.2);
-      }
-      // Whiskers trailing from the snout.
-      canvas.drawPath(
-        Path()
-          ..moveTo(20, side * 5)
-          ..cubicTo(26, side * 18, 6, side * (26 + 4 * wave), -14, side * (30 + 6 * wave)),
-        lines..strokeWidth = 1,
-      );
-      // An eye.
-      final eye = Offset(8, side * 6);
-      canvas.drawCircle(eye, 3.6, Paint()..color = eyeColor.withValues(alpha: .7)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
-      canvas.drawCircle(eye, 1.7, Paint()..color = eyeColor);
-    }
+    canvas.drawPath(
+      Path()
+        ..moveTo(34, -3)
+        ..cubicTo(26, -18, 6, -20 + 4 * wave, -26, -12 - 5 * wave)
+        ..moveTo(33, 0)
+        ..cubicTo(28, 14 + open, 4, 18 - 4 * wave, -30, 16 + 6 * wave),
+      barbel,
+    );
     canvas.restore();
     // What it trails.
     final random = Random(23);
