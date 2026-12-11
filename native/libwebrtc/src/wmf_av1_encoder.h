@@ -25,6 +25,7 @@
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
+#include "src/win/wmf_rate_cap.h"
 
 namespace webrtc {
 
@@ -51,6 +52,8 @@ class WmfAv1Encoder : public VideoEncoder {
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
+  uint32_t CapLimit(uint32_t wanted_bps) const;
+  void AskEncoderFor(int percent);
   HRESULT ProcessInput(const VideoFrame& frame);
   HRESULT ProcessOutput();
   HRESULT PumpEvent(bool wait);
@@ -91,6 +94,15 @@ class WmfAv1Encoder : public VideoEncoder {
   // The last sequence header seen (the whole OBU), put in front of a key frame that comes without one.
   std::vector<uint8_t> sequence_header_;
   std::vector<uint8_t> out_;
+
+  // The hard limit on what goes out (wmf_rate_cap.h): the percent of the bitrate the encoder is asked for now, a key
+  // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
+  WmfRateCap cap_;
+  int asked_percent_ = 100;
+  bool key_frame_owed_ = false;
+  std::string cap_note_;
+  int cap_noted_ = 0;
+  int64_t cap_noted_ms_ = 0;
   bool warned_format_ = false;
 };
 

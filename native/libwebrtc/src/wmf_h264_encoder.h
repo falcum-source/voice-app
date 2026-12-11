@@ -23,6 +23,7 @@
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
+#include "src/win/wmf_rate_cap.h"
 #include "common_video/h264/h264_bitstream_parser.h"
 
 namespace webrtc {
@@ -50,6 +51,8 @@ class WmfH264Encoder : public VideoEncoder {
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
+  uint32_t CapLimit(uint32_t wanted_bps) const;
+  void AskEncoderFor(int percent);
   HRESULT ProcessInput(const VideoFrame& frame);
   HRESULT ProcessOutput();
   HRESULT PumpEvent(bool wait);
@@ -91,6 +94,15 @@ class WmfH264Encoder : public VideoEncoder {
   std::vector<uint8_t> sps_;
   std::vector<uint8_t> pps_;
   std::vector<uint8_t> out_;
+
+  // The hard limit on what goes out (wmf_rate_cap.h): the percent of the bitrate the encoder is asked for now, a key
+  // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
+  WmfRateCap cap_;
+  int asked_percent_ = 100;
+  bool key_frame_owed_ = false;
+  std::string cap_note_;
+  int cap_noted_ = 0;
+  int64_t cap_noted_ms_ = 0;
   H264BitstreamParser bitstream_parser_;
 };
 

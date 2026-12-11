@@ -23,6 +23,7 @@
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/string_utils.h"
+#include "rtc_base/time_utils.h"
 #include "third_party/libyuv/include/libyuv/convert_from.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
 
@@ -273,6 +274,29 @@ void WmfH264Encoder::ConfigureCodecApi() {
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
 }
 
+// What may go out at most while WebRTC wants [wanted_bps]: half as much again (the encoder's own swings fit), never
+// under a quarter of the stream's highest bitrate (a share starts low and its first key frame is big) and never over
+// that highest bitrate, which is the bitrate chosen in Go live.
+uint32_t WmfH264Encoder::CapLimit(uint32_t wanted_bps) const {
+  const uint64_t highest = static_cast<uint64_t>(codec_settings_.maxBitrate) * 1000;
+  uint64_t limit = static_cast<uint64_t>(wanted_bps) * 3 / 2;
+  limit = std::max<uint64_t>(limit, highest > 0 ? highest / 4 : 2000000);
+  if (highest > 0) limit = std::min(limit, highest);
+  return static_cast<uint32_t>(limit);
+}
+
+// Asks the encoder for [percent] of the bitrate WebRTC wants (less while more goes out than may, see wmf_rate_cap.h).
+void WmfH264Encoder::AskEncoderFor(int percent) {
+  if (percent == asked_percent_ || !encoder_) return;
+  asked_percent_ = percent;
+  Microsoft::WRL::ComPtr<ICodecAPI> api;
+  if (SUCCEEDED(encoder_.As(&api))) {
+    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
+                  std::max<uint32_t>(static_cast<uint32_t>(static_cast<uint64_t>(target_bitrate_bps_) * percent / 100),
+                                     100000));
+  }
+}
+
 int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
                                const Settings& settings) {
   if (!codec_settings || codec_settings->width < 2 ||
@@ -290,6 +314,13 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   width_ = codec_settings->width & ~1;
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
+  cap_.Reset();
+  cap_.SetLimit(CapLimit(target_bitrate_bps_));
+  asked_percent_ = 100;
+  key_frame_owed_ = false;
+  cap_note_.clear();
+  cap_noted_ = 0;
+  cap_noted_ms_ = 0;
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
@@ -513,6 +544,7 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   info.codecSpecific.H264.temporal_idx = kNoTemporalIdx;
   info.codecSpecific.H264.idr_frame = is_keyframe;
   info.codecSpecific.H264.base_layer_sync = false;
+  cap_.Sent(image.size());
   callback_->OnEncodedImage(image, &info);
 }
 
@@ -564,12 +596,31 @@ int WmfH264Encoder::Encode(const VideoFrame& input_image,
                            const std::vector<VideoFrameType>* frame_types) {
   if (!initialized_ || !callback_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
 
-  bool key_frame = false;
+  bool key_frame = key_frame_owed_;
   if (frame_types) {
     for (VideoFrameType type : *frame_types) {
       if (type == VideoFrameType::kVideoFrameKey) key_frame = true;
     }
   }
+
+  // The hard limit on what goes out (wmf_rate_cap.h): leave this frame out when too much went out just before, and
+  // ask the encoder for less while it makes more than it may. A key frame asked for meanwhile comes with the next
+  // frame that goes in. What the limit did shows in the encoder's name, brought up to date every half minute.
+  const int64_t now_ms = webrtc::TimeMillis();
+  const bool room = cap_.Allow(now_ms);
+  AskEncoderFor(cap_.Percent(now_ms));
+  if (cap_.Count() != cap_noted_ && now_ms - cap_noted_ms_ >= 30000) {
+    cap_noted_ = cap_.Count();
+    cap_noted_ms_ = now_ms;
+    cap_note_ = cap_.Note();
+  }
+  if (!room) {
+    key_frame_owed_ = key_frame;
+    callback_->OnDroppedFrame(EncodedImageCallback::DropReason::kDroppedByEncoder);
+    return WEBRTC_VIDEO_CODEC_OK;
+  }
+  key_frame_owed_ = false;
+
   if (key_frame) {
     Microsoft::WRL::ComPtr<ICodecAPI> api;
     if (SUCCEEDED(encoder_.As(&api))) {
@@ -618,17 +669,22 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   if (parameters.framerate_fps >= 1) {
     frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);
   }
-  if (bps == 0 || bps == target_bitrate_bps_) return;  // 0: the layer is paused
+  if (bps == 0) return;  // the layer is paused
+  // The limit follows what WebRTC wants to go out (before it corrects for an encoder that makes too much).
+  const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
+  cap_.SetLimit(CapLimit(wanted > 0 ? wanted : bps));
+  if (bps == target_bitrate_bps_) return;
   target_bitrate_bps_ = bps;
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
+    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
+                  std::max<uint32_t>(static_cast<uint32_t>(static_cast<uint64_t>(bps) * asked_percent_ / 100), 100000));
   }
 }
 
 VideoEncoder::EncoderInfo WmfH264Encoder::GetEncoderInfo() const {
   EncoderInfo info;
-  info.implementation_name = "WMF_H264 (" + name_ + ")";
+  info.implementation_name = "WMF_H264 (" + name_ + cap_note_ + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;
