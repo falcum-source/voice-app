@@ -20,6 +20,7 @@ import { createCops } from './cops.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
+import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
@@ -2667,6 +2668,34 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!banner) return next(new ApiError(404, 'No banner.'));
     res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
   });
+  // The invite as a picture of the app's invite card (invite-card.mjs), what the link shows in Discord and other apps.
+  // Kept for the same server and look (the counts included), so a link shared in a busy chat is drawn once.
+  const cards = new Map();
+  const inviteCardFacts = group => {
+    const members = q.members.all(group.id);
+    return { name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      bannerAt: eq.bannerAt.get(group.id)?.updated_at ?? 0, iconAt: eq.iconAt.get(group.id)?.updated_at ?? 0,
+      button: inviteButtonOf(rq.settings.get(group.id)) };
+  };
+  const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
+  app.get('/invite/:code/card.png', async (req, res, next) => {
+    try {
+      const group = q.groupByCode.get(codeOf(req.params.code));
+      if (!group) return next(new ApiError(404, 'No such invite.'));
+      const facts = inviteCardFacts(group);
+      const key = `${group.id}:${cardVersion(facts)}`;
+      let png = cards.get(key);
+      if (!png) {
+        png = await inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+          icon: facts.iconAt ? eq.icon.get(group.id)?.image : null });
+        if (!png) return next(new ApiError(404, 'No card.'));
+        cards.set(key, png);
+        if (cards.size > 200) cards.delete(cards.keys().next().value);
+      }
+      res.set({ 'cache-control': 'public, max-age=3600', 'content-type': 'image/png' }).end(png);
+    } catch (e) { next(e); }
+  });
 
   // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
   const fpq = {
@@ -4148,10 +4177,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/invite/:code', (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       const members = group ? q.memberCount.get(group.id).n : 0;
+      // The picture: the app's invite card (banner, picture, name, counts, Join button) where the server can draw it,
+      // else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
-      const banner = bannerAt && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}/banner?v=${bannerAt.toString(36)}`;
+      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}`;
+      const image = group && (canDrawCards()
+        ? `${base}/card.png?v=${cardVersion(inviteCardFacts(group))}`
+        : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
-        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, banner)
+        ? page(`Join ${group.name} on Destinova`, `You’re invited to ${group.name} (${members} ${members === 1 ? 'member' : 'members'}).`, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
     });
     app.get('/add/:code', (req, res) => {

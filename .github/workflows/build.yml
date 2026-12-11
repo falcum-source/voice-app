@@ -201,6 +201,8 @@ jobs:
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
           if [ -d server/update-notes ]; then cp -r server/update-notes out/; fi
+          # The font the picture of a shared invite link is drawn with (server/invite-card.mjs).
+          cp -r server/fonts out/
           printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
