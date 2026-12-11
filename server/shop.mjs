@@ -6,9 +6,15 @@
 // trial is over). Nobody else is held to it: everyone keeps every style as before. SHOP_EVERYONE=1 (at launch) holds
 // everyone who isn't a tester to it.
 //
-// Paying is only pretend so far (test purchases: the item is given, no money changes hands), and only where the shop is
-// in test mode (the test site). Real payments (Apple's in-app purchases, Google Play, Stripe or Mollie) come later and
-// record their purchases the same way, with their own `source`.
+// Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
+// appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
+// given, no money changes hands). Stripe (Windows, Android, website) comes next and records its purchases the same
+// way, with its own `source`.
+import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
+
+/** The App Store product id of a style, a bundle, or the membership ('member'). */
+export const appleProductId = (kind, item) =>
+  kind === 'membership' ? 'member_monthly' : `${kind}_${String(item).replace(/-/g, '_')}`;
 
 export const TRIAL_MS = 7 * 864e5;
 export const MEMBERSHIP_MS = 30 * 864e5;
@@ -65,7 +71,8 @@ export function styleAllowed(style, allowed) {
   return with_.length === 0 || with_.some(ok);
 }
 
-export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false }) {
+export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false,
+  isReviewer = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -76,6 +83,10 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     until INTEGER                  -- a membership's end; null: for good
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS shop_items_user ON shop_items (user_id)');
+  // A purchase's own id where it was paid (Apple's original transaction id...), so the same one is only counted once and
+  // a renewal or a refund finds it.
+  if (!db.prepare('PRAGMA table_info(shop_items)').all().some(c => c.name === 'ref')) db.exec('ALTER TABLE shop_items ADD COLUMN ref TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS shop_items_ref ON shop_items (source, ref) WHERE ref IS NOT NULL');
   // Whom an admin sees the shop as: null (themselves), 'trial' (a new account in its trial, from preview_at) or
   // 'expired' (a new account whose trial is over).
   for (const column of ['shop_preview TEXT', 'shop_preview_at INTEGER']) {
@@ -88,12 +99,18 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     member: db.prepare("SELECT max(until) AS until FROM shop_items WHERE user_id = ? AND kind = 'membership'"),
     endMember: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND until > ?"),
     clearTest: db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source = 'test'"),
+    byRef: db.prepare('SELECT id, user_id, until FROM shop_items WHERE source = ? AND ref = ?'),
+    addRef: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until, ref) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    setUntil: db.prepare('UPDATE shop_items SET until = ? WHERE id = ?'),
+    remove: db.prepare('DELETE FROM shop_items WHERE id = ?'),
+    userExists: db.prepare('SELECT 1 FROM users WHERE id = ?'),
     preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
     setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
   };
 
   /** Whether the shop shows for this person at all. */
-  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user));
+  // The app review accounts see it too (Apple reviews the in-app purchases), held to it like a new account.
+  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user) || isReviewer(user));
 
   /**
    * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
@@ -105,7 +122,7 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
     // Testers (everyone from before Destinova went public) keep everything, unless an admin looks as someone new.
     const tester = !preview && isTester(user);
-    if (!tester && !preview && !everyone) return null;
+    if (!tester && !preview && !everyone && !isReviewer(user)) return null;
     const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
     const owned = new Set();
     const claimed = new Set();
@@ -158,14 +175,65 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       currency: 'EUR',
       styles: [
         ...FREE_STYLES.filter(id => id !== 'custom').map(id => ({ id, state: 'free', usable: true })),
-        ...Object.keys(PAID_STYLES).map(id => ({ id, state: state(id), usable: mayUse(s, id), price: PRICES.style })),
+        ...Object.keys(PAID_STYLES).map(id => ({ id, state: state(id), usable: mayUse(s, id), price: PRICES.style,
+          apple: appleProductId('style', id) })),
         ...Object.keys(seasonalStyles).map(id => ({ id, state: state(id), usable: mayUse(s, id), season: season(id).id,
           seasonName: season(id).name, until: season(id).until })),
       ],
-      bundles: BUNDLES.map(b => ({ ...b, price: PRICES.bundle, owned: b.styles.every(id => s?.owned.has(id)) })),
-      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s'] },
+      bundles: BUNDLES.map(b => ({ ...b, price: PRICES.bundle, owned: b.styles.every(id => s?.owned.has(id)),
+        apple: appleProductId('bundle', b.id) })),
+      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s'],
+        apple: appleProductId('membership') },
     };
   }
+
+  // ---------- Apple ----------
+  const appleItems = new Map([
+    ...Object.keys(PAID_STYLES).map(id => [appleProductId('style', id), { kind: 'style', item: id }]),
+    ...BUNDLES.map(b => [appleProductId('bundle', b.id), { kind: 'bundle', item: b.id }]),
+    [appleProductId('membership'), { kind: 'membership', item: 'member' }],
+  ]);
+
+  /**
+   * Records one App Store transaction (the payload of its JWS) for [userId] (null: whoever it was recorded for
+   * before, or its appAccountToken's account). A refunded or revoked one is taken back; a renewal moves the
+   * membership's end. Gives whether anything was recorded.
+   */
+  function applyApple(tx, userId = null) {
+    if (tx.bundleId !== appleBundleId) fail(400, 'That purchase is for another app.');
+    if (tx.environment !== 'Production' && tx.environment !== 'Sandbox') fail(400, 'That purchase can\'t be used.');
+    const what = appleItems.get(tx.productId);
+    if (!what) return false;
+    const source = tx.environment === 'Sandbox' ? 'apple-sandbox' : 'apple';
+    const ref = String(tx.originalTransactionId ?? tx.transactionId ?? '');
+    if (!ref) return false;
+    const token = typeof tx.appAccountToken === 'string' ? tx.appAccountToken.toLowerCase() : null;
+    const before = q.byRef.get(source, ref);
+    // Bought for another account (the purchase names the account it was for): not yours to use.
+    if (userId && token && token !== userId) return false;
+    const owner = before?.user_id ?? userId ?? (token && q.userExists.get(token) ? token : null);
+    if (!owner) return false;
+    if (tx.revocationDate) {
+      if (before) q.remove.run(before.id);
+      return Boolean(before);
+    }
+    const until = what.kind === 'membership' ? Number(tx.expiresDate) || null : null;
+    if (what.kind === 'membership' && !until) return false;
+    if (before) {
+      if (until && until !== before.until) q.setUntil.run(until, before.id);
+    } else {
+      q.addRef.run(owner, what.kind, what.item, source, now(), until, ref);
+    }
+    return true;
+  }
+
+  const verifyApple = jws => {
+    try {
+      return verifyAppleJws(jws, { root: appleRoot, at: now() });
+    } catch (error) {
+      fail(400, error.message);
+    }
+  };
 
   function routes(app, { auth, route, limiter }) {
     const shopUser = req => {
@@ -212,6 +280,23 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       q.clearTest.run(user.id);
       db.prepare("DELETE FROM shop_items WHERE user_id = ? AND kind = 'claim'").run(user.id);
       return shape(user);
+    }));
+    // Purchases (and restored ones) from the iPhone app: the JWS StoreKit gave for each.
+    app.post('/api/shop/apple', auth, limit, route(req => {
+      const user = shopUser(req);
+      const list = req.body?.transactions;
+      if (!Array.isArray(list) || list.length === 0 || list.length > 100) fail(400, 'Bad request.');
+      for (const jws of list) applyApple(verifyApple(jws), user.id);
+      return shape(user);
+    }));
+    // Apple's own notices (App Store Server Notifications V2): renewals, refunds, expiries. Set as the server URL
+    // for this app in App Store Connect (App Information), for production and sandbox.
+    app.post('/api/apple/notifications', route(req => {
+      const notice = verifyApple(req.body?.signedPayload);
+      const data = notice.data ?? {};
+      if (data.bundleId && data.bundleId !== appleBundleId) fail(400, 'That notice is for another app.');
+      if (data.signedTransactionInfo) applyApple(verifyApple(data.signedTransactionInfo));
+      return { ok: true };
     }));
     // Admins: whom they see the shop as ('me', 'trial': a new account's trial starting now, 'expired').
     app.put('/api/shop/preview', auth, limit, route(req => {

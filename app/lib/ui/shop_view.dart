@@ -2,14 +2,16 @@
 // free while their season lasts, and the membership (every paid style and 1440p streaming). New accounts get everything
 // for their first 7 days; the app's testers keep everything.
 //
-// Hidden for now: the server only shows it to Destinova's admins, on the test site, where buying is pretend (nothing is
-// paid). An admin picks whom they see it as (themselves, a new account in its trial, one whose trial is over) to try
-// how it all works.
+// Hidden for now: the server only shows it to Destinova's admins (and the app review accounts). An admin picks whom
+// they see it as (themselves, a new account in its trial, one whose trial is over) to try how it all works. On the
+// iPhone it's bought with Apple (apple_store.dart); on the test site the other apps buy pretend (nothing is paid).
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../apple_store.dart';
 import '../main.dart' show AppScope;
 import 'card_styles.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
@@ -48,13 +50,42 @@ class ShopScreen extends StatefulWidget {
 class _ShopScreenState extends State<ShopScreen> {
   bool busy = false;
 
+  /// The App Store's prices (iPhone), by product id.
+  Map<String, String> applePrices = const {};
+  StreamSubscription<String>? _problems;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(AppScope.of(context).loadShop());
+    _problems = AppleStore.problems.listen((p) {
+      if (mounted) showError(context, p);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final state = AppScope.of(context);
+      await state.loadShop();
+      final shop = state.shop;
+      if (shop == null || !AppleStore.available) return;
+      final ids = {
+        for (final s in shop.styles) ?s.apple,
+        for (final b in shop.bundles) ?b.apple,
+        ?shop.membershipApple,
+      };
+      try {
+        final found = await AppleStore.prices(ids);
+        if (mounted) setState(() => applePrices = found);
+      } catch (_) {}
     });
   }
+
+  @override
+  void dispose() {
+    unawaited(_problems?.cancel());
+    super.dispose();
+  }
+
+  /// A price as the shop shows it: the App Store's on the iPhone, else ours.
+  String _price(String? apple, int cents) => applePrices[apple] ?? euros(cents);
 
   /// Runs a shop call and puts in what the shop says after it.
   Future<void> _do(Future<ShopInfo?> Function() call, {String? done}) async {
@@ -71,8 +102,19 @@ class _ShopScreenState extends State<ShopScreen> {
     }
   }
 
-  /// Buying: pretend on the test site (after saying so); real payments aren't in yet.
-  Future<void> _buy(ShopInfo shop, String what, int price, Future<ShopInfo?> Function() call) async {
+  /// Buying: with Apple on the iPhone ([apple]: the product id); pretend on the test site (after saying so); real
+  /// payments elsewhere aren't in yet.
+  Future<void> _buy(ShopInfo shop, String what, int price, Future<ShopInfo?> Function() call, String? apple) async {
+    if (AppleStore.available) {
+      final account = AppScope.of(context).user?.id;
+      if (apple == null || account == null) return;
+      try {
+        await AppleStore.buy(apple, account);
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+      return;
+    }
     if (!shop.test) {
       showMessage(context, 'Payments are not set up yet.');
       return;
@@ -117,9 +159,31 @@ class _ShopScreenState extends State<ShopScreen> {
                   : FilledButton(
                       onPressed: busy
                           ? null
-                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, () => api.testBuy('membership')),
-                      child: const Text('Join'),
+                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, () => api.testBuy('membership'),
+                              shop.membershipApple),
+                      child: Text('Join · ${_price(shop.membershipApple, shop.membershipPrice)}'),
                     ),
+            ),
+            // What Apple (and buyers) need to know about a subscription before buying it.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '1 month, ${_price(shop.membershipApple, shop.membershipPrice)} a month. Renews by itself until you cancel'
+                    '${AppleStore.available ? ' in your Apple ID settings, at least 24 hours before it renews' : ''}. ',
+                    style: const TextStyle(color: mutedText, fontSize: 12),
+                  ),
+                  _link('Terms of use', '/terms'),
+                  const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
+                  _link('Privacy policy', '/privacy'),
+                  if (AppleStore.available && shop.memberUntil != null) ...[
+                    const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
+                    _link('Manage subscription', 'https://apps.apple.com/account/subscriptions'),
+                  ],
+                ],
+              ),
             ),
           ]),
           if (seasonal.isNotEmpty)
@@ -154,8 +218,10 @@ class _ShopScreenState extends State<ShopScreen> {
                           const Text('Yours', style: TextStyle(color: mutedText))
                         else
                           FilledButton(
-                            onPressed: busy ? null : () => _buy(shop, 'the ${b.name}', b.price, () => api.testBuy('bundle', b.id)),
-                            child: Text(euros(b.price)),
+                            onPressed: busy
+                                ? null
+                                : () => _buy(shop, 'the ${b.name}', b.price, () => api.testBuy('bundle', b.id), b.apple),
+                            child: Text(_price(b.apple, b.price)),
                           ),
                       ],
                     ),
@@ -175,10 +241,10 @@ class _ShopScreenState extends State<ShopScreen> {
                   for (final s in paid)
                     _item(
                       s.id,
-                      s.state == 'owned' ? 'Yours' : s.usable ? 'Included' : euros(s.price!),
+                      s.state == 'owned' ? 'Yours' : s.usable ? 'Included' : _price(s.apple, s.price!),
                       s.state == 'owned' || busy
                           ? null
-                          : () => _buy(shop, cardStyleOf(s.id).name, s.price!, () => api.testBuy('style', s.id)),
+                          : () => _buy(shop, cardStyleOf(s.id).name, s.price!, () => api.testBuy('style', s.id), s.apple),
                     ),
                 ],
               ),
@@ -217,6 +283,20 @@ class _ShopScreenState extends State<ShopScreen> {
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(line),
       ),
+      // Apple asks for a way to get back what was bought with your Apple ID (a new phone, another account...).
+      if (AppleStore.available)
+        ListTile(
+          leading: const Icon(Icons.restore_rounded),
+          title: const Text('Restore purchases'),
+          onTap: () async {
+            try {
+              await AppleStore.restore();
+              if (mounted) showMessage(context, 'Your purchases are being restored.');
+            } catch (e) {
+              if (mounted) showError(context, e);
+            }
+          },
+        ),
     ]);
   }
 
@@ -265,6 +345,15 @@ class _ShopScreenState extends State<ShopScreen> {
       ),
     ]);
   }
+
+  /// A small link: a page of the site ([to] starting with /) or a full address.
+  Widget _link(String label, String to) => InkWell(
+    onTap: () {
+      final url = to.startsWith('/') ? AppScope.of(context).api.baseUrl.replaceAll(RegExp(r'/$'), '') + to : to;
+      unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication));
+    },
+    child: Text(label, style: TextStyle(color: accent, fontSize: 12, decoration: TextDecoration.underline)),
+  );
 
   static const _banner = Color(0xFF3A4A7A);
 

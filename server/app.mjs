@@ -700,8 +700,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
-  // The shop (see shop.mjs): hidden from all but Destinova's admins for now, and only where it's turned on.
-  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester, ...shopOptions });
+  // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
+  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
+    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
   shop.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {

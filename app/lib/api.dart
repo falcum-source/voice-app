@@ -2418,6 +2418,10 @@ class Api {
   Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
       ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
 
+  /// Purchases made with Apple (see apple_store.dart): the JWS Apple signed for each.
+  Future<ShopInfo?> applePurchases(List<String> proofs) async =>
+      ShopInfo.maybe(await _send('POST', '/api/shop/apple', {'transactions': proofs}));
+
   /// Test site: ends your test membership now.
   Future<ShopInfo?> testEndMembership() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-membership'));
 
@@ -3701,8 +3705,9 @@ class RemovedPicture {
 /// A style in the shop: 'free', 'owned', 'for-sale', a seasonal card's 'claimable', 'claimed' or 'gone' (its season is
 /// over), and whether you may use it now ([usable]: a trial or a membership opens paid ones too).
 class ShopStyle {
-  const ShopStyle({required this.id, required this.state, required this.usable, this.price, this.seasonName, this.until});
+  const ShopStyle({required this.id, required this.state, required this.usable, this.price, this.seasonName, this.until, this.apple});
   final String id;
+  final String? apple; // its App Store product id
   final String state;
   final bool usable;
   final int? price; // euro cents
@@ -3716,12 +3721,14 @@ class ShopStyle {
     price: (j['price'] as num?)?.toInt(),
     seasonName: j['seasonName'] as String?,
     until: j['until'] is num ? DateTime.fromMillisecondsSinceEpoch((j['until'] as num).toInt()) : null,
+    apple: j['apple'] as String?,
   );
 }
 
 class ShopBundle {
-  const ShopBundle({required this.id, required this.name, required this.styles, required this.price, required this.owned});
+  const ShopBundle({required this.id, required this.name, required this.styles, required this.price, required this.owned, this.apple});
   final String id;
+  final String? apple; // its App Store product id
   final String name;
   final List<String> styles;
   final int price;
@@ -3733,6 +3740,7 @@ class ShopBundle {
     styles: [for (final s in (j['styles'] as List?) ?? const []) s as String],
     price: (j['price'] as num?)?.toInt() ?? 0,
     owned: j['owned'] == true,
+    apple: j['apple'] as String?,
   );
 }
 
@@ -3752,7 +3760,9 @@ class ShopInfo {
     required this.membershipPrice,
     required this.membershipPerks,
     required this.stylePrice,
+    this.membershipApple,
   });
+  final String? membershipApple; // the membership's App Store product id
   final bool test; // purchases are pretend (the test site)
   final bool admin;
   final String? preview; // whom an admin sees it as: null (themselves), 'trial' or 'expired'
@@ -3784,6 +3794,7 @@ class ShopInfo {
       membershipPrice: (membership['price'] as num?)?.toInt() ?? 0,
       membershipPerks: [for (final p in (membership['perks'] as List?) ?? const []) p as String],
       stylePrice: ((j['prices'] as Map?)?['style'] as num?)?.toInt() ?? 0,
+      membershipApple: membership['apple'] as String?,
     );
   }
 

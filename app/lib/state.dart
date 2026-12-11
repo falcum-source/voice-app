@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'activity.dart' show ActivityApp;
 import 'alerts.dart';
+import 'apple_store.dart';
 import 'audio_mode.dart';
 import 'api.dart';
 import 'call_activity.dart';
@@ -398,6 +399,8 @@ class AppState extends ChangeNotifier {
       shop = await api.shop();
       notifyListeners();
     } catch (_) {}
+    // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
+    if (shop != null) AppleStore.start(send: (proofs) async => setShop(await api.applePurchases(proofs)));
   }
 
   /// Puts in what the shop says now (after a claim, a purchase...).
