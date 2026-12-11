@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderMetaData, SliverMultiBoxAdaptorParentData;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/services.dart';
@@ -523,12 +524,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final _listBox = GlobalKey();
 
   /// The left mouse button went down on the messages (where, and on which message); past a few pixels it's a drag
-  /// that highlights every message it passes, on top of the ones highlighted before it.
+  /// that highlights every message it passes, on top of the ones highlighted before it. A drag that starts on a
+  /// highlighted message takes the highlight off the ones it passes instead.
   ({int pointer, Offset down, String from})? _drag;
   bool _dragging = false;
+  bool _dragUnpicks = false;
   Set<String> _litBefore = const {};
   Offset _dragAt = Offset.zero;
-  Timer? _dragScroll;
+
+  /// Scrolls the messages each frame while a drag is near the top or bottom (see _dragEdge).
+  Ticker? _dragScroll;
+  Duration _dragScrollLast = Duration.zero;
 
   /// The message highlighted last by a click: Shift+click highlights from it to the one clicked.
   String? _pickFrom;
@@ -853,7 +859,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _draftTimer?.cancel();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
-    _dragScroll?.cancel();
+    _dragScroll?.dispose();
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
@@ -2049,7 +2055,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if ((event.position - drag.down).distance <= kTouchSlop) return;
       _dragging = true;
       _litBefore = {..._lit};
-      _dragScroll = Timer.periodic(const Duration(milliseconds: 16), (_) => _dragEdge());
+      _dragUnpicks = _lit.contains(drag.from);
+      _dragScrollLast = Duration.zero;
+      _dragScroll?.dispose();
+      _dragScroll = Ticker(_dragEdge)..start();
     }
     _dragAt = event.position;
     _dragPick();
@@ -2058,20 +2067,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _dragEnd([PointerEvent? event]) {
     final drag = _drag;
     if (drag == null || (event != null && event.pointer != drag.pointer)) return;
-    _dragScroll?.cancel();
+    _dragScroll?.dispose();
     _dragScroll = null;
     if (_dragging && _lit.contains(drag.from)) _pickFrom = drag.from;
     _drag = null;
     _dragging = false;
   }
 
-  /// Highlights every message between where the drag started and where the mouse is now.
+  /// Highlights every message between where the drag started and where the mouse is now (or takes it off them, for
+  /// a drag that started on a highlighted one). Moving back gives the ones left behind back what they had before.
   void _dragPick() {
     final drag = _drag;
     if (drag == null || !_dragging || !mounted) return;
     final to = _rowAt(_dragAt.dy);
     if (to == null) return;
-    final now = {..._litBefore, ..._between(drag.from, to)};
+    final passed = _between(drag.from, to);
+    final now = _dragUnpicks ? _litBefore.difference(passed) : {..._litBefore, ...passed};
     if (setEquals(now, _lit)) return;
     final first = _lit.isEmpty;
     setState(() {
@@ -2080,10 +2091,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ..addAll(now);
     });
     if (first) unawaited(HapticFeedback.selectionClick());
+    // The last one was taken off: the message box comes back (see _focusSoon after a click).
+    if (_lit.isEmpty) _focusSoon();
   }
 
   /// While dragging near the top or bottom of the messages (or past it), they scroll along, faster the further.
-  void _dragEdge() {
+  /// Each frame, by how long since the last one, so it's smooth whatever the frame rate.
+  void _dragEdge(Duration now) {
+    final elapsed = _dragScrollLast == Duration.zero ? 16.0 : (now - _dragScrollLast).inMicroseconds / 1000;
+    _dragScrollLast = now;
     final list = _listBox.currentContext?.findRenderObject();
     if (!_dragging || list is! RenderBox || !list.hasSize || !scroll.hasClients) return;
     const edge = 44.0;
@@ -2095,7 +2111,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : (_dragAt.dy > bottom - edge ? bottom - edge - _dragAt.dy : 0.0);
     if (by == 0) return;
     final position = scroll.position;
-    final to = (position.pixels + by.clamp(-120.0, 120.0) * .3).clamp(
+    // Up to about 2200 pixels a second well past the edge; slowly just inside it.
+    final to = (position.pixels + by.clamp(-120.0, 120.0) * .018 * elapsed.clamp(0.0, 50.0)).clamp(
       position.minScrollExtent,
       position.maxScrollExtent,
     );
@@ -2747,15 +2764,36 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ),
             ),
             if (chat.error != 'This channel was deleted.')
-              // Messages are highlighted: what to do with them, in the message box's place.
-              if (_litMessages.isNotEmpty)
-                _pickBar()
-              // A message request: accept it before answering (or decline it).
-              else if (chat.kind == 'dm' ? widget.state.openRequest : null case final request?
-                  when request.channelId == chat.channelId)
-                MessageRequestBar(widget.state, request, onAnswered: () => setState(() {}))
-              else
-                _composer(),
+              // Messages are highlighted: what to do with them, over the message box. The box stays (hidden) and
+              // keeps its height, so the messages don't jump under the mouse when the first one is highlighted.
+              Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  Visibility(
+                    visible: _litMessages.isEmpty,
+                    maintainState: true,
+                    maintainAnimation: true,
+                    maintainSize: true,
+                    child: ExcludeFocus(
+                      excluding: _litMessages.isNotEmpty,
+                      // A message request: accept it before answering (or decline it).
+                      child: switch (chat.kind == 'dm' ? widget.state.openRequest : null) {
+                        final request? when request.channelId == chat.channelId => MessageRequestBar(
+                          widget.state,
+                          request,
+                          onAnswered: () => setState(() {}),
+                        ),
+                        _ => _composer(),
+                      },
+                    ),
+                  ),
+                  if (_litMessages.isNotEmpty) ...[
+                    // Where the box is taller than the bar, the bar's colour fills the rest.
+                    Positioned.fill(child: ColoredBox(color: panelColor)),
+                    _pickBar(),
+                  ],
+                ],
+              ),
           ],
         ],
       ),
