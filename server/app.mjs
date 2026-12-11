@@ -2378,7 +2378,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Server emojis and icon ----------
   // A server's own emojis (up to 50), put up by people who may change its settings: a name (2–32 letters, digits or
-  // _) and a picture (PNG, JPEG, WebP or GIF, up to 1 MB). Messages and reactions use them as :name:, so apps that
+  // _) and a picture (PNG, JPEG or WebP up to 1 MB, a GIF up to 3 MB). Messages and reactions use them as :name:, so apps that
   // don't know them show the name. Anyone in the server can see them.
   const MAX_EMOJIS = 50;
   const eq = {
@@ -2410,11 +2410,23 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const pictureBody = express.raw({ type: () => true, limit: MAX_SERVER_PICTURE_BYTES });
   const readServerPicture = (req, res, next) => pictureBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Pictures here can be up to 1 MB.') : error));
+  // An emoji (a server's or your own): a GIF can be up to 3 MB, any other picture up to 1 MB.
+  const MAX_GIF_EMOJI_BYTES = 3 * 1024 * 1024;
+  const emojiBody = express.raw({ type: () => true, limit: MAX_GIF_EMOJI_BYTES });
+  const readEmojiPicture = (req, res, next) => emojiBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Emojis can be up to 3 MB (a GIF) or 1 MB.') : error));
   const pictureIn = req => {
     const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const type = bytes.length && imageType(bytes);
     if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
     return { bytes, type };
+  };
+  const emojiPictureIn = req => {
+    const picture = pictureIn(req);
+    if (picture.type !== 'image/gif' && picture.bytes.length > MAX_SERVER_PICTURE_BYTES) {
+      fail(413, 'That picture is too big. Emojis can be up to 1 MB (a GIF up to 3 MB).');
+    }
+    return picture;
   };
   const sendPicture = (req, res, picture, version) => {
     const etag = `"${version}"`;
@@ -2429,10 +2441,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   // POST the picture's bytes, with the name in ?name=.
-  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const name = emojiName(req.query.name);
-    const { bytes, type } = pictureIn(req);
+    const { bytes, type } = emojiPictureIn(req);
     if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
     if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
@@ -2524,9 +2536,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Yours, and those of the servers you're in (by server).
   app.get('/api/me/custom-emojis', auth, route(req => myEmojis(req.user.id)));
   // POST the picture's bytes, with the name in ?name=.
-  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const name = emojiName(req.query.name);
-    const { bytes, type } = pictureIn(req);
+    const { bytes, type } = emojiPictureIn(req);
     roomForEmoji(req.user.id);
     if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });

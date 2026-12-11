@@ -93,7 +93,7 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
 
   // A GIPHY GIF (its link, as sent from the picker) as an emoji: GIPHY's small version of it (100 px tall), which is
   // light enough for an emoji. Only GIPHY's own links, so the server fetches nothing else.
-  const MAX_EMOJI = 1024 * 1024;
+  const MAX_EMOJI = 3 * 1024 * 1024;
   async function emojiPicture(link) {
     const id = /^https:\/\/(?:media\d*|i)\.giphy\.com\/media\/(?:v1\.[A-Za-z0-9_.=-]+\/)?([A-Za-z0-9]+)\/[A-Za-z0-9_]+\.(?:gif|webp)$/
       .exec(String(link ?? '').trim())?.[1];

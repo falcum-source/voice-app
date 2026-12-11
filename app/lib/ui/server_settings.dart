@@ -337,7 +337,7 @@ class _EmojiSettings extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.add_photo_alternate_outlined),
           title: const Text('Upload an emoji'),
-          subtitle: const Text('PNG, JPEG, WebP or GIF (animated is fine), up to 1 MB', style: TextStyle(color: mutedText)),
+          subtitle: const Text('PNG, JPEG or WebP up to 1 MB, GIF (animated is fine) up to 3 MB', style: TextStyle(color: mutedText)),
           enabled: group.emojis.length < _max,
           onTap: () => _upload(context, state, group),
         ),
