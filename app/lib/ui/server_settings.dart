@@ -2774,6 +2774,11 @@ class RoleChip extends StatelessWidget {
         children: [
           RoleDot.of(role, size: 8),
           const SizedBox(width: 5),
+          // Its icon too (emoji or picture), when it has one.
+          if (role.icon != null || role.iconPicture != null) ...[
+            RoleIcon(role, size: 14),
+            const SizedBox(width: 4),
+          ],
           Text(role.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ],
       ),
