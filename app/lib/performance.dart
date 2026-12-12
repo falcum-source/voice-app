@@ -784,7 +784,9 @@ class PerformanceRecorder extends ChangeNotifier {
     final highest = details.reduce((a, c) => (c.privateMb ?? 0) > (a.privateMb ?? 0) ? c : a);
     final lowest = details.reduce((a, c) => (c.privateMb ?? 0) < (a.privateMb ?? 0) ? c : a);
     b.writeln('  Memory at its lowest: ${line(lowest)}');
+    if (lowest.bigBlocksDetail case final big? when big.isNotEmpty) b.writeln('    big blocks: $big');
     b.writeln('  Memory at its highest: ${line(highest)}');
+    if (highest.bigBlocksDetail case final big? when big.isNotEmpty) b.writeln('    big blocks: $big');
   }
 
   // Windows, while sharing: the processor time of the threads that capture and encode the screen, for each frame
