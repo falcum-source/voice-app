@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { busiestPrograms, countTraffic, machineStats, readCpuTimes, readNetCounters } from '../machine.mjs';
+import { busiestPrograms, busyTimes, countTraffic, machineStats, readCpuTimes, readNetCounters } from '../machine.mjs';
 
 test('network counters add up every interface but loopback', () => {
   const text = `Inter-|   Receive                                                |  Transmit
@@ -57,4 +57,46 @@ test('no warning from a single busy moment', () => {
   assert.ok(!s.warnings.some(w => w.includes('processor')));
   assert.ok(Array.isArray(s.programs));
   assert.equal(typeof s.cpuBackground, 'number');
+});
+
+test('a busy time is kept with what was busy then, and only once it stayed busy for a minute', () => {
+  let saved = null;
+  const b = busyTimes({ onEnd: list => { saved = list; } });
+  const site = { busy: 0.9, heapMB: 120, heapLimitMB: 2000 };
+  const at = 1_000_000_000;
+  b.sample({ at, cpu: 1, minute: null, allTicks: 1000, programs: new Map([['node (test site)', 900]]), net: null, site, requests: new Map() });
+  b.sample({ at: at + 5e3, cpu: 0.95, minute: 0.7, allTicks: 1000, programs: new Map(), net: null, site, requests: new Map() });
+  assert.deepEqual(b.list(), []); // not a whole busy minute yet
+  for (let i = 2; i < 14; i++) {
+    b.sample({ at: at + i * 5e3, cpu: 1, minute: 0.97, allTicks: 1000,
+      programs: new Map([['node (test site)', 550], ['livekit-server', 300], ['caddy', 2]]),
+      net: { inMbps: 2, outMbps: 10 }, site, requests: new Map([['GET /api/groups/:groupId', 300], ['GET /api/live', 2]]) });
+  }
+  const under = b.list();
+  assert.equal(under.length, 1);
+  assert.equal(under[0].to, null); // still going on
+  b.sample({ at: at + 14 * 5e3, cpu: 0.05, minute: 0.4, allTicks: 1000, programs: new Map([['node (test site)', 50]]), net: null, site, requests: new Map() });
+  const [done] = b.list();
+  assert.equal(done.to, at + 70e3);
+  assert.equal(done.from, at + 2 * 5e3 - 60e3);
+  assert.deepEqual(done.programs.slice(0, 2).map(p => p.name), ['node (test site)', 'livekit-server']);
+  assert.ok(done.programs[0].cpu > 50);
+  assert.equal(done.site.requests[0].route, 'GET /api/groups/:groupId');
+  assert.ok(done.site.requests[0].perMinute > 1000);
+  assert.equal(done.site.busy, 90);
+  assert.equal(done.site.heapMB, 120);
+  assert.deepEqual([done.inMbps, done.outMbps], [2, 10]);
+  assert.deepEqual(saved, b.list());
+  // Kept across a restart; older than two weeks: dropped at the next one that ends.
+  const again = busyTimes({ kept: JSON.parse(JSON.stringify(saved)) });
+  assert.equal(again.list().length, 1);
+});
+
+test('a snapshot lists the busy times, and requests are counted by route', () => {
+  const m = machineStats({ dataDir: mkdtempSync(join(tmpdir(), 'machine-')), everyMs: 60e3 });
+  m.countRequest('GET /api/live');
+  const s = m.snapshot();
+  m.stop();
+  assert.deepEqual(s.busyTimes, []);
+  assert.deepEqual(m.busyTimes(), []);
 });

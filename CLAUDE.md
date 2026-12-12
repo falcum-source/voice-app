@@ -138,3 +138,10 @@ The user relies on it and it has broken before. When changing anything near it:
   from the same site. Newest first; the server keeps the last 300.
 - Summarise for the user what the reports show (processor and graphics card use, encoder/decoder, held back by the
   computer, dropped frames) and what you'd change; same rules as tickets for acting on it.
+
+## Busy times (when the server's processor was at 100%)
+- Each site keeps a record of every time the machine's processor stayed busy for a minute or more (last two weeks):
+  how busy, the busiest programs then, network speed, and that site's own server (its thread's use, memory, and its
+  most-asked routes per minute). `curl -s https://test.destinovacall.com/api/admin/busy-times` and the same on
+  destinovacall.com (same key as the tickets). The `site` part is only that site's server: read both. Also shown in
+  Statistics ("Busy times").

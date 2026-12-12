@@ -234,7 +234,35 @@ List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
         for (final p in programs.cast<Map<String, dynamic>>())
           (_programName(p['name'] as String), '${p['cpu']}%', Icons.apps_rounded, (p['cpu'] as num) > 70 ? danger : accent),
       ]),
+    // When the processor stayed busy in the last two weeks, and what was busy then (older servers don't send it).
+    if (m['busyTimes'] case final List busy when busy.isNotEmpty)
+      _Tiles('Busy times, last two weeks (processor average; busiest programs then)', [
+        for (final b in busy.cast<Map<String, dynamic>>())
+          (
+            _busyLabel(b),
+            '${b['cpu']}%',
+            b['to'] == null ? Icons.warning_amber_rounded : Icons.history_rounded,
+            b['to'] == null ? danger : accent,
+          ),
+      ]),
   ];
+}
+
+/// "Dec 11, 23:22 to 23:39 (17 min): Test site server (node) 48%, Voice server (livekit-server) 30%".
+String _busyLabel(Map<String, dynamic> b) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  String two(int n) => n.toString().padLeft(2, '0');
+  final from = DateTime.fromMillisecondsSinceEpoch((b['from'] as num).toInt());
+  final toMs = b['to'] as num?;
+  final to = toMs == null ? null : DateTime.fromMillisecondsSinceEpoch(toMs.toInt());
+  final minutes = (to ?? DateTime.now()).difference(from).inMinutes;
+  final when = '${months[from.month - 1]} ${from.day}, ${two(from.hour)}:${two(from.minute)} '
+      '${to == null ? 'until now' : 'to ${two(to.hour)}:${two(to.minute)}'} ($minutes min)';
+  final programs = [
+    for (final p in ((b['programs'] as List?) ?? const []).cast<Map<String, dynamic>>().take(3))
+      '${_programName(p['name'] as String)} ${p['cpu']}%',
+  ];
+  return programs.isEmpty ? when : '$when: ${programs.join(', ')}';
 }
 
 String _loadText(num n) => n.toStringAsFixed(n >= 10 ? 0 : 1);

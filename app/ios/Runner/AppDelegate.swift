@@ -1,6 +1,7 @@
 import AVFoundation
 import CryptoKit
 import Flutter
+import Metal
 import Photos
 import ReplayKit
 import UIKit
@@ -50,6 +51,32 @@ import UserNotifications
     return status == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : nil
   }
 
+  /// What the app's memory is made of, for the performance report (lib/app_usage_io.dart), in MB: the total iOS counts
+  /// (phys_footprint), the graphics memory (Metal: what's drawn, pictures on screen, blur buffers; on a phone it's part
+  /// of the total, unlike a computer's graphics card), native code's memory (malloc: Flutter's engine, the voice
+  /// engine, plugins) and what iOS has compressed (part of the total). The rest is mostly Dart's own.
+  static let metal = MTLCreateSystemDefaultDevice()
+  static func memoryParts() -> [String: Double] {
+    let mb = 1_048_576.0
+    var parts: [String: Double] = [:]
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    if status == KERN_SUCCESS {
+      parts["total"] = Double(info.phys_footprint) / mb
+      parts["compressed"] = Double(info.compressed) / mb
+    }
+    if let device = metal { parts["graphics"] = Double(device.currentAllocatedSize) / mb }
+    var heap = malloc_statistics_t()
+    malloc_zone_statistics(nil, &heap)
+    parts["nativeHeap"] = Double(heap.size_in_use) / mb
+    return parts
+  }
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -95,6 +122,8 @@ import UserNotifications
           ]
           if let memory = AppDelegate.memoryMb() { got["memoryMb"] = memory }
           result(got)
+        case "memory":
+          result(AppDelegate.memoryParts())
         case "model":
           var info = utsname()
           uname(&info)
