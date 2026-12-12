@@ -546,6 +546,10 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # GitHub's Windows machines stopped having unzip (Dec 2026), which the Flutter setup needs.
+      - name: unzip for the Flutter setup
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
@@ -782,6 +786,10 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=0.1.$n" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
+      # GitHub's Windows machines stopped having unzip (Dec 2026), which the Flutter setup needs.
+      - name: unzip for the Flutter setup
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: WebRTC with hardware H.264
