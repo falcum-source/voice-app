@@ -115,8 +115,54 @@ enum CardDecor {
   };
 }
 
+/// How a frame is drawn: a plain line in its colours (going round when it turns), or one drawn like an effect.
+enum FrameKind {
+  /// A line in the frame's colours, glowing or not.
+  line,
+
+  /// Pixel art: blocks stepping round the corners with lights running round (the Pixel frame).
+  pixel,
+
+  /// A soft glow that breathes, with out-of-focus lights going round and petals drifting off it, like the Glow
+  /// effects (its first colour; its last is the light).
+  glow,
+
+  /// Tattered black flames licking in from the edge against a haze of its first colour, like the Dark flames.
+  darkflame,
+
+  /// A violet edge with sparks streaking round it and pulses running along it, like the Purple orb.
+  voidedge,
+
+  /// Hard-edged anime flames in colour bands (its colours, outside in), like Blazing fire and the fire dragon.
+  blaze,
+
+  /// Electric arcs jumping along the edge, like the lightning dragon.
+  crackle,
+
+  /// Waves running round the edge with foam and bubbles, like the water dragon.
+  tide,
+
+  /// A hand-drawn line (its first colour, outlined in its last) that boils from drawing to drawing, like the
+  /// hand-drawn smoke.
+  ink;
+
+  /// How many drawings its loop has, for one drawn frame by frame like hand-drawn animation (see [CardDecor.steps]);
+  /// null: it moves smoothly.
+  int? get steps => switch (this) {
+    darkflame || blaze || crackle => 72,
+    ink => 24,
+    _ => null,
+  };
+
+  /// Where its loop is when the clock is at [clock] (0 to 1).
+  double timeAt(double clock) {
+    final steps = this.steps;
+    return steps == null ? clock : (((clock * steps).floor() % steps) + .5) / steps;
+  }
+}
+
 class CardStyle {
-  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.blocky = false, this.fromBanner = false, this.decor = CardDecor.none});
+  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.edge = FrameKind.line, this.fromBanner = false, this.decor = CardDecor.none});
   final String id;
   final String name;
 
@@ -132,9 +178,9 @@ class CardStyle {
   /// The frame glows.
   final bool glow;
 
-  /// The frame is pixel art: blocks stepping round the corners, [frame]'s first colour with lights in its last running
-  /// round it and its second inside.
-  final bool blocky;
+  /// How the frame is drawn. The Pixel frame: blocks stepping round the corners, [frame]'s first colour with lights in
+  /// its last running round it and its second inside.
+  final FrameKind edge;
 
   /// The background is made from the person's banner colour.
   final bool fromBanner;
@@ -318,9 +364,49 @@ const cardStyles = [
     colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)],
     frame: [Color(0xFFFF4FA3), Color(0xFF8A5CFF), Color(0xFFFFE066)],
     turning: true,
-    blocky: true,
+    edge: FrameKind.pixel,
     decor: CardDecor.pixels,
   ),
+  // Frames that go with the newer effects (glows, dark flames, the orb, blazing fire, the dragons, hand-drawn smoke).
+  // Only picked as a frame in the Customise menu; they have no background of their own.
+  CardStyle('glowedge-purple', 'Purple glow frame', frame: [Color(0xFFB57BFF), Color(0xFFF0E2FF)], turning: true, edge: FrameKind.glow),
+  CardStyle('glowedge-blue', 'Blue glow frame', frame: [Color(0xFF5AA8FF), Color(0xFFDDEEFF)], turning: true, edge: FrameKind.glow),
+  CardStyle('glowedge-pink', 'Pink glow frame', frame: [Color(0xFFFF6FC8), Color(0xFFFFE0F3)], turning: true, edge: FrameKind.glow),
+  CardStyle('glowedge-gold', 'Gold glow frame', frame: [Color(0xFFFFC94A), Color(0xFFFFF3D2)], turning: true, edge: FrameKind.glow),
+  CardStyle('glowedge-green', 'Green glow frame', frame: [Color(0xFF5CF0A0), Color(0xFFDDFFEC)], turning: true, edge: FrameKind.glow),
+  CardStyle('darkedge', 'Dark flame frame', frame: [Color(0xFFEDE8DE)], turning: true, edge: FrameKind.darkflame),
+  CardStyle('darkedge-red', 'Red dark flame frame', frame: [Color(0xFFFF3030)], turning: true, edge: FrameKind.darkflame),
+  CardStyle('darkedge-purple', 'Purple dark flame frame', frame: [Color(0xFFA54CFF)], turning: true, edge: FrameKind.darkflame),
+  CardStyle('darkedge-blue', 'Blue dark flame frame', frame: [Color(0xFF3D8CFF)], turning: true, edge: FrameKind.darkflame),
+  CardStyle(
+    'voidedge',
+    'Void frame',
+    frame: [Color(0xFF8A2BE2), Color(0xFFD9A6FF), Color(0xFFFBF2FF)],
+    turning: true,
+    edge: FrameKind.voidedge,
+  ),
+  CardStyle(
+    'blazeedge',
+    'Blazing frame',
+    frame: [Color(0xFFD7193A), Color(0xFFFF6A1A), Color(0xFFFFC93A), Color(0xFFFFF6D8)],
+    turning: true,
+    edge: FrameKind.blaze,
+  ),
+  CardStyle(
+    'crackleedge',
+    'Lightning frame',
+    frame: [Color(0xFF4A5CFF), Color(0xFFB9C8FF), Color(0xFFFFFFFF)],
+    turning: true,
+    edge: FrameKind.crackle,
+  ),
+  CardStyle(
+    'tideedge',
+    'Water frame',
+    frame: [Color(0xFF1C6FD1), Color(0xFF3FD0E0), Color(0xFFEFFFFF)],
+    turning: true,
+    edge: FrameKind.tide,
+  ),
+  CardStyle('inkedge', 'Ink frame', frame: [Color(0xFFF4EBDD), Color(0xFF16101E)], turning: true, edge: FrameKind.ink),
 ];
 
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
@@ -392,7 +478,11 @@ class CardParts {
 
   /// The styles whose backgrounds a card can have (Plain first), and those whose frames it can. The menu lists only
   /// some of them ([colourGroups], [frameGroups]): the rest look the same as one that's listed.
-  static final backgrounds = [for (final s in cardStyles) if (!s.custom) s];
+  /// A style that's only a frame (no background of its own: [colors] null, not Plain) isn't a background.
+  static final backgrounds = [
+    for (final s in cardStyles)
+      if (!s.custom && !(s.colors == null && !s.fromBanner && s.frame != null)) s,
+  ];
   static final frames = [for (final s in cardStyles) if (s.frame != null) s];
 
   /// The Colours step of the menu, section by section.
@@ -445,6 +535,35 @@ class CardParts {
       ],
     ),
     ('Patterned', [CardPick('candy-cane', 'Candy cane'), CardPick('roulette', 'Red and black'), CardPick('pixel', 'Pixel')]),
+    (
+      'Soft glow',
+      [
+        CardPick('glowedge-purple', 'Soft purple'),
+        CardPick('glowedge-blue', 'Soft blue'),
+        CardPick('glowedge-pink', 'Soft pink'),
+        CardPick('glowedge-gold', 'Soft gold'),
+        CardPick('glowedge-green', 'Soft green'),
+      ],
+    ),
+    (
+      'Dark flames',
+      [
+        CardPick('darkedge', 'Dark flames'),
+        CardPick('darkedge-red', 'Red flames'),
+        CardPick('darkedge-purple', 'Purple flames'),
+        CardPick('darkedge-blue', 'Blue flames'),
+      ],
+    ),
+    (
+      'Elements',
+      [
+        CardPick('voidedge', 'Void'),
+        CardPick('blazeedge', 'Blazing fire'),
+        CardPick('crackleedge', 'Lightning'),
+        CardPick('tideedge', 'Water'),
+      ],
+    ),
+    ('Hand-drawn', [CardPick('inkedge', 'Ink')]),
   ];
 
   /// The Effect step of the menu, section by section.
@@ -548,7 +667,7 @@ class CardParts {
       frame: f?.frame,
       turning: f?.turning ?? false,
       glow: f?.glow ?? false,
-      blocky: f?.blocky ?? false,
+      edge: f?.edge ?? FrameKind.line,
       decor: decor,
     );
   }
@@ -724,9 +843,9 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
         builder: (context, child) => CustomPaint(
           foregroundPainter: _Frame(
             frame,
-            style.turning ? _turn.value : 0,
+            style.turning ? style.edge.timeAt(_turn.value) : 0,
             glow: style.glow,
-            blocky: style.blocky,
+            edge: style.edge,
             radius: widget.radius,
             decor: behind ? CardDecor.none : decor,
             time: behind ? 0 : decor.timeAt(_turn.value),
@@ -916,7 +1035,7 @@ class _Frame extends CustomPainter {
     this.colors,
     this.turn, {
     required this.glow,
-    this.blocky = false,
+    this.edge = FrameKind.line,
     required this.radius,
     this.decor = CardDecor.none,
     this.time = 0,
@@ -927,7 +1046,7 @@ class _Frame extends CustomPainter {
   final List<Color>? colors;
   final double turn;
   final bool glow;
-  final bool blocky;
+  final FrameKind edge;
   final double radius;
   final CardDecor decor;
 
@@ -1013,18 +1132,45 @@ class _Frame extends CustomPainter {
     canvas.restore();
     final colors = this.colors;
     if (colors == null) return;
-    if (blocky) {
-      _pixelFrame(canvas, size, colors);
-      return;
+    switch (edge) {
+      case FrameKind.line:
+        break;
+      case FrameKind.pixel:
+        _pixelFrame(canvas, size, colors);
+        return;
+      default:
+        // Drawn like an effect: kept inside the card's corners.
+        canvas.save();
+        canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
+        switch (edge) {
+          case FrameKind.glow:
+            _glowEdge(canvas, size, colors);
+          case FrameKind.darkflame:
+            _darkFlameEdge(canvas, size, colors);
+          case FrameKind.voidedge:
+            _voidEdge(canvas, size, colors);
+          case FrameKind.blaze:
+            _blazeEdge(canvas, size, colors);
+          case FrameKind.crackle:
+            _crackleEdge(canvas, size, colors);
+          case FrameKind.tide:
+            _tideEdge(canvas, size, colors);
+          case FrameKind.ink:
+            _inkEdge(canvas, size, colors);
+          case FrameKind.line || FrameKind.pixel:
+            break;
+        }
+        canvas.restore();
+        return;
     }
     final shader = SweepGradient(
       colors: colors,
       transform: GradientRotation(turn * 2 * pi),
     ).createShader(rect);
-    final edge = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
+    final border = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
     if (glow) {
       canvas.drawRRect(
-        edge.deflate(2),
+        border.deflate(2),
         Paint()
           ..shader = shader
           ..style = PaintingStyle.stroke
@@ -1033,7 +1179,7 @@ class _Frame extends CustomPainter {
       );
     }
     canvas.drawRRect(
-      edge,
+      border,
       Paint()
         ..shader = shader
         ..style = PaintingStyle.stroke
@@ -2632,6 +2778,524 @@ class _Frame extends CustomPainter {
     sprite(coin, Offset(cx.roundToDouble(), (cy / p).roundToDouble() * p), coinColours, squeeze: max(.15, squeeze));
   }
 
+  /// Points round the card's edge, [inset] in from it and about [step] apart, each with the way into the card.
+  List<(Offset, Offset)> _edgePoints(Size size, double inset, double step) {
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(inset), Radius.circular(max(0, radius - inset))));
+    final center = size.center(Offset.zero);
+    final points = <(Offset, Offset)>[];
+    for (final metric in path.computeMetrics()) {
+      final n = max(8, (metric.length / step).round());
+      for (var i = 0; i < n; i++) {
+        final tangent = metric.getTangentForOffset(i / n * metric.length)!;
+        final p = tangent.position;
+        var inward = Offset(-tangent.vector.dy, tangent.vector.dx);
+        // The card is convex, so the way in always points towards its middle.
+        if (inward.dx * (center.dx - p.dx) + inward.dy * (center.dy - p.dy) < 0) inward = -inward;
+        points.add((p, inward / max(inward.distance, 1e-6)));
+      }
+    }
+    return points;
+  }
+
+  /// A flame shape standing on the edge at [base], reaching [length] towards [dir] (a unit vector), [width] wide at
+  /// its foot, its tip swung sideways by [sway] (-1 to 1) and hooked like an anime flame.
+  static Path _tongue(Offset base, Offset dir, double length, double width, double sway) {
+    final side = Offset(-dir.dy, dir.dx);
+    final tip = base + dir * length + side * sway * length * .35;
+    return Path()
+      ..moveTo(base.dx - side.dx * width, base.dy - side.dy * width)
+      ..cubicTo(
+        base.dx - side.dx * width * .9 + dir.dx * length * .45,
+        base.dy - side.dy * width * .9 + dir.dy * length * .45,
+        tip.dx - side.dx * width * (.4 - sway * .5) - dir.dx * length * .2,
+        tip.dy - side.dy * width * (.4 - sway * .5) - dir.dy * length * .2,
+        tip.dx,
+        tip.dy,
+      )
+      ..cubicTo(
+        tip.dx + side.dx * width * .15 - dir.dx * length * .35,
+        tip.dy + side.dy * width * .15 - dir.dy * length * .35,
+        base.dx + side.dx * width * .9 + dir.dx * length * .4,
+        base.dy + side.dy * width * .9 + dir.dy * length * .4,
+        base.dx + side.dx * width,
+        base.dy + side.dy * width,
+      )
+      ..close();
+  }
+
+  /// The way a flame at [inward] on the edge reaches: into the card and upwards, as fire rises.
+  static Offset _flameWay(Offset inward, double rise) {
+    final d = inward + Offset(0, -rise);
+    return d / d.distance;
+  }
+
+  /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
+  /// out-of-focus lights going round the edge both ways, and petals drifting off it into the card.
+  void _glowEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final color = colors.first, light = colors.last;
+    final t = turn;
+    final pulse = .5 + .5 * sin(t * 3 * 2 * pi);
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(2),
+      Paint()
+        ..color = color.withValues(alpha: .4 + .3 * pulse)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8 * scale + 3
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 7 * scale + 2),
+    );
+    canvas.drawRRect(
+      edge,
+      Paint()
+        ..color = Color.lerp(color, light, .3 + .4 * pulse)!
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2 * scale + 1,
+    );
+    final points = _edgePoints(size, 2, 3);
+    // Lights going round, three one way and two the other.
+    for (var i = 0; i < 5; i++) {
+      final at = ((i.isEven ? t : -t) + i / 5) % 1;
+      final (p, _) = points[(at * points.length).floor() % points.length];
+      final r = (6 + 2.5 * sin((t * 4 + i * .3) * 2 * pi)) * scale + 2;
+      canvas.drawCircle(p, r * 2, Paint()..shader = _softDisc(p, r, color.withValues(alpha: .85)));
+      canvas.drawCircle(p, 1.4 * scale + .8, Paint()..color = light);
+    }
+    // Petals coming off the edge, drifting in and up, turning, fading out.
+    final random = Random(57);
+    final count = (points.length / 14).clamp(8, 30).round();
+    for (var i = 0; i < count; i++) {
+      final from = random.nextDouble(), phase = random.nextDouble();
+      final life = (t * 2 + phase) % 1;
+      final (p, inward) = points[(from * points.length).floor()];
+      final at = p + inward * life * 26 * scale + Offset(sin((life + phase) * 2 * pi) * 5 * scale, -life * 12 * scale);
+      final len = (3 + random.nextDouble() * 3.5) * scale + .8;
+      final spin = phase * 2 * pi + life * 2 * pi * (random.nextBool() ? 1 : -1);
+      final squash = .35 + .3 * cos(spin * 2).abs();
+      final alpha = sin(life * pi);
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.rotate(spin);
+      final petal = Path()
+        ..moveTo(-len, 0)
+        ..quadraticBezierTo(0, -len * squash, len, 0)
+        ..quadraticBezierTo(0, len * squash, -len, 0)
+        ..close();
+      canvas.drawPath(petal, Paint()..color = color.withValues(alpha: .7 * alpha)..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale + .5));
+      canvas.drawPath(petal, Paint()..color = light.withValues(alpha: alpha));
+      canvas.restore();
+    }
+  }
+
+  /// The dark flame frame (goes with the Dark flames): a haze of the frame's colour glowing along the inside of the
+  /// edge, a black ink border, tattered black flames licking in from it and up (tallest along the bottom), flickering
+  /// 12 times a second, and flakes of black ash.
+  void _darkFlameEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final haze = colors.first;
+    const ink = Color(0xFF0B0A0D);
+    final t = turn;
+    final frame = (t * 72).floor() % 72;
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(7 * scale + 2),
+      Paint()
+        ..color = haze.withValues(alpha: .6)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 14 * scale + 4
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 10 * scale + 3),
+    );
+    final points = _edgePoints(size, 0, 10 * scale + 3);
+    final flames = Path();
+    for (var i = 0; i < points.length; i++) {
+      final (p, inward) = points[i];
+      final r = Random(i * 31 + 7);
+      final phase = r.nextDouble();
+      final low = p.dy / size.height; // 0 at the top, 1 at the bottom
+      final flicker = .65 + .35 * sin((t * 6 + phase) * 2 * pi) + (Random(frame * 53 + i).nextDouble() - .5) * .3;
+      final length = ((9 + 30 * low * low) * scale + 4) * flicker * (.7 + r.nextDouble() * .6);
+      final width = (7 + r.nextDouble() * 4) * scale + 1.5;
+      final sway = sin((t * 4 + phase) * 2 * pi);
+      flames.addPath(_tongue(p, _flameWay(inward, .9), length, width, sway), Offset.zero);
+    }
+    canvas.drawPath(
+      flames,
+      Paint()
+        ..color = ink.withValues(alpha: .5)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5 * scale + 1),
+    );
+    canvas.drawPath(flames, Paint()..color = ink.withValues(alpha: .94));
+    canvas.drawRRect(
+      edge,
+      Paint()
+        ..color = ink
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3 * scale + 1.5,
+    );
+    // Ash flying off the flames, new each frame.
+    final ash = Random(frame * 29 + 11);
+    for (var i = 0; i < 10; i++) {
+      final (p, inward) = points[ash.nextInt(points.length)];
+      final at = p + inward * (14 + ash.nextDouble() * 22) * scale + Offset(0, -ash.nextDouble() * 10 * scale);
+      final r = (1.2 + ash.nextDouble() * 2) * scale + .4;
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.rotate(ash.nextDouble() * pi);
+      canvas.drawRect(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r), Paint()..color = ink.withValues(alpha: .85));
+      canvas.restore();
+    }
+  }
+
+  /// The void frame (goes with the Purple orb): a violet edge glowing and beating, bright pulses running round it,
+  /// streaks of light racing along just inside it, and flickering specks.
+  void _voidEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final deep = colors.first, mid = colors[1 % colors.length], core = colors.last;
+    final t = turn;
+    final beat = .5 + .5 * sin(t * 6 * 2 * pi); // 6 beats a loop, like the orb
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(4),
+      Paint()
+        ..color = deep.withValues(alpha: .5 + .25 * beat)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 12 * scale + 3
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 9 * scale + 2),
+    );
+    canvas.drawRRect(
+      edge,
+      Paint()
+        ..color = Color.lerp(deep, mid, .5 + .5 * beat)!
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 * scale + 1,
+    );
+    final points = _edgePoints(size, 1.5, 3);
+    final n = points.length;
+    // Two pulses going round, a bright head with a fading tail.
+    for (var k = 0; k < 2; k++) {
+      final head = ((t * 2 + k / 2) % 1 * n).floor();
+      final tail = (n * .18).round();
+      for (var j = 0; j < tail; j += 2) {
+        final (p, _) = points[(head - j) % n];
+        final fade = 1 - j / tail;
+        canvas.drawCircle(p, (2.6 * fade + .6) * scale + .6, Paint()..color = Color.lerp(mid, core, fade)!.withValues(alpha: fade));
+      }
+      final (p, _) = points[head % n];
+      canvas.drawCircle(p, 18 * scale, Paint()..shader = _softDisc(p, 9 * scale, mid.withValues(alpha: .9)));
+    }
+    // Streaks racing round just inside the edge.
+    final random = Random(23);
+    for (var i = 0; i < 9; i++) {
+      final start = random.nextDouble(), depth = (6 + random.nextDouble() * 12) * scale;
+      final speed = (1 + random.nextInt(3)) * (random.nextBool() ? 1 : -1);
+      final at = (start + t * speed) % 1;
+      final len = (.03 + random.nextDouble() * .04) * n;
+      final streak = Path();
+      for (var j = 0; j <= 6; j++) {
+        final (p, inward) = points[((at * n) - speed.sign * len * j / 6).floor() % n];
+        final q = p + inward * depth;
+        j == 0 ? streak.moveTo(q.dx, q.dy) : streak.lineTo(q.dx, q.dy);
+      }
+      canvas.drawPath(
+        streak,
+        Paint()
+          ..color = mid.withValues(alpha: .75)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4 * scale + .4
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1 * scale + .3),
+      );
+    }
+    // Specks flickering near the edge.
+    for (var i = 0; i < 24; i++) {
+      final (p, inward) = points[random.nextInt(n)];
+      final phase = random.nextDouble();
+      final at = p + inward * (4 + random.nextDouble() * 20) * scale;
+      final alpha = .2 + .6 * (.5 + .5 * sin((t * 8 + phase) * 2 * pi));
+      canvas.drawCircle(at, (.7 + random.nextDouble()) * scale + .3, Paint()..color = core.withValues(alpha: alpha));
+    }
+  }
+
+  /// The blazing frame (goes with Blazing fire and the fire dragon): hard-edged anime flames all round the edge in
+  /// flat colour bands (crimson outside, then orange, yellow and a white-hot core), tallest along the bottom, boiling
+  /// 12 times a second, with a warm glow and sparks flung off them.
+  void _blazeEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final t = turn;
+    final frame = (t * 72).floor() % 72;
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(6 * scale + 2),
+      Paint()
+        ..color = colors[1 % colors.length].withValues(alpha: .45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 14 * scale + 4
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 10 * scale + 3),
+    );
+    final points = _edgePoints(size, 0, 11 * scale + 3);
+    // One path per colour band: each flame again, shorter and thinner, in the next colour.
+    const bands = [1.0, .7, .45, .22];
+    final layers = [for (final _ in bands) Path()];
+    for (var i = 0; i < points.length; i++) {
+      final (p, inward) = points[i];
+      final r = Random(i * 17 + 3);
+      final phase = r.nextDouble();
+      final low = p.dy / size.height;
+      final boil = Random(frame * 61 + i).nextDouble();
+      final length = ((10 + 30 * low * low) * scale + 4) * (.75 + .25 * sin((t * 6 + phase) * 2 * pi) + boil * .3) *
+          (.7 + r.nextDouble() * .5);
+      final width = (7.5 + r.nextDouble() * 4) * scale + 1.5;
+      final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
+      final way = _flameWay(inward, .8);
+      for (final (k, f) in bands.indexed) {
+        layers[k].addPath(_tongue(p, way, length * f, width * (.35 + .65 * f), sway), Offset.zero);
+      }
+    }
+    for (final (k, layer) in layers.indexed) {
+      canvas.drawPath(layer, Paint()..color = colors[k % colors.length]);
+    }
+    // Sparks: small hard bits flung in and up, new each frame.
+    final sparks = Random(frame * 41 + 9);
+    for (var i = 0; i < 12; i++) {
+      final (p, inward) = points[sparks.nextInt(points.length)];
+      final at = p + inward * (18 + sparks.nextDouble() * 26) * scale + Offset(0, -sparks.nextDouble() * 14 * scale);
+      final s = (1 + sparks.nextDouble() * 1.6) * scale + .4;
+      final spark = Path()
+        ..moveTo(at.dx, at.dy - s * 1.6)
+        ..lineTo(at.dx + s * .6, at.dy)
+        ..lineTo(at.dx, at.dy + s * 1.6)
+        ..lineTo(at.dx - s * .6, at.dy)
+        ..close();
+      canvas.drawPath(spark, Paint()..color = colors[2 % colors.length]);
+    }
+  }
+
+  /// The lightning frame (goes with the lightning dragon): a pale blue edge, glowing, with jagged arcs jumping along
+  /// it and forking into the card, new ones 12 times a second, and every two seconds a burst that lights the whole
+  /// edge up.
+  void _crackleEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final deep = colors.first, pale = colors[1 % colors.length], white = colors.last;
+    final t = turn;
+    final frame = (t * 72).floor() % 72;
+    final burst = frame % 24 < 3;
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(3),
+      Paint()
+        ..color = deep.withValues(alpha: burst ? .8 : .45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (burst ? 14 : 9) * scale + 3
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale + 2),
+    );
+    canvas.drawRRect(
+      edge,
+      Paint()
+        ..color = burst ? white : pale.withValues(alpha: .85)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 * scale + .8,
+    );
+    final points = _edgePoints(size, 2, 5 * scale + 2);
+    final n = points.length;
+    final r = Random(frame * 97 + 5);
+    final arcs = Path();
+    final arcCount = burst ? 7 : 2 + r.nextInt(3);
+    for (var a = 0; a < arcCount; a++) {
+      final start = r.nextInt(n);
+      final length = 5 + r.nextInt(burst ? 14 : 9);
+      for (var j = 0; j <= length; j++) {
+        final (p, inward) = points[(start + j) % n];
+        final q = p + inward * (r.nextDouble() * 9 * scale);
+        j == 0 ? arcs.moveTo(q.dx, q.dy) : arcs.lineTo(q.dx, q.dy);
+        // Now and then a fork reaching into the card.
+        if (j > 0 && j < length && r.nextDouble() < .18) {
+          var f = q;
+          final fork = Path()..moveTo(f.dx, f.dy);
+          final reach = 3 + r.nextInt(3);
+          for (var k = 0; k < reach; k++) {
+            f += inward * (5 + r.nextDouble() * 6) * scale + Offset(-inward.dy, inward.dx) * (r.nextDouble() - .5) * 10 * scale;
+            fork.lineTo(f.dx, f.dy);
+          }
+          arcs.addPath(fork, Offset.zero);
+          arcs.moveTo(q.dx, q.dy);
+        }
+      }
+    }
+    Paint stroke(Color c, double w, [double blur = 0]) => Paint()
+      ..color = c
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round
+      ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null;
+    canvas.drawPath(arcs, stroke(deep.withValues(alpha: .9), 4 * scale + 1.5, 3 * scale + 1));
+    canvas.drawPath(arcs, stroke(pale, 1.6 * scale + .6));
+    canvas.drawPath(arcs, stroke(white, .7 * scale + .3));
+  }
+
+  /// The water frame (goes with the water dragon): two waves running round the edge in opposite directions, deep blue
+  /// under teal, with curls of foam on the crests and bubbles rising off them.
+  void _tideEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final deep = colors.first, teal = colors[1 % colors.length], foam = colors.last;
+    final t = turn;
+    final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
+    canvas.drawRRect(
+      edge.deflate(4),
+      Paint()
+        ..color = teal.withValues(alpha: .35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 12 * scale + 3
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale + 2),
+    );
+    final points = _edgePoints(size, 0, 2.5);
+    final n = points.length;
+    final perimeter = 2 * (size.width + size.height);
+    // A whole number of waves round the card, so the loop joins up.
+    final waves = max(6, (perimeter / (34 * scale + 10)).round());
+    for (final (depth, amp, speed, color, width) in [
+      (7.0, 3.5, 2, deep, 7.0),
+      (4.0, 2.5, -3, teal, 3.5),
+    ]) {
+      final wave = Path();
+      for (var i = 0; i <= n; i++) {
+        final (p, inward) = points[i % n];
+        final d = depth * scale + 1 + amp * scale * sin((i / n * waves - t * speed) * 2 * pi);
+        final q = p + inward * d;
+        i == 0 ? wave.moveTo(q.dx, q.dy) : wave.lineTo(q.dx, q.dy);
+      }
+      // The water between the wave and the edge, then the wave's top.
+      canvas.drawPath(
+        wave,
+        Paint()
+          ..color = color.withValues(alpha: .55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (depth + amp) * 2 * scale + 2,
+      );
+      canvas.drawPath(
+        wave,
+        Paint()
+          ..color = Color.lerp(color, foam, .35)!
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width * .35 * scale + .8,
+      );
+    }
+    // Foam curling on the teal wave's crests, and bubbles rising off them.
+    final random = Random(19);
+    for (var k = 0; k < waves; k++) {
+      final at = ((k + .25 + t * -3) / waves) % 1;
+      final (p, inward) = points[(at * n).floor() % n];
+      final c = p + inward * (6.5 * scale + 1);
+      canvas.drawArc(
+        Rect.fromCircle(center: c, radius: 2.6 * scale + .8),
+        atan2(inward.dy, inward.dx) + pi * .2,
+        pi * 1.2,
+        false,
+        Paint()
+          ..color = foam.withValues(alpha: .9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 * scale + .4
+          ..strokeCap = StrokeCap.round,
+      );
+      final phase = random.nextDouble();
+      final life = (t * 3 + phase) % 1;
+      final b = c + inward * life * 20 * scale + Offset(sin((life + phase) * 4 * pi) * 2 * scale, -life * 8 * scale);
+      canvas.drawCircle(
+        b,
+        (1 + random.nextDouble() * 1.4) * scale + .4,
+        Paint()
+          ..color = foam.withValues(alpha: .7 * (1 - life))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = .8 * scale + .3,
+      );
+    }
+  }
+
+  /// The ink frame (goes with the hand-drawn smoke): a cream line outlined in ink, drawn again a little differently
+  /// four times a second so it boils like hand-drawn animation, a sketchy second line inside it, and doodled
+  /// sparkles at two corners.
+  void _inkEdge(Canvas canvas, Size size, List<Color> colors) {
+    final scale = _scale(size);
+    final paper = colors.first, ink = colors.last;
+    final drawing = (turn * 24).floor() % 4; // four drawings, round and round
+    final points = _edgePoints(size, 4 * scale + 2, 14 * scale + 6);
+    final n = points.length;
+    Path line(int seed, double inset, double wobble) {
+      final r = Random(seed);
+      final pts = [
+        for (final (p, inward) in points) p + inward * (inset + (r.nextDouble() - .5) * 2 * wobble),
+      ];
+      // Smooth through the points: from midpoint to midpoint, each point a control point.
+      final path = Path();
+      Offset mid(int i) => (pts[i % n] + pts[(i + 1) % n]) / 2;
+      path.moveTo(mid(0).dx, mid(0).dy);
+      for (var i = 1; i <= n; i++) {
+        final c = pts[i % n], m = mid(i);
+        path.quadraticBezierTo(c.dx, c.dy, m.dx, m.dy);
+      }
+      return path..close();
+    }
+
+    final main = line(drawing * 7 + 1, 0, 1.3 * scale + .3);
+    canvas.drawPath(
+      main,
+      Paint()
+        ..color = ink.withValues(alpha: .9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.5 * scale + 1.5
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.drawPath(
+      main,
+      Paint()
+        ..color = paper
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 * scale + .8
+        ..strokeJoin = StrokeJoin.round,
+    );
+    // The sketchy line inside: only some of it, broken where the pen lifted.
+    final sketch = line(drawing * 13 + 5, 5 * scale + 1.5, 1.8 * scale + .3);
+    final pen = Paint()
+      ..color = paper.withValues(alpha: .7)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = .9 * scale + .4
+      ..strokeCap = StrokeCap.round;
+    final gaps = Random(drawing * 3 + 2);
+    for (final metric in sketch.computeMetrics()) {
+      var at = 0.0;
+      while (at < metric.length) {
+        final dash = (30 + gaps.nextDouble() * 60) * scale + 8;
+        canvas.drawPath(metric.extractPath(at, at + dash), pen);
+        at += dash + (6 + gaps.nextDouble() * 18) * scale + 2;
+      }
+    }
+    // Doodled sparkles at the top left and bottom right, outlined in ink.
+    for (final (i, corner) in [Offset(size.width * 0, 0), Offset(size.width, size.height)].indexed) {
+      final r = Random(drawing * 11 + i);
+      final inward = Offset(corner.dx == 0 ? 1 : -1, corner.dy == 0 ? 1 : -1);
+      final c = corner + inward * (radius * .55 + 10 * scale + 3) + Offset(r.nextDouble() - .5, r.nextDouble() - .5) * 1.5 * scale;
+      final big = (7 + r.nextDouble() * 1.5) * scale + 2, small = big * .3;
+      final star = Path();
+      for (var k = 0; k < 8; k++) {
+        final a = k * pi / 4 + (r.nextDouble() - .5) * .15;
+        final d = k.isEven ? big : small;
+        final pt = c + Offset(cos(a), sin(a)) * d;
+        k == 0 ? star.moveTo(pt.dx, pt.dy) : star.lineTo(pt.dx, pt.dy);
+      }
+      star.close();
+      canvas.drawPath(
+        star,
+        Paint()
+          ..color = ink.withValues(alpha: .9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6 * scale + 1
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(star, Paint()..color = paper);
+    }
+  }
+
   /// The Pixel frame: two rows of blocks along the card's edge, stepping round its corners, with lights running
   /// round it like a marquee.
   void _pixelFrame(Canvas canvas, Size size, List<Color> colors) {
@@ -2843,7 +3507,7 @@ class _Frame extends CustomPainter {
       old.face != face ||
       old.seed != seed ||
       old.colors != colors ||
-      old.blocky != blocky ||
+      old.edge != edge ||
       old.glow != glow ||
       old.decor != decor;
 }
