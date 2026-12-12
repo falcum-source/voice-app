@@ -247,7 +247,8 @@ class _VoiceViewState extends State<VoiceView> {
                 children: [
                   CallControls(voice),
                   // The stream you watch: fill the room with it, full screen or stop watching, at the far right.
-                  if (watching && docked != null) ...[
+                  // Not on phones: those buttons are on the stream itself (a tap shows them), with no filling.
+                  if (watching && docked != null && !touchStreams) ...[
                     Container(
                       width: 1,
                       height: 36,
@@ -1291,7 +1292,7 @@ class DmCallPanel extends StatelessWidget {
                               ),
                               // The stream you watch: fill the panel with it, full screen (as in the sliding bar
                               // once it fills the panel) or stop watching, at the far right.
-                              if (watching && docked != null) ...[
+                              if (watching && docked != null && !touchStreams) ...[
                                 Container(
                                   width: 1,
                                   height: 30,
