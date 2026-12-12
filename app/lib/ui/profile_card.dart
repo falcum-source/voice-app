@@ -26,7 +26,7 @@ import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
-import 'role_name.dart' show RoleName;
+import 'role_name.dart' show RoleName, StreakFlame;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
@@ -752,6 +752,8 @@ class _ProfileCardState extends State<_ProfileCard> {
                         ),
                       ),
                       const SizedBox(width: 8),
+                      // Their talking streak (3 days or more in a row), gone after a day without talking.
+                      if ((p?.user.streak ?? 0) > 0) ...[StreakFlame(p!.user.streak, size: 22), const SizedBox(width: 8)],
                       if (isMe) const _Chip('You'),
                       if (p?.friend == 'friends') const _Chip('Friend', icon: Icons.check),
                       if (p?.blocked ?? false) const _Chip('Blocked', color: danger),

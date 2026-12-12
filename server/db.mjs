@@ -115,13 +115,13 @@ export function openDatabase(dataDir) {
       edited_at INTEGER,
       deleted INTEGER NOT NULL DEFAULT 0
     );
-    -- One reaction per person per message, like iMessage.
+    -- Reactions: each person can put several different emojis on a message (each one once).
     CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       emoji TEXT NOT NULL,
       created_at INTEGER NOT NULL,
-      PRIMARY KEY (message_id, user_id)
+      PRIMARY KEY (message_id, user_id, emoji)
     );
     -- How far each person has read in each channel (the seq of the newest message they've seen).
     CREATE TABLE IF NOT EXISTS channel_reads (
@@ -157,6 +157,30 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);
+  // Reactions used to be one per person per message (keyed on message and person): rebuild the table keyed on the
+  // emoji too, keeping everyone's reactions and their order.
+  if (db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('reactions') WHERE pk > 0").get().n === 2) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`CREATE TABLE reactions_multi (
+          message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          emoji TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (message_id, user_id, emoji)
+        );
+        INSERT OR IGNORE INTO reactions_multi (message_id, user_id, emoji, created_at)
+          SELECT r.message_id, r.user_id, r.emoji, r.created_at FROM reactions r
+          WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = r.message_id) AND EXISTS (SELECT 1 FROM users u WHERE u.id = r.user_id)
+          ORDER BY r.created_at, r.rowid;
+        DROP TABLE reactions;
+        ALTER TABLE reactions_multi RENAME TO reactions;`);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   // A "group" row is a server ('server'), a one-to-one DM ('dm') or a group chat in DMs ('group'). DMs and group
   // chats have one text channel and no voice rooms or invite code use; their members are in the same members table.
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'kind')) {
@@ -537,6 +561,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'show_channels')) {
     db.exec('ALTER TABLE users ADD COLUMN show_channels INTEGER NOT NULL DEFAULT 1');
   }
+  // Talking streaks (see streaks.mjs): how many days in a row they've talked, up to streak_last ('YYYY-MM-DD',
+  // Belgian time; NULL: never).
+  for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
   // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
     db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');
@@ -766,6 +795,10 @@ export function openDatabase(dataDir) {
   // Slow mode: how many seconds someone has to wait between messages in a channel (0: off).
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'slow_mode')) {
     db.exec('ALTER TABLE channels ADD COLUMN slow_mode INTEGER NOT NULL DEFAULT 0');
+  }
+  // Links only: every message in the channel has to have a link in it (1: on).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'links_only')) {
+    db.exec('ALTER TABLE channels ADD COLUMN links_only INTEGER NOT NULL DEFAULT 0');
   }
   // A tickets channel's own settings, as JSON (see ticketSettings in chat.mjs): its ticket types, whether each person
   // sees only their own tickets, votes, the words shown above the list, and the roles that look after its tickets.

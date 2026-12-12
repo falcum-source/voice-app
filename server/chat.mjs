@@ -1,5 +1,5 @@
 // Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
-// Replies, one reaction per person (any emoji), "Seen by" under your newest message, who is typing, editing,
+// Replies, reactions (any emoji, several per person), "Seen by" under your newest message, who is typing, editing,
 // and deleting for everyone or only for you.
 //
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
@@ -13,6 +13,9 @@ import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+/// How many different emojis one person can put on a message, and how many different ones a message can have.
+const MAX_REACTIONS_EACH = 20;
+const MAX_REACTION_KINDS = 20;
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
 // a flag (🇳🇱) or a keycap (1️⃣).
 const EMOJI = '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\ufe0f?\\u20e3|\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*(?:\\u200d\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*)*)';
@@ -124,11 +127,11 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, media }) {
+  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
-    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
+    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode, links_only FROM channels
       WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -188,9 +191,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
     reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
       WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid`),
-    react: db.prepare(`INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`),
+    react: db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)'),
     unreact: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ?'),
+    unreactOne: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?'),
+    reactionKinds: db.prepare('SELECT COUNT(DISTINCT emoji) AS n FROM reactions WHERE message_id = ?'),
     dropReactions: db.prepare('DELETE FROM reactions WHERE message_id = ?'),
     latestSeq: db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE channel_id = ?'),
     reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
@@ -267,6 +271,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     acceptRequest: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, 'accepted')
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = 'accepted'`),
     setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
+    setLinksOnly: db.prepare('UPDATE channels SET links_only = ? WHERE id = ?'),
     // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
     // count, so deleting a message doesn't get around slow mode).
     lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
@@ -402,6 +407,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const limits = linkLimits(group, userId);
     if (limits.noLinks && hasLink(words)) fail(403, 'Your role doesn’t let you send links in this server.');
     return limits.noEmbeds;
+  }
+  /// Links only: a server channel where every message has to have a link in it (pictures, files and polls without one
+  /// are refused too). Those who can manage messages or channels can still write anything there, to explain the
+  /// channel or answer.
+  const linksOnly = (channel, group) => group.kind === 'server' && channel.links_only === 1;
+  const linksOnlyExempt = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  function onlyLinks(channel, group, userId, words) {
+    if (!linksOnly(channel, group) || linksOnlyExempt(group, userId) || hasLink(words)) return;
+    fail(400, `#${channel.name} is for links only: put a link in your message.`);
   }
 
   // ---------- Shapes sent to the app ----------
@@ -806,6 +820,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
       // Slow mode (seconds between messages), and whether it leaves you out.
       ...(group?.kind === 'server' && slowModeOf(c) && { slowMode: slowModeOf(c), ...(exempt && { slowModeExempt: true }) }),
+      // Links only, and whether it leaves you out.
+      ...(group && linksOnly(c, group) && { linksOnly: true, ...(linksOnlyExempt(group, userId) && { linksOnlyExempt: true }) }),
     }));
   }
   // Each channel's unread count. In a private tickets channel others' tickets are only new to those who look after
@@ -996,6 +1012,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         };
         q.setAccess.run(list('viewRoles', channel.view_roles), list('sendRoles', channel.send_roles), channel.id);
       }
+      // Links only (true/false): every message has to have a link.
+      if ('linksOnly' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can be for links only.');
+        const on = req.body.linksOnly === true;
+        if (on !== (channel.links_only === 1)) {
+          q.setLinksOnly.run(on ? 1 : 0, channel.id);
+          audit(group.id, req.user.id, on ? `made #${channel.name} links only` : `let people write anything in #${channel.name} again`);
+        }
+      }
       // Slow mode: seconds between someone's messages, one of SLOW_MODES (0 or null: off).
       if ('slowMode' in req.body) {
         if (group.kind !== 'server') fail(400, 'Only a server’s channels can have slow mode.');
@@ -1043,7 +1068,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           // while you do).
           ...(group.kind === 'server' && slowModeOf(channel) && { slowMode: slowModeOf(channel),
             ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
-          ...(waitLeft > 0 && { slowModeLeft: waitLeft }) },
+          ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
+          ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
         messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
@@ -1060,6 +1086,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
       allowedWords(group, words, enc, req.user.id, channel.id);
+      onlyLinks(channel, group, req.user.id, words);
       const noEmbeds = allowedLinks(group, req.user.id, words, enc);
       let picture = null;
       if (req.body.pictureId) {
@@ -1126,6 +1153,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         onPing(pinged);
         if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
+      onTalk(req.user.id); // a day of their talking streak
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
@@ -1397,10 +1425,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (message.kind) fail(400, 'That can’t be edited.');
       // A poll's words are its question and options: changing them after people voted would change what they voted for.
       if (pq.poll.get(message.id)) fail(400, 'A poll can’t be edited.');
-      const { group } = channelFor(req, message.channel_id, { send: true });
+      const { channel, group } = channelFor(req, message.channel_id, { send: true });
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       if (words !== message.text) allowedWords(group, words, enc, req.user.id, message.channel_id);
+      if (words !== message.text) onlyLinks(channel, group, req.user.id, words);
       const noEmbeds = words !== message.text ? allowedLinks(group, req.user.id, words, enc) : message.no_embeds === 1;
       if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
@@ -1457,21 +1486,41 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { deleted: gone.length };
     }));
 
-    // React with any emoji (or one of the server's own); the same one again (or an empty one) takes yours off.
+    // React with any emoji (or one of the server's own). With `multi` (newer apps) each emoji is toggled on its own,
+    // so one person can put several on a message; the same one again takes just that one off. Without it (apps from
+    // before), a new one replaces all of yours and the same one again (or an empty one) takes yours off.
     app.post('/api/messages/:messageId/react', auth, route(req => {
       const { message, group } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
       notMuted(group, req.user.id);
       const emoji = String(req.body?.emoji ?? '');
+      const multi = req.body?.multi === true;
       // A custom emoji: the server's own (:name:, in that server only), or one of yours or of a server you're in
       // (<:name:id>, anywhere). It isn't kept in your recent ones (apps from before show it as words).
       const custom = Boolean(emoji) && customEmoji(group, emoji, req.user.id);
       if (emoji && !custom && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
-      if (emoji && !custom) useEmojis(req.user.id, [emoji]);
       const reaction = typeof custom === 'string' ? custom : emoji;
-      const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
-      const adding = Boolean(reaction) && current !== reaction;
-      // Changing your reaction takes the old one off first, so the new one comes last even within the same millisecond.
+      const mine = q.reactionsOn.all(JSON.stringify([message.id])).filter(r => r.user_id === req.user.id).map(r => r.emoji);
+      if (multi) {
+        if (!reaction) fail(400, 'Choose an emoji to react with.');
+        if (mine.includes(reaction)) {
+          q.unreactOne.run(message.id, req.user.id, reaction);
+          bump(message.channel_id);
+          return { reacted: null, removed: reaction };
+        }
+        if (mine.length >= MAX_REACTIONS_EACH) fail(400, `You can add up to ${MAX_REACTIONS_EACH} reactions to a message.`);
+        if (q.reactionKinds.get(message.id).n >= MAX_REACTION_KINDS
+          && !q.reactionsOn.all(JSON.stringify([message.id])).some(r => r.emoji === reaction)) {
+          fail(400, `A message can have up to ${MAX_REACTION_KINDS} different reactions.`);
+        }
+        if (!custom) useEmojis(req.user.id, [emoji]);
+        q.react.run(message.id, req.user.id, reaction, now());
+        bump(message.channel_id);
+        return { reacted: reaction };
+      }
+      const adding = Boolean(reaction) && mine[0] !== reaction;
+      if (adding && !custom) useEmojis(req.user.id, [emoji]);
+      // Changing your reaction takes the old ones off first, so the new one comes last even within the same millisecond.
       q.unreact.run(message.id, req.user.id);
       if (adding) q.react.run(message.id, req.user.id, reaction, now());
       bump(message.channel_id);
@@ -1564,6 +1613,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       notTooSoon(channel, group, req.user.id);
       allowedWords(group, [question, ...given].join('\n'), null, req.user.id, channel.id);
       allowedLinks(group, req.user.id, [question, ...given].join('\n'), null);
+      onlyLinks(channel, group, req.user.id, [question, ...given].join('\n'));
       const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
       if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
         fail(400, 'Choose how long the poll runs (up to 30 days).');

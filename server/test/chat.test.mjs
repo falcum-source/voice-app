@@ -90,6 +90,25 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   page = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body;
   assert.deepEqual(page.messages[0].reactions.map(r => r.emoji), ['❤️']);
 
+  // Newer apps (`multi`): several reactions each, the same one again takes only that one off.
+  const react = (who, emoji) => api('POST', `/api/messages/${first.id}/react`, { token: who.token, body: { emoji, multi: true } });
+  assert.equal((await react(ben, '🔥')).body.reacted, '🔥');
+  assert.equal((await react(ben, '❤️')).body.reacted, '❤️');
+  await react(ben, '👍');
+  page = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body;
+  assert.deepEqual(page.messages[0].reactions.map(r => ({ emoji: r.emoji, users: r.users.map(shownName), mine: r.mine })), [
+    { emoji: '❤️', users: ['ana', 'ben'], mine: true }, { emoji: '🔥', users: ['ben'], mine: true }, { emoji: '👍', users: ['ben'], mine: true },
+  ]);
+  assert.equal((await react(ben, '🔥')).body.removed, '🔥');
+  assert.equal((await react(ben, '')).status, 400);
+  page = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body;
+  assert.deepEqual(page.messages[0].reactions.map(r => r.emoji), ['❤️', '👍']);
+  // An app from before: picking one replaces all of yours.
+  await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '😮' } });
+  page = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body;
+  assert.deepEqual(page.messages[0].reactions.map(r => ({ emoji: r.emoji, users: r.users.map(shownName) })), [{ emoji: '❤️', users: ['ana'] }, { emoji: '😮', users: ['ben'] }]);
+  await api('POST', `/api/messages/${first.id}/react`, { token: ben.token, body: { emoji: '' } });
+
   // Editing: only your own.
   assert.equal((await api('PATCH', `/api/messages/${first.id}`, { token: ben.token, body: { text: 'no' } })).status, 403);
   const edited = (await api('PATCH', `/api/messages/${first.id}`, { token: ana.token, body: { text: 'hello all' } })).body.message;

@@ -2586,6 +2586,15 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               ),
               onTap: () => Navigator.pop(context, 'slow'),
             ),
+          // Links only: every message has to have a link (moderators can still write anything).
+          if (channel.kind != 'audit' && channel.kind != 'tickets')
+            SwitchListTile(
+              secondary: const Icon(Icons.link),
+              title: const Text('Links only'),
+              subtitle: const Text('Every message needs a link', style: TextStyle(color: mutedText)),
+              value: channel.linksOnly,
+              onChanged: (_) => Navigator.pop(context, 'links'),
+            ),
           ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete channel', style: TextStyle(color: danger)),
@@ -2608,6 +2617,8 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
       final seconds = await showAppDialog<int>(context: context, builder: (_) => _SlowModeDialog(channel));
       if (seconds == null || seconds == channel.slowMode) return;
       await state.api.setSlowMode(channel.id, seconds);
+    } else if (choice == 'links') {
+      await state.api.setLinksOnly(channel.id, !channel.linksOnly);
     } else if (choice == 'rename') {
       final name = await askText(
         context,

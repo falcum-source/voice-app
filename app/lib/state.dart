@@ -855,6 +855,7 @@ class AppState extends ChangeNotifier {
       status: before.status,
       displayName: now.displayName,
       customStatus: before.customStatus,
+      streak: before.streak,
     );
     _save();
     notifyListeners();
@@ -872,6 +873,7 @@ class AppState extends ChangeNotifier {
       status: before.status,
       displayName: now.displayName,
       customStatus: before.customStatus,
+      streak: before.streak,
     );
     _save();
     notifyListeners();
@@ -968,6 +970,7 @@ class AppState extends ChangeNotifier {
     friends = Friends.empty();
     _statuses.clear();
     _customStatuses.clear();
+    _streaks.clear();
     away = false;
     recentEmojis = defaultEmojis;
     // The next account brings its own favourites (and mustn't be given these).
@@ -1821,7 +1824,17 @@ class AppState extends ChangeNotifier {
     for (final u in users) {
       if (u.status case final status?) _statuses[u.id] = status;
       _customStatuses[u.id] = u.customStatus;
+      _streaks[u.id] = u.streak;
     }
+  }
+
+  // The newest talking streak seen for each person (from DMs and friends; a server's member list has its own).
+  final _streaks = <String, int>{};
+
+  /// [userId]'s talking streak (days in a row, from 3 on), the newest seen; 0 when none shows.
+  int streakOf(String userId) {
+    final seen = _streaks[userId] ?? 0;
+    return userId == user?.id ? max(seen, user!.streak) : seen;
   }
 
   /// [user]'s status: the newest one seen anywhere.

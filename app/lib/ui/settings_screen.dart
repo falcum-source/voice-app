@@ -1022,8 +1022,9 @@ class _HighlightSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final look = Appearance.instance;
     int rgb(Color c) => c.toARGB32() & 0xFFFFFF;
-    final themeColors = look.seasonTheme != null
-        ? (rgb(look.seasonTheme!.glows[0]), rgb(look.seasonTheme!.glows[1]))
+    final seasonGlows = look.seasonGlows;
+    final themeColors = seasonGlows != null
+        ? (rgb(seasonGlows[0]), rgb(seasonGlows[1]))
         : (rgb(look.accentColor), rgb(look.accentColor));
     final name = AppScope.of(context).user?.username ?? 'you';
     return Padding(
@@ -1048,7 +1049,7 @@ class _HighlightSettings extends StatelessWidget {
                 onTap: () => look.setHighlight('classic'),
               ),
               GradientSwatch(
-                label: look.seasonTheme != null ? 'Seasonal theme' : 'Accent colour',
+                label: seasonGlows != null ? 'Seasonal theme' : 'Accent colour',
                 color: themeColors.$1,
                 color2: themeColors.$2,
                 selected: look.highlight == 'theme',

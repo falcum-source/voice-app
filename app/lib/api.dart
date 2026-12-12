@@ -40,6 +40,7 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
+    this.streak = 0,
   });
   final String id;
   final String username;
@@ -74,6 +75,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -92,7 +94,11 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
+
+  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
+  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -128,6 +134,7 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
+    streak: (json['streak'] as num?)?.toInt() ?? 0,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -144,6 +151,7 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
+    if (streak > 0) 'streak': streak,
   };
 }
 
@@ -1155,6 +1163,8 @@ class TextChannel {
     this.position = 0,
     this.slowMode = 0,
     this.slowModeExempt = false,
+    this.linksOnly = false,
+    this.linksOnlyExempt = false,
   });
   final String id;
   final String name;
@@ -1164,6 +1174,11 @@ class TextChannel {
   /// (you can manage messages or channels).
   final int slowMode;
   final bool slowModeExempt;
+
+  /// Links only: every message here has to have a link in it, and whether it leaves you out (you can manage
+  /// messages or channels).
+  final bool linksOnly;
+  final bool linksOnlyExempt;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the voice rooms).
   final String? categoryId;
@@ -1201,6 +1216,8 @@ class TextChannel {
         position: position,
         slowMode: slowMode,
         slowModeExempt: slowModeExempt,
+        linksOnly: linksOnly,
+        linksOnlyExempt: linksOnlyExempt,
       );
 
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
@@ -1217,6 +1234,8 @@ class TextChannel {
     position: (json['position'] as num?)?.toInt() ?? 0,
     slowMode: (json['slowMode'] as num?)?.toInt() ?? 0,
     slowModeExempt: json['slowModeExempt'] == true,
+    linksOnly: json['linksOnly'] == true,
+    linksOnlyExempt: json['linksOnlyExempt'] == true,
   );
 }
 
@@ -1599,7 +1618,8 @@ class ChatMessage {
     return hasPicture ? '📷 Photo' : '';
   }
 
-  String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
+  /// The emojis you reacted with (you can put several on a message).
+  Set<String> get myReactions => {for (final r in reactions) if (r.mine) r.emoji};
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final message = ChatMessage._fromJson(json);
@@ -1988,6 +2008,8 @@ class ChannelPage {
     this.slowMode = 0,
     this.slowModeExempt = false,
     this.slowModeLeft = Duration.zero,
+    this.linksOnly = false,
+    this.linksOnlyExempt = false,
   });
   final String name;
 
@@ -1999,6 +2021,10 @@ class ChannelPage {
   final int slowMode;
   final bool slowModeExempt;
   final Duration slowModeLeft;
+
+  /// Links only: every message here has to have a link in it, and whether it leaves you out.
+  final bool linksOnly;
+  final bool linksOnlyExempt;
 
   /// The DM's or group chat's id (null for a server's channel).
   final String? chatId;
@@ -2037,6 +2063,8 @@ class ChannelPage {
     slowModeLeft: Duration(
       milliseconds: ((json['channel'] as Map<String, dynamic>)['slowModeLeft'] as num?)?.toInt() ?? 0,
     ),
+    linksOnly: (json['channel'] as Map<String, dynamic>)['linksOnly'] == true,
+    linksOnlyExempt: (json['channel'] as Map<String, dynamic>)['linksOnlyExempt'] == true,
   );
 }
 
@@ -3228,6 +3256,8 @@ class Api {
   /// Slow mode: the seconds everyone has to wait between their messages in a channel (0: off).
   Future<void> setSlowMode(String channelId, int seconds) =>
       _send('PATCH', '/api/channels/$channelId', {'slowMode': seconds});
+  Future<void> setLinksOnly(String channelId, bool on) =>
+      _send('PATCH', '/api/channels/$channelId', {'linksOnly': on});
 
   /// The order a server's channels / voice rooms are listed in.
   Future<void> reorderChannels(String groupId, List<String> ids) =>
@@ -3492,8 +3522,9 @@ class Api {
 
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
+  /// Puts [emoji] on a message for you, or takes it off if it's already one of yours; your others stay.
   Future<void> react(String messageId, String emoji) =>
-      _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
+      _send('POST', '/api/messages/$messageId/react', {'emoji': emoji, 'multi': true});
 
   /// GIFs for the picker: trending ones, or GIPHY's for [query]; and the offset of the next page (null at the end).
   Future<(List<Gif>, int?)> gifs(String query, {int offset = 0}) async {
