@@ -471,28 +471,27 @@ class ChannelChat extends ChangeNotifier {
     unawaited(api.setTyping(channelId, typingNow).catchError((Object _) {}));
   }
 
-  /// One reaction each: picking the one you already have takes it off.
+  /// Several reactions each: picking one you already have takes just that one off; your others stay.
   Future<void> react(ChatMessage message, String emoji) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final before = message.reactions;
-    final taking = message.myReaction == emoji;
+    final taking = message.myReactions.contains(emoji);
     final next = <Reaction>[];
     for (final r in message.reactions) {
-      final users = r.mine ? (r.users.toList()..remove(myName)) : r.users;
-      if (users.isNotEmpty) next.add(Reaction(r.emoji, users));
-    }
-    if (!taking) {
-      final i = next.indexWhere((r) => r.emoji == emoji);
-      if (i >= 0) {
-        next[i] = Reaction(emoji, [...next[i].users, myName], mine: true);
+      if (r.emoji != emoji) {
+        next.add(r);
+      } else if (taking) {
+        final users = r.users.toList()..remove(myName);
+        if (users.isNotEmpty) next.add(Reaction(r.emoji, users));
       } else {
-        next.add(Reaction(emoji, [myName], mine: true));
+        next.add(Reaction(r.emoji, [...r.users, myName], mine: true));
       }
     }
+    if (!taking && !next.any((r) => r.emoji == emoji)) next.add(Reaction(emoji, [myName], mine: true));
     message.reactions = next;
     notifyListeners();
     try {
-      await api.react(message.id, taking ? '' : emoji);
+      await api.react(message.id, emoji);
     } catch (e) {
       message.reactions = before;
       notifyListeners();
