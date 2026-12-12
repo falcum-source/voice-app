@@ -8,7 +8,7 @@
 // - LEGAL_ADDRESS (optional): a postal address, e.g. a business address; left out when not set.
 // - LEGAL_NUMBER (optional): the business's registration number, e.g. a Belgian enterprise number (KBO/BCE, which is
 //   also the VAT number: "BE 0123.456.789"), which Belgian law asks a business's website to show.
-export const LEGAL_UPDATED = '8 December 2026';
+export const LEGAL_UPDATED = '12 December 2026';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -91,10 +91,13 @@ are sent and shown to a person on our team to check. Nothing is sent to anyone e
 other decision about you</td><td>Legitimate interest (f): protecting users, many of them young</td></tr>
 <tr><td>IP address, kept in memory only, for at most an hour</td><td>Limiting sign-in attempts to stop password guessing
 and abuse</td><td>Legitimate interest (f)</td></tr>
+<tr><td>Which days you used Destinova and whether you joined voice that day, kept 31 days; after that only totals
+(how many people per day), with nobody's name</td><td>Counting how many people use Destinova, to plan the server and see
+how it grows</td><td>Legitimate interest (f)</td></tr>
 <tr><td>When you accepted these terms</td><td>Proof of agreement</td><td>Legitimate interest (f)</td></tr>
 </table>
 <p>We do not sell your data, show ads, use your data for profiling or train AI on it, and we do not use tracking
-cookies or analytics. The app stores only what it needs on your device (your sign-in, your encryption key, settings and
+cookies or third-party analytics. The app stores only what it needs on your device (your sign-in, your encryption key, settings and
 recently opened chats); this is strictly necessary for the service, so no cookie consent is needed.</p>
 
 <h2>3. Who else handles it</h2>

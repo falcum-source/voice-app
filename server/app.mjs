@@ -34,6 +34,7 @@ import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
+import { createGrowth } from './growth.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -105,7 +106,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -573,7 +574,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       }
     }
   }, 15e3).unref();
+  // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
+  const growth = createGrowth({ db, now, tickMs: growthTickMs,
+    online: () => { let n = 0; for (const at of lastSeen.values()) if (now() - at <= ONLINE_MS) n++; return n; },
+    inVoice: async () => await liveKit?.inVoice?.() ?? null });
   function seen(userId) {
+    growth.seen(userId);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
     if (was === undefined || now() - was > ONLINE_MS) presenceChanged(userId);
@@ -3551,6 +3557,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    growth.joinedVoice(req.user.id);
     talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
   }));
@@ -3949,6 +3956,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = callChat(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    growth.joinedVoice(req.user.id);
     talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
   }));
@@ -4545,6 +4553,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }));
 
+  // The growth charts: online and voice over time, active people, sign-ups, accounts and messages (see growth.mjs).
+  app.get('/api/admin/stats/history', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return growth.history(String(req.query.range ?? '7d'));
+  }));
+
   // ---------- Your data (GDPR right of access and portability) ----------
   // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
   // opens it in the browser, which downloads the file; that works the same on the website, phones and PCs.
@@ -4595,6 +4609,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(e => ({ id: e.id, name: e.name, addedAt: at(e.created_at) })),
       reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
         .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
+      daysActive: all('SELECT day, voice FROM stats_active WHERE user_id = ? ORDER BY day', userId)
+        .map(d => ({ day: d.day, joinedVoice: Boolean(d.voice) })),
       reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)
         .map(r => ({ about: r.target_name, reason: r.reason, at: at(r.created_at), resolvedAt: at(r.resolved_at) })),
     };
