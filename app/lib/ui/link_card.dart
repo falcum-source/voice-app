@@ -25,10 +25,12 @@ class LinkCards {
   static final instance = LinkCards._();
   static const _keepCards = 2000; // small (a title and a few words each)
   static const _keepPictures = 60;
+  static const _keepPictureBytes = 24 << 20; // and no more than this in all (a big GIF is several MB)
   static const _keepSizes = 5000;
 
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
+  final _pictureBytes = <String, int>{}; // the size of each one loaded
 
   /// Each picture's size (from its header), kept long after its bytes are let go: when it's fetched again (scrolled
   /// back to after many other GIFs), its place while loading is already its own size. A place of another size
@@ -44,7 +46,27 @@ class LinkCards {
   }
 
   Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
-  Future<Uint8List?> picture(Api api, String path) => _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
+  Future<Uint8List?> picture(Api api, String path) {
+    final had = _pictures.containsKey(path);
+    final picture = _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
+    if (!had) {
+      unawaited(
+        picture.then((bytes) {
+          if (bytes == null || !identical(_pictures[path], picture)) return;
+          _pictureBytes[path] = bytes.length;
+          var total = _pictureBytes.values.fold(0, (a, b) => a + b);
+          // The oldest go first; the newest always stays.
+          while (_pictures.length > 1 && total > _keepPictureBytes) {
+            final oldest = _pictures.keys.first;
+            _pictures.remove(oldest);
+            total -= _pictureBytes.remove(oldest) ?? 0;
+          }
+          _pictureBytes.removeWhere((key, _) => !_pictures.containsKey(key));
+        }),
+      );
+    }
+    return picture;
+  }
 
   static Future<T?> _remember<T>(Map<String, Future<T?>> map, String key, int keep, Future<T?> Function() load) {
     final had = map.remove(key);
