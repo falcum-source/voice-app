@@ -38,18 +38,30 @@ class _VoiceViewState extends State<VoiceView> {
   AppState get state => widget.state;
   bool get showHeader => widget.showHeader;
 
-  // On a phone, who's talking is only worked out while this screen is open (see VoiceController.callViewOpened).
+  // On a phone, who's talking is only worked out while this screen can be seen (see VoiceController.callViewOpened):
+  // not while another page covers it (Flutter turns TickerMode off there), when reading WebRTC's stats 3 times a
+  // second was for nothing.
   late final VoiceController _voice;
+  bool _counted = false;
 
   @override
   void initState() {
     super.initState();
-    _voice = state.voice..callViewOpened();
+    _voice = state.voice;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shown = TickerMode.valuesOf(context).enabled;
+    if (shown == _counted) return;
+    _counted = shown;
+    shown ? _voice.callViewOpened() : _voice.callViewClosed();
   }
 
   @override
   void dispose() {
-    _voice.callViewClosed();
+    if (_counted) _voice.callViewClosed();
     super.dispose();
   }
 
