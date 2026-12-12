@@ -16,6 +16,7 @@ import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// What the app shows for a message whose key this device doesn't have.
@@ -365,8 +366,80 @@ class E2ee extends ChangeNotifier {
   }
 
   Future<Uint8List> encryptBytes(String chatId, (SecretKey, int) key, Uint8List bytes) async {
+    if (_offThread(bytes.length)) {
+      final secret = Uint8List.fromList(await key.$1.extractBytes());
+      final aad = Uint8List.fromList(_bound(chatId));
+      final native = await _native('seal', secret, aad, bytes);
+      if (native != null) return native;
+      return compute(_sealInBackground, (secret, aad, bytes));
+    }
     final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
     return Uint8List.fromList(box.concatenation());
+  }
+
+  /// Pictures, videos and files are scrambled and opened in the background, not where the screen is drawn: in the
+  /// apps that's the app's own (Dart) AES, which took the screen a second or more for a photo and much longer for a
+  /// video, so everything stuttered while one was sent or opened in a DM, and the phone heated up. Small ones (and the
+  /// website, where the browser does it) stay where they are: starting a background worker costs more than they do.
+  static bool _offThread(int length) => !kIsWeb && length > 64 * 1024;
+
+  /// Opens [bytes] (nonce, scrambled bytes, tag) with [key] in the background (see [_offThread]); null if it can't.
+  static Future<List<int>?> _openOffThread(SecretKey key, List<int> aad, List<int> bytes) async {
+    final secret = Uint8List.fromList(await key.extractBytes());
+    final box = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    if (_nativeAes) {
+      try {
+        return await _aesChannel.invokeMethod<Uint8List>('open', {
+          'key': secret,
+          'aad': Uint8List.fromList(aad),
+          'data': box,
+        }); // null: it can't be opened, as with Dart's
+      } on MissingPluginException {
+        _nativeAes = false;
+      } on PlatformException {
+        _nativeAes = false;
+      }
+    }
+    return compute(_openInBackground, (secret, aad, box));
+  }
+
+  /// The iPhone's own AES (CryptoKit, in AppDelegate.swift): many times faster than Dart's, so a picture or video
+  /// costs the phone almost nothing. Elsewhere (or if it's ever missing) Dart's, in the background.
+  static const _aesChannel = MethodChannel('destinova/aes');
+  static bool _nativeAes = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// [bytes] sealed natively; null where that isn't there (then Dart does it).
+  static Future<Uint8List?> _native(String method, Uint8List key, Uint8List aad, Uint8List bytes) async {
+    if (!_nativeAes) return null;
+    try {
+      return await _aesChannel.invokeMethod<Uint8List>(method, {'key': key, 'aad': aad, 'data': bytes});
+    } on MissingPluginException {
+      _nativeAes = false;
+    } on PlatformException {
+      _nativeAes = false;
+    }
+    return null;
+  }
+
+  static Future<Uint8List> _sealInBackground((Uint8List, List<int>, Uint8List) job) async {
+    final (secret, aad, bytes) = job;
+    final box = await AesGcm.with256bits().encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
+    return Uint8List.fromList(box.concatenation());
+  }
+
+  static Future<Uint8List?> _openInBackground((Uint8List, List<int>, Uint8List) job) async {
+    final (secret, aad, box) = job;
+    try {
+      return Uint8List.fromList(
+        await AesGcm.with256bits().decrypt(
+          SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16),
+          secretKey: SecretKey(secret),
+          aad: aad,
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   final _lookedUp = <String, DateTime>{};
@@ -384,6 +457,7 @@ class E2ee extends ChangeNotifier {
       key = _chatKeys['$chatId:$version'];
     }
     if (key == null || bytes.length < 28) return null;
+    if (_offThread(bytes.length)) return _openOffThread(key, _bound(chatId), bytes);
     try {
       return await _aes.decrypt(
         SecretBox.fromConcatenation(bytes, nonceLength: 12, macLength: 16),

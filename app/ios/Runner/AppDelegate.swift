@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Flutter
 import Photos
 import ReplayKit
@@ -119,6 +120,32 @@ import UserNotifications
         forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
       ) { [weak self] _ in
         self?.deviceChannel?.invokeMethod("thermal", arguments: ProcessInfo.processInfo.thermalState.rawValue)
+      }
+    }
+    // Pictures, videos and files in encrypted chats (lib/e2ee.dart), scrambled and opened with the phone's own AES
+    // (CryptoKit, done by the chip) off the main thread: the app's Dart AES took a full core for seconds on a video
+    // and stuttered the screen. Same format as Dart's: nonce (12), scrambled bytes, tag (16).
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaAes") {
+      let channel = FlutterMethodChannel(name: "destinova/aes", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard let args = call.arguments as? [String: Any],
+          let key = (args["key"] as? FlutterStandardTypedData)?.data,
+          let aad = (args["aad"] as? FlutterStandardTypedData)?.data,
+          let data = (args["data"] as? FlutterStandardTypedData)?.data,
+          call.method == "seal" || call.method == "open"
+        else { return result(FlutterMethodNotImplemented) }
+        let seal = call.method == "seal"
+        DispatchQueue.global(qos: .userInitiated).async {
+          let out: Data?
+          if seal {
+            out = (try? AES.GCM.seal(data, using: SymmetricKey(data: key), authenticating: aad))?.combined
+          } else {
+            out = (try? AES.GCM.SealedBox(combined: data)).flatMap {
+              try? AES.GCM.open($0, using: SymmetricKey(data: key), authenticating: aad)
+            }
+          }
+          DispatchQueue.main.async { result(out.map { FlutterStandardTypedData(bytes: $0) }) }
+        }
       }
     }
     // Saving a picture or video from a chat into Photos (lib/file_saver_io.dart): "saved", or "denied" when you
