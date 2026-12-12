@@ -1,5 +1,5 @@
 // Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
-// Replies, one reaction per person (any emoji), "Seen by" under your newest message, who is typing, editing,
+// Replies, reactions (any emoji, several per person), "Seen by" under your newest message, who is typing, editing,
 // and deleting for everyone or only for you.
 //
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
@@ -13,6 +13,9 @@ import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
 
 export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+/// How many different emojis one person can put on a message, and how many different ones a message can have.
+const MAX_REACTIONS_EACH = 20;
+const MAX_REACTION_KINDS = 20;
 // One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
 // a flag (🇳🇱) or a keycap (1️⃣).
 const EMOJI = '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\ufe0f?\\u20e3|\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*(?:\\u200d\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*)*)';
@@ -188,9 +191,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
     reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
       WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid`),
-    react: db.prepare(`INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`),
+    react: db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)'),
     unreact: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ?'),
+    unreactOne: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?'),
+    reactionKinds: db.prepare('SELECT COUNT(DISTINCT emoji) AS n FROM reactions WHERE message_id = ?'),
     dropReactions: db.prepare('DELETE FROM reactions WHERE message_id = ?'),
     latestSeq: db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE channel_id = ?'),
     reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
@@ -1481,21 +1485,41 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { deleted: gone.length };
     }));
 
-    // React with any emoji (or one of the server's own); the same one again (or an empty one) takes yours off.
+    // React with any emoji (or one of the server's own). With `multi` (newer apps) each emoji is toggled on its own,
+    // so one person can put several on a message; the same one again takes just that one off. Without it (apps from
+    // before), a new one replaces all of yours and the same one again (or an empty one) takes yours off.
     app.post('/api/messages/:messageId/react', auth, route(req => {
       const { message, group } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
       notMuted(group, req.user.id);
       const emoji = String(req.body?.emoji ?? '');
+      const multi = req.body?.multi === true;
       // A custom emoji: the server's own (:name:, in that server only), or one of yours or of a server you're in
       // (<:name:id>, anywhere). It isn't kept in your recent ones (apps from before show it as words).
       const custom = Boolean(emoji) && customEmoji(group, emoji, req.user.id);
       if (emoji && !custom && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
-      if (emoji && !custom) useEmojis(req.user.id, [emoji]);
       const reaction = typeof custom === 'string' ? custom : emoji;
-      const current = q.reactionsOn.all(JSON.stringify([message.id])).find(r => r.user_id === req.user.id)?.emoji;
-      const adding = Boolean(reaction) && current !== reaction;
-      // Changing your reaction takes the old one off first, so the new one comes last even within the same millisecond.
+      const mine = q.reactionsOn.all(JSON.stringify([message.id])).filter(r => r.user_id === req.user.id).map(r => r.emoji);
+      if (multi) {
+        if (!reaction) fail(400, 'Choose an emoji to react with.');
+        if (mine.includes(reaction)) {
+          q.unreactOne.run(message.id, req.user.id, reaction);
+          bump(message.channel_id);
+          return { reacted: null, removed: reaction };
+        }
+        if (mine.length >= MAX_REACTIONS_EACH) fail(400, `You can add up to ${MAX_REACTIONS_EACH} reactions to a message.`);
+        if (q.reactionKinds.get(message.id).n >= MAX_REACTION_KINDS
+          && !q.reactionsOn.all(JSON.stringify([message.id])).some(r => r.emoji === reaction)) {
+          fail(400, `A message can have up to ${MAX_REACTION_KINDS} different reactions.`);
+        }
+        if (!custom) useEmojis(req.user.id, [emoji]);
+        q.react.run(message.id, req.user.id, reaction, now());
+        bump(message.channel_id);
+        return { reacted: reaction };
+      }
+      const adding = Boolean(reaction) && mine[0] !== reaction;
+      if (adding && !custom) useEmojis(req.user.id, [emoji]);
+      // Changing your reaction takes the old ones off first, so the new one comes last even within the same millisecond.
       q.unreact.run(message.id, req.user.id);
       if (adding) q.react.run(message.id, req.user.id, reaction, now());
       bump(message.channel_id);

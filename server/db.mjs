@@ -115,13 +115,13 @@ export function openDatabase(dataDir) {
       edited_at INTEGER,
       deleted INTEGER NOT NULL DEFAULT 0
     );
-    -- One reaction per person per message, like iMessage.
+    -- Reactions: each person can put several different emojis on a message (each one once).
     CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       emoji TEXT NOT NULL,
       created_at INTEGER NOT NULL,
-      PRIMARY KEY (message_id, user_id)
+      PRIMARY KEY (message_id, user_id, emoji)
     );
     -- How far each person has read in each channel (the seq of the newest message they've seen).
     CREATE TABLE IF NOT EXISTS channel_reads (
@@ -157,6 +157,30 @@ export function openDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
   `);
+  // Reactions used to be one per person per message (keyed on message and person): rebuild the table keyed on the
+  // emoji too, keeping everyone's reactions and their order.
+  if (db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('reactions') WHERE pk > 0").get().n === 2) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`CREATE TABLE reactions_multi (
+          message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          emoji TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (message_id, user_id, emoji)
+        );
+        INSERT OR IGNORE INTO reactions_multi (message_id, user_id, emoji, created_at)
+          SELECT r.message_id, r.user_id, r.emoji, r.created_at FROM reactions r
+          WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = r.message_id) AND EXISTS (SELECT 1 FROM users u WHERE u.id = r.user_id)
+          ORDER BY r.created_at, r.rowid;
+        DROP TABLE reactions;
+        ALTER TABLE reactions_multi RENAME TO reactions;`);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   // A "group" row is a server ('server'), a one-to-one DM ('dm') or a group chat in DMs ('group'). DMs and group
   // chats have one text channel and no voice rooms or invite code use; their members are in the same members table.
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'kind')) {

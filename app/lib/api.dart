@@ -1610,7 +1610,8 @@ class ChatMessage {
     return hasPicture ? '📷 Photo' : '';
   }
 
-  String? get myReaction => reactions.where((r) => r.mine).firstOrNull?.emoji;
+  /// The emojis you reacted with (you can put several on a message).
+  Set<String> get myReactions => {for (final r in reactions) if (r.mine) r.emoji};
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final message = ChatMessage._fromJson(json);
@@ -3513,8 +3514,9 @@ class Api {
 
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
       _send('DELETE', '/api/messages/$messageId${forEveryone ? '' : '?for=me'}');
+  /// Puts [emoji] on a message for you, or takes it off if it's already one of yours; your others stay.
   Future<void> react(String messageId, String emoji) =>
-      _send('POST', '/api/messages/$messageId/react', {'emoji': emoji});
+      _send('POST', '/api/messages/$messageId/react', {'emoji': emoji, 'multi': true});
 
   /// GIFs for the picker: trending ones, or GIPHY's for [query]; and the offset of the next page (null at the end).
   Future<(List<Gif>, int?)> gifs(String query, {int offset = 0}) async {

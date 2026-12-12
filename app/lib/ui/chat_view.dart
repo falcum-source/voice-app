@@ -1994,12 +1994,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.requestFocus();
   }
 
-  /// Reacts (or, with your current reaction, takes it off). A new reaction counts as a recently used emoji.
+  /// Adds this reaction (or, if it's already one of yours, takes it off); your other reactions stay. A new reaction
+  /// counts as a recently used emoji.
   Future<void> _react(ChatMessage message, String emoji) async {
     // A custom emoji isn't kept with your recent ones on the server (apps from before would show it as words).
     final custom = customEmojiFor(emoji, _group) != null;
-    if (message.myReaction != emoji && !custom) widget.state.usedEmojis([emoji]);
-    if (message.myReaction != emoji && custom) widget.state.noteEmojis([emoji]);
+    final adding = !message.myReactions.contains(emoji);
+    if (adding && !custom) widget.state.usedEmojis([emoji]);
+    if (adding && custom) widget.state.noteEmojis([emoji]);
     await chat.react(message, emoji);
   }
 
@@ -2381,10 +2383,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
       ],
     ];
-    // Your current reaction stays in the bar (to take it off), even if it's not one of your recent ones.
-    final mine = message.myReaction;
+    // Your reactions stay in the bar (to take them off), even if they're not among your recent ones.
+    final mine = message.myReactions;
     final recent = widget.state.recentEmojis;
-    final emojis = mine == null || recent.contains(mine) ? recent : [mine, ...recent.take(recent.length - 1)];
+    final extra = [for (final e in mine) if (!recent.contains(e)) e];
+    final emojis = extra.isEmpty
+        ? recent
+        : [...extra, ...recent].take(math.max(recent.length, math.min(extra.length, 5))).toList();
     setState(() => heldId = message.id);
     final picked = await Navigator.of(context).push<Object>(
       PageRouteBuilder<Object>(
@@ -2396,7 +2401,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           animation: animation,
           rect: rect,
           mine: message.mine,
-          reactions: message.deleted ? null : message.myReaction ?? '',
+          reactions: message.deleted ? null : mine,
           emojis: emojis,
           actions: actions,
           sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
@@ -5195,12 +5200,14 @@ class _Bubble extends StatelessWidget {
     // own messages, bottom right on everyone else's), so it stays on the bubble with the words and not above a picture.
     final shown = [for (final r in m.reactions) r.emoji];
     final count = m.reactions.fold(0, (n, r) => n + r.users.length);
-    // Without a reaction of your own, tapping one of the emojis adds it for you (holding or right-clicking the
-    // badge still shows who reacted). With one, a tap shows who reacted, where you can also take yours off.
-    final joining = onReact != null && !m.reactions.any((r) => r.mine);
+    // Tapping one of the emojis you haven't reacted with adds it for you too (you can have several). Tapping one of
+    // yours, or anywhere else on the badge, shows who reacted, where you can take yours off; holding or right-clicking
+    // the badge always does.
+    final myEmojis = m.myReactions;
+    final joining = onReact != null;
     Widget emojiIn(String e) {
       final glyph = EmojiGlyph(e, size: 14, group: group);
-      if (!joining) return glyph;
+      if (!joining || myEmojis.contains(e)) return glyph;
       return Tooltip(
         message: 'React with this',
         waitDuration: const Duration(milliseconds: 600),
@@ -5840,8 +5847,8 @@ class _HoldLayer extends StatelessWidget {
   final Rect rect;
   final bool mine;
 
-  /// Your current reaction ('' for none); null when the message can't be reacted to.
-  final String? reactions;
+  /// Your reactions (empty for none); null when the message can't be reacted to.
+  final Set<String>? reactions;
 
   /// The emoji in the bar (your recent ones), with a + after them for any other.
   final List<String> emojis;
@@ -5970,7 +5977,7 @@ class _HoldLayer extends StatelessWidget {
                           for (var i = 0; i <= emojis.length; i++)
                             _ReactionChoice(
                               emoji: i < emojis.length ? emojis[i] : null,
-                              picked: i < emojis.length && emojis[i] == reactions,
+                              picked: i < emojis.length && reactions!.contains(emojis[i]),
                               animation: CurvedAnimation(
                                 parent: animation,
                                 curve: Interval(math.min(.2 + i * .07, .6), 1, curve: _spring),
