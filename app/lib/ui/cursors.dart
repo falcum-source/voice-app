@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,9 +23,13 @@ part 'cursor_art.dart';
 // art itself is in tool/cursors/sprites.py (made into cursor_art.dart).
 
 class _Sprite {
-  const _Sprite(this.hotX, this.hotY, this.rows);
+  const _Sprite(this.hotX, this.hotY, this.frames, {this.ms = 0, this.seq = const [0]});
   final int hotX, hotY; // the point that clicks, in art pixels
-  final List<String> rows; // one letter a pixel ('.' none), coloured by the set's colours
+  // Each frame: one letter a pixel ('.' none), coloured by the set's colours. A moving cursor shows its frames in
+  // the order [seq], [ms] apart.
+  final List<List<String>> frames;
+  final int ms;
+  final List<int> seq;
 }
 
 class _CursorArt {
@@ -81,19 +86,29 @@ const _cssFallback = <String, String>{
   'nesw': 'nesw-resize',
 };
 
-/// The cursor sets to pick from: (id, name). 'system' is the computer's own cursor; 'minimal' is drawn, not pixel art
-/// (see [_paintMinimal]).
+/// The cursor sets to pick from: (id, name). 'system' is the computer's own cursor; 'minimal'
+/// and 'classic' are drawn, not pixel art (see [_paintDrawn]).
 List<(String, String)> get cursorSets => [
   ('system', 'System'),
   ('minimal', 'Minimal'),
+  ('classic', 'Classic'),
   for (final MapEntry(:key, :value) in _art.entries) (key, value.name),
 ];
 
 /// The colours offered for a set (null: the set's own), besides a colour of your own.
 const cursorColors = <int?>[null, 0xF48FB1, 0xE5394B, 0xFF9F1C, 0x2FA36B, 0x3B82F6, 0x8B5CF6, 0x2A2A30, 0xF2F2F5];
 
-/// The minimal set's own colour (its tip).
-const _minimalColor = 0x8B6CFF;
+/// The drawn sets, and their own colours: the minimal one's tip, the classic one's fill.
+const _drawnColors = {'minimal': 0x8B6CFF, 'classic': 0x111114};
+
+/// How a cursor moves: its frame for each step, and the time between steps (0: it doesn't move).
+(List<int>, int) _timing(String set, String picture) {
+  if (_drawnColors.containsKey(set)) {
+    return picture == 'wait' ? (const [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 75) : (const [0], 0);
+  }
+  final sprite = _art[set]?.sprites[picture];
+  return sprite == null ? (const [0], 0) : (sprite.seq, sprite.ms);
+}
 
 /// The cursor set in use, its colour and how big it is. Kept on this device.
 class CursorStyle extends ChangeNotifier {
@@ -105,6 +120,7 @@ class CursorStyle extends ChangeNotifier {
 
   String set = 'system';
   bool big = false;
+  bool moving = true; // the moving cursors move (a blink, a twinkle, sand running down)
   // The colour picked for each set (0xRRGGBB); a set not in here has its own colours.
   final _colors = <String, int>{};
   SharedPreferences? _prefs;
@@ -125,6 +141,12 @@ class CursorStyle extends ChangeNotifier {
     final prefs = _prefs = await SharedPreferences.getInstance();
     set = _known(prefs.getString('appearance.cursor'));
     big = prefs.getBool('appearance.cursorBig') ?? false;
+    moving = prefs.getBool('appearance.cursorMoving') ?? true;
+    // Windows: a moving cursor only moves while the mouse is over the app (Windows lets an app set the cursor
+    // only there), so it stops when the mouse leaves.
+    RendererBinding.instance.mouseTracker.addListener(() {
+      if (!RendererBinding.instance.mouseTracker.mouseIsConnected) _stopMoving();
+    });
     for (final (id, _) in cursorSets) {
       final color = prefs.getInt('appearance.cursorColor.$id');
       if (color != null) _colors[id] = color & 0xFFFFFF;
@@ -152,6 +174,12 @@ class CursorStyle extends ChangeNotifier {
       _colors[set] = color & 0xFFFFFF;
       unawaited(_prefs?.setInt('appearance.cursorColor.$set', color & 0xFFFFFF));
     }
+    _changed();
+  }
+
+  void setMoving(bool on) {
+    moving = on;
+    unawaited(_prefs?.setBool('appearance.cursorMoving', on));
     _changed();
   }
 
@@ -183,8 +211,8 @@ class CursorStyle extends ChangeNotifier {
     return kIsWeb ? (big ? 3 : 2) : (2 * ratio * (big ? 1.5 : 1) + .25).floor().clamp(1, 8);
   }
 
-  String _name(String set, String picture, int scale) =>
-      'destinova-$set-${_colors[set]?.toRadixString(16) ?? 'own'}-$picture-$scale';
+  String _name(String set, String picture, int scale, [int frame = 0]) =>
+      'destinova-$set-${_colors[set]?.toRadixString(16) ?? 'own'}-$picture-$scale-$frame';
 
   /// Makes the set's cursors ahead, so they show at once.
   void _prepare() {
@@ -196,14 +224,20 @@ class CursorStyle extends ChangeNotifier {
   }
 
   Future<void> _make(String set, String picture, int scale) async {
-    final name = _name(set, picture, scale);
+    for (final frame in _timing(set, picture).$1.toSet()) {
+      await _makeFrame(set, picture, scale, frame);
+    }
+  }
+
+  Future<void> _makeFrame(String set, String picture, int scale, int frame) async {
+    final name = _name(set, picture, scale, frame);
     if (_made.contains(name) || !_making.add(name)) return;
     try {
-      final one = await _cursorPixels(set, picture, _colors[set], scale);
+      final one = await _cursorPixels(set, picture, _colors[set], scale, frame);
       if (one == null) return;
       final (rgba, size, x, y) = one;
       if (kIsWeb) {
-        final two = (await _cursorPixels(set, picture, _colors[set], scale * 2))!;
+        final two = (await _cursorPixels(set, picture, _colors[set], scale * 2, frame))!;
         final png1 = await _png(rgba, size), png2 = await _png(two.$1, two.$2);
         final fallback = _cssFallback[picture]!;
         _css[name] = [
@@ -230,7 +264,7 @@ class CursorStyle extends ChangeNotifier {
       }
       _made.add(name);
       // The cursor showing now may be this one.
-      if (this.set == set && _lastKind != null && _pictureFor[_lastKind] == picture) _refresh();
+      if (frame == 0 && this.set == set && _lastKind != null && _pictureFor[_lastKind] == picture) _refresh();
     } catch (e) {
       debugPrint('Cursor $name: $e');
     } finally {
@@ -254,18 +288,57 @@ class CursorStyle extends ChangeNotifier {
   /// picture for that kind, or not made yet).
   bool _show(String kind) {
     final picture = _pictureFor[kind];
-    if (set == 'system' || picture == null) return false;
-    final scale = _scale, name = _name(set, picture, scale);
-    if (!_made.contains(name)) {
+    if (set == 'system' || picture == null) {
+      _stopMoving();
+      return false;
+    }
+    final scale = _scale;
+    if (!_made.contains(_name(set, picture, scale))) {
+      _stopMoving();
       unawaited(_make(set, picture, scale));
       return false;
     }
+    final (seq, ms) = _timing(set, picture);
+    final key = '$set/$picture/$scale/${_colors[set]}';
+    if (key != _movingKey) {
+      _stopMoving();
+      _step = 0;
+      _shownFrame = -1;
+      _setFrame(set, picture, scale, seq[0]);
+      if (moving && ms > 0 && seq.length > 1) {
+        _movingKey = key;
+        _mover = Timer.periodic(Duration(milliseconds: ms), (_) {
+          _step = (_step + 1) % seq.length;
+          _setFrame(set, picture, scale, seq[_step]);
+        });
+      }
+    } else {
+      _setFrame(set, picture, scale, seq[_step % seq.length], again: true);
+    }
+    return true;
+  }
+
+  // The moving cursor showing now, if any.
+  Timer? _mover;
+  String? _movingKey;
+  int _step = 0, _shownFrame = -1;
+
+  void _stopMoving() {
+    _mover?.cancel();
+    _mover = null;
+    _movingKey = null;
+  }
+
+  void _setFrame(String set, String picture, int scale, int frame, {bool again = false}) {
+    if (frame == _shownFrame && !again) return;
+    final name = _name(set, picture, scale, frame);
+    if (!_made.contains(name)) return; // (still being made: the frame before stays a moment longer)
+    _shownFrame = frame;
     if (kIsWeb) {
       setPageCursor(_css[name]!);
     } else {
       unawaited(_send(MethodCall('setCustomCursor/windows', {'name': name})).catchError((_) => null));
     }
-    return true;
   }
 
   Future<ByteData?> _send(MethodCall call) =>
@@ -308,15 +381,15 @@ int _shade(HSLColor base, double level) {
 
 /// One cursor's pixels: straight RGBA, its side in pixels, and the point that clicks. Null if the set has no such
 /// picture.
-Future<(Uint8List, int, int, int)?> _cursorPixels(String set, String picture, int? color, int scale) async {
-  if (set == 'minimal') {
+Future<(Uint8List, int, int, int)?> _cursorPixels(String set, String picture, int? color, int scale, int frame) async {
+  if (_drawnColors.containsKey(set)) {
     final size = _side * scale;
     final recorder = ui.PictureRecorder();
-    _paintMinimal(Canvas(recorder), picture, scale.toDouble(), Color(0xFF000000 | (color ?? _minimalColor)));
+    _paintDrawn(set, Canvas(recorder), picture, scale.toDouble(), Color(0xFF000000 | (color ?? _drawnColors[set]!)), frame / 12);
     final image = await recorder.endRecording().toImage(size, size);
     try {
       final data = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-      final (hx, hy) = _minimalHot[picture] ?? (8.5, 8.5);
+      final (hx, hy) = _drawnHot[picture] ?? (8.5, 8.5);
       return (data!.buffer.asUint8List(), size, (hx * scale).round(), (hy * scale).round());
     } finally {
       image.dispose();
@@ -325,10 +398,11 @@ Future<(Uint8List, int, int, int)?> _cursorPixels(String set, String picture, in
   final art = _art[set], sprite = art?.sprites[picture];
   if (art == null || sprite == null) return null;
   final colors = _palette(art, color);
-  final side = sprite.rows.length, size = side * scale;
+  final rows = sprite.frames[frame];
+  final side = rows.length, size = side * scale;
   final out = Uint8List(size * size * 4);
   for (var y = 0; y < size; y++) {
-    final row = sprite.rows[y ~/ scale];
+    final row = rows[y ~/ scale];
     for (var x = 0; x < size; x++) {
       final c = colors[row[x ~/ scale]];
       if (c == null) continue;
@@ -342,14 +416,20 @@ Future<(Uint8List, int, int, int)?> _cursorPixels(String set, String picture, in
   return (out, size, sprite.hotX * scale + scale ~/ 2, sprite.hotY * scale + scale ~/ 2);
 }
 
-// ---------- the minimal set: drawn on a 17-unit square, dark with a white edge and a touch of colour ----------
+// ---------- the drawn sets, on a 17-unit square ----------
+
+/// One cursor of a drawn set, [phase] (0 to 1) of the way round its movement.
+void _paintDrawn(String set, Canvas canvas, String picture, double u, Color tint, double phase) =>
+    set == 'classic' ? _paintClassic(canvas, picture, u, tint, phase) : _paintMinimal(canvas, picture, u, tint, phase);
+
+// The minimal set: dark with a white edge and a touch of colour.
 
 const _side = 17;
-const _minimalHot = <String, (double, double)>{'arrow': (2.5, 2), 'hand': (6.8, 1.5)};
+const _drawnHot = <String, (double, double)>{'arrow': (2.5, 2), 'hand': (6.8, 1.5)};
 const _ink = Color(0xFF141418);
 const _edge = Color(0xFFFFFFFF);
 
-void _paintMinimal(Canvas canvas, String picture, double u, Color tint) {
+void _paintMinimal(Canvas canvas, String picture, double u, Color tint, double phase) {
   Paint stroke(Color color, double width) => Paint()
     ..color = color
     ..style = PaintingStyle.stroke
@@ -408,7 +488,7 @@ void _paintMinimal(Canvas canvas, String picture, double u, Color tint) {
       final ring = Rect.fromCircle(center: p(8.5, 8.5), radius: 5 * u);
       canvas.drawCircle(p(8.5, 8.5), 5 * u, stroke(_ink, 4.2));
       canvas.drawCircle(p(8.5, 8.5), 5 * u, stroke(_edge.withValues(alpha: .35), 2.4));
-      canvas.drawArc(ring, -1.57, 4.4, false, stroke(tint, 2.4));
+      canvas.drawArc(ring, -1.57 + phase * 6.283, 4.4, false, stroke(tint, 2.4));
     case 'no':
       const red = Color(0xFFF0475A);
       final ring = Path()..addOval(Rect.fromCircle(center: p(8.5, 8.5), radius: 5.2 * u));
@@ -452,6 +532,106 @@ void _paintMinimal(Canvas canvas, String picture, double u, Color tint) {
   }
 }
 
+
+// The classic set: a solid arrow with a thick white edge and a soft shadow, black or any colour (a light colour gets
+// a dark edge).
+void _paintClassic(Canvas canvas, String picture, double u, Color color, double phase) {
+  final edge = color.computeLuminance() > .6 ? const Color(0xFF141418) : const Color(0xFFFFFFFF);
+  Path poly(List<(double, double)> points) => Path()..addPolygon([for (final (x, y) in points) Offset(x, y)], true);
+  Path turned(Path path, double angle, [double size = 1]) => path.transform(
+    (Matrix4.identity()
+          ..translateByDouble(8.5, 8.5, 0, 1)
+          ..rotateZ(angle)
+          ..scaleByDouble(size, size, 1, 1)
+          ..translateByDouble(-8.5, -8.5, 0, 1))
+        .storage,
+  );
+  Paint line(Color c, double width) => Paint()
+    ..color = c
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = width * u
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  final shadow = MaskFilter.blur(BlurStyle.normal, .9 * u);
+  final toScreen = Matrix4.diagonal3Values(u, u, 1).storage;
+
+  // A filled shape: its shadow, its edge, then the shape.
+  void solid(Path shape) {
+    final path = shape.transform(toScreen);
+    final dropped = path.shift(Offset(.5 * u, .9 * u));
+    canvas.drawPath(dropped, Paint()..color = const Color(0x70000000)..maskFilter = shadow);
+    canvas.drawPath(dropped, line(const Color(0x70000000), 2.4)..maskFilter = shadow);
+    canvas.drawPath(path, line(edge, 2.4));
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  // A shape made of lines, [width] thick.
+  void lines(Path shape, double width) {
+    final path = shape.transform(toScreen);
+    canvas.drawPath(path.shift(Offset(.5 * u, .9 * u)), line(const Color(0x70000000), width + 2.4)..maskFilter = shadow);
+    canvas.drawPath(path, line(edge, width + 2.2));
+    canvas.drawPath(path, line(color, width));
+  }
+
+  final both = poly([
+    (2.5, 8.5), (5.8, 5.2), (5.8, 7.5), (11.2, 7.5), (11.2, 5.2), (14.5, 8.5),
+    (11.2, 11.8), (11.2, 9.5), (5.8, 9.5), (5.8, 11.8),
+  ]);
+  switch (picture) {
+    case 'arrow':
+      solid(poly([(2.5, 2), (2.5, 14), (5.4, 11.3), (7.5, 15.4), (9.5, 14.4), (7.5, 10.4), (11.4, 10.4)]));
+    case 'hand':
+      solid(Path.combine(
+        PathOperation.union,
+        Path()..addRRect(RRect.fromLTRBR(5.2, 1.5, 8.4, 11, const Radius.circular(1.6))),
+        Path.combine(
+          PathOperation.union,
+          Path()..addRRect(RRect.fromLTRBR(4.2, 7.2, 13.4, 15.2, const Radius.circular(2.4))),
+          Path()..addRRect(RRect.fromLTRBR(2, 8.6, 5.4, 13, const Radius.circular(1.6))),
+        ),
+      ));
+    case 'text':
+      lines(
+        Path()
+          ..moveTo(6.4, 2.5)
+          ..lineTo(10.6, 2.5)
+          ..moveTo(8.5, 2.5)
+          ..lineTo(8.5, 14.5)
+          ..moveTo(6.4, 14.5)
+          ..lineTo(10.6, 14.5),
+        1.4,
+      );
+    case 'wait':
+      final ring = Path()..addOval(Rect.fromCircle(center: const Offset(8.5, 8.5), radius: 5));
+      lines(ring, 1.8);
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(8.5 * u, 8.5 * u), radius: 5 * u),
+        -1.57 + phase * 6.283,
+        1.6,
+        false,
+        line(edge, 1.8),
+      );
+    case 'no':
+      lines(
+        Path()
+          ..addOval(Rect.fromCircle(center: const Offset(8.5, 8.5), radius: 5.2))
+          ..moveTo(4.8, 4.8)
+          ..lineTo(12.2, 12.2),
+        1.8,
+      );
+    case 'move':
+      solid(Path.combine(PathOperation.union, both, turned(both, 1.5708)));
+    case 'ew':
+      solid(both);
+    case 'ns':
+      solid(turned(both, 1.5708));
+    case 'nwse':
+      solid(turned(both, .7854, .92));
+    case 'nesw':
+      solid(turned(both, -.7854, .92));
+  }
+}
+
 _CursorMessenger? _messenger;
 
 /// Passes every platform message on, but lets [CursorStyle] answer the asks for a cursor.
@@ -490,48 +670,95 @@ mixin CursorStyleBinding on ServicesBinding {
 /// The website's binding: Flutter's own, with the cursor sets.
 class CursorBinding extends WidgetsFlutterBinding with CursorStyleBinding {}
 
-/// Draws one cursor of a set, as in the picker, in [color] (0xRRGGBB; null for the set's own).
-class CursorPicture extends StatelessWidget {
+/// Draws one cursor of a set, as in the picker, in [color] (0xRRGGBB; null for the set's own); a moving one moves
+/// (when moving cursors are on).
+class CursorPicture extends StatefulWidget {
   const CursorPicture({super.key, required this.set, required this.picture, this.color, this.size = 34});
   final String set, picture;
   final int? color;
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    if (set == 'minimal') {
-      return CustomPaint(size: Size.square(size), painter: _MinimalPainter(picture, color ?? _minimalColor));
+  State<CursorPicture> createState() => _CursorPictureState();
+}
+
+class _CursorPictureState extends State<CursorPicture> {
+  Timer? _timer;
+  int _step = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    CursorStyle.instance.addListener(_restart);
+    _restart();
+  }
+
+  @override
+  void didUpdateWidget(CursorPicture old) {
+    super.didUpdateWidget(old);
+    if (old.set != widget.set || old.picture != widget.picture) _restart();
+  }
+
+  void _restart() {
+    _timer?.cancel();
+    _timer = null;
+    final (seq, ms) = _timing(widget.set, widget.picture);
+    if (CursorStyle.instance.moving && ms > 0 && seq.length > 1) {
+      _timer = Timer.periodic(Duration(milliseconds: ms), (_) => setState(() => _step = (_step + 1) % seq.length));
     }
-    final art = _art[set], sprite = art?.sprites[picture];
-    if (art == null || sprite == null) return SizedBox.square(dimension: size);
-    return CustomPaint(size: Size.square(size), painter: _SpritePainter(_palette(art, color), sprite));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    CursorStyle.instance.removeListener(_restart);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (seq, _) = _timing(widget.set, widget.picture);
+    final frame = _timer == null ? seq.first : seq[_step % seq.length];
+    final size = Size.square(widget.size);
+    final drawn = _drawnColors[widget.set];
+    if (drawn != null) {
+      return CustomPaint(
+        size: size,
+        painter: _DrawnPainter(widget.set, widget.picture, widget.color ?? drawn, frame / 12),
+      );
+    }
+    final art = _art[widget.set], sprite = art?.sprites[widget.picture];
+    if (art == null || sprite == null) return SizedBox.fromSize(size: size);
+    return CustomPaint(size: size, painter: _SpritePainter(_palette(art, widget.color), sprite.frames[frame]));
   }
 }
 
-class _MinimalPainter extends CustomPainter {
-  _MinimalPainter(this.picture, this.color);
-  final String picture;
+class _DrawnPainter extends CustomPainter {
+  _DrawnPainter(this.set, this.picture, this.color, this.phase);
+  final String set, picture;
   final int color;
+  final double phase;
 
   @override
   void paint(Canvas canvas, Size size) =>
-      _paintMinimal(canvas, picture, size.width / _side, Color(0xFF000000 | color));
+      _paintDrawn(set, canvas, picture, size.width / _side, Color(0xFF000000 | color), phase);
 
   @override
-  bool shouldRepaint(_MinimalPainter old) => old.picture != picture || old.color != color;
+  bool shouldRepaint(_DrawnPainter old) =>
+      old.set != set || old.picture != picture || old.color != color || old.phase != phase;
 }
 
 class _SpritePainter extends CustomPainter {
-  _SpritePainter(this.colors, this.sprite);
+  _SpritePainter(this.colors, this.rows);
   final Map<String, int> colors;
-  final _Sprite sprite;
+  final List<String> rows;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final cell = size.width / sprite.rows.length;
+    final cell = size.width / rows.length;
     final paint = Paint()..isAntiAlias = false;
-    for (var y = 0; y < sprite.rows.length; y++) {
-      final row = sprite.rows[y];
+    for (var y = 0; y < rows.length; y++) {
+      final row = rows[y];
       for (var x = 0; x < row.length; x++) {
         final color = colors[row[x]];
         if (color == null) continue;
@@ -542,7 +769,7 @@ class _SpritePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SpritePainter old) => !mapEquals(old.colors, colors) || old.sprite != sprite;
+  bool shouldRepaint(_SpritePainter old) => !mapEquals(old.colors, colors) || old.rows != rows;
 }
 
 /// Settings → Appearance → Cursor: the sets, each with its arrow, hand and text cursors, and how big.
@@ -584,6 +811,13 @@ class CursorSettings extends StatelessWidget {
                 value: style.big,
                 onChanged: style.setBig,
                 title: const Text('Bigger cursor'),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: style.moving,
+                onChanged: style.setMoving,
+                title: const Text('Moving cursors'),
+                subtitle: const Text('Blinks, sparkles and sand running down', style: TextStyle(color: mutedText)),
               ),
             ],
           ],
