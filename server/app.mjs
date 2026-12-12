@@ -29,6 +29,7 @@ import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
+import { dayKey, talked, shown as shownStreak } from './streaks.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
 import { createShop } from './shop.mjs';
@@ -343,7 +344,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const seenName = username => displayNames.get(username) ?? shownName(username);
   // (Only ever given to the person themself, so what they're doing is as they see it.)
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status, user.id) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withStreak(user.id), ...withActivity(user.id, user.status, user.id) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
@@ -501,8 +502,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
     return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
   };
+  // ---------- Talking streaks ----------
+  // Days in a row someone has talked (wrote a message or joined a call; see streaks.mjs), read once at the start and
+  // kept up to date here, so member and friend lists don't need another query.
+  const streaks = new Map();
+  for (const u of db.prepare('SELECT id, streak_days, streak_last FROM users WHERE streak_last IS NOT NULL').all()) {
+    streaks.set(u.id, { days: u.streak_days, last: u.streak_last });
+  }
+  const saveStreak = db.prepare('UPDATE users SET streak_days = ?, streak_last = ? WHERE id = ?');
+  const talkedToday = userId => {
+    const today = dayKey(now());
+    const before = streaks.get(userId) ?? { days: 0, last: null };
+    const after = talked(before, today);
+    if (after.last === before.last) return; // already counted today
+    streaks.set(userId, after);
+    saveStreak.run(after.days, after.last, userId);
+    // The flame appears or its number goes up: their servers, friends and DMs see it.
+    if (shownStreak(after, today) !== shownStreak(before, today)) presenceChanged(userId);
+  };
+  // `streak` is only there while it shows (3 days or more in a row); apps from before ignore it.
+  const withStreak = userId => {
+    const days = streaks.has(userId) ? shownStreak(streaks.get(userId), dayKey(now())) : 0;
+    return days ? { streak: days } : {};
+  };
   // [viewerId]: who it's for (see withActivity).
-  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
+  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withStreak(member.id),
     ...withActivity(member.id, status, viewerId) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
@@ -699,7 +723,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
-    onServerMessage: (...a) => earnXp(...a), media,
+    onServerMessage: (...a) => earnXp(...a), onTalk: userId => talkedToday(userId), media,
     onMessage: info => pushMessage(info) });
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
@@ -2277,7 +2301,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+        ...withCustomStatus(other.id), ...withStreak(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
@@ -3504,6 +3528,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
   }));
 
@@ -3893,6 +3918,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = callChat(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
   }));
 

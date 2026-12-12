@@ -40,6 +40,7 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
+    this.streak = 0,
   });
   final String id;
   final String username;
@@ -74,6 +75,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -92,7 +94,11 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
+
+  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
+  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -128,6 +134,7 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
+    streak: (json['streak'] as num?)?.toInt() ?? 0,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -144,6 +151,7 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
+    if (streak > 0) 'streak': streak,
   };
 }
 
