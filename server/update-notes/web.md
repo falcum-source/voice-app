@@ -1,26 +1,26 @@
-<!-- id: 2026-12-11-evening -->
+<!-- id: 2026-12-12-morning -->
 ## Added
-- A front page and a Features page on the website; the app itself is now at /app.
-- Streaming now: a screen you share shows on your profile card (with Watch) and under your name in a DM. Linked Twitch and YouTube channels show there too.
-- What people are playing shows in the member list and a DM's header.
-- Profile cards: new effects (dragons, fire, lightning, smoke, snow, rain, glow).
-- Saved looks: keep a profile picture and banner aside and switch back (Settings, Your account).
-- Hover a server to see who's in voice there.
-- Shared invite links show the server's invite card as their picture.
-- Tickets can have videos; GIFs can be bigger (25 MB as a picture, 3 MB as an emoji).
+- Reactions: you can add several to one message.
+- Talking streaks: a flame with the days in a row next to the names of people who talk daily.
+- Profile cards show your time in calls together and how many messages you've sent each other.
+- New frames to go with the newer card effects; saved looks keep the card style and can switch by themselves.
+- Links-only channels: every message there needs a link.
+- Custom cursors (Settings, Appearance), some of them moving.
+- The logo and the tab icon follow your appearance colour.
+- Microphone and each person's volume go up to 500%.
+- Sound visualisers on the Features page.
 
 ## Fixed
-- Voice lists update the moment someone joins or leaves.
-- Server order, folders and settings follow your other devices at once.
-- Dragging a category takes its channels along; servers drag straight up and down.
-- Picking a second voice room while the first connects no longer lists you in both.
-- The picture check stops refusing harmless pictures.
-- Smaller chat fixes: the New messages line, reactions, drop-downs, GIFs holding still while you scroll.
+- Go live: the bitrate is set for you (1080p 12 Mbit/s, 1440p 16).
+- A reconnect no longer starts the 5-minute alone timer while others are in the room.
+- Role icons show next to role names.
+- Smaller fixes: the purple orb effect no longer lags, the accent colour changes the frosted glow with a seasonal theme, rounder selection in chat, and a held message shows when it was sent.
 
 ## Removed
-- The setting for where the call buttons sit in full screen: they're always at the bottom.
+- The bitrate choice in Go live.
 
 ## To test
-- The front page and the Features page.
-- Streaming now on a profile card.
-- The new card effects and saved looks.
+- Several reactions on one message.
+- Talking streaks and time together on profile cards.
+- Links-only channels.
+- Custom cursors.

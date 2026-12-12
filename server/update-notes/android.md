@@ -1,17 +1,21 @@
-<!-- id: 2026-12-11-evening -->
+<!-- id: 2026-12-12-morning -->
 ## Added
-- Streaming now: a screen you share shows on your profile card (with Watch) and under your name in a DM. Linked Twitch and YouTube channels show there too.
-- What people are playing shows in the member list and a DM's header.
-- Profile cards: new effects (dragons, fire, lightning, smoke, snow, rain, glow), and saved looks (Settings, Your account).
-- Tickets can have videos; GIFs can be bigger (25 MB as a picture, 3 MB as an emoji).
+- Reactions: you can add several to one message.
+- Talking streaks: a flame with the days in a row next to the names of people who talk daily.
+- Profile cards show your time in calls together and how many messages you've sent each other.
+- New frames to go with the newer card effects; saved looks keep the card style and can switch by themselves.
+- Links-only channels: every message there needs a link.
+- Microphone and each person's volume go up to 500%.
+- The logo follows your appearance colour.
 
 ## Fixed
-- The message box stays above the navigation buttons or a tablet's taskbar.
-- Voice lists update the moment someone joins or leaves.
-- Server order, folders and settings follow your other devices at once; dragging a category takes its channels along.
-- Falling snow is lighter on the phone.
-- Smaller chat fixes: the New messages line, reactions, drop-downs.
+- Watching a stream: the buttons come up on a tap and fade after 3 seconds, with bigger controls; it's full screen only.
+- A reconnect no longer starts the 5-minute alone timer while others are in the room.
+- Role icons show next to role names.
+- Smaller fixes: the purple orb effect no longer lags, the accent colour changes the frosted glow with a seasonal theme, rounder selection in chat, and a held message shows when it was sent.
 
 ## To test
-- Streaming now on a profile card.
-- The new card effects and saved looks.
+- Watching a stream on the phone.
+- Several reactions on one message.
+- Talking streaks and time together on profile cards.
+- Links-only channels.
