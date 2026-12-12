@@ -1490,8 +1490,9 @@ class AppState extends ChangeNotifier {
       }
       _callsMark = next;
       if (changed) {
-        // Someone's status may have changed too: the friends list catches up with the DMs at once.
-        unawaited(loadDms().catchError((Object _) {}));
+        // Someone's status may have changed too: the friends list catches up with the DMs at once. (As a poll: an
+        // answer the same as before, a change that wasn't about your DMs, redraws nothing.)
+        unawaited(loadDms(poll: true).catchError((Object _) {}));
         // A friend's status too: while the friends list shows (or with a server too old to say when your friends
         // change), it catches up at once.
         if (api.lastFriends == null || _friendsOnScreen > 0) unawaited(loadFriends().catchError((Object _) {}));
