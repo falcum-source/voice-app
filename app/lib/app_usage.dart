@@ -77,6 +77,7 @@ class UsageDetail {
     this.heapsUsedMb,
     this.bigBlocksMb,
     this.bigBlocks = 0,
+    this.bigBlocksDetail,
     this.imageMb,
     this.mappedMb,
   });
@@ -89,6 +90,9 @@ class UsageDetail {
   /// the heaps is handed out; of the own memory in blocks of 16 MB or more, and how many; program files; mapped files.
   final double? workingSetMb, privateMb, heapsMb, heapsUsedMb, bigBlocksMb, imageMb, mappedMb;
   final int bigBlocks;
+
+  /// Windows: each block of 16 MB or more, biggest first ("17 MB of 64 reserved (graphics), 16 MB").
+  final String? bigBlocksDetail;
 }
 
 /// See [UsageDetail]; null where it can't be read.

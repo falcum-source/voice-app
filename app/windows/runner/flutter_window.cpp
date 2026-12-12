@@ -317,6 +317,7 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
               {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
               {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
+              {flutter::EncodableValue("bigBlocksDetail"), flutter::EncodableValue(detail.big_blocks_detail)},
               {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
               {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
           }));

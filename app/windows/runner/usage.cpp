@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -400,14 +401,27 @@ class DetailReader {
     // Everything the app has in use, block by block: its own (private), program files, and mapped files.
     uint64_t own = 0, image = 0, mapped = 0;
     std::map<const void*, uint64_t> own_by_block;  // by the allocation each part belongs to
+    // Each private allocation's whole size (reserved, used or not), and whether any of it is write-combined or
+    // uncached (memory set up for the graphics card: its driver's and the drawing's) or runnable code.
+    std::map<const void*, uint64_t> reserved_by_block;
+    std::map<const void*, int> kind_by_block;  // 1 graphics, 2 code
     MEMORY_BASIC_INFORMATION info = {};
     const unsigned char* at = nullptr;
     while (VirtualQuery(at, &info, sizeof(info)) == sizeof(info)) {
+      if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
+        reserved_by_block[info.AllocationBase] += static_cast<uint64_t>(info.RegionSize);
+      }
       if (info.State == MEM_COMMIT) {
         const uint64_t size = static_cast<uint64_t>(info.RegionSize);
         if (info.Type == MEM_PRIVATE) {
           own += size;
           own_by_block[info.AllocationBase] += size;
+          if (info.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) {
+            kind_by_block[info.AllocationBase] = 1;
+          } else if ((info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) &&
+                     kind_by_block[info.AllocationBase] == 0) {
+            kind_by_block[info.AllocationBase] = 2;
+          }
         } else if (info.Type == MEM_IMAGE) {
           image += size;
         } else {
@@ -420,12 +434,28 @@ class DetailReader {
     }
     uint64_t big = 0;
     int big_count = 0;
+    std::vector<std::pair<uint64_t, const void*>> bigs;
     for (const auto& block : own_by_block) {
       if (block.second >= 16ull * 1024 * 1024) {
         big += block.second;
         big_count++;
+        bigs.push_back({block.second, block.first});
       }
     }
+    // The big blocks one by one, biggest first: "17 MB of 64 reserved (graphics)", to tell what holds them.
+    std::sort(bigs.begin(), bigs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::string described;
+    const auto mb = [](uint64_t bytes) { return std::to_string(std::llround(static_cast<double>(bytes) / kMb)); };
+    for (size_t i = 0; i < bigs.size() && i < 16; i++) {
+      const uint64_t reserved = reserved_by_block[bigs[i].second];
+      const int kind = kind_by_block[bigs[i].second];
+      if (!described.empty()) described += ", ";
+      described += mb(bigs[i].first) + " MB";
+      if (reserved > bigs[i].first + kMb) described += " of " + mb(reserved) + " reserved";
+      if (kind == 1) described += " (graphics)";
+      if (kind == 2) described += " (code)";
+    }
+    detail.big_blocks_detail = described;
     detail.private_mb = static_cast<double>(own) / kMb;
     detail.image_mb = static_cast<double>(image) / kMb;
     detail.mapped_mb = static_cast<double>(mapped) / kMb;
