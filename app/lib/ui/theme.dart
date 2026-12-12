@@ -188,8 +188,8 @@ class Appearance extends ChangeNotifier {
   List<Color> get highlightColors {
     switch (highlight) {
       case 'theme':
-        final theme = seasonTheme;
-        return theme != null ? [theme.glows[0], theme.glows[1]] : [accentColor, accentColor];
+        final glows = seasonGlows;
+        return glows != null ? [glows[0], glows[1]] : [accentColor, accentColor];
       case 'custom':
         return [Color(0xFF000000 | highlightFrom), Color(0xFF000000 | highlightTo)];
     }
@@ -229,6 +229,13 @@ class Appearance extends ChangeNotifier {
   static double _snowValue(Object? v) => v is num ? v.toDouble().clamp(snowRange.min, snowRange.max) : 1.0;
 
   SeasonalTheme? get seasonTheme => seasonalTheme(season);
+
+  /// The seasonal theme's own glow colours, while its accent is still in use. Once another accent is picked, the
+  /// glow behind frosted glass (and the "theme" highlight) follow that accent instead.
+  List<Color>? get seasonGlows {
+    final theme = seasonTheme;
+    return theme != null && theme.accent.toARGB32() == accentColor.toARGB32() ? theme.glows : null;
+  }
 
   /// Whether snow falls now: with a seasonal theme its own switch, without one a switch of its own, so snow can be
   /// had without the theme's colours (and a theme without snow).
@@ -655,8 +662,9 @@ class AppBackground extends StatelessWidget {
     final clear = look.seeThrough && canSeeThrough;
     final glow0 = clear ? (look.frosted ? .25 : 0.0) : 1.0; // how strong the glows are
     final hsl = HSLColor.fromColor(accent);
-    final seasonGlows = look.seasonTheme?.glows;
-    // A seasonal theme glows in its own colours; otherwise the accent and the colours next to it.
+    final seasonGlows = look.seasonGlows;
+    // A seasonal theme glows in its own colours (until another accent is picked); otherwise the accent and the
+    // colours next to it.
     Color hue(double shift, double alpha) => seasonGlows != null
         ? seasonGlows[shift == 0 ? 0 : (shift > 0 ? 1 : 2)].withValues(alpha: alpha)
         : hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
