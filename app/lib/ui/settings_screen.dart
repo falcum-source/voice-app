@@ -1983,16 +1983,25 @@ class _ProfileState extends State<_Profile> {
               const Text('SAVED LOOKS', style: _label),
               const SizedBox(height: 4),
               const Text(
-                'Save your picture and banner to switch back to them later.',
+                'Save your picture, banner and card style to switch back to them later.',
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
               const SizedBox(height: 10),
               _SavedLooks(
                 bannerColor: ProfileBanner.colorOf(name, look),
-                canSave: picture != null || look.banner != null,
+                canSave: picture != null || look.banner != null || look.cardStyle != null,
                 busy: busy || bannerBusy,
                 onUsed: (now) {
-                  if (mounted) setState(() => this.look = _withBanner(now.banner));
+                  final before = this.look;
+                  if (!mounted) return;
+                  setState(
+                    () => this.look = ProfileLook(
+                      bio: before?.bio ?? '',
+                      bannerColor: before?.bannerColor,
+                      banner: now.banner,
+                      cardStyle: now.cardStyle,
+                    ),
+                  );
                 },
               ),
               const SizedBox(height: 24),
@@ -2739,6 +2748,7 @@ class _SavedLooks extends StatefulWidget {
 class _SavedLooksState extends State<_SavedLooks> {
   List<ProfileSave>? saves;
   int max = 12;
+  int? cycle; // minutes between switching by itself; null: off
   String? error;
   String? working; // the save being used or deleted; '+' while saving a new one
   final pictures = <String, Uint8List?>{}; // '<id>/avatar', '<id>/banner'
@@ -2753,11 +2763,12 @@ class _SavedLooksState extends State<_SavedLooks> {
     final api = AppScope.of(context).api;
     setState(() => error = null);
     try {
-      final (list, most) = await api.profileSaves();
+      final (list, most, every) = await api.profileSaves();
       if (!mounted) return;
       setState(() {
         saves = list;
         max = most;
+        cycle = every;
       });
       for (final save in list) {
         _fetch(save);
@@ -2822,6 +2833,76 @@ class _SavedLooksState extends State<_SavedLooks> {
     }
   }
 
+  /// How often the looks can switch by themselves (minutes, and what the menu says).
+  static const _cycleChoices = [
+    (15, 'Every 15 minutes'),
+    (30, 'Every 30 minutes'),
+    (60, 'Every hour'),
+    (180, 'Every 3 hours'),
+    (360, 'Every 6 hours'),
+    (720, 'Every 12 hours'),
+    (1440, 'Every day'),
+    (4320, 'Every 3 days'),
+    (10080, 'Every week'),
+  ];
+
+  String _cycleLabel(int minutes) {
+    for (final (m, label) in _cycleChoices) {
+      if (m == minutes) return label;
+    }
+    return minutes % 1440 == 0
+        ? 'Every ${minutes ~/ 1440} days'
+        : minutes % 60 == 0
+        ? 'Every ${minutes ~/ 60} hours'
+        : 'Every $minutes minutes';
+  }
+
+  Future<void> _setCycle(int? minutes) async {
+    final before = cycle;
+    if (minutes == before) return;
+    setState(() => cycle = minutes);
+    try {
+      await AppScope.of(context).api.setLookCycle(minutes);
+      if (mounted) {
+        showMessage(
+          context,
+          minutes == null ? 'Your look stays as it is.' : 'Your look will switch ${_cycleLabel(minutes).toLowerCase()}.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => cycle = before);
+        showError(context, e);
+      }
+    }
+  }
+
+  /// Off or how often the looks switch by themselves (only with two or more of them, unless it's already on).
+  Widget _cyclePicker(int count) {
+    final cycle = this.cycle;
+    return Row(
+      children: [
+        const Icon(Icons.autorenew, size: 18, color: mutedText),
+        const SizedBox(width: 8),
+        const Flexible(child: Text('Switch looks by themselves', style: TextStyle(fontSize: 14))),
+        const SizedBox(width: 12),
+        DropdownButton<int>(
+          value: cycle ?? 0,
+          isDense: true,
+          underline: const SizedBox.shrink(),
+          borderRadius: BorderRadius.circular(10),
+          onChanged: count < 2 && cycle == null ? null : (v) => _setCycle(v == 0 ? null : v),
+          items: [
+            const DropdownMenuItem(value: 0, child: Text('Off')),
+            for (final (m, label) in _cycleChoices) DropdownMenuItem(value: m, child: Text(label)),
+            if (cycle != null && !_cycleChoices.any((c) => c.$1 == cycle))
+              DropdownMenuItem(value: cycle, child: Text(_cycleLabel(cycle))),
+          ],
+        ),
+      ],
+    );
+  }
+
   Future<void> _delete(ProfileSave save) async {
     final api = AppScope.of(context).api;
     if (!await confirm(
@@ -2884,6 +2965,19 @@ class _SavedLooksState extends State<_SavedLooks> {
             label: const Text('Save current look'),
           ),
         ),
+        const SizedBox(height: 12),
+        Tooltip(
+          message: saves.length < 2 && cycle == null ? 'Save at least two looks first.' : '',
+          child: _cyclePicker(saves.length),
+        ),
+        if (cycle != null && saves.length < 2)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              'Nothing switches until you have two or more saved looks.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ),
       ],
     );
   }
@@ -2951,6 +3045,12 @@ class _SavedLooksState extends State<_SavedLooks> {
                     ),
                   ),
                 ),
+                if (save.cardStyle case final id?)
+                  Positioned(
+                    right: 38,
+                    bottom: 7,
+                    child: _StyleDot(style: cardStyleOf(id == 'plain' ? null : id), banner: widget.bannerColor),
+                  ),
                 Positioned(
                   right: 2,
                   bottom: 0,
@@ -2974,6 +3074,32 @@ class _SavedLooksState extends State<_SavedLooks> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A saved look's card style on its tile: a small round sample of its colours (its frame's, else its background's),
+/// named when you point at it.
+class _StyleDot extends StatelessWidget {
+  const _StyleDot({required this.style, required this.banner});
+  final CardStyle style;
+  final Color banner;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors =
+        style.frame ?? style.colors ?? (style.fromBanner ? [banner, banner] : const [Colors.white24, Colors.white24]);
+    return Tooltip(
+      message: 'Card style: ${style.name}',
+      child: Container(
+        width: 16,
+        height: 16,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white38),
+          gradient: SweepGradient(colors: colors.length == 1 ? [colors.first, colors.first] : colors),
         ),
       ),
     );

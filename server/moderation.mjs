@@ -205,10 +205,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
    * Checks a picture someone is putting up (`where`: what it's for, for the report). Refuses clearly sexual ones; lets
    * borderline ones through but reports them. Encrypted pictures can't be checked and aren't given here.
    */
-  async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null, server = false } = {}) {
+  // [blockedOnly]: only refuse one an admin blocked, without scanning it (a picture scanned when it first went up).
+  async function checkPicture(bytes, type, user, { where, groupId = null, channelId = null, server = false, blockedOnly = false } = {}) {
     // One an admin blocked (see the resolve route) is refused whether the check is on or not.
     if (q.blocked.get(hashOf(bytes))) fail(400, 'That picture can’t be used: it was removed by Destinova’s moderators.');
-    if (!scanner || scanner.enabled === false) return;
+    if (!scanner || scanner.enabled === false || blockedOnly) return;
     const hash = hashOf(bytes);
     if (q.allowed.get(user.id, hash)) return; // let through by an admin before (an appeal, or a refused profile picture)
     judge(await scanner.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId, hash: server ? hash : null });
