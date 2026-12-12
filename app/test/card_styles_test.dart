@@ -123,6 +123,28 @@ void main() {
     }
   });
 
+  test('frames drawn frame by frame hold each drawing for its whole step and loop round', () {
+    for (final kind in FrameKind.values) {
+      final steps = kind.steps;
+      if (steps == null) {
+        expect(kind.timeAt(.123), .123, reason: kind.name);
+        continue;
+      }
+      for (var step = 0; step < steps; step++) {
+        final from = kind.timeAt((step + .001) / steps), to = kind.timeAt((step + .999) / steps);
+        expect(from, to, reason: '${kind.name} $step');
+        expect((from * steps).floor(), step, reason: '${kind.name} $step');
+      }
+      expect(kind.timeAt(1), kind.timeAt(0), reason: kind.name);
+    }
+    // Every frame drawn like an effect is listed in the menu, and none of them is a background.
+    final listed = {for (final (_, picks) in CardParts.frameGroups) for (final p in picks) p.id};
+    for (final s in CardParts.frames.where((s) => s.edge != FrameKind.line && s.edge != FrameKind.pixel)) {
+      expect(listed, contains(s.id));
+      expect(CardParts.backgrounds.map((b) => b.id), isNot(contains(s.id)));
+    }
+  });
+
   test('a customised card is saved by the name older apps know when it matches one', () {
     expect(CardParts.of('neon').id, 'neon');
     expect(CardParts.of(null).id, null);
