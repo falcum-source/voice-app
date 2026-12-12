@@ -1,9 +1,12 @@
 // The apps' own use (see app_usage.dart): Windows from its counters, Android from /proc.
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 import 'app_usage.dart';
 import 'desktop.dart';
 import 'device_heat.dart';
+import 'pictures.dart';
 
 double? _number(Object? value) => value is num && value >= 0 ? value.toDouble() : null;
 
@@ -46,6 +49,7 @@ Future<AppUsage?> readAppUsage() async {
 }
 
 Future<UsageDetail?> readUsageDetail() async {
+  if (Platform.isIOS || Platform.isAndroid) return _mobileMemory();
   if (!Platform.isWindows) return null;
   final got = await Desktop.usageDetail();
   if (got == null) return null;
@@ -142,3 +146,43 @@ Future<MachineInfo> readMachine() async {
 }
 
 String get operatingSystem => Platform.operatingSystemVersion;
+
+// iPhone, iPad and Android: what the app's memory is made of (AppDelegate.swift's "memory", MainActivity.kt's
+// "destinova/memory"), plus the picture files the app keeps itself. On a phone the graphics memory (what's drawn,
+// pictures on screen) is part of the app's total, unlike a computer's graphics card.
+Future<UsageDetail?> _mobileMemory() async {
+  final parts = <(String, double)>[];
+  void add(String name, Object? mb) {
+    if (mb is num && mb > 0) parts.add((name, mb.toDouble()));
+  }
+
+  try {
+    if (Platform.isIOS) {
+      final got = await const MethodChannel('destinova/device').invokeMapMethod<String, Object?>('memory');
+      if (got == null) return null;
+      final total = _number(got['total']), graphics = _number(got['graphics']), heap = _number(got['nativeHeap']);
+      add('graphics (what\'s drawn, pictures on screen, blurs)', graphics);
+      add('native code (Flutter\'s engine, voice engine, plugins)', heap);
+      if (total != null) add('Dart (the app\'s own) and the rest', total - (graphics ?? 0) - (heap ?? 0));
+      add('of all that, compressed by iOS', got['compressed']);
+    } else {
+      final got = await const MethodChannel('destinova/memory').invokeMapMethod<String, Object?>('parts');
+      if (got == null) return null;
+      add('graphics (what\'s drawn, pictures on screen, blurs)', got['graphics']);
+      add('native code (Flutter\'s engine, voice engine, plugins)', got['native-heap']);
+      add('Dart (the app\'s own) and other', got['private-other']);
+      add('Java', got['java-heap']);
+      add('program code', got['code']);
+      add('stacks', got['stack']);
+      add('system', got['system']);
+      add('total as Android counts it (PSS)', got['total-pss']);
+    }
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
+    return null;
+  }
+  add('picture files kept (chats)', Pictures.instance.keptBytes / (1 << 20));
+  add('picture files kept (link cards)', Pictures.linkPictureBytes / (1 << 20));
+  return UsageDetail(memoryParts: parts);
+}

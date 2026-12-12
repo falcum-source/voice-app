@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
-import '../pictures.dart' show pictureSizeOf;
+import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'picture_full.dart';
@@ -62,6 +62,7 @@ class LinkCards {
             total -= _pictureBytes.remove(oldest) ?? 0;
           }
           _pictureBytes.removeWhere((key, _) => !_pictures.containsKey(key));
+          Pictures.linkPictureBytes = total;
         }),
       );
     }

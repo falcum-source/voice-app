@@ -19,6 +19,12 @@ class Pictures {
   final _sizes = <String, int>{};
   final _gifs = <String>{}; // ids of the loaded ones that are GIFs
 
+  /// The picture files kept now (not decoded), in bytes; for the performance report.
+  int get keptBytes => _sizes.values.fold(0, (a, b) => a + b);
+
+  /// Link cards' pictures kept now (ui/link_card.dart keeps them; counted here for the performance report).
+  static int linkPictureBytes = 0;
+
   /// Whether the picture [id], once loaded, is a GIF.
   bool isGif(String id) => _gifs.contains(id);
 

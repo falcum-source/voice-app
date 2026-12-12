@@ -66,7 +66,8 @@ class AppUsage {
   }
 }
 
-/// Where the app's processor time and memory go (Windows only, while the performance report records).
+/// Where the app's processor time and memory go (Windows; the memory also on phones), while the performance report
+/// records.
 class UsageDetail {
   const UsageDetail({
     this.threads = const [],
@@ -79,7 +80,11 @@ class UsageDetail {
     this.bigBlocks = 0,
     this.imageMb,
     this.mappedMb,
+    this.memoryParts = const [],
   });
+
+  /// iPhone, iPad and Android: what the app's memory is made of, in MB, biggest first (see app_usage_io.dart).
+  final List<(String, double)> memoryParts;
 
   /// The busiest threads since the reading before: name (with the program file it runs from) and percent of one core.
   final List<({String name, double percent})> threads;
