@@ -12,10 +12,16 @@ for tid, t in sprites.THEMES.items():
     used = set()
     kinds = []
     for k in sprites.KINDS:
-        g, (hx, hy) = sprites.render(tid, k)
-        used.update(c for row in g for c in row if c != '.')
-        rows = ''.join(f"\n        '{r}'," for r in g)
-        kinds.append(f"      '{k}': _Sprite({hx}, {hy}, [{rows}\n      ]),")
+        e = sprites.entry(tid, k)
+        hx, hy = e['hot']
+        frames = []
+        for i in range(len(e['frames'])):
+            g, _ = sprites.render(tid, k, i)
+            used.update(c for row in g for c in row if c != '.')
+            rows = ''.join(f"\n          '{r}'," for r in g)
+            frames.append(f"\n        [{rows}\n        ],")
+        timing = f", ms: {e['ms']}, seq: {e['seq']}" if len(e['frames']) > 1 else ''
+        kinds.append(f"      '{k}': _Sprite({hx}, {hy}, [{''.join(frames)}\n      ]{timing}),")
     cols = ', '.join(f"'{c}': 0xFF{t['colors'][c][1:].upper()}" for c in sorted(used))
     out.append(f"  '{tid}': _CursorArt(")
     out.append(f"    '{t['name']}',")

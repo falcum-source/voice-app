@@ -2,8 +2,9 @@
 # Windows build takes its libwebrtc.dll from, in place of the stock one it would download. Run in app/ before
 # `flutter build windows`. Until the library has been built once, the stock one is kept.
 $ErrorActionPreference = 'Stop'
-# A test build can try another library (build.yml's "webrtc" input); otherwise the usual one.
-$tag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-h264' }
+# The usual library is webrtc-win-bitrate-cap (Trial 4, the bitrate limit; the user made it the only one on 2026-12-12).
+# A test build can try another (build.yml's "webrtc" input); otherwise the usual one.
+$tag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-bitrate-cap' }
 $zipName = 'libwebrtc-win-x64-release.zip'
 
 flutter pub get
