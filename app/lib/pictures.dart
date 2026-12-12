@@ -98,17 +98,12 @@ class Pictures {
     case 'image/webp':
       if (n < 30) return null;
       final chunk = String.fromCharCodes(bytes, 12, 16);
-      if (chunk == 'VP8X')
-        return _sized(
-          (data.getUint32(24, Endian.little) & 0xFFFFFF) + 1,
-          (data.getUint32(27, Endian.little) & 0xFFFFFF) + 1,
-        );
+      if (chunk == 'VP8X') return _sized((data.getUint32(24, Endian.little) & 0xFFFFFF) + 1, (data.getUint32(27, Endian.little) & 0xFFFFFF) + 1);
       if (chunk == 'VP8L') {
         final bits = data.getUint32(21, Endian.little);
         return _sized((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
       }
-      if (chunk == 'VP8 ')
-        return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
+      if (chunk == 'VP8 ') return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
       return null;
     case 'image/jpeg':
       var turned = false;
