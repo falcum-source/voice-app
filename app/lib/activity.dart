@@ -423,9 +423,12 @@ String? gameName(String path, String title, {bool windowsSaysGame = false, Strin
   final exe = lower.substring(lower.lastIndexOf(r'\') + 1);
   if (_knownGames[exe] case final known?) return known;
   if ((exe == 'javaw.exe' || exe == 'java.exe') && title.startsWith('Minecraft')) return 'Minecraft';
-  // Google Play Games: the window is titled with the game it runs ("Critical Ops").
+  // Google Play Games: the window is titled with the game it runs and the player's Play Games name
+  // ("Critical Ops: Multiplayer FPS - FarthestMoonlight133"); only the game is shown, never the account.
   if (isEmulator(path)) {
-    final shown = title.trim();
+    var shown = title.split('\n').first.trim();
+    final cut = shown.lastIndexOf(' - ');
+    if (cut > 0) shown = shown.substring(0, cut).trim();
     return shown.isEmpty || shown.length > 60 || shown.toLowerCase().startsWith('google play games') ? null : shown;
   }
   if (_helpers.hasMatch(exe)) return null;
