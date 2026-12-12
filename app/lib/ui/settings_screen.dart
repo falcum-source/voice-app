@@ -28,6 +28,7 @@ import '../stream_out.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
 import 'card_customiser.dart';
+import 'cursors.dart';
 import 'shop_view.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
@@ -832,6 +833,7 @@ class AppearanceSettings extends StatelessWidget {
           ),
         ]),
         const SettingsSection('Font', [_AppFontSettings()]),
+        if (CursorStyle.available) const SettingsSection('Cursor', [CursorSettings()]),
         SettingsSection('Effects', [
           if (canSeeThrough)
             AppSwitchTile(
