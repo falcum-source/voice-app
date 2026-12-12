@@ -43,6 +43,7 @@ import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 import 'updater.dart' show appBuild;
+import 'voice_library.dart';
 import 'webrtc_library.dart';
 
 class VoiceMember {
@@ -498,7 +499,8 @@ class VoiceController extends ChangeNotifier {
     DeviceHeat.state.addListener(_heatChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
     // come or go, and on phones when where sound plays changes.
-    Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon());
+    // (The Windows app: once the voice library is there, see voice_library.dart.)
+    VoiceLibrary.whenLoaded(() => Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon()));
     if (isPhone) PhoneAudio.instance.addListener(_headphonesSoon);
     if (isIOS) PhoneAudio.instance.addListener(_bluetoothMicChanged);
     _headphonesSoon();
@@ -535,6 +537,8 @@ class VoiceController extends ChangeNotifier {
   /// Looks whether you use headphones now, and turns echo cancellation off with them and on without (straight away
   /// if you're in voice).
   Future<void> checkHeadphones() async {
+    // The Windows app before the voice library is there: nothing to look at yet (joining looks).
+    if (!VoiceLibrary.loaded) return;
     // One look at a time; asked again meanwhile (a device was just picked), it looks once more afterwards.
     final running = _headphonesCheck;
     if (running != null) {
@@ -989,6 +993,7 @@ class VoiceController extends ChangeNotifier {
   /// The microphones (input) or speakers/headphones (output) this device has. In a browser their names only show once
   /// the site may use the microphone, so that's asked first.
   Future<List<MediaDevice>> devices({required bool input}) async {
+    await VoiceLibrary.load();
     var list = await (input ? Hardware.instance.audioInputs() : Hardware.instance.audioOutputs());
     if (kIsWeb && list.every((d) => d.label.isEmpty)) {
       try {
@@ -1009,6 +1014,7 @@ class VoiceController extends ChangeNotifier {
   /// Switches the microphone ([input]) or the speakers/headphones to [device] (null: the system's default), straight
   /// away if you're in voice.
   Future<void> setDevice({required bool input, MediaDevice? device}) async {
+    await VoiceLibrary.load();
     if (input) {
       inputId = device?.deviceId;
     } else {
@@ -1071,6 +1077,7 @@ class VoiceController extends ChangeNotifier {
   /// counts as a call and turns other sounds down for. So the app plays on Windows' usual default device, like other
   /// apps do. Null elsewhere, or where it isn't among the engine's devices.
   Future<MediaDevice?> _defaultOutput() async {
+    if (!VoiceLibrary.loaded) return null;
     if (!Desktop.available) return null;
     final id = await Desktop.defaultDeviceId(input: false);
     if (id == null) return null;
@@ -1089,6 +1096,7 @@ class VoiceController extends ChangeNotifier {
   String? get _micId => inputId ?? _windowsMic;
 
   Future<void> _useChosenOutput() async {
+    if (!VoiceLibrary.loaded) return;
     if (kIsWeb) return;
     try {
       final id = outputId;
@@ -1855,6 +1863,7 @@ class VoiceController extends ChangeNotifier {
   /// The cameras this device has. In a browser their names only show once the site may use the camera, so that's
   /// asked first (the camera turns on for a moment).
   Future<List<MediaDevice>> cameras() async {
+    await VoiceLibrary.load();
     var list = await Hardware.instance.videoInputs();
     if (kIsWeb && list.every((d) => d.label.isEmpty)) {
       try {
@@ -2229,6 +2238,7 @@ class VoiceController extends ChangeNotifier {
   /// [_checkScreenEncoder]).
   static Future<bool> canShareIn(String codec) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return false;
+    await VoiceLibrary.load();
     if (_encodes.isEmpty) {
       await (_encodesRead ??= () async {
         try {
@@ -3224,6 +3234,7 @@ class VoiceController extends ChangeNotifier {
   static String? _screenCodecFound;
   static Future<String> _screenCodec() async {
     if (_screenCodecFound != null) return _screenCodecFound!;
+    await VoiceLibrary.load();
     var codec = 'vp8';
     try {
       final caps = await rtc.getRtpSenderCapabilities('video');
@@ -3273,6 +3284,8 @@ class VoiceController extends ChangeNotifier {
     final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
     if (pass == null) return;
     await audioEngineReady;
+    // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
+    if (!VoiceLibrary.loaded) return;
     await _refreshWindowsMic();
     await checkHeadphones();
     if (connected || connecting) return;
@@ -3388,7 +3401,7 @@ class VoiceController extends ChangeNotifier {
       // These don't depend on each other, so they run at the same time.
       // The app has only just opened: the voice engine (main.dart) and the clearing of a call left over from last
       // time (AppState._resume) finish first.
-      await Future.wait([audioEngineReady, startCleared]);
+      await Future.wait([VoiceLibrary.load(), audioEngineReady, startCleared]);
       if (attempt != _joins) return;
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),

@@ -306,6 +306,12 @@ class Desktop {
 
   /// Where the app's processor time (per thread) and memory go (windows/runner/usage.cpp, ReadUsageDetail): dearer
   /// than [usage], so only asked for while the performance report records. Null where that can't be read.
+  /// Starts the voice plugins (voice_library.dart); the first call only.
+  static Future<void> loadVoice() async {
+    if (!available) return;
+    await _channel.invokeMethod<void>('loadVoice');
+  }
+
   static Future<Map<Object?, Object?>?> usageDetail() async {
     if (!available) return null;
     try {

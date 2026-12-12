@@ -3,6 +3,7 @@
 #include "flutter_webrtc.h"
 
 #include "mic_chain_windows.h"
+#include "voice_plugins.h"
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -275,6 +276,8 @@ int Flag(const flutter::EncodableMap& map, const char* key, int fallback) {
 
 // Joins the voice engine's microphone processing (again if the engine changed); false if there's no engine.
 bool Attach() {
+  // Not before the voice plugins have started: calling into them would load them (voice_plugins.h).
+  if (!voice_plugins::Loaded()) return false;
   flutter_webrtc_plugin::FlutterWebRTC* webrtc = FlutterWebRTCPluginSharedInstance();
   if (!webrtc) return false;
   flutter_webrtc_plugin::FlutterWebRTCBase* base = webrtc;

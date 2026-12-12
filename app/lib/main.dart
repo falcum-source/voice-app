@@ -23,6 +23,7 @@ import 'start_time.dart';
 import 'start_with_windows.dart';
 import 'state.dart';
 import 'updater.dart';
+import 'voice_library.dart';
 import 'web_address.dart';
 import 'webrtc_library.dart';
 import 'ui/alone_popup.dart';
@@ -99,10 +100,12 @@ Future<AppState> prepare() async {
   final state = await AppState.load();
   FullScreenControls.init(state.prefs);
   DoubleTapReply.init(state.prefs);
+  VoiceLibrary.gameAudio = state.gameAudio;
   Future<void> engine() async {
     await Sounds.instance.init(); // before the audio engine, whose settings must win
     await state.roomSounds.init(); // the same
-    await startAudioEngine(gameAudio: state.gameAudio);
+    // The Windows app starts it with the voice library, when voice is first needed (voice_library.dart).
+    if (VoiceLibrary.loaded) await startAudioEngine(gameAudio: state.gameAudio);
   }
   if (isPhone || kIsWeb) {
     await engine();

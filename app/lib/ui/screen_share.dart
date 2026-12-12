@@ -21,6 +21,7 @@ import '../page_title.dart' show setPageFullScreen;
 import '../stream_out.dart';
 import '../track_volume.dart' show maxStreamVolume;
 import '../voice.dart';
+import '../voice_library.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
@@ -192,11 +193,15 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         if (mounted) setState(() {});
       }
 
-      _subscriptions
-        ..add(desktopCapturer.onAdded.stream.listen((s) => changed(_sources[s.id] = s)))
-        ..add(desktopCapturer.onRemoved.stream.listen((s) => changed(_sources.remove(s.id) ?? s)))
-        ..add(desktopCapturer.onThumbnailChanged.stream.listen(changed))
-        ..add(desktopCapturer.onNameChanged.stream.listen(changed));
+      // The Windows app: once the voice library is there (voice_library.dart; _loadSources starts it).
+      VoiceLibrary.whenLoaded(() {
+        if (!mounted) return;
+        _subscriptions
+          ..add(desktopCapturer.onAdded.stream.listen((s) => changed(_sources[s.id] = s)))
+          ..add(desktopCapturer.onRemoved.stream.listen((s) => changed(_sources.remove(s.id) ?? s)))
+          ..add(desktopCapturer.onThumbnailChanged.stream.listen(changed))
+          ..add(desktopCapturer.onNameChanged.stream.listen(changed));
+      });
     }
     // Live already: open on the screen, window or camera you share now.
     if (widget.voice.liveSource case final live?) {
@@ -233,6 +238,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   Future<void> _loadSources() async {
     _refresh?.cancel();
     try {
+      await VoiceLibrary.load();
       final list = await desktopCapturer.getSources(types: [_sourceType]);
       if (!mounted) return;
       setState(() {

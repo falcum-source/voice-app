@@ -23,6 +23,7 @@
 #include "perf_graph.h"
 #include "tray.h"
 #include "utils.h"
+#include "voice_plugins.h"
 
 namespace {
 
@@ -126,7 +127,8 @@ bool FlutterWindow::OnCreate() {
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
   }
-  RegisterPlugins(flutter_controller_->engine());
+  // The voice plugins start later, when the app first needs voice (voice_plugins.h).
+  voice_plugins::RegisterOthers(flutter_controller_->engine());
   StartMicChain(flutter_controller_->engine()->messenger());
   links::Start(flutter_controller_->engine()->messenger());
   crash::Start(flutter_controller_->engine()->messenger());
@@ -511,6 +513,10 @@ bool FlutterWindow::OnCreate() {
           } else {
             result->Success();
           }
+        } else if (method == "loadVoice") {
+          // lib/voice_library.dart: the voice plugins start now (only the first time).
+          voice_plugins::Load();
+          result->Success();
         } else if (method == "machine") {
           flutter::EncodableList cards;
           for (const std::string& card : desktop::GraphicsCards()) cards.push_back(flutter::EncodableValue(card));
