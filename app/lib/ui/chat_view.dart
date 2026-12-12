@@ -2380,6 +2380,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           reactions: message.deleted ? null : message.myReaction ?? '',
           emojis: emojis,
           actions: actions,
+          sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
           bubble: _Bubble(message, chat: chat, lifted: true),
         ),
       ),
@@ -3657,6 +3658,16 @@ String _when(DateTime t) {
   if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
+}
+
+/// "today at 14:32", "yesterday at 9:05", "Tue 8 Dec at 14:32", "8 Dec 2025 at 14:32": when a held message was sent.
+String _sentWhen(DateTime t) {
+  final now = DateTime.now();
+  if (_sameDay(t, now)) return 'today at ${_clock(t)}';
+  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  final day = '${t.day} ${_months[t.month - 1]}';
+  if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
+  return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
 }
 
 /// "edited at 12:44" under an edited message (with the day when it wasn't today).
@@ -5802,6 +5813,7 @@ class _HoldLayer extends StatelessWidget {
     required this.reactions,
     required this.emojis,
     required this.actions,
+    this.sent,
     required this.bubble,
   });
   final Animation<double> animation;
@@ -5814,9 +5826,13 @@ class _HoldLayer extends StatelessWidget {
   /// The emoji in the bar (your recent ones), with a + after them for any other.
   final List<String> emojis;
   final List<_HoldAction> actions;
+
+  /// When the message was sent, shown at the top of the actions ("Sent today at 14:32").
+  final String? sent;
   final Widget bubble;
 
   static const _barHeight = 52.0;
+  static const _sentHeight = 30.0;
   static const _itemHeight = 46.0;
   static const _menuWidth = 210.0;
   static const _gap = 10.0;
@@ -5829,7 +5845,7 @@ class _HoldLayer extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
-    final menuH = actions.isEmpty ? 0.0 : actions.length * _itemHeight + 12 + _gap;
+    final menuH = actions.isEmpty ? 0.0 : actions.length * _itemHeight + (sent == null ? 0 : _sentHeight) + 12 + _gap;
     final h = rect.height;
 
     // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
@@ -5962,7 +5978,24 @@ class _HoldLayer extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (sent != null)
+                          SizedBox(
+                            height: _sentHeight,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  sent!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5, color: Colors.white54),
+                                ),
+                              ),
+                            ),
+                          ),
                         for (final a in actions)
                           InkWell(
                             onTap: () => Navigator.pop(context, a),
