@@ -19,6 +19,7 @@
 #include "links_windows.h"
 #include "mic_chain_windows.h"
 #include "overlay.h"
+#include "capture_guard.h"
 #include "perf_graph.h"
 #include "tray.h"
 #include "utils.h"
@@ -362,6 +363,10 @@ bool FlutterWindow::OnCreate() {
             members.push_back(std::move(m));
           }
           overlay::Update(settings, WideArgument(args, "title"), members);
+          result->Success();
+        } else if (method == "shareCapture") {
+          // Whether you're sharing your screen: the windows over games are kept out of it only then (capture_guard).
+          capture_guard::SetSharing(BoolArgument(args, "sharing"));
           result->Success();
         } else if (method == "bannerShow") {
           // A notification in the app's own style (banner.cpp, lib/ui/banner.dart).

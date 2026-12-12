@@ -1,5 +1,7 @@
 #include "overlay.h"
 
+#include "capture_guard.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
@@ -352,11 +354,8 @@ void Create() {
   window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                            kClassName, L"Destinova overlay", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
   if (!window) return;
-  // Kept out of screenshots, recordings and shared screens (Windows 10 2004 and later; older ones show it in them).
-  using SetAffinityFn = BOOL(WINAPI*)(HWND, DWORD);
-  static const auto set_affinity = reinterpret_cast<SetAffinityFn>(
-      GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowDisplayAffinity"));
-  if (set_affinity) set_affinity(window, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
+  // Kept out of shared screens while you share yours (capture_guard.h: not otherwise, or ShadowPlay stops).
+  capture_guard::Track(window);
   SetTimer(window, kTimer, kTimerMs, nullptr);
 }
 
