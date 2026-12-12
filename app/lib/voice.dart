@@ -3272,6 +3272,7 @@ class VoiceController extends ChangeNotifier {
     if (_prepared != null && identical(_preparedWith, processing)) return;
     final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
     if (pass == null) return;
+    await audioEngineReady;
     await _refreshWindowsMic();
     await checkHeadphones();
     if (connected || connecting) return;
@@ -3347,6 +3348,10 @@ class VoiceController extends ChangeNotifier {
   bool dmCall = false;
 
   /// Joins a server's voice room, or with [loadPass] and [dmCall] a DM's or group chat's call.
+  /// Done once the server has taken this device out of a call a closed app left it in (AppState.clearLeftoverVoice,
+  /// which the app no longer waits for while it opens). Joining waits for it, so it can't take you out of the new one.
+  Future<void> startCleared = Future.value();
+
   Future<void> join(
     Api api, {
     required String groupId,
@@ -3381,6 +3386,10 @@ class VoiceController extends ChangeNotifier {
     var opened = false; // connecting has started: the voice server may know of you in the room from here on
     try {
       // These don't depend on each other, so they run at the same time.
+      // The app has only just opened: the voice engine (main.dart) and the clearing of a call left over from last
+      // time (AppState._resume) finish first.
+      await Future.wait([audioEngineReady, startCleared]);
+      if (attempt != _joins) return;
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
         applyAudioMode(gameAudio: gameAudio).then((_) => null),

@@ -96,9 +96,28 @@ Future<AppState> prepare() async {
   final state = await AppState.load();
   FullScreenControls.init(state.prefs);
   DoubleTapReply.init(state.prefs);
-  await Sounds.instance.init(); // before the audio engine, whose settings must win
-  await state.roomSounds.init(); // the same
-  await startAudioEngine(gameAudio: state.gameAudio);
+  Future<void> engine() async {
+    await Sounds.instance.init(); // before the audio engine, whose settings must win
+    await state.roomSounds.init(); // the same
+    await startAudioEngine(gameAudio: state.gameAudio);
+  }
+  if (isPhone || kIsWeb) {
+    await engine();
+  } else {
+    // Computers: the app shows first and the voice engine (loading WebRTC, its audio devices and threads) gets ready
+    // straight after; joining voice waits for it (audioEngineReady).
+    final ready = Completer<void>();
+    audioEngineReady = ready.future;
+    // After the first frame, or in 2 seconds if none comes (an app started hidden, in the tray).
+    var started = false;
+    void start() {
+      if (started) return;
+      started = true;
+      unawaited(engine().whenComplete(ready.complete));
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => start());
+    Timer(const Duration(seconds: 2), start);
+  }
   return state;
 }
 
