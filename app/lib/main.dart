@@ -38,6 +38,7 @@ import 'ui/snowfall.dart';
 import 'ui/theme.dart';
 import 'ui/update_check.dart';
 import 'ui/voice_view.dart' show openCurrentCall;
+import 'ui/cursors.dart';
 import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
@@ -56,6 +57,8 @@ Future<void> main(List<String> args) async {
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await setUpWindow();
   await Appearance.instance.load();
+  // The Windows app and the website: the cursor set picked in Settings (cursors.dart).
+  await CursorStyle.instance.load();
   if (!canAutoUpdate) return launch(await prepare());
   // The Windows app looks for an update only on its first start after the computer starts (or someone signs in to
   // Windows), not each time it's closed and opened again; Check for updates in the tray icon's menu does it any time.

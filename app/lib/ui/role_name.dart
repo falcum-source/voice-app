@@ -201,15 +201,43 @@ class MemberName extends StatelessWidget {
     final text = role == null
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
-    if (iconRole == null) return text;
+    // Their talking streak (3 days or more in a row): from the server's member list, else as last seen elsewhere.
+    final member = group?.members.where((m) => m.id == userId).firstOrNull;
+    final streak = member != null && member.streak > 0 ? member.streak : AppScope.of(context).streakOf(userId);
+    if (iconRole == null && streak <= 0) return text;
     final size = (style?.fontSize ?? 14) * 1.2;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(child: text),
-        const SizedBox(width: 4),
-        Tooltip(message: iconRole.name, child: RoleIcon(iconRole, size: size)),
+        if (iconRole != null) ...[
+          const SizedBox(width: 4),
+          Tooltip(message: iconRole.name, child: RoleIcon(iconRole, size: size)),
+        ],
+        if (streak > 0) ...[const SizedBox(width: 4), StreakFlame(streak, size: size)],
       ],
     );
   }
+}
+
+/// A talking streak by someone's name: a flame with how many days in a row they've talked.
+class StreakFlame extends StatelessWidget {
+  const StreakFlame(this.days, {super.key, this.size = 16});
+  final int days;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: '$days-day talking streak',
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('🔥', style: TextStyle(fontSize: size * .8, height: 1)),
+        Text(
+          '$days',
+          style: TextStyle(fontSize: size * .7, height: 1, fontWeight: FontWeight.w700, color: const Color(0xFFFF8A1F)),
+        ),
+      ],
+    ),
+  );
 }
