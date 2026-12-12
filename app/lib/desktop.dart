@@ -177,6 +177,13 @@ class Desktop {
     await _call('tray', {'on': on, 'tooltip': tooltip, 'checkUpdates': onCheckUpdates != null});
   }
 
+  /// The window's icon (title, taskbar button, Alt+Tab) and the tray icon, drawn by the app (ui/app_logo.dart) in
+  /// several sizes of straight RGBA pixels; Windows picks the best for each place. Empty: the app's own icon again.
+  static Future<void> setAppIcon(List<({int size, Uint8List pixels})> icons) => _call('setAppIcon', {
+    'sizes': [for (final icon in icons) icon.size],
+    'pixels': [for (final icon in icons) icon.pixels],
+  });
+
   /// Hides the window into the system tray (the icon is put there if it isn't yet).
   static Future<void> hideToTray() => _call('hideToTray');
 
@@ -339,8 +346,9 @@ class Desktop {
   }
 
   /// The fonts installed on this computer, by family name (windows/runner/fonts.cpp). Empty where they can't be listed.
-  static Future<List<String>> installedFonts() async =>
-      [...?(await _call<List<Object?>>('installedFonts'))?.whereType<String>()];
+  static Future<List<String>> installedFonts() async => [
+    ...?(await _call<List<Object?>>('installedFonts'))?.whereType<String>(),
+  ];
 
   /// The processor's name and the graphics cards' ({processor, graphicsCards}).
   static Future<Map<Object?, Object?>?> machine() => _call<Map<Object?, Object?>>('machine');

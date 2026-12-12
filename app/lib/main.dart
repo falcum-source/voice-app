@@ -24,6 +24,7 @@ import 'updater.dart';
 import 'web_address.dart';
 import 'webrtc_library.dart';
 import 'ui/alone_popup.dart';
+import 'ui/app_logo.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
@@ -57,6 +58,8 @@ Future<void> main(List<String> args) async {
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await setUpWindow();
   await Appearance.instance.load();
+  // The Windows app's window and tray icon, and the website's tab icon, in the appearance's colours (app_logo.dart).
+  AppIconSync.start();
   // The Windows app and the website: the cursor set picked in Settings (cursors.dart).
   await CursorStyle.instance.load();
   if (!canAutoUpdate) return launch(await prepare());
@@ -222,7 +225,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Image.asset('assets/icon/icon_rounded.png', width: 88, height: 88),
+              const AppLogo(size: 88),
               if (widget.update case final update?) ...[
                 const SizedBox(height: 24),
                 Text('Downloading update ${update.version}…', style: const TextStyle(color: mutedText)),

@@ -182,6 +182,12 @@ bool AppIcon(const std::wstring& path, int size, bool from_window, int* width, i
 // for them. Empty if Windows can't say.
 std::vector<std::wstring> InstalledFonts();
 
+// The window's own icon (title bar, taskbar button, Alt+Tab) and the tray icon, drawn by the app in its appearance's
+// colours (lib/ui/app_logo.dart): [sizes] pixels square each, [pixels] straight red, green, blue, alpha, top row
+// first. The size nearest each place's is used. None: the app's own icon (resources) again. Only WM_SETICON and the
+// tray icon: nothing here touches the see-through glass.
+void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<std::vector<uint8_t>>& pixels);
+
 }  // namespace desktop
 
 #endif  // RUNNER_DESKTOP_H_

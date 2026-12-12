@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 
 /// Puts "(count)" before the website's tab title (website only).
 void setUnreadInTitle(int count) {
@@ -19,7 +21,6 @@ bool pageInFront() {
   return visible && focused;
 }
 
-
 /// The whole browser page full screen (as a video player's full screen button does), or back.
 void setPageFullScreen(bool on) {
   final document = globalContext['document'] as JSObject?;
@@ -32,6 +33,28 @@ void setPageFullScreen(bool on) {
       page?.callMethod<JSPromise?>('requestFullscreen'.toJS)?.toDart.ignore();
     } else if (!on && already) {
       document.callMethod<JSPromise?>('exitFullscreen'.toJS)?.toDart.ignore();
+    }
+  } catch (_) {}
+}
+
+/// Sets the website's tab icon to [png] (the logo in the appearance's colours, see app_logo.dart).
+void setPageIcon(Uint8List png) {
+  final document = globalContext['document'] as JSObject?;
+  if (document == null) return;
+  try {
+    final url = 'data:image/png;base64,${base64Encode(png)}';
+    final links = document.callMethod<JSObject>('querySelectorAll'.toJS, 'link[rel="icon"]'.toJS);
+    final count = (links['length'] as JSNumber).toDartInt;
+    if (count == 0) {
+      final link = document.callMethod<JSObject>('createElement'.toJS, 'link'.toJS);
+      link['rel'] = 'icon'.toJS;
+      link['type'] = 'image/png'.toJS;
+      link['href'] = url.toJS;
+      (document['head'] as JSObject).callMethod<JSAny?>('appendChild'.toJS, link);
+      return;
+    }
+    for (var i = 0; i < count; i++) {
+      (links.callMethod<JSObject>('item'.toJS, i.toJS))['href'] = url.toJS;
     }
   } catch (_) {}
 }

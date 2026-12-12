@@ -32,6 +32,10 @@ void WindowShown();
 // The icon's clicks and menu, and Explorer restarting (the icon is put back). True when [message] was one of them.
 bool Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
+// The icon to show (the app's, in the appearance's colours; desktop::SetAppIcon): the tray owns it from now on, and
+// shows it at once if the icon is there. Null: the app's own icon again.
+void SetIcon(HICON new_icon);
+
 // Takes the icon away (the window is closing).
 void Remove();
 

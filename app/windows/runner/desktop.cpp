@@ -19,6 +19,9 @@
 #include <thread>
 #include <vector>
 
+#include "resource.h"
+#include "tray.h"
+
 namespace desktop {
 namespace {
 
@@ -1204,6 +1207,91 @@ bool VideoFrame(const std::wstring& path, int size, int* width, int* height, std
   }
   DeleteObject(bitmap);
   return ok;
+}
+
+// ---------- The app's icon in the appearance's colours ----------
+
+namespace {
+
+HICON window_big = nullptr;    // the icons set on the window last (destroyed once replaced)
+HICON window_small = nullptr;
+
+HICON IconFromRgba(int size, const std::vector<uint8_t>& rgba) {
+  if (size <= 0 || rgba.size() < static_cast<size_t>(size) * size * 4) return nullptr;
+  BITMAPINFO info = {};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = size;
+  info.bmiHeader.biHeight = -size;  // top row first
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  HDC screen = GetDC(nullptr);
+  void* bits = nullptr;
+  HBITMAP color = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  ReleaseDC(nullptr, screen);
+  if (!color || !bits) {
+    if (color) DeleteObject(color);
+    return nullptr;
+  }
+  auto* out = static_cast<uint32_t*>(bits);
+  for (int i = 0; i < size * size; i++) {
+    const uint8_t* p = &rgba[static_cast<size_t>(i) * 4];
+    out[i] = (static_cast<uint32_t>(p[3]) << 24) | (p[0] << 16) | (p[1] << 8) | p[2];
+  }
+  HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+  ICONINFO icon_info = {TRUE, 0, 0, mask, color};
+  HICON icon = CreateIconIndirect(&icon_info);
+  DeleteObject(mask);
+  DeleteObject(color);
+  return icon;
+}
+
+UINT WindowDpi(HWND window) {
+  using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+  static const auto get_dpi = reinterpret_cast<GetDpiForWindowFn>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  const UINT dpi = get_dpi ? get_dpi(window) : 0;
+  return dpi ? dpi : 96;
+}
+
+// The icon for a place [want] pixels big: the smallest given that's at least that big (Windows shrinks it), else
+// the biggest; the app's own icon when none are given.
+HICON Pick(int want, const std::vector<int>& sizes, const std::vector<std::vector<uint8_t>>& pixels) {
+  int best = -1;
+  for (size_t i = 0; i < sizes.size() && i < pixels.size(); i++) {
+    const int at = static_cast<int>(i);
+    if (best < 0) {
+      best = at;
+      continue;
+    }
+    const bool fits = sizes[at] >= want, best_fits = sizes[best] >= want;
+    if (fits && (!best_fits || sizes[at] < sizes[best])) best = at;  // big enough and nearer
+    if (!fits && !best_fits && sizes[at] > sizes[best]) best = at;   // none big enough yet: the biggest
+  }
+  if (best >= 0) {
+    if (HICON icon = IconFromRgba(sizes[best], pixels[best])) return icon;
+  }
+  return static_cast<HICON>(
+      LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, want, want, 0));
+}
+
+}  // namespace
+
+void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<std::vector<uint8_t>>& pixels) {
+  if (!window) return;
+  const UINT dpi = WindowDpi(window);
+  const int big_size = MulDiv(GetSystemMetrics(SM_CXICON), dpi, 96);
+  const int small_size = MulDiv(GetSystemMetrics(SM_CXSMICON), dpi, 96);
+  HICON new_big = Pick(big_size, sizes, pixels);
+  HICON new_small = Pick(small_size, sizes, pixels);
+  if (new_big) SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(new_big));
+  if (new_small) SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(new_small));
+  if (new_big && window_big) DestroyIcon(window_big);
+  if (new_small && window_small) DestroyIcon(window_small);
+  if (new_big) window_big = new_big;
+  if (new_small) window_small = new_small;
+  // The tray icon is its own copy (it keeps it while the window's change).
+  tray::SetIcon(Pick(small_size, sizes, pixels));
 }
 
 }  // namespace desktop

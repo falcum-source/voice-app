@@ -425,6 +425,27 @@ bool FlutterWindow::OnCreate() {
               },
               std::move(check_update));
           result->Success();
+        } else if (method == "setAppIcon") {
+          // The app's icon in the appearance's colours (lib/ui/app_logo.dart), in several sizes; none: its own.
+          std::vector<int> sizes;
+          std::vector<std::vector<uint8_t>> pixels;
+          const auto size_list = args.find(flutter::EncodableValue("sizes"));
+          const auto pixel_list = args.find(flutter::EncodableValue("pixels"));
+          if (size_list != args.end() && pixel_list != args.end()) {
+            const auto* got_sizes = std::get_if<flutter::EncodableList>(&size_list->second);
+            const auto* got_pixels = std::get_if<flutter::EncodableList>(&pixel_list->second);
+            if (got_sizes && got_pixels) {
+              for (size_t i = 0; i < got_sizes->size() && i < got_pixels->size(); i++) {
+                const auto* size = std::get_if<int32_t>(&(*got_sizes)[i]);
+                const auto* bytes = std::get_if<std::vector<uint8_t>>(&(*got_pixels)[i]);
+                if (!size || !bytes) continue;
+                sizes.push_back(*size);
+                pixels.push_back(*bytes);
+              }
+            }
+          }
+          desktop::SetAppIcon(GetHandle(), sizes, pixels);
+          result->Success();
         } else if (method == "hideToTray") {
           tray::HideWindow(GetHandle());
           result->Success();

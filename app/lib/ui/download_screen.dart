@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_logo.dart';
 import 'theme.dart';
 
 /// Public TestFlight link for the iPhone beta.
@@ -188,7 +189,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
             constraints: const BoxConstraints(maxWidth: 980),
             child: Column(
               children: [
-                Image.asset('assets/icon/icon_rounded.png', width: 76, height: 76),
+                const AppLogo(size: 76),
                 const SizedBox(height: 16),
                 Text(
                   'Get $appName',

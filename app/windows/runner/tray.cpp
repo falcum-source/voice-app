@@ -130,6 +130,13 @@ bool Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   return true;
 }
 
+void SetIcon(HICON new_icon) {
+  HICON old = icon;
+  icon = new_icon;  // null: Add loads the app's own again
+  if (shown && owner) Add(owner);
+  if (old && old != icon) DestroyIcon(old);
+}
+
 void Remove() {
   if (!shown) return;
   shown = false;
