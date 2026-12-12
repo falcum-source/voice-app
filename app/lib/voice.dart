@@ -1141,9 +1141,16 @@ class VoiceController extends ChangeNotifier {
   void Function()? onLeftAlone;
   Timer? _aloneTimer;
 
-  void _checkAlone() {
+  // Whether you're alone in a server room's voice right now. Not while reconnecting: a full reconnect makes LiveKit
+  // report everyone else as gone, then puts them back without saying they came (no ParticipantConnectedEvent), so
+  // the time alone ran on while people were talking and they were taken out (ticket #10).
+  bool get _alone {
     final room = _room;
-    if (room == null || dmCall || room.remoteParticipants.isNotEmpty) {
+    return room != null && !dmCall && !reconnecting && room.remoteParticipants.isEmpty;
+  }
+
+  void _checkAlone() {
+    if (!_alone) {
       _stopAloneTimer();
     } else {
       _aloneTimer ??= Timer(aloneLimit - aloneWarning, _warnAlone);
@@ -1151,14 +1158,24 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _warnAlone() {
+    // Looked at again: someone may be back without an event saying so.
+    _aloneTimer = null;
+    if (!_alone) {
+      _checkAlone();
+      return;
+    }
     _aloneTimer = Timer(aloneWarning, () => unawaited(_leaveAlone()));
     aloneLeaveAt.value = DateTime.now().add(aloneWarning);
     onAloneWarning?.call();
   }
 
   Future<void> _leaveAlone() async {
+    final alone = _alone;
     _stopAloneTimer();
-    if (_room == null) return;
+    if (!alone) {
+      _checkAlone();
+      return;
+    }
     await leave();
     onLeftAlone?.call();
   }
@@ -3396,8 +3413,15 @@ class VoiceController extends ChangeNotifier {
             _cleanUp();
           }
         })
-        ..on<RoomReconnectingEvent>((_) => _set(() => reconnecting = true))
-        ..on<RoomReconnectedEvent>((_) => _set(() => reconnecting = false))
+        ..on<RoomReconnectingEvent>((_) {
+          _set(() => reconnecting = true);
+          if (_room == room) _checkAlone();
+        })
+        ..on<RoomReconnectedEvent>((_) {
+          _set(() => reconnecting = false);
+          // Everyone else is back in remoteParticipants by now, without a ParticipantConnectedEvent.
+          if (_room == room) _checkAlone();
+        })
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((_) {
