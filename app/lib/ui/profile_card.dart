@@ -26,7 +26,7 @@ import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
-import 'role_name.dart' show RoleName;
+import 'role_name.dart' show RoleName, StreakFlame;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
@@ -752,6 +752,8 @@ class _ProfileCardState extends State<_ProfileCard> {
                         ),
                       ),
                       const SizedBox(width: 8),
+                      // Their talking streak (3 days or more in a row), gone after a day without talking.
+                      if ((p?.user.streak ?? 0) > 0) ...[StreakFlame(p!.user.streak, size: 22), const SizedBox(width: 8)],
                       if (isMe) const _Chip('You'),
                       if (p?.friend == 'friends') const _Chip('Friend', icon: Icons.check),
                       if (p?.blocked ?? false) const _Chip('Blocked', color: danger),
@@ -891,6 +893,34 @@ class _ProfileCardState extends State<_ProfileCard> {
                         Text('${joined.day} ${_months[joined.month - 1]} ${joined.year}'),
                       ],
                     ]),
+                    // You and them: time in calls together and messages in your DM (not on your own card).
+                    if (p.callTimeTogether case final together?) ...[
+                      const SizedBox(height: 12),
+                      _box([
+                        const Text('YOU AND THEM', style: _section),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.headset_mic_rounded, size: 16, color: mutedText),
+                            const SizedBox(width: 6),
+                            Expanded(child: Text('${_callTime(together)} in calls together')),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.chat_bubble_rounded, size: 16, color: mutedText),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${_count(p.dmMineCount + p.dmTheirsCount)} DM messages'
+                                ' (you ${_count(p.dmMineCount)}, them ${_count(p.dmTheirsCount)})',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ]),
+                    ],
                     // Which app versions they're on: only Destinova's owners and admins get these from the server.
                     if (p.apps case final apps? when apps.isNotEmpty) ...[
                       const SizedBox(height: 12),
@@ -1714,3 +1744,15 @@ String _seenAgo(DateTime t) {
   if (d.inDays < 30) return '${d.inDays}d ago';
   return '${t.day}/${t.month}/${t.year}';
 }
+
+/// Time in calls together: "45 min" under an hour, else hours ("1 hour", "12.5 hours", "230 hours").
+String _callTime(Duration d) {
+  if (d.inMinutes < 60) return '${d.inMinutes} min';
+  final hours = d.inMinutes / 60;
+  final shown = hours < 100 ? (hours * 10).round() / 10 : hours.round();
+  final text = shown == shown.roundToDouble() ? '${shown.round()}' : '$shown';
+  return text == '1' ? '1 hour' : '$text hours';
+}
+
+/// A count with thousands separated: 12,345.
+String _count(int n) => n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');

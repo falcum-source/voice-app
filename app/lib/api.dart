@@ -40,6 +40,7 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
+    this.streak = 0,
   });
   final String id;
   final String username;
@@ -74,6 +75,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -92,7 +94,11 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    streak: streak,
   );
+
+  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
+  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -128,6 +134,7 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
+    streak: (json['streak'] as num?)?.toInt() ?? 0,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -144,6 +151,7 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
+    if (streak > 0) 'streak': streak,
   };
 }
 
@@ -3916,9 +3924,19 @@ class Profile {
     this.badges = const [],
     this.channels = const [],
     this.apps,
+    this.callTimeTogether,
+    this.dmMineCount = 0,
+    this.dmTheirsCount = 0,
   });
   final User user;
   final ProfileLook look;
+
+  /// How long you and they have been in calls together (null on your own card, or from an older server).
+  final Duration? callTimeTogether;
+
+  /// Messages in your DM with them: yours and theirs.
+  final int dmMineCount;
+  final int dmTheirsCount;
 
   /// The Twitch and YouTube channels they linked and chose to show.
   final List<LinkedChannel> channels;
@@ -3959,7 +3977,12 @@ class Profile {
       apps: switch (json['apps']) {
         final List list => [for (final a in list) AppSeen.fromJson(a as Map<String, dynamic>)],
         _ => null,
+      },      callTimeTogether: switch (json['callTimeTogether']) {
+        final num ms => Duration(milliseconds: ms.toInt()),
+        _ => null,
       },
+      dmMineCount: ((json['dmMessages'] as Map?)?['mine'] as num?)?.toInt() ?? 0,
+      dmTheirsCount: ((json['dmMessages'] as Map?)?['theirs'] as num?)?.toInt() ?? 0,
     );
   }
 }

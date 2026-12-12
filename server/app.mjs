@@ -29,8 +29,10 @@ import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
+import { dayKey, talked, shown as shownStreak } from './streaks.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
+import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
 
 const scrypt = promisify(scryptCb);
@@ -103,7 +105,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -343,7 +345,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const seenName = username => displayNames.get(username) ?? shownName(username);
   // (Only ever given to the person themself, so what they're doing is as they see it.)
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status, user.id) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withStreak(user.id), ...withActivity(user.id, user.status, user.id) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
@@ -501,8 +503,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
     return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
   };
+  // ---------- Talking streaks ----------
+  // Days in a row someone has talked (wrote a message or joined a call; see streaks.mjs), read once at the start and
+  // kept up to date here, so member and friend lists don't need another query.
+  const streaks = new Map();
+  for (const u of db.prepare('SELECT id, streak_days, streak_last FROM users WHERE streak_last IS NOT NULL').all()) {
+    streaks.set(u.id, { days: u.streak_days, last: u.streak_last });
+  }
+  const saveStreak = db.prepare('UPDATE users SET streak_days = ?, streak_last = ? WHERE id = ?');
+  const talkedToday = userId => {
+    const today = dayKey(now());
+    const before = streaks.get(userId) ?? { days: 0, last: null };
+    const after = talked(before, today);
+    if (after.last === before.last) return; // already counted today
+    streaks.set(userId, after);
+    saveStreak.run(after.days, after.last, userId);
+    // The flame appears or its number goes up: their servers, friends and DMs see it.
+    if (shownStreak(after, today) !== shownStreak(before, today)) presenceChanged(userId);
+  };
+  // `streak` is only there while it shows (3 days or more in a row); apps from before ignore it.
+  const withStreak = userId => {
+    const days = streaks.has(userId) ? shownStreak(streaks.get(userId), dayKey(now())) : 0;
+    return days ? { streak: days } : {};
+  };
   // [viewerId]: who it's for (see withActivity).
-  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
+  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withStreak(member.id),
     ...withActivity(member.id, status, viewerId) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
@@ -699,7 +724,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
-    onServerMessage: (...a) => earnXp(...a), media,
+    onServerMessage: (...a) => earnXp(...a), onTalk: userId => talkedToday(userId), media,
     onMessage: info => pushMessage(info) });
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
@@ -2264,6 +2289,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   // ---------- Profile cards ----------
+  const callTimeOf = db.prepare('SELECT ms FROM call_time WHERE user_a = ? AND user_b = ?');
+  const dmCounts = db.prepare(`SELECT msg.user_id, COUNT(*) AS n FROM messages msg JOIN channels c ON c.id = msg.channel_id
+    WHERE c.group_id = ? AND msg.deleted = 0 GROUP BY msg.user_id`);
+  const betweenUs = (me, other) => {
+    const [a, b] = me < other ? [me, other] : [other, me];
+    const dm = q.directWith.get(me, other);
+    const counts = new Map(dm ? dmCounts.all(dm.id).map(r => [r.user_id, r.n]) : []);
+    return { callTimeTogether: callTimeOf.get(a, b)?.ms ?? 0,
+      dmMessages: { mine: counts.get(me) ?? 0, theirs: counts.get(other) ?? 0 } };
+  };
   // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
   app.get('/api/users/:userId', auth, route(req => {
     const other = q.userById.get(req.params.userId);
@@ -2277,7 +2312,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+        ...withCustomStatus(other.id), ...withStreak(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
@@ -2285,6 +2320,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
       ...(serverJoinedAt && { serverJoinedAt }),
+      // You and them: time in calls together (ms) and messages in your DM (yours and theirs).
+      ...(other.id !== me && betweenUs(me, other.id)),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
       // For Destinova's owners and admins only: which app versions they last used, on which platform and when.
@@ -3504,6 +3541,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
   }));
 
@@ -3638,6 +3676,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     },
   });
   if (liveKit?.rooms) setInterval(() => void alone.check(), aloneCheckMs).unref();
+
+  // Time in calls together, for profile cards (see together.mjs).
+  const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
+    ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
+  const together = togetherWatch({ liveKit, now, add: (a, b, ms) => {
+    try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
+  } });
+  if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
   app.post('/api/rooms/:roomId/stay', auth, route(req => {
     const { room } = roomFor(req);
     alone.stay(voiceRoom(room.id), req.user.id);
@@ -3893,6 +3939,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = callChat(req);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
   }));
 

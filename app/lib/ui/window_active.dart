@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'cursors.dart';
 import 'theme.dart' show Appearance;
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
@@ -256,7 +257,7 @@ class FrameAsks {
 /// scroll or type, frames still come at the screen's full rate, so the app feels as quick as it is. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
-class PacedBinding extends WidgetsFlutterBinding {
+class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
@@ -275,10 +276,13 @@ class PacedBinding extends WidgetsFlutterBinding {
   // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
   static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
-  /// Uses it instead of Flutter's own binding (on Windows only). Called first thing in main.
+  /// Uses it instead of Flutter's own binding (on Windows only; the website gets Flutter's own with the cursor sets,
+  /// see cursors.dart). Called first thing in main.
   static void ensureInitialized() {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       PacedBinding._();
+    } else if (kIsWeb) {
+      CursorBinding();
     }
     WidgetsFlutterBinding.ensureInitialized();
   }

@@ -815,6 +815,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
                   area: _behindKey,
                   radius: widget.radius,
                   moving: _onScreen,
+                  outerScroll: _scroll,
                   child: content,
                 ),
               ),
@@ -869,9 +870,14 @@ class CardEffectScope extends InheritedWidget {
     required this.area,
     required this.radius,
     required this.moving,
+    this.outerScroll,
     required super.child,
   });
   final CardDecor decor;
+
+  /// The list the whole card is in: scrolling it moves the banner and the effect together, so the effect over the
+  /// banner needn't be drawn again for it (only for a list inside the card).
+  final ScrollPosition? outerScroll;
 
   /// Where the card draws the effect (the whole card).
   final GlobalKey area;
@@ -882,7 +888,7 @@ class CardEffectScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(CardEffectScope old) =>
-      old.decor != decor || old.area != area || old.radius != radius || old.moving != moving;
+      old.decor != decor || old.area != area || old.radius != radius || old.moving != moving || old.outerScroll != outerScroll;
 }
 
 /// A styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is drawn
@@ -895,6 +901,7 @@ class CardEffectOver extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<CardEffectScope>();
+    final scroll = Scrollable.maybeOf(context)?.position;
     return Stack(
       fit: StackFit.passthrough,
       children: [
@@ -906,8 +913,9 @@ class CardEffectOver extends StatelessWidget {
               area: scope.area,
               radius: scope.radius,
               clock: scope.moving ? _StyledCardState._turn : null,
-              // The card scrolling moves the banner over the effect: drawn again then too.
-              scroll: Scrollable.maybeOf(context)?.position,
+              // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
+              // whole card is in (that redrew the effect on every scroll step for nothing).
+              scroll: scroll == scope.outerScroll ? null : scroll,
             ),
           ),
       ],
@@ -1372,38 +1380,31 @@ class _Frame extends CustomPainter {
         Paint()
           ..color = const Color(0xFFD9A6FF).withValues(alpha: .8 * alpha)
           ..strokeWidth = 1.6 * scale
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.2 * scale),
+          ..strokeCap = StrokeCap.round,
       );
     }
     // A ring pulsing out, twice a loop.
+    // (No blurs in this effect: it's drawn 30 times a second, and its big blurs made scrolling past it lag. A soft
+    // edge is a wider, fainter stroke under the line, and the glows are gradients.)
     final ring = (time * 2) % 1;
-    canvas.drawCircle(
-      center,
-      radius + ring * 90 * scale,
-      Paint()
-        ..color = const Color(0xFFC77DFF).withValues(alpha: .5 * (1 - ring))
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5 * scale * (1 - ring) + .5
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale),
-    );
+    final ringRadius = radius + ring * 90 * scale;
+    final ringWidth = 2.5 * scale * (1 - ring) + .5;
+    final ringColor = const Color(0xFFC77DFF).withValues(alpha: .5 * (1 - ring));
+    final ringPaint = Paint()..style = PaintingStyle.stroke;
+    canvas.drawCircle(center, ringRadius, ringPaint..color = ringColor.withValues(alpha: ringColor.a * .35)..strokeWidth = ringWidth + 4 * scale);
+    canvas.drawCircle(center, ringRadius, ringPaint..color = ringColor..strokeWidth = ringWidth);
     // The orb: a wide glow, a violet body and a bright, nearly white core.
+    final glow = radius * 1.75;
+    canvas.drawCircle(center, glow * 2, Paint()..shader = _softDisc(center, glow, const Color(0xFF9B30FF).withValues(alpha: .45 + .15 * pulse)));
+    final body = radius * 1.06;
     canvas.drawCircle(
       center,
-      radius * 2.2,
-      Paint()
-        ..color = const Color(0xFF9B30FF).withValues(alpha: .45 + .15 * pulse)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * .9),
-    );
-    canvas.drawCircle(
-      center,
-      radius,
+      body,
       Paint()
         ..shader = RadialGradient(
-          colors: const [Color(0xFFFBF2FF), Color(0xFFD08CFF), Color(0xFF8A2BE2)],
-          stops: const [0, .45, 1],
-        ).createShader(Rect.fromCircle(center: center, radius: radius))
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale),
+          colors: const [Color(0xFFFBF2FF), Color(0xFFD08CFF), Color(0xFF8A2BE2), Color(0x008A2BE2)],
+          stops: const [0, .42, .9, 1],
+        ).createShader(Rect.fromCircle(center: center, radius: body)),
     );
   }
 
