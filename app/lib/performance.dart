@@ -17,6 +17,7 @@ import 'audio_mode.dart' show readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'perf_context.dart';
+import 'start_time.dart';
 import 'ui/theme.dart' show Appearance;
 import 'ui/window_active.dart' show FrameAsks, windowActive;
 import 'updater.dart' show appVersion;
@@ -1201,6 +1202,7 @@ class PerformanceRecorder extends ChangeNotifier {
             ' (scale ${(d.devicePixelRatio * 100).round()}%)').join('; ')}',
       );
     }
+    if (StartTime.describe() case final start?) b.writeln(start);
     final look = Appearance.instance;
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
