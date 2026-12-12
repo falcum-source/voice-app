@@ -1155,6 +1155,8 @@ class TextChannel {
     this.position = 0,
     this.slowMode = 0,
     this.slowModeExempt = false,
+    this.linksOnly = false,
+    this.linksOnlyExempt = false,
   });
   final String id;
   final String name;
@@ -1164,6 +1166,11 @@ class TextChannel {
   /// (you can manage messages or channels).
   final int slowMode;
   final bool slowModeExempt;
+
+  /// Links only: every message here has to have a link in it, and whether it leaves you out (you can manage
+  /// messages or channels).
+  final bool linksOnly;
+  final bool linksOnlyExempt;
 
   /// The category it's in (null: none, above them all), and its place there (shared with the voice rooms).
   final String? categoryId;
@@ -1201,6 +1208,8 @@ class TextChannel {
         position: position,
         slowMode: slowMode,
         slowModeExempt: slowModeExempt,
+        linksOnly: linksOnly,
+        linksOnlyExempt: linksOnlyExempt,
       );
 
   factory TextChannel.fromJson(Map<String, dynamic> json) => TextChannel(
@@ -1217,6 +1226,8 @@ class TextChannel {
     position: (json['position'] as num?)?.toInt() ?? 0,
     slowMode: (json['slowMode'] as num?)?.toInt() ?? 0,
     slowModeExempt: json['slowModeExempt'] == true,
+    linksOnly: json['linksOnly'] == true,
+    linksOnlyExempt: json['linksOnlyExempt'] == true,
   );
 }
 
@@ -1988,6 +1999,8 @@ class ChannelPage {
     this.slowMode = 0,
     this.slowModeExempt = false,
     this.slowModeLeft = Duration.zero,
+    this.linksOnly = false,
+    this.linksOnlyExempt = false,
   });
   final String name;
 
@@ -1999,6 +2012,10 @@ class ChannelPage {
   final int slowMode;
   final bool slowModeExempt;
   final Duration slowModeLeft;
+
+  /// Links only: every message here has to have a link in it, and whether it leaves you out.
+  final bool linksOnly;
+  final bool linksOnlyExempt;
 
   /// The DM's or group chat's id (null for a server's channel).
   final String? chatId;
@@ -2037,6 +2054,8 @@ class ChannelPage {
     slowModeLeft: Duration(
       milliseconds: ((json['channel'] as Map<String, dynamic>)['slowModeLeft'] as num?)?.toInt() ?? 0,
     ),
+    linksOnly: (json['channel'] as Map<String, dynamic>)['linksOnly'] == true,
+    linksOnlyExempt: (json['channel'] as Map<String, dynamic>)['linksOnlyExempt'] == true,
   );
 }
 
@@ -3223,6 +3242,8 @@ class Api {
   /// Slow mode: the seconds everyone has to wait between their messages in a channel (0: off).
   Future<void> setSlowMode(String channelId, int seconds) =>
       _send('PATCH', '/api/channels/$channelId', {'slowMode': seconds});
+  Future<void> setLinksOnly(String channelId, bool on) =>
+      _send('PATCH', '/api/channels/$channelId', {'linksOnly': on});
 
   /// The order a server's channels / voice rooms are listed in.
   Future<void> reorderChannels(String groupId, List<String> ids) =>

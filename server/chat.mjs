@@ -128,7 +128,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
-    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode FROM channels
+    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode, links_only FROM channels
       WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -267,6 +267,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     acceptRequest: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, 'accepted')
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = 'accepted'`),
     setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
+    setLinksOnly: db.prepare('UPDATE channels SET links_only = ? WHERE id = ?'),
     // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
     // count, so deleting a message doesn't get around slow mode).
     lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
@@ -402,6 +403,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const limits = linkLimits(group, userId);
     if (limits.noLinks && hasLink(words)) fail(403, 'Your role doesn’t let you send links in this server.');
     return limits.noEmbeds;
+  }
+  /// Links only: a server channel where every message has to have a link in it (pictures, files and polls without one
+  /// are refused too). Those who can manage messages or channels can still write anything there, to explain the
+  /// channel or answer.
+  const linksOnly = (channel, group) => group.kind === 'server' && channel.links_only === 1;
+  const linksOnlyExempt = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  function onlyLinks(channel, group, userId, words) {
+    if (!linksOnly(channel, group) || linksOnlyExempt(group, userId) || hasLink(words)) return;
+    fail(400, `#${channel.name} is for links only: put a link in your message.`);
   }
 
   // ---------- Shapes sent to the app ----------
@@ -806,6 +816,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
       // Slow mode (seconds between messages), and whether it leaves you out.
       ...(group?.kind === 'server' && slowModeOf(c) && { slowMode: slowModeOf(c), ...(exempt && { slowModeExempt: true }) }),
+      // Links only, and whether it leaves you out.
+      ...(group && linksOnly(c, group) && { linksOnly: true, ...(linksOnlyExempt(group, userId) && { linksOnlyExempt: true }) }),
     }));
   }
   // Each channel's unread count. In a private tickets channel others' tickets are only new to those who look after
@@ -996,6 +1008,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         };
         q.setAccess.run(list('viewRoles', channel.view_roles), list('sendRoles', channel.send_roles), channel.id);
       }
+      // Links only (true/false): every message has to have a link.
+      if ('linksOnly' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can be for links only.');
+        const on = req.body.linksOnly === true;
+        if (on !== (channel.links_only === 1)) {
+          q.setLinksOnly.run(on ? 1 : 0, channel.id);
+          audit(group.id, req.user.id, on ? `made #${channel.name} links only` : `let people write anything in #${channel.name} again`);
+        }
+      }
       // Slow mode: seconds between someone's messages, one of SLOW_MODES (0 or null: off).
       if ('slowMode' in req.body) {
         if (group.kind !== 'server') fail(400, 'Only a server’s channels can have slow mode.');
@@ -1043,7 +1064,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           // while you do).
           ...(group.kind === 'server' && slowModeOf(channel) && { slowMode: slowModeOf(channel),
             ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
-          ...(waitLeft > 0 && { slowModeLeft: waitLeft }) },
+          ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
+          ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
         messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
@@ -1060,6 +1082,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
       allowedWords(group, words, enc, req.user.id, channel.id);
+      onlyLinks(channel, group, req.user.id, words);
       const noEmbeds = allowedLinks(group, req.user.id, words, enc);
       let picture = null;
       if (req.body.pictureId) {
@@ -1397,10 +1420,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (message.kind) fail(400, 'That can’t be edited.');
       // A poll's words are its question and options: changing them after people voted would change what they voted for.
       if (pq.poll.get(message.id)) fail(400, 'A poll can’t be edited.');
-      const { group } = channelFor(req, message.channel_id, { send: true });
+      const { channel, group } = channelFor(req, message.channel_id, { send: true });
       mayWriteIn(group, req.user.id);
       const { words, enc } = messageWords(req, group);
       if (words !== message.text) allowedWords(group, words, enc, req.user.id, message.channel_id);
+      if (words !== message.text) onlyLinks(channel, group, req.user.id, words);
       const noEmbeds = words !== message.text ? allowedLinks(group, req.user.id, words, enc) : message.no_embeds === 1;
       if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
@@ -1564,6 +1588,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       notTooSoon(channel, group, req.user.id);
       allowedWords(group, [question, ...given].join('\n'), null, req.user.id, channel.id);
       allowedLinks(group, req.user.id, [question, ...given].join('\n'), null);
+      onlyLinks(channel, group, req.user.id, [question, ...given].join('\n'));
       const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
       if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
         fail(400, 'Choose how long the poll runs (up to 30 days).');

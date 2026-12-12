@@ -1697,6 +1697,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
+  /// Above the message box in a links-only channel.
+  Widget _linksOnlyLine() {
+    final words = chat.linksOnlyExempt
+        ? 'This channel is for links only. It doesn’t apply to you.'
+        : 'This channel is for links only: every message needs a link.';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 8, 16, 0),
+      child: Row(
+        children: [
+          const Icon(Icons.link, size: 15, color: mutedText),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(words, style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// In a server where you're muted: until when, in place of "Message #channel".
   String? get _mutedHint {
     final me = _group?.members.where((m) => m.id == chat.myId).firstOrNull;
@@ -3498,6 +3517,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     ),
             ),
             if (chat.slowMode > 0 && editing == null) _slowModeLine(wait),
+            if (chat.linksOnly) _linksOnlyLine(),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
               child: Row(

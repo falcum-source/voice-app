@@ -757,6 +757,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'slow_mode')) {
     db.exec('ALTER TABLE channels ADD COLUMN slow_mode INTEGER NOT NULL DEFAULT 0');
   }
+  // Links only: every message in the channel has to have a link in it (1: on).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'links_only')) {
+    db.exec('ALTER TABLE channels ADD COLUMN links_only INTEGER NOT NULL DEFAULT 0');
+  }
   // A tickets channel's own settings, as JSON (see ticketSettings in chat.mjs): its ticket types, whether each person
   // sees only their own tickets, votes, the words shown above the list, and the roles that look after its tickets.
   // NULL: the defaults (bug reports, feature requests, questions and other; everyone sees every ticket; votes on).

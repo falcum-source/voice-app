@@ -69,6 +69,10 @@ class ChannelChat extends ChangeNotifier {
   bool slowModeExempt = false;
   DateTime? slowModeUntil;
 
+  /// Links only (a server's channel): every message has to have a link, and whether it leaves you out.
+  bool linksOnly = false;
+  bool linksOnlyExempt = false;
+
   /// How long until you can send again (zero: now).
   Duration get slowModeLeft {
     final until = slowModeUntil;
@@ -201,6 +205,8 @@ class ChannelChat extends ChangeNotifier {
     if (!fromCache) {
       slowMode = page.slowMode;
       slowModeExempt = page.slowModeExempt;
+      linksOnly = page.linksOnly;
+      linksOnlyExempt = page.linksOnlyExempt;
       if (page.slowModeLeft > Duration.zero) {
         final until = DateTime.now().add(page.slowModeLeft);
         if (slowModeUntil == null || until.isAfter(slowModeUntil!)) slowModeUntil = until;
