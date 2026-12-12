@@ -3924,9 +3924,19 @@ class Profile {
     this.badges = const [],
     this.channels = const [],
     this.apps,
+    this.callTimeTogether,
+    this.dmMineCount = 0,
+    this.dmTheirsCount = 0,
   });
   final User user;
   final ProfileLook look;
+
+  /// How long you and they have been in calls together (null on your own card, or from an older server).
+  final Duration? callTimeTogether;
+
+  /// Messages in your DM with them: yours and theirs.
+  final int dmMineCount;
+  final int dmTheirsCount;
 
   /// The Twitch and YouTube channels they linked and chose to show.
   final List<LinkedChannel> channels;
@@ -3967,7 +3977,12 @@ class Profile {
       apps: switch (json['apps']) {
         final List list => [for (final a in list) AppSeen.fromJson(a as Map<String, dynamic>)],
         _ => null,
+      },      callTimeTogether: switch (json['callTimeTogether']) {
+        final num ms => Duration(milliseconds: ms.toInt()),
+        _ => null,
       },
+      dmMineCount: ((json['dmMessages'] as Map?)?['mine'] as num?)?.toInt() ?? 0,
+      dmTheirsCount: ((json['dmMessages'] as Map?)?['theirs'] as num?)?.toInt() ?? 0,
     );
   }
 }

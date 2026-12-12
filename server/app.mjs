@@ -32,6 +32,7 @@ import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { dayKey, talked, shown as shownStreak } from './streaks.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
+import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
 
 const scrypt = promisify(scryptCb);
@@ -104,7 +105,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -2288,6 +2289,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   // ---------- Profile cards ----------
+  const callTimeOf = db.prepare('SELECT ms FROM call_time WHERE user_a = ? AND user_b = ?');
+  const dmCounts = db.prepare(`SELECT msg.user_id, COUNT(*) AS n FROM messages msg JOIN channels c ON c.id = msg.channel_id
+    WHERE c.group_id = ? AND msg.deleted = 0 GROUP BY msg.user_id`);
+  const betweenUs = (me, other) => {
+    const [a, b] = me < other ? [me, other] : [other, me];
+    const dm = q.directWith.get(me, other);
+    const counts = new Map(dm ? dmCounts.all(dm.id).map(r => [r.user_id, r.n]) : []);
+    return { callTimeTogether: callTimeOf.get(a, b)?.ms ?? 0,
+      dmMessages: { mine: counts.get(me) ?? 0, theirs: counts.get(other) ?? 0 } };
+  };
   // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
   app.get('/api/users/:userId', auth, route(req => {
     const other = q.userById.get(req.params.userId);
@@ -2309,6 +2320,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
       ...(serverJoinedAt && { serverJoinedAt }),
+      // You and them: time in calls together (ms) and messages in your DM (yours and theirs).
+      ...(other.id !== me && betweenUs(me, other.id)),
       ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
       ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
       // For Destinova's owners and admins only: which app versions they last used, on which platform and when.
@@ -3663,6 +3676,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     },
   });
   if (liveKit?.rooms) setInterval(() => void alone.check(), aloneCheckMs).unref();
+
+  // Time in calls together, for profile cards (see together.mjs).
+  const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
+    ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
+  const together = togetherWatch({ liveKit, now, add: (a, b, ms) => {
+    try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
+  } });
+  if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
   app.post('/api/rooms/:roomId/stay', auth, route(req => {
     const { room } = roomFor(req);
     alone.stay(voiceRoom(room.id), req.user.id);
