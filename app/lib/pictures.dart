@@ -2,8 +2,9 @@
 // downloaded so scrolling back doesn't load them again.
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 
 import 'api.dart';
 import 'ui/settled.dart';
@@ -13,11 +14,23 @@ class Pictures {
   Pictures._();
   static final instance = Pictures._();
   static const _keep = 80;
-  static const _keepBytes = 30 << 20;
+  // Phones have less memory to spare (and on a phone it all counts against the app): less kept there.
+  static final _keepBytes =
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android)
+      ? 16 << 20
+      : 30 << 20;
 
   final _loaded = <String, Future<Uint8List?>>{};
   final _sizes = <String, int>{};
   final _gifs = <String>{}; // ids of the loaded ones that are GIFs
+
+  /// Lets go of every picture kept (iOS or Android said memory is low): ones on screen are held by their own widget,
+  /// the rest download again when they're next shown.
+  void forget() {
+    _loaded.clear();
+    _sizes.clear();
+    _gifs.clear();
+  }
 
   /// The picture files kept now (not decoded), in bytes; for the performance report.
   int get keptBytes => _sizes.values.fold(0, (a, b) => a + b);
@@ -85,12 +98,17 @@ class Pictures {
     case 'image/webp':
       if (n < 30) return null;
       final chunk = String.fromCharCodes(bytes, 12, 16);
-      if (chunk == 'VP8X') return _sized((data.getUint32(24, Endian.little) & 0xFFFFFF) + 1, (data.getUint32(27, Endian.little) & 0xFFFFFF) + 1);
+      if (chunk == 'VP8X')
+        return _sized(
+          (data.getUint32(24, Endian.little) & 0xFFFFFF) + 1,
+          (data.getUint32(27, Endian.little) & 0xFFFFFF) + 1,
+        );
       if (chunk == 'VP8L') {
         final bits = data.getUint32(21, Endian.little);
         return _sized((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
       }
-      if (chunk == 'VP8 ') return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
+      if (chunk == 'VP8 ')
+        return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
       return null;
     case 'image/jpeg':
       var turned = false;

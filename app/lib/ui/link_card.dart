@@ -32,6 +32,13 @@ class LinkCards {
   final _pictures = <String, Future<Uint8List?>>{};
   final _pictureBytes = <String, int>{}; // the size of each one loaded
 
+  /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
+  void forgetPictures() {
+    _pictures.clear();
+    _pictureBytes.clear();
+    Pictures.linkPictureBytes = 0;
+  }
+
   /// Each picture's size (from its header), kept long after its bytes are let go: when it's fetched again (scrolled
   /// back to after many other GIFs), its place while loading is already its own size. A place of another size
   /// (16:9) that then changed when the picture came made the chat jump while scrolling.
