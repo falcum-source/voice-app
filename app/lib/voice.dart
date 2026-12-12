@@ -404,7 +404,7 @@ class MicProcessing {
 /// How sharp and smooth your shared screen goes out. Higher needs a faster upload (see [uploadMbps]).
 enum ScreenQuality {
   p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
-  p1080fps60('1080p, 60 fps', 'Smooth and sharp.', 1920, 1080, 60, 10000),
+  p1080fps60('1080p, 60 fps', 'Smooth and sharp.', 1920, 1080, 60, 12000),
   p1440fps60('1440p, 60 fps', 'The sharpest.', 2560, 1440, 60, 16000);
 
   const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
@@ -749,8 +749,9 @@ class VoiceController extends ChangeNotifier {
         _codecGone.add('av1');
         codecTrouble['av1'] = 'this graphics card has no AV1 encoder';
       }
-      final kbps = prefs.getInt('screenKbps');
-      screenKbps = screenBitrates.contains(kbps) ? kbps : null;
+      // The bitrate is fixed per quality now (1080p 12 Mbit/s, 1440p 16): one picked by hand before is dropped.
+      if (prefs.containsKey('screenKbps')) unawaited(prefs.remove('screenKbps'));
+      screenKbps = null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
       // The phone apps have no input mode setting for now (phoneInputMode): always voice activity.
       pushToTalk = (phoneInputMode || !isPhone) && (prefs.getBool('pttOn') ?? false);

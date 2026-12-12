@@ -388,27 +388,6 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               '${_sizeNote()}',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
-            if (VoiceController.choosesWhatToShare) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  const Text('Bitrate', style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 12),
-                  DropdownBox<int?>(
-                    value: _bitrateAllowed(context, widget.voice.screenKbps) ? widget.voice.screenKbps : null,
-                    items: [
-                      DropdownMenuItem<int?>(value: null, child: Text('Automatic (${_mbps(_quality.kbps)})')),
-                      for (final k in VoiceController.screenBitrates)
-                        if (_bitrateAllowed(context, k)) DropdownMenuItem<int?>(value: k, child: Text(_mbps(k))),
-                    ],
-                    onChanged: (k) async {
-                      await widget.voice.setScreenKbps(k);
-                      if (mounted) setState(() {});
-                    },
-                  ),
-                ],
-              ),
-            ],
             if (_canBetter) ...[
               const SizedBox(height: 10),
               const Text(
@@ -747,9 +726,6 @@ class SharedScreens extends StatelessWidget {
   }
 }
 
-/// A bitrate in kbit/s, as Mbit/s.
-String _mbps(int kbps) => '${kbps % 1000 == 0 ? kbps ~/ 1000 : (kbps / 1000).toStringAsFixed(1)} Mbit/s';
-
 /// About how much upload sharing at [q] takes with the bitrate picked (see VoiceController.screenKbps), in Mbit/s.
 int _uploadMbps(VoiceController voice, ScreenQuality q) =>
     ((voice.kbpsFor(q) + q.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
@@ -770,7 +746,6 @@ class _LiveQualityButton extends StatelessWidget {
       tooltip: 'Stream quality',
       onSelected: (picked) => switch (picked) {
         ScreenQuality q => voice.setLiveScreenQuality(q),
-        (int? kbps,) => voice.setScreenKbps(kbps),
         _ => null,
       },
       itemBuilder: (context) => [
@@ -795,20 +770,6 @@ class _LiveQualityButton extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-        const PopupMenuDivider(),
-        PopupMenuItem<Object>(enabled: false, height: 32, child: Text('Bitrate', style: hint)),
-        PopupMenuItem<Object>(
-          value: const (null,),
-          height: 36,
-          child: Row(children: [check(voice.screenKbps == null), Text('Automatic (${_mbps(current.kbps)})')]),
-        ),
-        for (final k in VoiceController.screenBitrates)
-          PopupMenuItem<Object>(
-            value: (k,),
-            enabled: _bitrateAllowed(context, k) || voice.screenKbps == k,
-            height: 36,
-            child: Row(children: [check(voice.screenKbps == k), Text(_mbps(k))]),
           ),
       ],
       child: Padding(
@@ -2163,6 +2124,3 @@ bool _lockedFor(BuildContext context, ScreenQuality q) => q == ScreenQuality.p14
 
 /// The next quality down from 1440p.
 ScreenQuality _below1440(ScreenQuality q) => q == ScreenQuality.p1440fps60 ? ScreenQuality.p1080fps60 : q;
-
-/// Bitrates above 12 Mbit/s (1440p's 16) are for members too.
-bool _bitrateAllowed(BuildContext context, int? kbps) => kbps == null || kbps <= 12000 || _members1440(context);
