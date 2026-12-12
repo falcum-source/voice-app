@@ -124,6 +124,7 @@ struct UsageDetail {
   double heaps_used_mb = -1;    // of the heaps, handed out (the rest is kept free in them)
   double big_blocks_mb = -1;    // of the private memory, in blocks of 16 MB or more (picture and video buffers,
   int big_blocks = 0;           //   Dart's memory), and how many
+  std::string big_blocks_detail;  // each of them: "17 MB of 64 reserved (graphics), 16 MB, …"
   double image_mb = -1;         // program files (the app's and Windows' DLLs)
   double mapped_mb = -1;        // files and shared memory mapped in
 };

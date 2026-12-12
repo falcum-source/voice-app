@@ -65,6 +65,7 @@ Future<UsageDetail?> readUsageDetail() async {
     heapsUsedMb: _number(got['heapsUsedMb']),
     bigBlocksMb: _number(got['bigBlocksMb']),
     bigBlocks: (got['bigBlocks'] as num?)?.toInt() ?? 0,
+    bigBlocksDetail: got['bigBlocksDetail'] as String?,
     imageMb: _number(got['imageMb']),
     mappedMb: _number(got['mappedMb']),
   );

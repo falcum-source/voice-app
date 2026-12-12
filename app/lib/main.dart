@@ -14,6 +14,7 @@ import 'background_warning.dart';
 import 'crash_reports.dart';
 import 'device_heat.dart';
 import 'freeze_watch.dart';
+import 'graphics_cache.dart';
 import 'incoming_links.dart';
 import 'activity.dart';
 import 'idle.dart';
@@ -52,6 +53,8 @@ Future<void> main(List<String> args) async {
   // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
   // plenty (they're decoded at the size they're shown), and the app's memory stays lower.
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
+  // Windows: the drawing's own cache kept smaller too (graphics_cache.dart).
+  GraphicsCache.start();
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
   IncomingLinks.instance.start();
   // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
