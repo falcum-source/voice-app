@@ -1,0 +1,251 @@
+// LiveKit carries the live audio. This server only hands out short-lived access tokens (signed with the LiveKit
+// API secret) and asks LiveKit who is in each room. Works the same with LiveKit Cloud or a self-hosted server:
+// only LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET change.
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+
+const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
+
+export function signToken({ apiKey, apiSecret }, { identity, name, metadata, grants, ttlSeconds = 6 * 3600 }) {
+  const now = Math.floor(Date.now() / 1000);
+  const body = { iss: apiKey, nbf: now - 10, exp: now + ttlSeconds, ...(identity && { sub: identity, jti: identity + ':' + now }), ...(name && { name }),
+    ...(metadata && { metadata }), video: grants };
+  const unsigned = b64({ alg: 'HS256', typ: 'JWT' }) + '.' + b64(body);
+  return unsigned + '.' + createHmac('sha256', apiSecret).update(unsigned).digest('base64url');
+}
+
+// A message LiveKit posted to our webhook address (its `webhook` setting: it says the moment someone joins or leaves
+// a room, or starts or stops sharing). Returns the event, or null when it isn't LiveKit's: the Authorization header
+// is a token signed with our API secret (as the ones we make), valid for a few minutes, that holds the SHA-256 of
+// the body exactly as sent.
+export function readWebhook({ apiKey, apiSecret }, authorization, body, now = Date.now()) {
+  if (!apiSecret || !Buffer.isBuffer(body)) return null;
+  const [head, claims, signature, ...more] = String(authorization ?? '').replace(/^Bearer\s+/i, '').split('.');
+  if (!head || !claims || !signature || more.length) return null;
+  try {
+    if (JSON.parse(Buffer.from(head, 'base64url').toString()).alg !== 'HS256') return null;
+    const expected = createHmac('sha256', apiSecret).update(head + '.' + claims).digest();
+    const given = Buffer.from(signature, 'base64url');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+    const said = JSON.parse(Buffer.from(claims, 'base64url').toString());
+    const seconds = now / 1000;
+    if (said.iss !== apiKey || !(said.exp > seconds - 60) || said.nbf > seconds + 60) return null;
+    if (said.sha256 !== createHash('sha256').update(body).digest('base64')) return null;
+    const event = JSON.parse(body.toString('utf8'));
+    return event && typeof event === 'object' ? event : null;
+  } catch {
+    return null;
+  }
+}
+
+// How someone in a voice room is doing, for the people who aren't in it: their microphone off, deafened, sharing their
+// screen. [said] is what their app told the server (POST /api/rooms/:id/state: push to talk only silences the
+// microphone between presses, and deafened isn't visible to LiveKit); without it, as from older apps, the microphone
+// track tells. A moderator's mute (no publishing) is off too. LiveKit's JSON may give enums as names or numbers
+// (TrackSource: MICROPHONE 2, SCREEN_SHARE 3).
+export function voiceState(p, said = null) {
+  if (!p && !said) return {}; // LiveKit didn't say: nothing rather than everyone muted
+  const tracks = Array.isArray(p?.tracks) ? p.tracks : [];
+  const is = (t, name, n) => t?.source === name || t?.source === n;
+  const deafened = said?.deafened === true;
+  const cantTalk = (p?.permission?.canPublish ?? p?.permission?.can_publish) === false;
+  const micOff = said ? said.micOff === true : !tracks.some(t => is(t, 'MICROPHONE', 2) && !t.muted);
+  return { muted: Boolean(micOff || deafened || cantTalk), deafened, sharing: tracks.some(t => is(t, 'SCREEN_SHARE', 3)) };
+}
+
+export function liveKit(config) {
+  const ready = Boolean(config.url && config.apiKey && config.apiSecret);
+  // The server API lives on the same host as the client address, over http(s) instead of ws(s).
+  const apiBase = ready ? config.url.replace(/^ws(s?):\/\//, 'http$1://').replace(/\/$/, '') : '';
+
+  async function call(method, body, grants) {
+    const token = signToken(config, { grants, ttlSeconds: 60 });
+    const response = await fetch(`${apiBase}/twirp/livekit.RoomService/${method}`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 404) return null; // room not running
+    if (!response.ok) throw new Error(`LiveKit ${method} answered ${response.status}`);
+    return response.json();
+  }
+
+  let checked = { at: 0, result: null };
+  const occupantCache = new Map();
+  // The asks to LiveKit that are under way, by room: everyone who wants to know meanwhile waits for the same one
+  // (after a change, everyone with the group open asks at the same moment).
+  const asks = new Map();
+  // When LiveKit last told us of a change itself (see webhook below): for ten minutes from then it's trusted to, and
+  // answers are kept longer. (Not for good: if its messages stop coming, it's asked as often as before again.)
+  let pushedAt = 0;
+  const pushing = () => Date.now() - pushedAt < 10 * 60e3;
+  const keepMs = () => pushing() ? 15000 : 2000;
+  const forget = room => { occupantCache.delete(room); asks.delete(room); };
+  // Everyone in a room as LiveKit describes them (identity, tracks, attributes, permission).
+  async function people(room) {
+    if (!ready) return [];
+    try {
+      const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
+      return result?.participants ?? [];
+    } catch { return []; }
+  }
+  // Finds out who's in each of [rooms] that isn't known freshly. A room forgotten while it was being asked about is
+  // asked about again: the answer under way may be from before whatever made it forgotten.
+  async function refresh(rooms) {
+    for (let round = 0; round < 3; round++) {
+      const fresh = Date.now() - keepMs();
+      const needed = rooms.filter(room => !(occupantCache.get(room)?.at > fresh));
+      if (!needed.length) return;
+      const unasked = needed.filter(room => !asks.has(room));
+      if (unasked.length) {
+        const ask = (async () => {
+          try {
+            const listed = await call('ListRooms', { names: unasked }, { roomList: true });
+            const busy = new Set((listed?.rooms ?? []).map(r => r.name));
+            await Promise.all(unasked.map(async room => {
+              const found = busy.has(room) ? await people(room) : [];
+              if (asks.get(room) !== ask) return; // forgotten meanwhile
+              occupantCache.set(room, { at: Date.now(), ids: found.map(p => p.identity), people: new Map(found.map(p => [p.identity, p])) });
+            }));
+            return true;
+          } catch {
+            // LiveKit didn't answer: show the rooms as empty rather than not at all.
+            return false;
+          } finally {
+            for (const room of unasked) if (asks.get(room) === ask) asks.delete(room);
+          }
+        })();
+        for (const room of unasked) asks.set(room, ask);
+      }
+      const answered = await Promise.all([...new Set(needed.map(room => asks.get(room)).filter(Boolean))]);
+      if (answered.includes(false)) return;
+    }
+  }
+  return {
+    ready,
+    // Whether LiveKit accepts our keys (checked at most once a minute): 'ok', 'not set up' or 'keys rejected'.
+    async status() {
+      if (!ready) return 'not set up';
+      if (Date.now() - checked.at < 60e3) return checked.result;
+      let result;
+      try {
+        const token = signToken(config, { grants: { roomList: true }, ttlSeconds: 60 });
+        const response = await fetch(`${apiBase}/twirp/livekit.RoomService/ListRooms`, {
+          method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000),
+        });
+        result = response.ok ? 'ok' : response.status === 401 ? 'keys rejected' : `LiveKit answered ${response.status}`;
+      } catch { result = 'LiveKit unreachable'; }
+      checked = { at: Date.now(), result };
+      return result;
+    },
+    url: config.url,
+    // Only needed to get in: LiveKit refreshes it while connected, so it can be short-lived. A removed member's
+    // old pass stops working within minutes.
+    // The device id goes in the participant's metadata, so a copy of you left behind by a closed app can be found.
+    // With canPublish false (someone muted) they can listen but not talk or share their screen.
+    // There's deliberately no canPublishSources list: microphone, camera and screen share are all allowed, and a
+    // moderator's mute (canPublish false) blocks all three, the camera included.
+    joinToken: (room, identity, name, device, { canPublish = true } = {}) => signToken(config, {
+      identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
+      grants: { room, roomJoin: true, canPublish, canSubscribe: true, canPublishData: true },
+    }),
+    // Lets someone already in a room talk, or stops them (LiveKit takes their microphone and screen off at once).
+    // Nothing happens if they aren't in it.
+    async setCanPublish(room, identity, canPublish) {
+      if (!ready) return;
+      await call('UpdateParticipant', { room, identity, permission: { canSubscribe: true, canPublish, canPublishData: true } },
+        { room, roomAdmin: true }).catch(() => {});
+      forget(room);
+    },
+    // A message posted to our webhook address: the event if it's really LiveKit's (see readWebhook), else null.
+    webhook(authorization, body) {
+      const event = ready ? readWebhook(config, authorization, body) : null;
+      if (event) pushedAt = Date.now();
+      return event;
+    },
+    // Whether LiveKit tells us of changes itself (it has, in the last ten minutes).
+    get pushing() { return pushing(); },
+    // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms are
+    // running (most aren't), and only those are asked who's in them. Answers are reused for two seconds, since
+    // everyone with the group open asks every few seconds; for fifteen once LiveKit tells us of changes itself (the
+    // room is then forgotten the moment anything happens in it).
+    // Every running room is asked, whatever its num_participants says: a self-hosted LiveKit can list a room with
+    // people in it as 0, and then everyone not in it saw it empty (only LiveKit Cloud's count could be trusted).
+    // [wait] (ms): answer by then even if LiveKit hasn't yet, with what was known before (empty rooms if nothing);
+    // its answer still comes into the cache for the next ask. Lists that only show who's in voice (the DM list, the
+    // server list) use it: a new message's notification waits for those lists, and a slow LiveKit held it back.
+    async occupants(rooms, { wait = Infinity } = {}) {
+      const out = new Map(rooms.map(room => [room, []]));
+      if (!ready || !rooms.length) return out;
+      const asking = refresh(rooms);
+      if (wait === Infinity) await asking;
+      else {
+        let timer;
+        await Promise.race([asking, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
+        clearTimeout(timer);
+      }
+      for (const room of rooms) out.set(room, occupantCache.get(room)?.ids ?? []);
+      if (occupantCache.size > 5000) occupantCache.clear();
+      return out;
+    },
+    // How many people are in voice right now, and in how many rooms and calls (null when LiveKit doesn't answer).
+    async inVoice() {
+      if (!ready) return { people: 0, rooms: 0 };
+      try {
+        const listed = await call('ListRooms', {}, { roomList: true });
+        const busy = (listed?.rooms ?? []).map(r => r.num_participants ?? r.numParticipants ?? 0).filter(n => n > 0);
+        return { people: busy.reduce((a, b) => a + b, 0), rooms: busy.length };
+      } catch {
+        return null;
+      }
+    },
+    // The names of the rooms running right now (some may be empty).
+    async rooms() {
+      if (!ready) return [];
+      const listed = await call('ListRooms', {}, { roomList: true });
+      return (listed?.rooms ?? []).map(r => r.name);
+    },
+    // Drops what's remembered about a room, so the next look asks LiveKit again.
+    forget,
+    // Whether LiveKit's answer about a room is at hand (not when it didn't answer, or isn't set up).
+    known: room => occupantCache.get(room)?.at > Date.now() - keepMs(),
+    // Who is in a room right now: identities (our user ids) only.
+    async participants(room) {
+      return (await people(room)).map(p => p.identity);
+    },
+    people,
+    // Each person in [room] as LiveKit described them in the last occupants() answer: id → participant.
+    described(room) {
+      return occupantCache.get(room)?.people ?? new Map();
+    },
+    // Ends a room for everyone in it (room or group deleted).
+    async removeAll(room) {
+      if (!ready) return;
+      forget(room);
+      await call('DeleteRoom', { room }, { room, roomCreate: true }).catch(() => {});
+    },
+    // Removes you from a room if you're there from this device: an app that was closed or crashed can leave a copy
+    // of you behind for a while, and the app clears it when it opens again.
+    // [before] (ms): only a connection made before then (apps switching rooms said "left" while already joining
+    // the next one, and were taken out of it).
+    async removeDevice(room, identity, device, before = Infinity) {
+      if (!ready) return;
+      forget(room);
+      try {
+        const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
+        const stale = (result?.participants ?? []).filter(p => {
+          if (p.identity !== identity) return false;
+          const ms = Number(p.joined_at_ms ?? p.joinedAtMs ?? NaN);
+          const joined = Number.isFinite(ms) && ms > 0 ? ms : Number(p.joined_at ?? p.joinedAt ?? NaN) * 1000;
+          // Seconds only: a join in the same second counts as after.
+          if (Number.isFinite(joined) && joined > 0 && joined >= (ms > 0 ? before : before - 1000)) return false;
+          try { return JSON.parse(p.metadata || '{}').device === device; } catch { return false; }
+        });
+        if (stale.length) await this.removeParticipant(room, identity);
+      } catch {}
+    },
+    async removeParticipant(room, identity) {
+      if (!ready) return;
+      forget(room);
+      await call('RemoveParticipant', { room, identity }, { room, roomAdmin: true }).catch(() => {});
+    },
+  };
+}

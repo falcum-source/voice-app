@@ -1,0 +1,23 @@
+{
+  "name": "destinova-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "dependencies": {
+    "express": "5.2.1",
+    "nodemailer": "^10.6.4"
+  },
+  "optionalDependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-node": "^4.22.0",
+    "nsfwjs": "^4.3.0",
+    "sharp": "^0.35.6"
+  }
+}

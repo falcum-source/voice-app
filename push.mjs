@@ -1,0 +1,266 @@
+// Push notifications for the iPhone app, through Apple (APNs). The app can't keep a connection open in the background
+// (iOS freezes it a few seconds after you leave it), so without these nothing tells you about a DM or a mention while
+// it's closed. The app sends its device token (POST /api/me/push) once you allow notifications; a new DM or group chat
+// message, or an @mention of you or a reply to you in a server, is then sent to each of your iPhones, as you chose in
+// Settings → Notifications (each kind's "Notification", muted servers, Do not disturb). While the app is open in
+// front it doesn't show them (it tells you itself).
+//
+// Reading a chat on another device (the PC app, the website, another iPhone or iPad) takes its pushes out of
+// Notification Centre again: the server sends the iPhone a push iOS doesn't show (`read`), which wakes the app for a
+// moment to remove them (AppDelegate.swift).
+//
+// Off unless APNS_KEY_ID, APNS_TEAM_ID and the key (APNS_KEY_FILE: the .p8 file from Apple's developer site, or
+// APNS_KEY: its text) are set. The token is kept with the sign-in it came with, so signing out stops them.
+import { createPrivateKey, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import http2 from 'node:http2';
+
+const HOSTS = { production: 'https://api.push.apple.com', sandbox: 'https://api.sandbox.push.apple.com' };
+
+/// Sends to Apple: `send(token, sandbox, payload, headers)` → { status, reason }. Off (null) without a key.
+export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect } = {}) {
+  keyId = keyId?.trim();
+  teamId = teamId?.trim();
+  let pem = key?.trim();
+  if (!pem && keyFile?.trim()) {
+    try { pem = readFileSync(keyFile.trim(), 'utf8'); } catch (error) { console.error('APNS_KEY_FILE:', error.message); }
+  }
+  if (!keyId || !teamId || !pem) return null;
+  // A key pasted on one line (\n written out) still reads.
+  const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
+  const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
+  let jwt = null;
+  let jwtAt = 0;
+  // Apple wants a new one at most every 20 minutes and at least every hour.
+  const bearer = () => {
+    if (!jwt || Date.now() - jwtAt > 40 * 60e3) {
+      jwtAt = Date.now();
+      const head = `${b64({ alg: 'ES256', kid: keyId })}.${b64({ iss: teamId, iat: Math.floor(jwtAt / 1000) })}`;
+      jwt = `${head}.${sign('sha256', Buffer.from(head), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+    }
+    return jwt;
+  };
+  const sessions = {};
+  const session = host => {
+    let s = sessions[host];
+    if (!s || s.closed || s.destroyed) {
+      s = sessions[host] = connect(host);
+      s.on('error', () => { if (sessions[host] === s) delete sessions[host]; });
+      s.on('goaway', () => { if (sessions[host] === s) delete sessions[host]; });
+      s.unref?.();
+    }
+    return s;
+  };
+  return {
+    send: (token, sandbox, payload, headers = {}) => new Promise(resolve => {
+      let req;
+      try {
+        req = session(sandbox ? HOSTS.sandbox : HOSTS.production).request({
+          ':method': 'POST', ':path': `/3/device/${token}`, authorization: `bearer ${bearer()}`,
+          'apns-topic': topic, 'apns-push-type': 'alert', 'apns-priority': '10', ...headers,
+        });
+      } catch (error) {
+        resolve({ status: 0, reason: error.message });
+        return;
+      }
+      let status = 0;
+      let body = '';
+      req.setTimeout(15e3, () => req.close());
+      req.on('response', h => { status = h[':status']; });
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        let reason = null;
+        try { reason = body ? JSON.parse(body).reason : null; } catch {}
+        resolve({ status, reason });
+      });
+      req.on('error', error => resolve({ status: 0, reason: error.message }));
+      req.end(JSON.stringify(payload));
+    }),
+  };
+}
+
+const KINDS = ['dm', 'groupChat', 'mention', 'reply'];
+
+/// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
+export function createPush({ db, now, sender, fail }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session TEXT NOT NULL,
+    sandbox INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS push_devices_by_user ON push_devices(user_id);
+  -- Chats someone was sent a push about and hasn't read since ('dm:…' or 'group:…', the push's target): only those
+  -- need taking out of Notification Centre once they're read somewhere else (see read below).
+  CREATE TABLE IF NOT EXISTS push_shown (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    PRIMARY KEY (user_id, target)
+  )`);
+  const q = {
+    save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox`),
+    remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
+    forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
+    // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
+    devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
+      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
+    name: db.prepare('SELECT username FROM users WHERE id = ?'),
+    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
+    shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
+    unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
+    // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
+    all: db.prepare(`SELECT d.token, d.sandbox, d.created_at, u.username, u.status,
+        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session) AS signed_in
+      FROM push_devices d JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC LIMIT 500`),
+  };
+
+  // What happened to the last pushes, for /api/admin/push (the server's admins can't see the server's log from
+  // anywhere): Apple's answer, or why none was sent. Kept in memory only, newest last.
+  const recent = [];
+  const note = entry => {
+    recent.push({ at: now(), ...entry });
+    if (recent.length > 100) recent.shift();
+  };
+
+  // People whose pushes come without a sound for now (user id → until when): an iPhone in a voice room with the
+  // "silent notifications in voice" fix asks for this, renewing it every minute, as friends heard the sound through its mic.
+  const quietUntil = new Map();
+
+  function routes(app, { auth, route, limiter }) {
+    // { token: the hex device token, sandbox: true for a development build }
+    app.post('/api/me/push', auth, limiter(30, 600e3, req => req.user.id), route(req => {
+      const token = String(req.body?.token ?? '').toLowerCase();
+      if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
+      q.save.run(token, req.user.id, req.tokenHash, req.body?.sandbox === true ? 1 : 0, now());
+      note({ event: 'token saved', user: req.user.username, token: token.slice(-6), sandbox: req.body?.sandbox === true });
+      return { ok: true, on: Boolean(sender) };
+    }));
+    // { seconds: how long pushes stay silent, at most 10 minutes; 0 ends it }
+    app.post('/api/me/push/quiet', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+      const seconds = Math.min(600, Math.max(0, Number(req.body?.seconds) || 0));
+      if (seconds > 0) quietUntil.set(req.user.id, now() + seconds * 1000);
+      else quietUntil.delete(req.user.id);
+      return { ok: true };
+    }));
+    app.delete('/api/me/push', auth, route(req => {
+      q.remove.run(String(req.body?.token ?? req.query.token ?? '').toLowerCase(), req.user.id);
+      return { ok: true };
+    }));
+  }
+
+  // What the person chose for [kind] (on by default), and whether they muted the server.
+  function wants(device, kind, groupId) {
+    if (device.status === 'dnd') return false;
+    let n = null;
+    try { n = JSON.parse(device.settings ?? '{}')?.notifications; } catch {}
+    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return false;
+    return n?.choices?.[kind]?.notify !== false;
+  }
+
+  /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed, from }) on their iPhones.
+  /// `sealed`: an encrypted message for the iPhone to open itself ({ c: chat, v: key version, m: the scrambled words,
+  /// k: the chat key locked for them }); iOS then runs the app's notification extension before showing it.
+  /// `from`: who sent it ({ u: username, p: a signed link to their picture or null }); the extension then shows it as
+  /// a message from them, with their picture and the app's logo in its corner.
+  function tell(recipients) {
+    if (!sender) return;
+    for (const r of recipients) {
+      if (!KINDS.includes(r.kind)) continue;
+      let devices;
+      try { devices = q.devices.all(r.userId); } catch (error) {
+        note({ event: 'error', kind: r.kind, reason: error.message });
+        continue;
+      }
+      if (!devices.length) note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
+      for (const d of devices) {
+        if (!wants(d, r.kind, r.groupId)) {
+          note({ event: 'skipped (their choice, muted or Do not disturb)', kind: r.kind, user: d.username, token: d.token.slice(-6) });
+          continue;
+        }
+        let sound = !((quietUntil.get(r.userId) ?? 0) > now());
+        if (sound) try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
+        const payload = {
+          aps: {
+            alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
+            ...(sound && { sound: 'default' }),
+            'thread-id': r.target,
+            ...((r.sealed || r.from) && { 'mutable-content': 1 }),
+          },
+          target: r.target,
+          ...(r.sealed && { e: r.sealed }),
+          ...(r.from && { f: r.from }),
+        };
+        q.show.run(r.userId, r.target);
+        sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
+      }
+    }
+  }
+
+  // Apple's answer to a push, kept for the admins' check.
+  const answered = (d, entry) => ({ status, reason }) => {
+    note({ ...entry, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
+    // The app was deleted, or the token is no longer good: no more sends to it.
+    if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
+      q.forget.run(d.token);
+    } else if (status !== 200) {
+      console.error(`Push to an iPhone failed: ${status} ${reason ?? ''}`);
+    }
+  };
+
+  /// Whether [userId] was sent a push about [target] and hasn't read it since.
+  const shown = (userId, target) => Boolean(sender) && q.shown.get(userId, target) !== undefined;
+
+  /// [userId] read these chats ([targets], each a push's `target`) on the device signed in as [session]: their pushes
+  /// leave Notification Centre and the lock screen on their iPhones and iPads (the one they read it on takes its own
+  /// away). Sent as a push iOS doesn't show: it wakes the app for a moment, which removes them (AppDelegate.swift).
+  /// iOS doesn't pass it on to an app swiped away in the app switcher; opening the app clears them then.
+  function read(userId, targets, session = null) {
+    if (!sender) return;
+    const read = targets.filter(target => q.unshow.run(userId, target).changes > 0);
+    if (!read.length) return;
+    let devices;
+    try { devices = q.devices.all(userId); } catch (error) {
+      note({ event: 'error', kind: 'read', reason: error.message });
+      return;
+    }
+    for (const d of devices) {
+      if (d.session === session) continue;
+      // A push holds 4 KB: many chats read at once ("mark all read") go in several.
+      for (let i = 0; i < read.length; i += 60) {
+        sender.send(d.token, d.sandbox === 1, { aps: { 'content-available': 1 }, read: read.slice(i, i + 60) },
+          { 'apns-push-type': 'background', 'apns-priority': '5' }).then(answered(d, { event: 'read' }), () => {});
+      }
+    }
+  }
+
+  /// For the server's admins (GET /api/admin/push): whether Apple's key is set, the saved iPhones and the last pushes.
+  function report() {
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      on: Boolean(sender),
+      devices: q.all.all().map(d => ({
+        user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, signedIn: d.signed_in === 1,
+        doNotDisturb: d.status === 'dnd', savedAt: iso(d.created_at),
+      })),
+      recent: recent.map(e => ({ ...e, at: iso(e.at) })).reverse(),
+    };
+  }
+
+  /// A test push to [username]'s iPhones (admins), whatever their choices: Apple's answers show up in report().
+  function test(username) {
+    const user = db.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(String(username ?? ''));
+    if (!user) fail(404, 'No such person.');
+    if (!sender) return { sent: 0, on: false };
+    const devices = q.devices.all(user.id);
+    for (const d of devices) {
+      sender.send(d.token, d.sandbox === 1, { aps: { alert: { title: 'Destinova', body: 'Test notification' }, sound: 'default' } })
+        .then(({ status, reason }) => note({ event: 'test', user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null }),
+          () => {});
+    }
+    return { sent: devices.length, on: true };
+  }
+
+  return { routes, tell, read, shown, report, test, on: Boolean(sender) };
+}
