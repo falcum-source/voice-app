@@ -152,7 +152,9 @@ const _keepAsIs = 2 * 1024 * 1024;
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   final type = pictureType(bytes);
   if (type == null) bytes = _opaqueBmp(bytes);
-  final (width, height) = await _sizeOf(bytes, unknown: type == null);
+  // From its header when it has one: decoding the whole photo just to learn its size took the phone a moment and
+  // tens of MB for nothing.
+  final (width, height) = (type == null ? null : pictureSizeOf(bytes)) ?? await _sizeOf(bytes, unknown: type == null);
   if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
     if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (20 MB at most).');
     return OutgoingPicture(bytes, type, width, height);
