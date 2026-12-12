@@ -38,6 +38,7 @@ import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
+import 'memory_trim.dart';
 import 'ui/theme.dart';
 import 'ui/update_check.dart';
 import 'ui/voice_view.dart' show openCurrentCall;
@@ -58,6 +59,8 @@ Future<void> main(List<String> args) async {
   IncomingLinks.instance.start();
   // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
   DeviceHeat.start();
+  // Phones: decoded pictures let go in the background, and kept pictures when memory is low (memory_trim.dart).
+  MemoryTrim.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();

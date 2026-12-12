@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
-import '../pictures.dart' show pictureSizeOf;
+import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'picture_full.dart';
@@ -31,6 +31,13 @@ class LinkCards {
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
   final _pictureBytes = <String, int>{}; // the size of each one loaded
+
+  /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
+  void forgetPictures() {
+    _pictures.clear();
+    _pictureBytes.clear();
+    Pictures.linkPictureBytes = 0;
+  }
 
   /// Each picture's size (from its header), kept long after its bytes are let go: when it's fetched again (scrolled
   /// back to after many other GIFs), its place while loading is already its own size. A place of another size
@@ -62,6 +69,7 @@ class LinkCards {
             total -= _pictureBytes.remove(oldest) ?? 0;
           }
           _pictureBytes.removeWhere((key, _) => !_pictures.containsKey(key));
+          Pictures.linkPictureBytes = total;
         }),
       );
     }

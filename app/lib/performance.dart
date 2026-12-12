@@ -713,7 +713,8 @@ class PerformanceRecorder extends ChangeNotifier {
 
   UsageDetail? _lastDetail;
 
-  // Which part of the memory changed between two readings (Windows): native heaps, big blocks, the rest.
+  // Which part of the memory changed between two readings (Windows: native heaps, big blocks, the rest; phones: the
+  // parts that moved by 10 MB or more).
   static String _memoryParts(UsageDetail? now, UsageDetail? before) {
     if (now == null || before == null) return '';
     String change(String name, double? a, double? b) {
@@ -723,6 +724,9 @@ class PerformanceRecorder extends ChangeNotifier {
     }
 
     final parts = [
+      for (final (name, mb) in now.memoryParts)
+        if (before.memoryParts.where((p) => p.$1 == name).firstOrNull case (_, final was)?)
+          if ((mb - was).abs() >= 10) change(name, mb, was),
       change('native heaps', now.heapsMb, before.heapsMb),
       change('big blocks', now.bigBlocksMb, before.bigBlocksMb),
       if (now.bigBlocks != before.bigBlocks) 'now ${now.bigBlocks} big blocks (${before.bigBlocks} before)',
@@ -775,6 +779,7 @@ class PerformanceRecorder extends ChangeNotifier {
     asks('overall', (s) => true);
     asks('in front with no input', (s) => s.inFront == true && s.context?.hadInput == false);
     asks('behind another window', (s) => s.inFront == false);
+    _phoneMemory(b, list);
     final details = list.map((s) => s.detail).whereType<UsageDetail>().where((d) => d.privateMb != null).toList();
     if (details.isEmpty) return;
     String line(UsageDetail d) =>
@@ -788,6 +793,25 @@ class PerformanceRecorder extends ChangeNotifier {
     if (lowest.bigBlocksDetail case final big? when big.isNotEmpty) b.writeln('    big blocks: $big');
     b.writeln('  Memory at its highest: ${line(highest)}');
     if (highest.bigBlocksDetail case final big? when big.isNotEmpty) b.writeln('    big blocks: $big');
+  }
+
+  // iPhone, iPad and Android: what the memory was made of, on average and when it was highest.
+  void _phoneMemory(StringBuffer b, List<PerfSample> list) {
+    final some = list.where((s) => s.detail != null && s.detail!.memoryParts.isNotEmpty).toList();
+    if (some.isEmpty) return;
+    final total = <String, double>{};
+    for (final s in some) {
+      for (final (name, mb) in s.detail!.memoryParts) {
+        total[name] = (total[name] ?? 0) + mb;
+      }
+    }
+    String parts(Iterable<(String, double)> all) => all.map((p) => '${p.$1} ${p.$2.round()} MB').join('; ');
+    b.writeln('  Memory made of (average of ${some.length} readings): '
+        '${parts(total.entries.map((e) => (e.key, e.value / some.length)))}');
+    final highest = some.reduce((a, c) => (c.usage?.memoryMb ?? 0) > (a.usage?.memoryMb ?? 0) ? c : a);
+    if (highest.usage?.memoryMb != null) {
+      b.writeln('  Memory at its highest (${highest.usage!.memoryMb!.round()} MB): ${parts(highest.detail!.memoryParts)}');
+    }
   }
 
   // Windows, while sharing: the processor time of the threads that capture and encode the screen, for each frame

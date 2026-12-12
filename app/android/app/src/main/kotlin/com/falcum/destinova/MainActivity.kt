@@ -12,6 +12,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
@@ -141,6 +142,26 @@ class MainActivity : FlutterActivity() {
                 }
                 result.success(true)
             }
+        }
+        // What the app's memory is made of, for the performance report (lib/app_usage_io.dart): Android's own summary
+        // (as Android Studio shows it), in MB. Read off the main thread: it walks the app's memory map.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/memory").setMethodCallHandler { call, result ->
+            if (call.method != "parts") return@setMethodCallHandler result.notImplemented()
+            Thread {
+                val parts = try {
+                    val info = Debug.MemoryInfo()
+                    Debug.getMemoryInfo(info)
+                    val keys = listOf(
+                        "total-pss", "java-heap", "native-heap", "code", "stack", "graphics", "private-other", "system"
+                    )
+                    keys.mapNotNull { key ->
+                        info.getMemoryStat("summary.$key")?.toDoubleOrNull()?.let { key to it / 1024.0 }
+                    }.toMap()
+                } catch (e: Exception) {
+                    null
+                }
+                runOnUiThread { result.success(parts) }
+            }.start()
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/crashes").setMethodCallHandler { call, result ->
             if (call.method != "since") return@setMethodCallHandler result.notImplemented()
