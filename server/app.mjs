@@ -115,6 +115,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
   app.use(pieces.ranges);
+  // Every request counted by its route, for the busy times in Statistics (see machine.mjs).
+  if (machine?.countRequest) {
+    app.use((req, res, next) => {
+      res.once('finish', () => {
+        const route = req.route?.path;
+        machine.countRequest(`${req.method} ${typeof route === 'string' ? (req.baseUrl ?? '') + route : req.path.startsWith('/api/') ? 'api (no route)' : 'files'}`);
+      });
+      next();
+    });
+  }
   app.use(express.json({ limit: '32kb' }));
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
@@ -4406,6 +4416,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       px.trim.run(MAX_PERF_REPORTS);
     });
   }));
+  // When the machine's processor stayed busy in the last two weeks, and what was busy then (see busyTimes in
+  // machine.mjs), with the same key as the tickets, so it can be looked into afterwards. This site's own server's
+  // numbers (`site`) are only this site's: ask both sites.
+  app.get('/api/admin/busy-times', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return { busyTimes: machine?.busyTimes?.() ?? [] };
+  }));
+
   app.get('/api/admin/performance-reports', limiter(30, 60e3, req => req.ip), route(req => {
     ticketsKeyOk(req);
     const iso = ms => new Date(ms).toISOString();

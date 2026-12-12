@@ -8,6 +8,8 @@
 import { readFileSync, writeFileSync, statfsSync, readdirSync, readlinkSync } from 'node:fs';
 import { cpus, freemem, totalmem, uptime as machineUptime, loadavg } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { getHeapStatistics } from 'node:v8';
 
 const TB = 1e12;
 
@@ -100,13 +102,24 @@ function programName(pid, name) {
  */
 export function busiestPrograms(before, after, allTicks, { count = 5, name = programName } = {}) {
   if (!before || !after || allTicks <= 0) return [];
+  return topShares(ticksByName(before, after, name), allTicks, count);
+}
+
+/** Processor ticks each program (by name, see programName) used between two looks. */
+export function ticksByName(before, after, name = programName) {
   const byName = new Map();
+  if (!before || !after) return byName;
   for (const [pid, p] of after) {
     const ticks = p.ticks - (before.get(pid)?.ticks ?? p.ticks);
     if (ticks <= 0) continue;
     const n = name(pid, p.name);
     byName.set(n, (byName.get(n) ?? 0) + ticks);
   }
+  return byName;
+}
+
+function topShares(byName, allTicks, count) {
+  if (allTicks <= 0) return [];
   return [...byName]
     .map(([n, ticks]) => ({ name: n, cpu: Math.round(ticks / allTicks * 1000) / 10 }))
     .filter(p => p.cpu >= 0.5)
@@ -114,10 +127,82 @@ export function busiestPrograms(before, after, allTicks, { count = 5, name = pro
     .slice(0, count);
 }
 
+// ---------- Busy times ----------
+// What was going on each time the processor stayed busy, kept for two weeks (DATA_DIR/busy-times.json), so a busy
+// evening can be looked into afterwards instead of only while it's happening. A busy time starts when the last
+// minute averaged BUSY_FROM or more, and ends when it's back under BUSY_UNTIL. For each: how busy, the busiest
+// programs over all of it, the network speed, and this site's own server: how much of its one thread it used, its
+// memory, and which of its addresses were asked for most (a site server stuck asking itself, or its apps asking it,
+// over and over shows there). Both sites keep their own record of the same machine-wide busy times.
+const BUSY_FROM = 0.85;
+const BUSY_UNTIL = 0.6;
+const BUSY_KEEP_MS = 14 * 864e5;
+const BUSY_KEEP = 200;
+
+/**
+ * Follows busy times from samples. [sample]({ at, cpu (0..1 of the whole machine), minute (the last minute's
+ * average, null until a whole minute is known), allTicks, programs: Map name → ticks, net: { inMbps, outMbps } | null,
+ * site: { busy (0..1 of one core), heapMB, heapLimitMB }, requests: Map route → count }). [list]() gives what's kept
+ * (the newest first, one under way with `to: null`).
+ */
+export function busyTimes({ kept = [], keepMs = BUSY_KEEP_MS, keep = BUSY_KEEP, onEnd = () => {} } = {}) {
+  let log = kept.filter(b => b && Number.isFinite(b.from) && b.to != null);
+  let now = null; // the busy time under way
+  const summary = (b, to) => ({
+    from: b.from, to,
+    cpu: Math.round(b.cpu / b.samples * 100),
+    peak: Math.round(b.peak * 100),
+    programs: topShares(b.programs, b.allTicks, 6),
+    ...(b.netSamples && { inMbps: Math.round(b.inMbps / b.netSamples * 10) / 10, outMbps: Math.round(b.outMbps / b.netSamples * 10) / 10 }),
+    site: {
+      busy: Math.round(b.siteBusy / b.samples * 100),
+      ...(b.heapMB != null && { heapMB: b.heapMB, heapLimitMB: b.heapLimitMB }),
+      requests: [...b.requests].sort((x, y) => y[1] - x[1]).slice(0, 8)
+        .map(([route, n]) => ({ route, perMinute: Math.round(n / Math.max((b.last - b.from) / 60e3, 1) * 10) / 10 })),
+    },
+  });
+  return {
+    sample({ at, cpu, minute, allTicks, programs, net, site, requests }) {
+      if (!now) {
+        if (minute == null || minute < BUSY_FROM) return;
+        now = { from: at - 60e3, last: at, samples: 0, cpu: 0, peak: 0, allTicks: 0, programs: new Map(), netSamples: 0,
+          inMbps: 0, outMbps: 0, siteBusy: 0, heapMB: null, heapLimitMB: null, requests: new Map() };
+      }
+      now.last = at;
+      now.samples++;
+      now.cpu += cpu;
+      now.peak = Math.max(now.peak, cpu);
+      now.allTicks += allTicks;
+      for (const [n, t] of programs ?? []) now.programs.set(n, (now.programs.get(n) ?? 0) + t);
+      if (net) { now.netSamples++; now.inMbps += net.inMbps; now.outMbps += net.outMbps; }
+      now.siteBusy += site?.busy ?? 0;
+      if (site?.heapMB != null && site.heapMB >= (now.heapMB ?? 0)) { now.heapMB = site.heapMB; now.heapLimitMB = site.heapLimitMB; }
+      for (const [r, n] of requests ?? []) now.requests.set(r, (now.requests.get(r) ?? 0) + n);
+      if (minute != null && minute < BUSY_UNTIL) {
+        log = [summary(now, at), ...log].filter(b => at - b.to < keepMs).slice(0, keep);
+        now = null;
+        onEnd(log);
+      }
+    },
+    list: () => now ? [summary(now, null), ...log] : log,
+  };
+}
+
 export function machineStats({ dataDir, trafficLimitTB = 20, everyMs = 5000, now = () => Date.now() } = {}) {
   const file = dataDir && dataDir !== ':memory:' ? join(dataDir, 'traffic.json') : null;
   let traffic = null;
   try { if (file) traffic = JSON.parse(readFileSync(file, 'utf8')); } catch {}
+  const busyFile = file && join(dataDir, 'busy-times.json');
+  let keptBusy = [];
+  try { if (busyFile) keptBusy = JSON.parse(readFileSync(busyFile, 'utf8')); } catch {}
+  const busy = busyTimes({
+    kept: Array.isArray(keptBusy) ? keptBusy : [],
+    onEnd: list => { try { if (busyFile) writeFileSync(busyFile, JSON.stringify(list)); } catch {} },
+  });
+  // This site's own server: how busy its one thread was (event loop), and which addresses were asked for, since the
+  // last sample (see countRequest).
+  let elu = performance.eventLoopUtilization();
+  let requests = new Map();
   const month = () => new Date(now()).toISOString().slice(0, 7);
 
   // Sampled every few seconds: speed and CPU are what happened since the sample before.
@@ -144,7 +229,20 @@ export function machineStats({ dataDir, trafficLimitTB = 20, everyMs = 5000, now
     recent.push(cpu);
     if (recent.length > minuteSamples) recent.shift();
     // /proc/stat counts ticks over all cores; a program's ticks are on the same clock.
-    programs = busiestPrograms(last.procs, procs, all);
+    const byName = ticksByName(last.procs, procs);
+    programs = topShares(byName, all, 5);
+    const eluNow = performance.eventLoopUtilization();
+    const siteBusy = performance.eventLoopUtilization(eluNow, elu).utilization;
+    elu = eluNow;
+    const heap = getHeapStatistics();
+    busy.sample({
+      at, cpu, minute: recent.length >= minuteSamples ? recent.reduce((a, b) => a + b, 0) / recent.length : null,
+      allTicks: all, programs: byName,
+      net: net && last.net ? speed : null,
+      site: { busy: siteBusy, heapMB: Math.round(heap.used_heap_size / 1e6), heapLimitMB: Math.round(heap.heap_size_limit / 1e6) },
+      requests,
+    });
+    requests = new Map();
     if (net) {
       traffic = countTraffic(traffic, net, month());
       if (file && at - savedAt > 60e3) {
@@ -159,6 +257,12 @@ export function machineStats({ dataDir, trafficLimitTB = 20, everyMs = 5000, now
 
   return {
     stop: () => clearInterval(timer),
+    // Counts a request to this site by its route (e.g. 'GET /api/groups/:groupId'), for the busy times.
+    countRequest(route) {
+      if (requests.size < 500 || requests.has(route)) requests.set(route, (requests.get(route) ?? 0) + 1);
+    },
+    // The busy times kept (see busyTimes), the newest first.
+    busyTimes: () => busy.list(),
     snapshot() {
       const memory = { used: totalmem() - freemem(), total: totalmem() };
       let disk = null;
@@ -201,6 +305,8 @@ export function machineStats({ dataDir, trafficLimitTB = 20, everyMs = 5000, now
         uptime: Math.round(machineUptime()),
         serverUptime: Math.round(process.uptime()),
         warnings,
+        // When the processor stayed busy in the last two weeks, and what was busy then (see busyTimes).
+        busyTimes: busy.list().slice(0, 20),
       };
     },
   };
