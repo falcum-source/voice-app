@@ -5,9 +5,10 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, db;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, lookCycleTickMs: 20 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -60,4 +61,41 @@ test('saved looks keep a profile picture and banner to switch back to', async ()
 
   await api('DELETE', `/api/me/profile-saves/${first.id}`, { token: ana.token });
   assert.deepEqual((await api('GET', '/api/me/profile-saves', { token: ana.token })).body.saves.map(s => s.id), [second.id]);
+});
+
+test('saved looks keep the card style, and can switch by themselves', async () => {
+  const ana = await person('cana');
+  // A card style alone is enough to save.
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'sunset' } });
+  const sunset = (await api('POST', '/api/me/profile-saves', { token: ana.token })).body.save;
+  assert.equal(sunset.cardStyle, 'sunset');
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: null } });
+  await api('PUT', '/api/me/avatar', { token: ana.token, raw: png });
+  const plain = (await api('POST', '/api/me/profile-saves', { token: ana.token })).body.save;
+  assert.equal(plain.cardStyle, 'plain');
+  assert.equal((await api('POST', `/api/me/profile-saves/${sunset.id}/use`, { token: ana.token })).body.profile.cardStyle, 'sunset');
+  assert.equal((await api('POST', `/api/me/profile-saves/${plain.id}/use`, { token: ana.token })).body.profile.cardStyle, undefined);
+  // A look saved before card styles were kept leaves the card style alone.
+  db.prepare('UPDATE profile_saves SET card_style = NULL WHERE id = ?').run(sunset.id);
+  await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'ocean' } });
+  assert.equal((await api('POST', `/api/me/profile-saves/${sunset.id}/use`, { token: ana.token })).body.profile.cardStyle, 'ocean');
+  db.prepare("UPDATE profile_saves SET card_style = 'sunset' WHERE id = ?").run(sunset.id);
+
+  // Switching by itself.
+  assert.equal((await api('PUT', '/api/me/profile-saves/cycle', { token: ana.token, body: { every: 5 } })).status, 400);
+  const on = (await api('PUT', '/api/me/profile-saves/cycle', { token: ana.token, body: { every: 60 } })).body.cycle;
+  assert.equal(on.every, 60);
+  assert.equal((await api('GET', '/api/me/profile-saves', { token: ana.token })).body.cycle.every, 60);
+  // Last used: the sunset one, so the plain one is next, then the sunset one again.
+  const due = () => db.prepare('UPDATE users SET look_cycle_next = 0 WHERE id = ?').run(ana.id);
+  const styleNow = async () => (await api('GET', '/api/me', { token: ana.token })).body.profile.cardStyle;
+  due();
+  for (let i = 0; i < 100 && await styleNow() !== undefined; i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(await styleNow(), undefined);
+  due();
+  for (let i = 0; i < 100 && await styleNow() !== 'sunset'; i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(await styleNow(), 'sunset');
+  assert.ok(db.prepare('SELECT look_cycle_next AS n FROM users WHERE id = ?').get(ana.id).n > Date.now() + 50 * 60e3);
+  // Off again.
+  assert.equal((await api('PUT', '/api/me/profile-saves/cycle', { token: ana.token, body: { every: null } })).body.cycle, null);
 });

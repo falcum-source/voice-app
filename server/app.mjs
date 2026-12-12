@@ -103,7 +103,7 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, shop: shopOptions = {} }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -277,14 +277,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
-    profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner
+    profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner, card_style
       FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
     profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
     profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
-    addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, created_at)
-      SELECT ?, u.id, a.image, a.type, b.image, b.type, ? FROM users u
+    addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, card_style, created_at)
+      SELECT ?, u.id, a.image, a.type, b.image, b.type, COALESCE(u.card_style, 'plain'), ? FROM users u
       LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
     dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
+    lookCycle: db.prepare('SELECT look_cycle_minutes, look_cycle_next, look_cycle_last FROM users WHERE id = ?'),
+    setLookCycle: db.prepare('UPDATE users SET look_cycle_minutes = ?, look_cycle_next = ? WHERE id = ?'),
+    setLookCycleNext: db.prepare('UPDATE users SET look_cycle_next = ? WHERE id = ?'),
+    setLookCycleLast: db.prepare('UPDATE users SET look_cycle_last = ? WHERE id = ?'),
+    lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
+    profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
     profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
@@ -1646,15 +1652,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   });
 
   // ---------- Saved profile looks ----------
-  // Your profile picture and banner as they are now, kept aside (up to MAX_PROFILE_SAVES) so you can switch back to
-  // them later without uploading them again. Using one puts both back as they were saved: one saved without a banner
-  // takes your banner off (the banner colour stays).
+  // Your profile picture, banner and card style as they are now, kept aside (up to MAX_PROFILE_SAVES) so you can
+  // switch back to them later without uploading them again. Using one puts them back as they were saved: one saved
+  // without a banner takes your banner off (the banner colour stays). Looks saved before card styles were kept leave
+  // the card style as it is.
   const MAX_PROFILE_SAVES = 12;
-  const saveShape = row => ({ id: row.id, at: row.created_at, avatar: !!row.has_avatar, banner: !!row.has_banner });
+  // Switching between them by itself: how often (minutes) people can choose, from a quarter of an hour to a month.
+  const LOOK_CYCLE_MIN = 15, LOOK_CYCLE_MAX = 30 * 24 * 60;
+  const saveShape = row => ({ id: row.id, at: row.created_at, avatar: !!row.has_avatar, banner: !!row.has_banner,
+    ...(row.card_style && { cardStyle: row.card_style }) });
+  const cycleShape = userId => {
+    const c = q.lookCycle.get(userId);
+    return c?.look_cycle_minutes ? { every: c.look_cycle_minutes, next: c.look_cycle_next } : null;
+  };
   app.get('/api/me/profile-saves', auth, route(req =>
-    ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES })));
+    ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES, cycle: cycleShape(req.user.id) })));
   app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
-    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id)) fail(400, 'Add a profile picture or banner first.');
+    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
+      fail(400, 'Add a profile picture, banner or card style first.');
+    }
     if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
       fail(400, `You can keep up to ${MAX_PROFILE_SAVES} saved looks. Delete one first.`);
     }
@@ -1668,21 +1684,71 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
     res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
   });
+  // Puts a saved look back (its pictures checked again: a picture Destinova's moderators blocked since it was saved
+  // can't come back this way). A card style they may no longer use (a shop style that ran out) is left as it is.
+  // [byItself]: a timed switch, which only checks for blocked pictures (they were scanned when they went up), so
+  // switching every quarter of an hour doesn't scan them over and over.
+  async function useProfileSave(user, save, { byItself = false } = {}) {
+    const check = { blockedOnly: byItself };
+    if (save.avatar) await moderation.checkPicture(Buffer.from(save.avatar), save.avatar_type, user, { where: 'a profile picture', ...check });
+    if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, user, { where: 'a profile banner', ...check });
+    const style = save.card_style === 'plain' ? null : save.card_style;
+    transaction(() => {
+      if (save.avatar) q.putAvatar.run(user.id, save.avatar, save.avatar_type, now());
+      else q.dropAvatar.run(user.id);
+      if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
+      else q.dropBanner.run(user.id);
+      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, user.id);
+      q.setLookCycleLast.run(save.id, user.id);
+    });
+  }
   app.post('/api/me/profile-saves/:id/use', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
     const save = q.profileSave.get(req.params.id, req.user.id);
     if (!save) fail(404, 'That saved look is gone.');
-    // Checked again: a picture Destinova's moderators blocked since it was saved can't come back this way.
-    if (save.avatar) await moderation.checkPicture(Buffer.from(save.avatar), save.avatar_type, req.user, { where: 'a profile picture' });
-    if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, req.user, { where: 'a profile banner' });
-    transaction(() => {
-      if (save.avatar) q.putAvatar.run(req.user.id, save.avatar, save.avatar_type, now());
-      else q.dropAvatar.run(req.user.id);
-      if (save.banner) q.putBanner.run(req.user.id, save.banner, save.banner_type, now());
-      else q.dropBanner.run(req.user.id);
-    });
+    await useProfileSave(req.user, save);
     return { profile: profileShape(req.user.id) };
   }));
   app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
+  // Switch between your saved looks by themselves every { every: minutes } (null: stop). The first switch is one
+  // [every] from now.
+  app.put('/api/me/profile-saves/cycle', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const every = req.body?.every ?? null;
+    if (every !== null && !(Number.isInteger(every) && every >= LOOK_CYCLE_MIN && every <= LOOK_CYCLE_MAX)) {
+      fail(400, 'Choose between 15 minutes and 30 days.');
+    }
+    q.setLookCycle.run(every, every === null ? null : now() + every * 60e3, req.user.id);
+    return { cycle: cycleShape(req.user.id) };
+  }));
+  // Whoever's switch is due gets their next saved look (oldest first, going round). One that can't be used (a
+  // blocked picture) is skipped; with fewer than two looks nothing changes.
+  async function cycleLooks() {
+    for (const { id: userId } of q.lookCyclesDue.all(now())) {
+      const user = q.userById.get(userId), cycle = q.lookCycle.get(userId);
+      if (!user || !cycle?.look_cycle_minutes) continue;
+      q.setLookCycleNext.run(now() + cycle.look_cycle_minutes * 60e3, userId);
+      if (user.suspended_until && user.suspended_until > now()) continue;
+      const ids = q.profileSavesOldestFirst.all(userId).map(s => s.id);
+      if (ids.length < 2) continue;
+      const from = ids.indexOf(cycle.look_cycle_last);
+      for (let step = 1; step < ids.length; step++) {
+        const save = q.profileSave.get(ids[(from + step + ids.length) % ids.length], userId);
+        if (!save) continue;
+        try {
+          await useProfileSave(user, save, { byItself: true });
+          break;
+        } catch (error) {
+          q.setLookCycleLast.run(save.id, userId); // skipped next time round too, until it's its turn again
+          if (!(error instanceof ApiError)) console.error('Saved looks:', error);
+        }
+      }
+    }
+  }
+  let cyclingLooks = false;
+  setInterval(async () => {
+    if (cyclingLooks) return;
+    cyclingLooks = true;
+    try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
+  }, lookCycleTickMs).unref();
 
   // ---------- Servers ----------
   // How many people's pictures the server list gets for each server with people in voice.

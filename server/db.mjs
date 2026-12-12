@@ -591,6 +591,16 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS profile_saves_by_user ON profile_saves(user_id, created_at)');
+  // A saved look's card style too ('plain' for the plain card; null: saved before looks kept it, so using it leaves
+  // the card style as it is).
+  if (!db.prepare('PRAGMA table_info(profile_saves)').all().some(c => c.name === 'card_style')) {
+    db.exec('ALTER TABLE profile_saves ADD COLUMN card_style TEXT');
+  }
+  // Switching between your saved looks by itself: every look_cycle_minutes (null: off), next at look_cycle_next, going
+  // on from look_cycle_last (the save used last).
+  for (const [column, type] of [['look_cycle_minutes', 'INTEGER'], ['look_cycle_next', 'INTEGER'], ['look_cycle_last', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
   // Why the apps closed unexpectedly (Android keeps a record of it; the app sends it at its next start), for finding
   // crashes nobody can show us. Only the newest few hundred are kept.
   db.exec(`CREATE TABLE IF NOT EXISTS crash_reports (

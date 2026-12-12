@@ -2446,17 +2446,22 @@ class Api {
     }
   }
 
-  /// Your saved looks (a profile picture and/or banner kept aside to switch back to), newest first, and how many you
-  /// can keep.
-  Future<(List<ProfileSave>, int)> profileSaves() async {
+  /// Your saved looks (a profile picture, banner and card style kept aside to switch back to), newest first, how many
+  /// you can keep, and how often (minutes) they switch by themselves (null: they don't).
+  Future<(List<ProfileSave>, int, int?)> profileSaves() async {
     final json = await _send('GET', '/api/me/profile-saves');
+    final cycle = json['cycle'];
     return (
       [for (final s in (json['saves'] as List?) ?? const []) ProfileSave.fromJson(s as Map<String, dynamic>)],
       (json['max'] as num?)?.toInt() ?? 12,
+      cycle is Map ? (cycle['every'] as num?)?.toInt() : null,
     );
   }
 
-  /// Keeps your profile picture and banner as they are now as a saved look.
+  /// Switches between your saved looks by themselves every [minutes] (15 to 43200), or stops (null).
+  Future<void> setLookCycle(int? minutes) => _send('PUT', '/api/me/profile-saves/cycle', {'every': minutes});
+
+  /// Keeps your profile picture, banner and card style as they are now as a saved look.
   Future<ProfileSave> addProfileSave() async =>
       ProfileSave.fromJson((await _send('POST', '/api/me/profile-saves'))['save'] as Map<String, dynamic>);
 
@@ -3834,18 +3839,22 @@ class ProfileLook {
   );
 }
 
-/// A saved look: a profile picture and/or banner kept aside (Settings → Profile) to switch back to.
+/// A saved look: a profile picture, banner and card style kept aside (Settings → Profile) to switch back to.
 class ProfileSave {
-  const ProfileSave({required this.id, required this.at, required this.avatar, required this.banner});
+  const ProfileSave({required this.id, required this.at, required this.avatar, required this.banner, this.cardStyle});
   final String id;
   final DateTime at;
   final bool avatar;
   final bool banner;
+
+  /// Its card style ('plain' for the plain card); null for one saved before looks kept it.
+  final String? cardStyle;
   factory ProfileSave.fromJson(Map<String, dynamic> json) => ProfileSave(
     id: json['id'] as String,
     at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num?)?.toInt() ?? 0),
     avatar: json['avatar'] == true,
     banner: json['banner'] == true,
+    cardStyle: json['cardStyle'] as String?,
   );
 }
 
