@@ -1,6 +1,7 @@
 #include "chat_window.h"
 
 #include <dwmapi.h>
+#include "capture_guard.h"
 #include <flutter_windows.h>
 
 #include <algorithm>
@@ -163,8 +164,9 @@ int64_t Open(int64_t engine_id, int width, int height) {
   DwmSetWindowAttribute(window, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corners, sizeof(corners));
   const COLORREF edge = RGB(0x33, 0x34, 0x3A);
   DwmSetWindowAttribute(window, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof(edge));
-  // Kept out of screenshots, recordings and screen sharing (your chats over a game you're streaming).
-  SetWindowDisplayAffinity(window, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
+  // Kept out of screen sharing while you share (your chats over a game you're streaming); not otherwise, or
+  // ShadowPlay stops recording (capture_guard.h).
+  capture_guard::Track(window);
 
   RECT client;
   GetClientRect(window, &client);

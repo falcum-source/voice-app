@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "admin.cpp"
   "crash_windows.cpp"
   "banner.cpp"
+  "capture_guard.cpp"
   "chat_window.cpp"
   "desktop.cpp"
   "flutter_window.cpp"
