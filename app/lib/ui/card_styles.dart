@@ -805,7 +805,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           ? RepaintBoundary(
               key: _behindKey,
               child: AnimatedBuilder(
-                animation: Listenable.merge([if (_onScreen) _turn]),
+                animation: Listenable.merge([if (_onScreen) whileShown(context, _turn)]),
                 builder: (context, child) => CustomPaint(
                   painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: decor, time: decor.timeAt(_turn.value)),
                   child: child,
@@ -840,7 +840,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Its own layer: a moving card redraws only itself, not the whole page around it.
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: Listenable.merge([if (moving && _onScreen) _turn, _roll]),
+        animation: Listenable.merge([if (moving && _onScreen) whileShown(context, _turn), _roll]),
         builder: (context, child) => CustomPaint(
           foregroundPainter: _Frame(
             frame,
@@ -912,7 +912,7 @@ class CardEffectOver extends StatelessWidget {
               decor: scope.decor,
               area: scope.area,
               radius: scope.radius,
-              clock: scope.moving ? _StyledCardState._turn : null,
+              clock: scope.moving && TickerMode.valuesOf(context).enabled ? _StyledCardState._turn : null,
               // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
               // whole card is in (that redrew the effect on every scroll step for nothing).
               scroll: scroll == scope.outerScroll ? null : scroll,

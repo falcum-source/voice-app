@@ -36,6 +36,7 @@ import 'package:flutter/services.dart' show MethodChannel, MissingPluginExceptio
 import 'package:flutter/widgets.dart';
 
 import 'theme.dart';
+import 'window_active.dart' show windowActive;
 
 /// [child], with snow over it while snow is on (with a seasonal theme or on its own). Always the same widgets around [child], so
 /// turning snow on or off doesn't rebuild the app under it.
@@ -364,7 +365,8 @@ class _NativeSnowState extends State<_NativeSnow> {
   }
 
   void _send() {
-    if (_missing || !mounted) return;
+    // In the background nothing can move on screen; the check every half a second waits until the app is back.
+    if (_missing || !mounted || !windowActive.value) return;
     final look = Appearance.instance;
     final paused = look.snowPauseSharing && (SeasonalOverlay.sharingScreen?.call() ?? false);
     _falling = DateTime.now().difference(_touched).inSeconds < _restAfter;

@@ -27,6 +27,7 @@ import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
 import 'voice.dart';
+import 'ui/window_active.dart' show windowActive;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
 /// flutter build apk --dart-define=API_URL=https://test.example.com
@@ -34,6 +35,9 @@ const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://d
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
+    // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
+    LiveWatch.away = () => _phoneAway;
+    windowActive.addListener(_backInFront);
     api.onSignedOut = () => unawaited(_forget());
     // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
     voice.onJoined = (roomId) => unawaited(
@@ -806,6 +810,19 @@ class AppState extends ChangeNotifier {
     await _forget();
   }
 
+  /// The app on a phone, not in front (in a call or on Android it keeps running): the DM list is checked every
+  /// minute instead of every 8 s, and the other servers' unread dots not at all. A DM change, a ping or a call still
+  /// arrives at once (the server wakes the calls watch for each), so notifications are as quick as before. Polls every
+  /// few seconds kept the phone's radio from ever resting.
+  static bool get _phoneAway => !kIsWeb && onPhone && !windowActive.value;
+  DateTime _dmsAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _backInFront() {
+    if (!windowActive.value || !onPhone || !signedIn) return;
+    unawaited(loadDms(poll: true).catchError((Object _) {}));
+    if (_poll != null) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
+  }
+
   void _stopPolls() {
     _poll?.cancel();
     _poll = null;
@@ -1288,7 +1305,9 @@ class AppState extends ChangeNotifier {
     // The other groups' unread dots.
     _poll = Timer.periodic(
       const Duration(seconds: 15),
-      (_) => unawaited(refreshGroups(poll: true).catchError((Object _) {})),
+      (_) {
+        if (!_phoneAway) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
+      },
     );
     _watchGroup(g.id);
   }
@@ -1398,8 +1417,10 @@ class AppState extends ChangeNotifier {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
     if (!signedIn) return;
     _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
+      if (_phoneAway && DateTime.now().difference(_dmsAt) < const Duration(minutes: 1)) return;
       if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
     });
+    _dmsAt = DateTime.now();
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
@@ -1469,8 +1490,9 @@ class AppState extends ChangeNotifier {
       }
       _callsMark = next;
       if (changed) {
-        // Someone's status may have changed too: the friends list catches up with the DMs at once.
-        unawaited(loadDms().catchError((Object _) {}));
+        // Someone's status may have changed too: the friends list catches up with the DMs at once. (As a poll: an
+        // answer the same as before, a change that wasn't about your DMs, redraws nothing.)
+        unawaited(loadDms(poll: true).catchError((Object _) {}));
         // A friend's status too: while the friends list shows (or with a server too old to say when your friends
         // change), it catches up at once.
         if (api.lastFriends == null || _friendsOnScreen > 0) unawaited(loadFriends().catchError((Object _) {}));

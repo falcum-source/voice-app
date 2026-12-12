@@ -20,6 +20,11 @@ class LiveWatch {
   LiveWatch(this.api);
   final Api api;
 
+  /// True while the app is away on a phone (in the background, e.g. in a call or on Android): then a wait that ends
+  /// with nothing changed only fetches the calls again (which also catches a call left by a crash), not the open
+  /// server and chat too. A fetch every 25 s of everything kept the phone's radio awake. Changes still come at once.
+  static bool Function() away = () => false;
+
   final _followed = <String, _Followed>{};
   http.Client? _client;
   int _run = 0;
@@ -76,8 +81,9 @@ class LiveWatch {
           for (final key in want.keys)
             if (marks[key] != want[key]) key,
         ];
-        // Nothing changed in 25 seconds: everything is fetched again anyway.
-        for (final key in changed.isEmpty ? want.keys : changed) {
+        // Nothing changed in 25 seconds: everything is fetched again anyway (away on a phone: only the calls).
+        final quiet = away() ? want.keys.where((k) => k == 'calls') : want.keys;
+        for (final key in changed.isEmpty ? quiet : changed) {
           _followed[key]?.mark = null;
         }
       } on ApiException {

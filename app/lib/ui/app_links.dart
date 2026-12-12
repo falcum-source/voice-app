@@ -16,7 +16,7 @@ import '../web_address.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'server_banner.dart';
 import 'theme.dart';
-import 'window_active.dart' show SlowClock;
+import 'window_active.dart' show SlowClock, whileShown;
 
 /// An invite or friend link, taken apart.
 typedef AppLink = ({bool invite, String code});
@@ -555,7 +555,7 @@ class InviteActionButton extends StatelessWidget {
     final effect = style.effect;
     if (effect.isEmpty) return _face(0);
     return RepaintBoundary(
-      child: ListenableBuilder(listenable: _clock, builder: (context, _) => _face(_clock.value)),
+      child: ListenableBuilder(listenable: whileShown(context, _clock), builder: (context, _) => _face(_clock.value)),
     );
   }
 

@@ -83,6 +83,21 @@ class _WhileActiveState extends State<WhileActive> {
   );
 }
 
+/// [clock] while the widget at [context] can be seen, else one that never ticks: a page covered by another one
+/// (Flutter turns [TickerMode] off under it) stops being drawn again for [SlowClock]s, which are plain timers that
+/// [TickerMode] alone doesn't stop. A server chat with sliding role names under an opened profile or settings page was
+/// redrawn 30 times a second for nothing. Depends on [TickerMode], so it's swapped back the moment the page shows.
+Listenable whileShown(BuildContext context, Listenable clock) =>
+    TickerMode.valuesOf(context).enabled ? clock : const _Still();
+
+class _Still implements Listenable {
+  const _Still();
+  @override
+  void addListener(VoidCallback listener) {}
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
 /// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
