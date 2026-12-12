@@ -83,7 +83,10 @@ class _GrowthSectionState extends State<GrowthSection> {
           child: Row(
             children: [
               const Expanded(
-                child: Text('Growth', style: TextStyle(color: mutedText, fontWeight: FontWeight.w600)),
+                child: Text(
+                  'Growth',
+                  style: TextStyle(color: mutedText, fontWeight: FontWeight.w600),
+                ),
               ),
               if (loading) const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
             ],
@@ -116,20 +119,17 @@ class _GrowthSectionState extends State<GrowthSection> {
                   child: Center(child: CircularProgressIndicator()),
                 )
         else ...[
-          _Compare(
-            'Compared with the ${(d['label'] as String).replaceFirst('last', 'previous')}',
-            [
-              ('Most online at once', now?['onlinePeak'], before?['onlinePeak'], false),
-              ('Online on average', now?['onlineAvg'], before?['onlineAvg'], false),
-              ('Most in voice at once', now?['voicePeak'], before?['voicePeak'], false),
-              ('Hours spent in voice', now?['voiceHours'], before?['voiceHours'], false),
-              ('Active people a day (average)', now?['active'], before?['active'], false),
-              ('In voice a day (average)', now?['voiceUsers'], before?['voiceUsers'], false),
-              ('Sign-ups', now?['signups'], before?['signups'], false),
-              ('Messages', now?['messages'], before?['messages'], false),
-              ('Accounts', now?['accounts'], before?['accounts'], true),
-            ],
-          ),
+          _Compare('Compared with the ${(d['label'] as String).replaceFirst('last', 'previous')}', [
+            ('Most online at once', now?['onlinePeak'], before?['onlinePeak'], false),
+            ('Online on average', now?['onlineAvg'], before?['onlineAvg'], false),
+            ('Most in voice at once', now?['voicePeak'], before?['voicePeak'], false),
+            ('Hours spent in voice', now?['voiceHours'], before?['voiceHours'], false),
+            ('Active people a day (average)', now?['active'], before?['active'], false),
+            ('In voice a day (average)', now?['voiceUsers'], before?['voiceUsers'], false),
+            ('Sign-ups', now?['signups'], before?['signups'], false),
+            ('Messages', now?['messages'], before?['messages'], false),
+            ('Accounts', now?['accounts'], before?['accounts'], true),
+          ]),
           _Chart(
             'Most online at once ($per)',
             points,
@@ -273,9 +273,15 @@ class _Compare extends StatelessWidget {
     return Row(
       children: [
         if (diff != 0)
-          Icon(up ? Icons.trending_up_rounded : Icons.trending_down_rounded, size: 14, color: up ? speakingGreen : danger),
+          Icon(
+            up ? Icons.trending_up_rounded : Icons.trending_down_rounded,
+            size: 14,
+            color: up ? speakingGreen : danger,
+          ),
         if (diff != 0) const SizedBox(width: 4),
-        Flexible(child: Text(text, style: const TextStyle(color: mutedText, fontSize: 11))),
+        Flexible(
+          child: Text(text, style: const TextStyle(color: mutedText, fontSize: 11)),
+        ),
       ],
     );
   }
@@ -336,7 +342,7 @@ class _Chart extends StatelessWidget {
                               child: Tooltip(
                                 message: [
                                   '${label(points[i])}: ${values[i] == null ? 'not recorded' : _num(values[i])}',
-                                  if (values[i] != null && extra?.call(points[i]) case final String more) more,
+                                  if (values[i] == null ? null : extra?.call(points[i]) case final String more) more,
                                 ].join('\n'),
                                 child: Container(
                                   // The whole column answers the hover, not just the bar.
@@ -374,14 +380,11 @@ class _Chart extends StatelessWidget {
                   Text(label(points.first), style: const TextStyle(color: mutedText, fontSize: 11)),
                   const Spacer(),
                   if (known.isNotEmpty)
-                    Text(
-                      switch (field) {
-                        'accounts' => 'now ${_num(known.last)}',
-                        'voiceHours' || 'signups' || 'messages' => 'in all ${_num(known.fold<num>(0, (a, v) => a + v))}',
-                        _ => 'most ${_num(most)}',
-                      },
-                      style: const TextStyle(color: mutedText, fontSize: 11),
-                    ),
+                    Text(switch (field) {
+                      'accounts' => 'now ${_num(known.last)}',
+                      'voiceHours' || 'signups' || 'messages' => 'in all ${_num(known.fold<num>(0, (a, v) => a + v))}',
+                      _ => 'most ${_num(most)}',
+                    }, style: const TextStyle(color: mutedText, fontSize: 11)),
                   const Spacer(),
                   Text(label(points.last), style: const TextStyle(color: mutedText, fontSize: 11)),
                 ],
