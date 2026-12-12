@@ -21,6 +21,10 @@ namespace {
 constexpr wchar_t kClassName[] = L"DestinovaOverlay";
 constexpr UINT_PTR kTimer = 1;
 constexpr UINT kTimerMs = 500;  // how often it checks which window is in front, and stays above it
+constexpr UINT_PTR kRedrawTimer = 2;
+// Redrawn at most this often: each redraw makes Windows put the screen together again over the game, and speaking
+// rings can flicker on and off many times a second.
+constexpr ULONGLONG kRedrawGapMs = 100;
 constexpr size_t kMostRows = 10;  // more people than this: the rest as "+3 more"
 constexpr size_t kMostPictures = 150;
 
@@ -42,6 +46,8 @@ std::map<std::string, std::unique_ptr<Gdiplus::Bitmap>> pictures;
 // on top), so it costs next to nothing while nobody talks.
 bool changed = true;
 HMONITOR drawn_on = nullptr;
+ULONGLONG drawn_at = 0;   // GetTickCount64 of the last redraw
+bool redraw_due = false;  // a redraw waits for [kRedrawTimer]
 
 bool StartGdiplus() {
   if (gdiplus_token) return true;
@@ -69,6 +75,23 @@ bool IsOurs(HWND front) {
   DWORD process = 0;
   GetWindowThreadProcessId(front, &process);
   return process == GetCurrentProcessId();
+}
+
+// Whether a window above the overlay hides part of it, so it has to be put back on top. Putting it on top when it
+// already is costs the game: every z-order change makes Windows look at the windows over the game again. Other
+// click-through overlays (NVIDIA's, Medal's, Steam's) are left out: they're see-through, and raising it above them
+// every half second would only start a tug of war with them.
+bool Covered() {
+  RECT mine;
+  if (!GetWindowRect(window, &mine)) return true;
+  for (HWND above = GetWindow(window, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+    if (!IsWindowVisible(above)) continue;
+    const LONG_PTR ex = GetWindowLongPtrW(above, GWL_EXSTYLE);
+    if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) continue;
+    RECT box, both;
+    if (GetWindowRect(above, &box) && IntersectRect(&both, &box, &mine)) return true;
+  }
+  return false;
 }
 
 // Whether [front] covers its whole screen: a game in borderless or exclusive full screen, a video full screen. Not
@@ -164,7 +187,16 @@ void Render() {
 
   HMONITOR monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
   if (!changed && monitor == drawn_on && IsWindowVisible(window)) {
-    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (Covered()) SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return;
+  }
+  // Shown already and redrawn a moment ago: this change waits for [kRedrawTimer], together with any after it.
+  const ULONGLONG now = GetTickCount64();
+  if (IsWindowVisible(window) && monitor == drawn_on && now - drawn_at < kRedrawGapMs) {
+    if (!redraw_due) {
+      redraw_due = true;
+      SetTimer(window, kRedrawTimer, static_cast<UINT>(kRedrawGapMs - (now - drawn_at)), nullptr);
+    }
     return;
   }
   MONITORINFO screen = {sizeof(screen)};
@@ -312,16 +344,25 @@ void Render() {
   DeleteObject(bitmap);
   DeleteDC(memory);
   ReleaseDC(nullptr, screen_dc);
-  // Above the game (which may have put itself on top since), without taking the keyboard from it.
-  SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  // Above the game (which may have put itself on top since), without taking the keyboard from it: only when it was
+  // hidden or something covers it.
+  if (!IsWindowVisible(window) || Covered()) {
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
   changed = false;
   drawn_on = monitor;
+  drawn_at = GetTickCount64();
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_TIMER:
-      if (wparam == kTimer) Render();
+      if (wparam == kRedrawTimer) {
+        KillTimer(hwnd, kRedrawTimer);
+        redraw_due = false;
+      }
+      if (wparam == kTimer && redraw_due) return 0;  // the redraw timer comes soon
+      Render();
       return 0;
     case WM_NCHITTEST:
       return HTTRANSPARENT;  // clicks go to the game under it
@@ -329,6 +370,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
       return MA_NOACTIVATE;
     case WM_DESTROY:
       KillTimer(hwnd, kTimer);
+      KillTimer(hwnd, kRedrawTimer);
+      redraw_due = false;
       if (window == hwnd) window = nullptr;
       return 0;
   }

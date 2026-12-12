@@ -587,6 +587,11 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+namespace {
+// The timer that hands unused memory back to Windows while the window is away (see MessageHandler).
+constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
+}  // namespace
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
@@ -599,6 +604,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (!full_screen_ &&
       (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
     desktop::PlacementChanged(hwnd);
+  }
+
+  // Minimised or hidden in the tray: after 10 seconds the memory the app isn't using is handed back to Windows (for
+  // the game you're playing), and again every 10 minutes while it stays away; what it needs again comes back as it
+  // uses it. Only the process's working set: nothing about the window itself changes.
+  if ((message == WM_SIZE && wparam == SIZE_MINIMIZED) || (message == WM_SHOWWINDOW && !wparam)) {
+    SetTimer(hwnd, kTrimMemoryTimer, 10 * 1000, nullptr);
+  }
+  if (message == WM_TIMER && wparam == kTrimMemoryTimer) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+      SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+      SetTimer(hwnd, kTrimMemoryTimer, 10 * 60 * 1000, nullptr);
+    } else {
+      KillTimer(hwnd, kTrimMemoryTimer);
+    }
+    return 0;
   }
 
   // The tray icon's clicks and menu (tray.h).

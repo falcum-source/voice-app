@@ -18,6 +18,7 @@ import 'incoming_links.dart';
 import 'activity.dart';
 import 'idle.dart';
 import 'sounds.dart';
+import 'start_time.dart';
 import 'start_with_windows.dart';
 import 'state.dart';
 import 'updater.dart';
@@ -44,6 +45,7 @@ import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
 Future<void> main(List<String> args) async {
+  StartTime.begin(args);
   // Windows: frames the app draws by itself come at most 60 times a second, not at the screen's 144 or 240.
   PacedBinding.ensureInitialized();
   // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
@@ -72,7 +74,9 @@ Future<void> main(List<String> args) async {
   runApp(const UpdateScreen());
   final server = prefs.getString('server') ?? builtInServer;
   final preparing = prepare();
+  final asking = Stopwatch()..start();
   final update = await findUpdate(server);
+  StartTime.updateCheck = asking.elapsed;
   if (update != null) {
     // The website's download page, for when the update gets stuck.
     final site = Uri.parse(server.endsWith('/') ? server : '$server/').resolve('/download');
@@ -92,9 +96,28 @@ Future<AppState> prepare() async {
   final state = await AppState.load();
   FullScreenControls.init(state.prefs);
   DoubleTapReply.init(state.prefs);
-  await Sounds.instance.init(); // before the audio engine, whose settings must win
-  await state.roomSounds.init(); // the same
-  await startAudioEngine(gameAudio: state.gameAudio);
+  Future<void> engine() async {
+    await Sounds.instance.init(); // before the audio engine, whose settings must win
+    await state.roomSounds.init(); // the same
+    await startAudioEngine(gameAudio: state.gameAudio);
+  }
+  if (isPhone || kIsWeb) {
+    await engine();
+  } else {
+    // Computers: the app shows first and the voice engine (loading WebRTC, its audio devices and threads) gets ready
+    // straight after; joining voice waits for it (audioEngineReady).
+    final ready = Completer<void>();
+    audioEngineReady = ready.future;
+    // After the first frame, or in 2 seconds if none comes (an app started hidden, in the tray).
+    var started = false;
+    void start() {
+      if (started) return;
+      started = true;
+      unawaited(engine().whenComplete(ready.complete));
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => start());
+    Timer(const Duration(seconds: 2), start);
+  }
   return state;
 }
 
@@ -111,6 +134,17 @@ void launch(AppState state) {
   } else {
     runApp(app);
   }
+  // How long the app took to open (performance report): its first screen, then what you see once signed in.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    StartTime.shown();
+    if (!state.starting) return StartTime.ready();
+    void loaded() {
+      if (state.starting) return;
+      state.removeListener(loaded);
+      StartTime.ready();
+    }
+    state.addListener(loaded);
+  });
   // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
   // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.

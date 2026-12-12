@@ -38,6 +38,16 @@ std::string SessionArgument() {
   return "--session=" + logon + ":" + std::to_string(boot);
 }
 
+// When Windows started this copy of the app, in milliseconds since 1970, for how long it took to open (start_time.dart):
+// "--started=<ms>".
+std::string StartedArgument() {
+  FILETIME created, exited, kernel, user;
+  if (!::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user)) return "";
+  const unsigned long long since_1601 =
+      ((static_cast<unsigned long long>(created.dwHighDateTime) << 32) | created.dwLowDateTime) / 10000ULL;
+  return "--started=" + std::to_string(static_cast<long long>(since_1601) - 11644473600000LL);
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -96,6 +106,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   links::Keep(link);
   command_line_arguments.push_back(SessionArgument());
+  const std::string started = StartedArgument();
+  if (!started.empty()) command_line_arguments.push_back(started);
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

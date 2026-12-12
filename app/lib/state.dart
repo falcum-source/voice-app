@@ -317,11 +317,11 @@ class AppState extends ChangeNotifier {
       }
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
       // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
-      if (kIsWeb) {
-        unawaited(clearLeftoverVoice());
-      } else {
-        await clearLeftoverVoice();
-      }
+      // The apps don't wait for it either now: joining voice does (VoiceController.startCleared), and the server only
+      // takes out calls from before it was asked.
+      final clearing = clearLeftoverVoice();
+      if (!kIsWeb) voice.startCleared = clearing;
+      unawaited(clearing);
       unawaited(loadBlocked().catchError((Object _) {}));
       unawaited(loadFriends().catchError((Object _) {}));
       unawaited(loadRecentEmojis().catchError((Object _) {}));
@@ -764,7 +764,9 @@ class AppState extends ChangeNotifier {
     admin = await api.isAdmin().catchError((Object _) => false);
     unawaited(loadShop());
     notifyListeners();
-    await clearLeftoverVoice();
+    final clearing = clearLeftoverVoice();
+    if (!kIsWeb) voice.startCleared = clearing;
+    unawaited(clearing);
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([

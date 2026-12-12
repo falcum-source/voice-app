@@ -134,6 +134,10 @@ Future<void> _setGameSession() async {
 /// Game audio mode as the app started with it: on Android, the mode voice is in until the app is opened again.
 bool gameAudioAtStart = true;
 
+/// Finished once the voice engine and the app's sounds are set up. On computers main.dart does that just after the
+/// app is on screen, so it opens sooner; joining voice and getting a room ready wait for it first.
+Future<void> audioEngineReady = Future.value();
+
 /// Called once when the app starts. On Android the choice is fixed until the app is opened again,
 /// because WebRTC reads it when its audio engine is created.
 Future<void> startAudioEngine({required bool gameAudio}) async {
