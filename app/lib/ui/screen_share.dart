@@ -833,100 +833,180 @@ String _screenTitle(SharedScreen screen) => screen.isYou ? 'Your stream' : '${sh
 /// inside the panel alone.
 final screenFillsCallPanel = ValueNotifier(false);
 
-class _ScreenTile extends StatelessWidget {
+/// Phones and tablets (the apps, and the website on one): a watched stream's buttons come on a tap and fade after
+/// [touchControlsFor], are bigger, and a stream only goes full screen (no filling the call or its panel).
+bool get touchStreams =>
+    defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
+/// How long a stream's buttons stay after a tap on a phone before they fade away.
+const touchControlsFor = Duration(seconds: 3);
+
+class _ScreenTile extends StatefulWidget {
   const _ScreenTile(this.voice, this.screen, {this.inCallPanel = false, this.docked = false, this.closeInRow = false});
   final VoiceController voice;
   final SharedScreen screen;
   final bool inCallPanel;
   /// Its sound, full screen and "back to the call panel" buttons are in the sliding bar instead (see [SharedScreens]).
+  /// Not on phones: there they're always on the stream (and the call's row has none).
   final bool docked;
   final bool closeInRow;
 
   @override
+  State<_ScreenTile> createState() => _ScreenTileState();
+}
+
+class _ScreenTileState extends State<_ScreenTile> {
+  /// Phones: whether the buttons are shown (a tap brings them for [touchControlsFor]).
+  bool _controls = false;
+  Timer? _hide;
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  // A tap on the stream shows the buttons for a few seconds, or hides them if they're showing.
+  void _tapped() {
+    _hide?.cancel();
+    setState(() => _controls = !_controls);
+    if (_controls) _keep();
+  }
+
+  // Keeps them another few seconds (a button was used).
+  void _keep() {
+    _hide?.cancel();
+    _hide = Timer(touchControlsFor, () {
+      if (mounted) setState(() => _controls = false);
+    });
+  }
+
+  // A round button on the stream: bigger on phones, where it's pressed with a finger.
+  Widget _button({required String tooltip, required IconData icon, required VoidCallback onPressed}) => IconButton(
+    tooltip: tooltip,
+    iconSize: touchStreams ? 30 : null,
+    padding: touchStreams ? const EdgeInsets.all(12) : null,
+    style: IconButton.styleFrom(backgroundColor: Colors.black54),
+    icon: Icon(icon, color: Colors.white),
+    onPressed: () {
+      if (touchStreams) _keep();
+      onPressed();
+    },
+  );
+
+  @override
   // The tile takes the video's own shape (centred in its space), so there are no black bars beside or above it:
   // the renderer sizes itself to the video once it knows its shape (autoCenter off), and the Stack follows it.
-  Widget build(BuildContext context) => SnowShield(child: Center(child: ClipRRect(
-    borderRadius: BorderRadius.circular(12),
-    child: ColoredBox(
-      color: Colors.black,
-      child: Stack(
-        children: [
-          GestureDetector(
-            onDoubleTap: () => openScreen(context, voice, screen),
-            onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-            onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
-            child: ScreensOnView.hidden(context)
-                ? const SizedBox.expand()
-                : AtChosenCopy(
-                    voice,
-                    screen.isYou ? null : screen.id,
-                    VideoTrackRenderer(
-                      screen.track,
-                      fit: VideoViewFit.contain,
-                      autoCenter: false,
-                      placeholderBuilder: (_) => const SizedBox.expand(),
+  Widget build(BuildContext context) {
+    final voice = widget.voice;
+    final screen = widget.screen;
+    final touch = touchStreams;
+    final docked = widget.docked && !touch;
+    final closeInRow = widget.closeInRow && !touch;
+    // On phones the buttons fade in and out together; elsewhere they're always there.
+    Widget fading(Widget child) => !touch
+        ? child
+        : IgnorePointer(
+            ignoring: !_controls,
+            child: AnimatedOpacity(
+              opacity: _controls ? 1 : 0,
+              duration: const Duration(milliseconds: 250),
+              child: child,
+            ),
+          );
+    final edge = touch ? 10.0 : 6.0;
+    return SnowShield(child: Center(child: ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: ColoredBox(
+        color: Colors.black,
+        child: Stack(
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: touch ? _tapped : null,
+              onDoubleTap: () => openScreen(context, voice, screen),
+              onSecondaryTapUp: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+              onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
+              child: ScreensOnView.hidden(context)
+                  ? const SizedBox.expand()
+                  : AtChosenCopy(
+                      voice,
+                      screen.isYou ? null : screen.id,
+                      VideoTrackRenderer(
+                        screen.track,
+                        fit: VideoViewFit.contain,
+                        autoCenter: false,
+                        placeholderBuilder: (_) => const SizedBox.expand(),
+                      ),
                     ),
-                  ),
-          ),
-          if (!screen.isYou && !docked) Positioned(left: 6, top: 6, child: StreamVolumeButton(voice, screen.id)),
-          Positioned(
-            left: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-              child: Text(
-                [
-                  _screenTitle(screen),
-                  if (!screen.isYou && voice.streamViewOf(screen.id) != StreamView.auto) voice.streamViewOf(screen.id).label,
-                ].join(' · '),
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            if (!screen.isYou && !docked)
+              Positioned(
+                left: edge,
+                top: edge,
+                child: fading(Listener(
+                  onPointerDown: touch ? (_) => _keep() : null,
+                  child: StreamVolumeButton(voice, screen.id),
+                )),
               ),
-            ),
-          ),
-          if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
-            Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
-          if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(voice, screen.track)),
-          // Stop watching: the screen goes back to a Watch bar.
-          if (!(docked && closeInRow)) Positioned(
-            right: 6,
-            top: 6,
-            child: IconButton(
-              tooltip: screen.isYou ? 'Hide your stream' : 'Stop watching',
-              style: IconButton.styleFrom(backgroundColor: Colors.black54),
-              icon: const Icon(Icons.close_rounded, color: Colors.white),
-              onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
-            ),
-          ),
-          if (inCallPanel && !docked)
             Positioned(
-              right: 54,
-              bottom: 6,
-              child: ValueListenableBuilder(
-                valueListenable: screenFillsCallPanel,
-                builder: (context, filled, _) => IconButton(
-                  tooltip: filled ? 'Back to the call panel' : 'Fill the call panel',
-                  style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                  icon: Icon(filled ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded, color: Colors.white),
-                  onPressed: () => screenFillsCallPanel.value = !filled,
+              left: 10,
+              bottom: 10,
+              child: fading(Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
+                child: Text(
+                  [
+                    _screenTitle(screen),
+                    if (!screen.isYou && voice.streamViewOf(screen.id) != StreamView.auto) voice.streamViewOf(screen.id).label,
+                  ].join(' · '),
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              )),
+            ),
+            if (!screen.isYou && !kIsWeb && defaultTargetPlatform == TargetPlatform.windows)
+              Positioned(left: 60, right: 60, top: 10, child: _HevcHint(voice, screen.id)),
+            if (!screen.isYou) Positioned(left: 10, top: 60, child: StreamStatsBox(voice, screen.track)),
+            // Stop watching: the screen goes back to a Watch bar.
+            if (!(docked && closeInRow))
+              Positioned(
+                right: edge,
+                top: edge,
+                child: fading(_button(
+                  tooltip: screen.isYou ? 'Hide your stream' : 'Stop watching',
+                  icon: Icons.close_rounded,
+                  onPressed: () => screen.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(screen.id),
+                )),
+              ),
+            // Filling the call panel: not on phones, where a stream only goes full screen.
+            if (widget.inCallPanel && !docked && !touch)
+              Positioned(
+                right: 54,
+                bottom: 6,
+                child: ValueListenableBuilder(
+                  valueListenable: screenFillsCallPanel,
+                  builder: (context, filled, _) => _button(
+                    tooltip: filled ? 'Back to the call panel' : 'Fill the call panel',
+                    icon: filled ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                    onPressed: () => screenFillsCallPanel.value = !filled,
+                  ),
                 ),
               ),
-            ),
-          if (!docked)
-            Positioned(
-              right: 6,
-              bottom: 6,
-              child: IconButton(
-                tooltip: 'Full screen',
-                style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
-                onPressed: () => openScreen(context, voice, screen),
+            if (!docked)
+              Positioned(
+                right: edge,
+                bottom: edge,
+                child: fading(_button(
+                  tooltip: 'Full screen',
+                  icon: Icons.fullscreen_rounded,
+                  onPressed: () => openScreen(context, voice, screen),
+                )),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
-    ),
-  )));
+    )));
+  }
 }
 
 /// The sound button on someone's stream: a click mutes it (or turns it back on), and while the pointer is on it a
@@ -1462,7 +1542,8 @@ class CallDock extends StatefulWidget {
 }
 
 class _CallDockState extends State<CallDock> {
-  static const _hideAfter = Duration(milliseconds: 500);
+  /// On a phone they stay a few seconds after a tap ([touchControlsFor]); with a mouse they come back near the edge.
+  static Duration get _hideAfter => touchStreams ? touchControlsFor : const Duration(milliseconds: 500);
   /// How near the edge (in logical pixels) the mouse brings the controls back.
   static const _edgeZone = 90.0;
 
@@ -1499,9 +1580,10 @@ class _CallDockState extends State<CallDock> {
 
   void _hideLater() {
     _hide?.cancel();
-    if (_onDock) return;
+    final touch = touchStreams;
+    if (_onDock && !touch) return;
     _hide = Timer(_hideAfter, () {
-      if (mounted && !_onDock) setState(() => _shown = false);
+      if (mounted && (touch || !_onDock)) setState(() => _shown = false);
     });
   }
 
@@ -1510,16 +1592,23 @@ class _CallDockState extends State<CallDock> {
     _hideLater();
   }
 
+  // Phones: a tap on the stream brings the buttons for a few seconds, or puts them away if they're showing.
+  void _toggle() {
+    if (!_shown) return _show();
+    _hide?.cancel();
+    setState(() => _shown = false);
+  }
+
   // Slides out by [away] (to the right or down) and fades, and can't be clicked while away.
   Widget _sliding(Offset away, Widget child) => IgnorePointer(
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: const Duration(milliseconds: 120),
+      duration: Duration(milliseconds: touchStreams ? 250 : 120),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: const Duration(milliseconds: 120),
+        duration: Duration(milliseconds: touchStreams ? 250 : 120),
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
@@ -1529,7 +1618,8 @@ class _CallDockState extends State<CallDock> {
             _onDock = false;
             _hideLater();
           },
-          child: child,
+          // A phone: using a button keeps them a few seconds longer.
+          child: Listener(onPointerDown: touchStreams ? (_) => _show() : null, child: child),
         ),
       ),
     ),
@@ -1613,7 +1703,13 @@ class _CallDockState extends State<CallDock> {
   Widget _placedChatBox(BuildContext context, FullScreenControlsSide side, BoxConstraints size) {
     final width = size.maxWidth < 470 ? size.maxWidth - 24 : 420.0;
     final height = math.min(size.maxHeight, (size.maxHeight - 40).clamp(200.0, 640.0));
-    final low = side == FullScreenControlsSide.bottom && size.maxWidth < 1400 ? 120.0 : 20.0;
+    final low = side != FullScreenControlsSide.bottom
+        ? 20.0
+        : _phoneDockFor(size.maxWidth)
+        ? 250.0
+        : size.maxWidth < 1400
+        ? 120.0
+        : 20.0;
     final wanted =
         _chatAt ??
         Offset(
@@ -1820,6 +1916,57 @@ class _CallDockState extends State<CallDock> {
     ),
   );
 
+  /// A phone's dock, in rows and as wide as the screen, where the one-row dock would have to shrink to fit.
+  static bool _phoneDockFor(double width) => touchStreams && width < 900;
+
+  // The dock on a phone: who's streaming with Messages and Close, the stream's sound across the dock, then the call's
+  // buttons, all at full size (the one-row dock shrank to fit a phone's width).
+  Widget _phoneDock(BuildContext context, double width) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+    child: Container(
+      width: math.min(width - 24, 560),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: _panel,
+      child: ListenableBuilder(
+        listenable: widget.voice,
+        builder: (context, _) {
+          final voice = widget.voice;
+          final stream = widget.stream;
+          final muted = stream != null && voice.streamMuted(stream.id);
+          final volume = stream == null ? 1.0 : voice.streamVolumeOf(stream.id);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Align(alignment: Alignment.centerLeft, child: _who(vertical: false))),
+                  if (widget.chat) ...[_chatButton(context), const SizedBox(width: 12)],
+                  _barButton(widget.closeIcon, widget.closeLabel, widget.onClose ?? () => Navigator.maybePop(context)),
+                  if (widget.onFullScreen != null) ...[
+                    const SizedBox(width: 12),
+                    _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
+                  ],
+                ],
+              ),
+              if (stream != null) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    _muteButton(stream, muted, volume),
+                    Expanded(child: _volumeSlider(stream, muted, volume)),
+                    SizedBox(width: 44, child: _volumeText(muted, volume)),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              FittedBox(fit: BoxFit.scaleDown, child: CallControls(voice)),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: FullScreenControls.side,
@@ -1832,15 +1979,19 @@ class _CallDockState extends State<CallDock> {
           if (near) _show();
         },
         child: Listener(
-          // Touch: any touch brings them back for a moment.
+          // Touch (not on a phone, where a tap on the stream does it): any touch brings them back for a moment.
           onPointerDown: (e) {
-            if (e.kind == PointerDeviceKind.touch) _show();
+            if (e.kind == PointerDeviceKind.touch && !touchStreams) _show();
           },
           // Clipped, so the controls sliding away stay inside the call's border (they slid over the message box).
           child: ClipRect(
             child: Stack(
               children: [
-                Positioned.fill(child: widget.child),
+                Positioned.fill(
+                  child: touchStreams
+                      ? GestureDetector(behavior: HitTestBehavior.translucent, onTap: _toggle, child: widget.child)
+                      : widget.child,
+                ),
                 // Your DMs in a box like a phone's, at first in the bottom corner away from the bar: bottom left
                 // when the bar is on the right, bottom right beside the dock (above it in a narrow window).
                 // Dragged by its top bar (or its pill), it stays where you put it, kept inside the stream.
@@ -1868,7 +2019,13 @@ class _CallDockState extends State<CallDock> {
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    child: SafeArea(child: Center(child: _sliding(const Offset(0, 1.6), _bottomDock(context)))),
+                    child: SafeArea(
+                      child: Center(
+                        child: _phoneDockFor(size.maxWidth)
+                            ? _sliding(const Offset(0, 1.2), _phoneDock(context, size.maxWidth))
+                            : _sliding(const Offset(0, 1.6), _bottomDock(context)),
+                      ),
+                    ),
                   ),
               ],
             ),

@@ -566,6 +566,13 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // How long two people have been in a call together (see together.mjs), user_a < user_b; in milliseconds.
+  db.exec(`CREATE TABLE IF NOT EXISTS call_time (
+    user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_a, user_b)
+  )`);
   // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
     db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');
