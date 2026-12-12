@@ -1,0 +1,4754 @@
+// The app's API: accounts, servers with invite codes, DMs and group chats, friends, profile cards, voice rooms and
+// text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
+// groups table, told apart by their kind.)
+// Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
+import express from 'express';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { codeEmail } from './mail.mjs';
+import { createMedia } from './media.mjs';
+import { createPieces } from './pieces.mjs';
+import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
+import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
+import { createLinks } from './links.mjs';
+import { createGifs } from './gifs.mjs';
+import { createCops } from './cops.mjs';
+import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
+import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
+import { legalRoutes } from './legal.mjs';
+import { appLinkRoutes } from './app-links.mjs';
+import { canDrawCards, inviteCard } from './invite-card.mjs';
+import { createModeration } from './moderation.mjs';
+import { handleFor, shownName } from './db.mjs';
+import { liveEntries } from './live.mjs';
+import { createRoomSounds } from './room-sounds.mjs';
+import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
+import { voiceState } from './livekit.mjs';
+import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
+import { dayKey, talked, shown as shownStreak } from './streaks.mjs';
+import { createPush } from './push.mjs';
+import { aloneWatch } from './alone.mjs';
+import { togetherWatch } from './together.mjs';
+import { createShop } from './shop.mjs';
+
+const scrypt = promisify(scryptCb);
+const now = () => Date.now();
+const hashToken = token => createHash('sha256').update(token).digest('hex');
+const SESSION_DAYS = 90;
+const MAX_GROUPS_OWNED = 25;
+const MAX_GROUP_CHAT = 30; // people in a group chat, you included
+const MAX_ROOMS = 20;
+// The fonts people can pick for their name (the apps carry them: app/lib/ui/font_choices.dart, same ids).
+export const NAME_FONTS = ['bangers', 'bebas', 'caveat', 'cinzel', 'comfortaa', 'creepster', 'fredoka', 'lobster', 'monoton',
+  'orbitron', 'pacifico', 'marker', 'pixel', 'righteous', 'spacemono'];
+const CODE_MINUTES = 15;
+const CODE_ATTEMPTS = 5;
+const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
+const codeMatches = (code, hash) => timingSafeEqual(Buffer.from(hashToken(String(code ?? '').replace(/\D/g, ''))), Buffer.from(hash));
+
+class ApiError extends Error {
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
+}
+// `extra`: more fields for the app beside the error's words (e.g. { appeal } for a picture the check removed).
+const fail = (status, message, extra) => { throw new ApiError(status, message, extra); };
+
+async function hashPassword(password) {
+  const salt = randomBytes(16);
+  const key = await scrypt(password, salt, 64);
+  return `scrypt$${salt.toString('base64url')}$${key.toString('base64url')}`;
+}
+async function checkPassword(password, stored) {
+  const [, salt, key] = stored.split('$');
+  if (!salt || !key) return false; // an account no one can sign in to (see "Deleted user" in db.mjs)
+  const expected = Buffer.from(key, 'base64url');
+  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length);
+  return timingSafeEqual(actual, expected);
+}
+
+// Invite codes people can read out loud: no 0/O or 1/I/L.
+const codeLetters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const inviteCode = (length = 8) => Array.from(randomBytes(length), byte => codeLetters[byte % codeLetters.length]).join('');
+// The code in an invite or friend link, or a code typed on its own: "https://destinovacall.com/invite/ABCD2345",
+// "destinovacall.com/add/…" or "abcd-2345".
+const codeOf = (value, kind = 'invite') => {
+  const raw = String(value ?? '').trim();
+  const fromLink = new RegExp(`/${kind}/([A-Za-z0-9-]+)`).exec(raw)?.[1];
+  return (fromLink ?? raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
+};
+
+const text = (value, { min = 1, max, name }) => {
+  const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (clean.length < min || clean.length > max) fail(400, `${name} must be ${min}–${max} characters.`);
+  return clean;
+};
+
+// A few attempts a minute per address for sign-in and sign-up, so passwords can't be guessed quickly.
+function limiter(limit, windowMs, keyOf = req => req.ip) {
+  const hits = new Map();
+  return (req, _res, next) => {
+    const key = keyOf(req);
+    const t = now();
+    const recent = (hits.get(key) ?? []).filter(at => t - at < windowMs);
+    if (recent.length >= limit) return next(new ApiError(429, 'Too many attempts. Wait a minute and try again.'));
+    recent.push(t);
+    hits.set(key, recent);
+    if (hits.size > 10000) hits.clear();
+    next();
+  };
+}
+
+// When Destinova went public (the Microsoft Store, 9 December 2026, midnight in Belgium): everyone with an account from
+// before then counts as one of the app's testers.
+export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
+
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, shop: shopOptions = {} }) {
+  // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
+  const reviewAccounts = [reviewAccount].flat().filter(Boolean);
+  const app = express();
+  if (trustProxy) app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
+  const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
+  app.use(pieces.replay(app));
+  app.use(pieces.ranges);
+  app.use(express.json({ limit: '32kb' }));
+  // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
+  // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
+  app.use((req, _res, next) => { req.body ??= {}; next(); });
+  // Which app is asking, for the rest of the request (update posts for other platforms' builds are left out).
+  app.use((req, _res, next) => viewer.run({ platform: viewerPlatform(req), build: viewerBuild(req) }, next));
+  // Everyone named in an answer (any object with a username) comes with the display name they chose, if they chose one,
+  // and the font their name is in (nameFont), so the apps show them wherever they show that person. Apps from before
+  // ignore them.
+  app.use((_req, res, next) => {
+    const json = res.json.bind(res);
+    res.json = body => json(displayNames.size || nameFonts.size ? withDisplayNames(body) : body);
+    next();
+  });
+
+  // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
+  // aren't browsers, so they aren't affected by CORS either.
+  app.use((req, res, next) => {
+    res.set({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+    if (req.path.startsWith('/api/')) res.set('cache-control', 'no-store');
+    next();
+  });
+
+  const q = {
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
+    setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
+    setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
+    userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
+    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
+    keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
+    keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
+    passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
+    insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
+    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ?'),
+    touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
+    deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
+    deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
+    groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id, i.updated_at AS icon_at FROM groups g
+      JOIN members m ON m.group_id = g.id LEFT JOIN group_icons i ON i.group_id = g.id WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
+    group: db.prepare('SELECT * FROM groups WHERE id = ?'),
+    groupByCode: db.prepare("SELECT * FROM groups WHERE invite_code = ? AND kind = 'server'"),
+    ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
+    insertGroup: db.prepare("INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, 'server')"),
+    insertChat: db.prepare('INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)'),
+    // A group chat whose owner deletes their account goes to whoever has been in it longest.
+    handOverChats: db.prepare(`UPDATE groups SET owner_id = (SELECT m.user_id FROM members m WHERE m.group_id = groups.id
+      AND m.user_id != groups.owner_id ORDER BY m.joined_at LIMIT 1) WHERE kind = 'group' AND owner_id = ?
+      AND EXISTS (SELECT 1 FROM members m WHERE m.group_id = groups.id AND m.user_id != groups.owner_id)`),
+    directWith: db.prepare(`SELECT g.* FROM groups g WHERE g.kind = 'dm'
+      AND EXISTS (SELECT 1 FROM members a WHERE a.group_id = g.id AND a.user_id = ?)
+      AND EXISTS (SELECT 1 FROM members b WHERE b.group_id = g.id AND b.user_id = ?)`),
+    chatsOf: db.prepare(`SELECT g.* FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind != 'server'`),
+    memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    setOwner: db.prepare('UPDATE groups SET owner_id = ? WHERE id = ?'),
+    handOverTo: db.prepare('SELECT user_id FROM members WHERE group_id = ? ORDER BY joined_at LIMIT 1'),
+    mutualServers: db.prepare(`SELECT g.id, g.name, i.updated_at AS icon_at FROM groups g JOIN members a ON a.group_id = g.id AND a.user_id = ?
+      JOIN members b ON b.group_id = g.id AND b.user_id = ? LEFT JOIN group_icons i ON i.group_id = g.id WHERE g.kind = 'server' ORDER BY g.name COLLATE NOCASE`),
+    mutualFriends: db.prepare(`SELECT u.id, u.username FROM friends a JOIN friends b ON b.friend_id = a.friend_id AND b.user_id = ?
+      JOIN users u ON u.id = a.friend_id WHERE a.user_id = ? ORDER BY u.username COLLATE NOCASE`),
+    sharesAny: db.prepare(`SELECT 1 FROM members a JOIN members b ON b.group_id = a.group_id AND b.user_id = ? WHERE a.user_id = ? LIMIT 1`),
+    renameGroup: db.prepare('UPDATE groups SET name = ? WHERE id = ?'),
+    setInvite: db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?'),
+    deleteGroup: db.prepare('DELETE FROM groups WHERE id = ?'),
+    member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
+    memberSince: db.prepare(`SELECT m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+      WHERE m.group_id = ? AND m.user_id = ? AND g.kind = 'server'`),
+    members: db.prepare(`SELECT u.id, u.username, u.status FROM members m JOIN users u ON u.id = m.user_id
+      WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
+    insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
+    deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
+    nicknames: db.prepare('SELECT user_id, nickname FROM members WHERE group_id = ? AND nickname IS NOT NULL'),
+    nicknameOf: db.prepare('SELECT nickname FROM members WHERE group_id = ? AND user_id = ?'),
+    setNickname: db.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?'),
+    banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
+    insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
+    rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles, join_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
+    category: db.prepare('SELECT * FROM categories WHERE id = ?'),
+    categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
+    insertCategory: db.prepare('INSERT INTO categories (id, group_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)'),
+    renameCategory: db.prepare('UPDATE categories SET name = ? WHERE id = ?'),
+    setCategoryAccess: db.prepare('UPDATE categories SET view_roles = ? WHERE id = ?'),
+    setRoomAccess: db.prepare('UPDATE rooms SET view_roles = ? WHERE id = ?'),
+    setRoomJoin: db.prepare('UPDATE rooms SET join_roles = ? WHERE id = ?'),
+    setCategoryPosition: db.prepare('UPDATE categories SET position = ? WHERE id = ? AND group_id = ?'),
+    deleteCategory: db.prepare('DELETE FROM categories WHERE id = ?'),
+    unfileChannels: db.prepare('UPDATE channels SET category_id = NULL WHERE category_id = ?'),
+    unfileRooms: db.prepare('UPDATE rooms SET category_id = NULL WHERE category_id = ?'),
+    placeChannel: db.prepare('UPDATE channels SET category_id = ?, position = ? WHERE id = ? AND group_id = ?'),
+    placeRoom: db.prepare('UPDATE rooms SET category_id = ?, position = ? WHERE id = ? AND group_id = ?'),
+    roomCategory: db.prepare('UPDATE rooms SET category_id = ? WHERE id = ?'),
+    setRoomPosition: db.prepare('UPDATE rooms SET position = ? WHERE id = ? AND group_id = ?'),
+    room: db.prepare('SELECT * FROM rooms WHERE id = ?'),
+    roomCount: db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE group_id = ?'),
+    // A new room goes at the end (after the channels too: channels and rooms share one order in a category).
+    insertRoom: db.prepare(`INSERT INTO rooms (id, group_id, name, created_at, position)
+      VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5
+        UNION ALL SELECT position FROM channels WHERE group_id = ?5)))`),
+    renameRoom: db.prepare('UPDATE rooms SET name = ? WHERE id = ?'),
+    setRoomLimit: db.prepare('UPDATE rooms SET user_limit = ? WHERE id = ?'),
+    deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
+    roomsOwnedBy: db.prepare('SELECT r.id FROM rooms r JOIN groups g ON g.id = r.group_id WHERE g.owner_id = ?'),
+    blocks: db.prepare(`SELECT u.id, u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?
+      ORDER BY u.username COLLATE NOCASE`),
+    insertBlock: db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id) VALUES (?, ?)'),
+    deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
+    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
+    userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
+    usernameTaken: db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?'),
+    // Everyone with this name, whatever their #tag (for signing in with only the name).
+    usersNamed: db.prepare("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2"),
+    rename: db.prepare('UPDATE users SET username = ? WHERE id = ?'),
+    setDisplayName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
+    setNameFont: db.prepare('UPDATE users SET name_font = ? WHERE id = ?'),
+    putPending: db.prepare(`INSERT INTO pending_signups (email, username, password, code_hash, expires_at, attempts, terms_at) VALUES (?, ?, ?, ?, ?, 0, ?)
+      ON CONFLICT(email) DO UPDATE SET username = excluded.username, password = excluded.password, code_hash = excluded.code_hash,
+      expires_at = excluded.expires_at, attempts = 0, terms_at = excluded.terms_at`),
+    pending: db.prepare('SELECT * FROM pending_signups WHERE email = ?'),
+    pendingTry: db.prepare('UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?'),
+    dropPending: db.prepare('DELETE FROM pending_signups WHERE email = ? OR expires_at < ?'),
+    putReset: db.prepare(`INSERT INTO password_resets (user_id, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0)
+      ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0`),
+    reset: db.prepare('SELECT * FROM password_resets WHERE user_id = ?'),
+    resetTry: db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE user_id = ?'),
+    dropReset: db.prepare('DELETE FROM password_resets WHERE user_id = ?'),
+    setPassword: db.prepare('UPDATE users SET password = ? WHERE id = ?'),
+    deleteSessionsOf: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+    userByUsername: db.prepare("SELECT id, username FROM users WHERE username = ? AND id != 'deleted'"),
+    userByFriendCode: db.prepare('SELECT id, username FROM users WHERE friend_code = ?'),
+    setFriendCode: db.prepare('UPDATE users SET friend_code = ? WHERE id = ?'),
+    friendCode: db.prepare('SELECT friend_code FROM users WHERE id = ?'),
+    friendsOf: db.prepare(`SELECT u.id, u.username, u.status FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?
+      ORDER BY u.username COLLATE NOCASE`),
+    incoming: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ?
+      ORDER BY r.created_at DESC`),
+    outgoing: db.prepare(`SELECT u.id, u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?
+      ORDER BY r.created_at DESC`),
+    outgoingCount: db.prepare('SELECT COUNT(*) AS n FROM friend_requests WHERE from_id = ?'),
+    isFriend: db.prepare('SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?'),
+    dmsFriendsOnly: db.prepare('SELECT dms_friends_only AS on_ FROM users WHERE id = ?'),
+    setDmsFriendsOnly: db.prepare('UPDATE users SET dms_friends_only = ? WHERE id = ?'),
+    requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
+    setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    // Switching to message requests keeps the DMs you already have as they are (accepted).
+    acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
+      SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
+    request: db.prepare('SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?'),
+    insertRequest: db.prepare('INSERT OR IGNORE INTO friend_requests (from_id, to_id, created_at) VALUES (?, ?, ?)'),
+    dropRequests: db.prepare('DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)'),
+    insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
+    dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
+    avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
+    banner: db.prepare('SELECT image, type, updated_at FROM banners WHERE user_id = ?'),
+    bannerAt: db.prepare('SELECT updated_at FROM banners WHERE user_id = ?'),
+    putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
+    profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner, card_style
+      FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
+    profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
+    profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
+    addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, card_style, created_at)
+      SELECT ?, u.id, a.image, a.type, b.image, b.type, COALESCE(u.card_style, 'plain'), ? FROM users u
+      LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
+    dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
+    lookCycle: db.prepare('SELECT look_cycle_minutes, look_cycle_next, look_cycle_last FROM users WHERE id = ?'),
+    setLookCycle: db.prepare('UPDATE users SET look_cycle_minutes = ?, look_cycle_next = ? WHERE id = ?'),
+    setLookCycleNext: db.prepare('UPDATE users SET look_cycle_next = ? WHERE id = ?'),
+    setLookCycleLast: db.prepare('UPDATE users SET look_cycle_last = ? WHERE id = ?'),
+    lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
+    profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
+    avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, badges, created_at FROM users WHERE id = ?'),
+    setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
+    setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
+    setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
+    setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ?, show_channels = ? WHERE id = ?'),
+    showsChannels: db.prepare('SELECT show_channels AS on_ FROM users WHERE id = ?'),
+    settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
+    setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
+    blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
+  };
+  const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+  const voiceRoom = roomId => 'room_' + roomId;
+  const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
+  // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  // Name fonts the same way: the font each person's name shows in (only people who chose one; see NAME_FONTS).
+  const displayNames = new Map();
+  const nameFonts = new Map();
+  const loadDisplayNames = () => {
+    displayNames.clear();
+    nameFonts.clear();
+    for (const u of db.prepare('SELECT username, display_name, name_font FROM users WHERE display_name IS NOT NULL OR name_font IS NOT NULL').all()) {
+      if (u.display_name != null) displayNames.set(u.username, u.display_name);
+      if (u.name_font != null && NAME_FONTS.includes(u.name_font)) nameFonts.set(u.username, u.name_font);
+    }
+  };
+  loadDisplayNames();
+  const withDisplayNames = value => {
+    if (Array.isArray(value)) return value.map(withDisplayNames);
+    if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
+    const out = {};
+    for (const [key, item] of Object.entries(value)) if (key !== 'displayName' && key !== 'nameFont') out[key] = withDisplayNames(item);
+    const shown = typeof value.username === 'string' && displayNames.get(value.username);
+    if (shown) out.displayName = shown;
+    const font = typeof value.username === 'string' && nameFonts.get(value.username);
+    if (font) out.nameFont = font;
+    return out;
+  };
+  // A display name (or a server nickname, [what]): any letters, emoji and spaces (not invisible or control
+  // characters), up to 32 characters. Empty: none (the name part of the username shows).
+  const validDisplayName = (value, what = 'Display names') => {
+    const shown = String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => (c === '\u200d' ? c : ' '))
+      .replace(/\s+/gu, ' ').trim();
+    if (!shown) return null;
+    if ([...shown].length > 32) fail(400, `${what} can be up to 32 characters.`);
+    return shown;
+  };
+  // The name people see in words the server writes (DM titles, welcomes, friend messages): their display name, else
+  // the name part of their username.
+  const seenName = username => displayNames.get(username) ?? shownName(username);
+  // (Only ever given to the person themself, so what they're doing is as they see it.)
+  const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withStreak(user.id), ...withActivity(user.id, user.status, user.id) });
+
+  // ---------- Status ----------
+  // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
+  // every 25 seconds); a minute without a word and they show as offline. Within that, they show the status they chose:
+  // online, idle, do not disturb, or offline (they look offline to everyone else). Apps from before idle only know
+  // online, dnd and offline, and show any other status as online.
+  const STATUSES = ['online', 'idle', 'dnd', 'offline'];
+  const ONLINE_MS = onlineMs;
+  const lastSeen = new Map(); // user id → when they last asked for anything
+  // People whose app says they've stepped away (no mouse or keyboard for a while, or the app in the background). They
+  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
+  // memory: it ends when they come back, change their status, or their app goes quiet.
+  const away = new Set();
+  const statusOf = (userId, chosen) => {
+    if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline') return 'offline';
+    if (!STATUSES.includes(chosen) || chosen === 'online') return away.has(userId) ? 'idle' : 'online';
+    return chosen;
+  };
+  // Custom statuses by user id (only people who set one), read once at the start and kept up to date as they change,
+  // so member and friend lists don't need another query. One past its time reads as none (and is cleared below).
+  const customStatuses = new Map();
+  // One custom emoji (yours or a server's), written <:name:id>: what a status's emoji may be besides an ordinary one.
+  const CUSTOM_EMOJI_TOKEN = /^<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>$/;
+  for (const u of db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until FROM users
+    WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL`).all()) {
+    // One set before the filter (below) with swearing or a slur in it loses its text (the emoji stays).
+    let text = u.custom_status;
+    if (text && hasProfanity(text)) {
+      text = null;
+      db.prepare('UPDATE users SET custom_status = NULL WHERE id = ?').run(u.id);
+      if (!u.custom_status_emoji) continue;
+    }
+    customStatuses.set(u.id, { text, emoji: u.custom_status_emoji, until: u.custom_status_until });
+  }
+  const customStatusOf = userId => {
+    const set = customStatuses.get(userId);
+    if (!set || (set.until != null && set.until <= now())) return null;
+    // A custom emoji (<:name:id>) goes as `customEmoji`, so apps from before show just the text, not the code.
+    const custom = set.emoji && CUSTOM_EMOJI_TOKEN.test(set.emoji);
+    return { ...(set.text && { text: set.text }), ...(set.emoji && (custom ? { customEmoji: set.emoji } : { emoji: set.emoji })),
+      ...(set.until != null && { until: set.until }) };
+  };
+  // `customStatus` is only there when someone has one; apps from before custom statuses ignore it.
+  const withCustomStatus = userId => {
+    const custom = customStatusOf(userId);
+    return custom ? { customStatus: custom } : {};
+  };
+  // What people are playing (the Windows app sees the game running and says so; see PUT /api/me/activity), by user
+  // id. Kept only in memory, like `away`: it ends when the game closes, the app goes quiet, or they show as offline.
+  const activities = new Map();
+  const activityOf = (userId, chosen) => {
+    const playing = activities.get(userId);
+    if (!playing || statusOf(userId, chosen) === 'offline') return null;
+    return { kind: playing.kind, name: playing.name, since: playing.since, ...(playing.iconId && { icon: playing.iconId }) };
+  };
+  // Who's sharing their screen in a call right now ("Streaming now" on their card and under their name in a DM), by
+  // user id: their app says so when they start and stop, and again every couple of minutes while it lasts (PUT
+  // /api/me/streaming). Kept only in memory, like `activities`; one the app stopped saying (it closed mid-stream
+  // while another of their devices keeps them online) lapses after STREAM_MS.
+  const streams = new Map();
+  const STREAM_MS = streamMs;
+  // Where [userId] is live, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
+  // they see, a DM or group chat they're in). Null for anyone else: they aren't told about it at all.
+  const streamPlace = (userId, viewerId) => {
+    const live = streams.get(userId);
+    if (!live || !viewerId) return null;
+    if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
+    const room = q.room.get(live.roomId);
+    const group = room && q.group.get(room.group_id);
+    if (!group || !q.member.get(group.id, viewerId) || !chat.seesPlace(room, group, viewerId)) return null;
+    return { server: group.id, serverName: group.name, room: room.id, roomName: room.name,
+      ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }) };
+  };
+  const streamingOf = (userId, chosen, viewerId) => {
+    const live = streams.get(userId);
+    if (!live || now() - live.at > STREAM_MS || statusOf(userId, chosen) === 'offline') return null;
+    const place = streamPlace(userId, viewerId);
+    return place && { since: live.since, ...place };
+  };
+  // Streams outside Destinova: the Twitch and YouTube channels people linked (PUT /api/me/channels), and which are
+  // live now, read from those sites every LIVE_CHECK_MS while the person is online (see live-channels.mjs). Unlike
+  // a screen shared here, anyone who sees them sees these: the streams are public. What's live is kept only in memory.
+  const STREAM_SITES = ['twitch', 'youtube'];
+  const LIVE_CHECK_MS = liveCheckMs;
+  // `show`: whether the channels are also on their profile card all the time (their choice, on unless turned off).
+  const linked = new Map(); // user id → { twitch, youtube, show } (only people who linked one)
+  for (const u of db.prepare(`SELECT id, twitch_channel, youtube_channel, show_channels FROM users
+    WHERE twitch_channel IS NOT NULL OR youtube_channel IS NOT NULL`).all()) {
+    linked.set(u.id, { twitch: u.twitch_channel, youtube: u.youtube_channel, show: u.show_channels !== 0 });
+  }
+  // The channels on someone's profile card: [{ on, channel, url }], none when they chose not to show them.
+  const shownChannels = userId => {
+    const channels = linked.get(userId);
+    return channels?.show ? STREAM_SITES.flatMap(on => channels[on] ? [{ on, channel: channels[on], url: channelUrl(on, channels[on]) }] : []) : [];
+  };
+  const liveState = new Map(); // `${userId}:${platform}` → { at: last checked, fails: in a row, live: null | { url, title, since } }
+  const liveOf = (userId, chosen) => {
+    const channels = linked.get(userId);
+    if (!channels || statusOf(userId, chosen) === 'offline') return [];
+    return STREAM_SITES.flatMap(on => {
+      const live = channels[on] && liveState.get(`${userId}:${on}`)?.live;
+      return live ? [{ on, channel: channels[on], ...live }] : [];
+    });
+  };
+  async function checkLive(userId, on) {
+    const channel = linked.get(userId)?.[on];
+    if (!channel) return;
+    const key = `${userId}:${on}`;
+    const state = liveState.get(key) ?? { at: 0, fails: 0, live: null };
+    state.at = now();
+    liveState.set(key, state);
+    const found = await liveChannels.check(on, channel).catch(() => null);
+    if (linked.get(userId)?.[on] !== channel || liveState.get(key) !== state) return; // unlinked or changed meanwhile
+    const before = JSON.stringify(state.live);
+    if (!found) {
+      if (++state.fails >= 3) state.live = null; // couldn't tell: what was known stays for a few tries
+    } else {
+      state.fails = 0;
+      const clean = text => typeof text === 'string' && text && !hasProfanity(text) ? text : null;
+      const title = clean(found.title), game = clean(found.game);
+      state.live = found.live && typeof found.url === 'string'
+        ? { url: found.url, ...(title && { title }), ...(game && { game }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
+    }
+    if (JSON.stringify(state.live) !== before) presenceChanged(userId);
+  }
+  let checkingLive = false;
+  setInterval(async () => {
+    if (checkingLive) return;
+    checkingLive = true;
+    try {
+      const due = [];
+      for (const [userId, channels] of linked) {
+        if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || q.userById.get(userId)?.status === 'offline') continue;
+        for (const on of STREAM_SITES) {
+          if (channels[on] && now() - (liveState.get(`${userId}:${on}`)?.at ?? 0) >= LIVE_CHECK_MS) due.push([userId, on]);
+        }
+      }
+      // Twitch's API answers for all of them in one go; pages are read a few at a time, so a full list doesn't
+      // hammer the sites.
+      const atOnce = due.filter(([, on]) => on === 'twitch' && liveChannels.twitchApi), pages = due.filter(d => !atOnce.includes(d));
+      await Promise.all(atOnce.map(([userId, on]) => checkLive(userId, on)));
+      for (let i = 0; i < pages.length; i += 4) await Promise.all(pages.slice(i, i + 4).map(([userId, on]) => checkLive(userId, on)));
+    } catch (error) {
+      console.error('Live channels:', error);
+    } finally {
+      checkingLive = false;
+    }
+  }, liveTickMs).unref();
+  // `activity` is only there while someone is playing, `streaming` while they share their screen in a call [viewerId]
+  // can get into, `live` while a channel they linked is live; apps from before ignore them. [chosen]: their chosen
+  // status, when the caller has it (otherwise read).
+  const withActivity = (userId, chosen, viewerId) => {
+    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId)) return {};
+    const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
+    const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
+    return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
+  };
+  // ---------- Talking streaks ----------
+  // Days in a row someone has talked (wrote a message or joined a call; see streaks.mjs), read once at the start and
+  // kept up to date here, so member and friend lists don't need another query.
+  const streaks = new Map();
+  for (const u of db.prepare('SELECT id, streak_days, streak_last FROM users WHERE streak_last IS NOT NULL').all()) {
+    streaks.set(u.id, { days: u.streak_days, last: u.streak_last });
+  }
+  const saveStreak = db.prepare('UPDATE users SET streak_days = ?, streak_last = ? WHERE id = ?');
+  const talkedToday = userId => {
+    const today = dayKey(now());
+    const before = streaks.get(userId) ?? { days: 0, last: null };
+    const after = talked(before, today);
+    if (after.last === before.last) return; // already counted today
+    streaks.set(userId, after);
+    saveStreak.run(after.days, after.last, userId);
+    // The flame appears or its number goes up: their servers, friends and DMs see it.
+    if (shownStreak(after, today) !== shownStreak(before, today)) presenceChanged(userId);
+  };
+  // `streak` is only there while it shows (3 days or more in a row); apps from before ignore it.
+  const withStreak = userId => {
+    const days = streaks.has(userId) ? shownStreak(streaks.get(userId), dayKey(now())) : 0;
+    return days ? { streak: days } : {};
+  };
+  // [viewerId]: who it's for (see withActivity).
+  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withStreak(member.id),
+    ...withActivity(member.id, status, viewerId) });
+  // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
+  // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
+  const presenceChanged = userId => {
+    for (const g of q.groupsOf.all(userId)) groupChanged(g.id);
+    const people = new Set(q.friendsOf.all(userId).map(f => f.id));
+    for (const chat of q.chatsOf.all(userId)) for (const m of q.members.all(chat.id)) people.add(m.id);
+    for (const id of people) dmsChanged(null, id);
+  };
+  // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
+  const wentAway = new Set();
+  setInterval(() => {
+    for (const [userId, at] of lastSeen) {
+      if (now() - at <= ONLINE_MS) wentAway.delete(userId);
+      else if (!wentAway.has(userId)) {
+        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId);
+        for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
+        presenceChanged(userId);
+      }
+      // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
+      else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
+    }
+    // Streams their app stopped saying: over, and the people who see them told.
+    for (const [userId, live] of streams) {
+      if (now() - live.at > STREAM_MS) { streams.delete(userId); presenceChanged(userId); }
+    }
+    // Custom statuses whose time is up: cleared, and the people who see them told.
+    for (const [userId, set] of customStatuses) {
+      if (set.until != null && set.until <= now()) {
+        customStatuses.delete(userId);
+        q.setCustomStatus.run(null, null, null, userId);
+        presenceChanged(userId);
+      }
+    }
+  }, 15e3).unref();
+  function seen(userId) {
+    const was = lastSeen.get(userId);
+    lastSeen.set(userId, now());
+    if (was === undefined || now() - was > ONLINE_MS) presenceChanged(userId);
+  }
+
+  function startSession(userId) {
+    const token = randomBytes(32).toString('base64url');
+    q.insertSession.run(hashToken(token), userId, now(), now());
+    return token;
+  }
+
+  const route = handler => async (req, res, next) => {
+    try { res.json(await handler(req, res) ?? { ok: true }); } catch (error) { next(error); }
+  };
+
+  function auth(req, _res, next) {
+    const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
+    const session = token && q.session.get(hashToken(token));
+    if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
+    const user = q.userById.get(session.user_id);
+    if (!user) return next(new ApiError(401, 'Please sign in again.'));
+    const suspended = moderation.suspension(user);
+    if (suspended) return next(new ApiError(401, suspended));
+    if (now() - session.used_at > 3600e3) q.touchSession.run(now(), hashToken(token));
+    req.user = user;
+    req.tokenHash = hashToken(token);
+    seen(user.id);
+    notePlatform(user.id, platformOf(req), appBuildOf(req));
+    next();
+  }
+
+  pieces.routes(app, { auth, route, fail });
+  // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
+  const push = createPush({ db, now, sender: apns, fail });
+  push.routes(app, { auth, route, limiter });
+
+  // ---------- Which apps people use (platform roles) ----------
+  // Each app says which it is (x-platform). Older Windows and Android apps don't; a browser is known by its user agent.
+  // A site admin can turn on platform roles in a server: Windows, Android, iOS and Browser, each given automatically
+  // to everyone there who has used that app, and only a site admin's @Android (etc.) pings them.
+  const PLATFORMS = [['windows', 'Windows', 0x3b82f6], ['android', 'Android', 0x22c55e], ['ios', 'iOS', 0x8b5cf6],
+    ['browser', 'Browser', 0xf59e0b]];
+  const platformOf = req => {
+    const said = String(req.get('x-platform') ?? '').toLowerCase();
+    if (said === 'windows' || said === 'android' || said === 'ios') return said;
+    if (said === 'web' || said === 'browser' || /^Mozilla\//.test(req.get('user-agent') ?? '')) return 'browser';
+    return null;
+  };
+  const pq = {
+    has: db.prepare('SELECT 1 FROM user_platforms WHERE user_id = ? AND platform = ?'),
+    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at, build, version) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at,
+        build = coalesce(excluded.build, build), version = coalesce(excluded.version, version)`),
+    apps: db.prepare('SELECT platform, last_at, build, version FROM user_platforms WHERE user_id = ? ORDER BY last_at DESC'),
+    groupsWithRoles: db.prepare(`SELECT DISTINCT r.group_id FROM roles r JOIN members m ON m.group_id = r.group_id
+      WHERE m.user_id = ? AND r.platform IS NOT NULL`),
+    roles: db.prepare('SELECT * FROM roles WHERE group_id = ? AND platform IS NOT NULL'),
+    fill: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id) SELECT ?, m.group_id, m.user_id
+      FROM members m JOIN user_platforms p ON p.user_id = m.user_id AND p.platform = ? WHERE m.group_id = ?`),
+    inRole: db.prepare('SELECT user_id FROM member_roles WHERE role_id = ?'),
+    setPlatform: db.prepare('UPDATE roles SET platform = ? WHERE id = ?'),
+    counts: db.prepare(`SELECT platform, COUNT(*) AS n FROM user_platforms WHERE user_id != 'deleted' GROUP BY platform`),
+    people: db.prepare(`SELECT u.username, p.platform, p.last_at FROM user_platforms p JOIN users u ON u.id = p.user_id
+      ORDER BY u.username COLLATE NOCASE, p.platform`),
+  };
+  // Apps before 0.1.1 don't say which they are, so people still on one aren't known yet. What the server already knows
+  // counts too: Android crash reports, and the platform a ticket was opened from.
+  {
+    const known = db.prepare(`INSERT OR IGNORE INTO user_platforms (user_id, platform, last_at)
+      SELECT user_id, 'android', MAX(created_at) FROM crash_reports WHERE platform = 'android' AND user_id IS NOT NULL GROUP BY user_id
+      UNION ALL
+      SELECT user_id, lower(platform), MAX(created_at) FROM tickets WHERE lower(platform) IN ('android', 'windows', 'ios') GROUP BY user_id, lower(platform)`)
+      .run().changes;
+    if (known) for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) syncPlatformRoles(group_id);
+  }
+  // The app's build (x-app-build, the run number; 0 or missing for a build made by hand) and version name
+  // (x-app-version, e.g. 0.1.16 or 0.1.17-test.640; only newer apps send it), for the admins' look at who is on what.
+  const appBuildOf = req => {
+    const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
+    const version = String(req.get('x-app-version') ?? '').trim().slice(0, 40);
+    return { build: build > 0 ? build : null, version: /^[\w.+-]+$/.test(version) ? version : null };
+  };
+  const platformWritten = new Map(); // `user:platform` → { at, build, version } last written (once an hour, or on a new build)
+  function notePlatform(userId, platform, { build = null, version = null } = {}) {
+    if (!platform) return;
+    const key = `${userId}:${platform}`;
+    const last = platformWritten.get(key);
+    if (last && now() - last.at < 3600e3 && last.build === build && last.version === version) return;
+    platformWritten.set(key, { at: now(), build, version });
+    const first = !pq.has.get(userId, platform);
+    pq.note.run(userId, platform, now(), build, version);
+    if (!first) return;
+    for (const { group_id } of pq.groupsWithRoles.all(userId)) {
+      syncPlatformRoles(group_id);
+      groupChanged(group_id);
+    }
+  }
+  /// Gives each platform role of the server to everyone in it who uses that app (it's never taken away).
+  function syncPlatformRoles(groupId) {
+    for (const role of pq.roles.all(groupId)) pq.fill.run(role.id, role.platform, groupId);
+  }
+  // ---------- Role, @everyone and @here mentions ----------
+  // @RoleName pings everyone in that role, if the role lets anyone mention it (mentionable, on by default). @everyone
+  // pings everyone in the server and @here everyone in it who's online (not offline): both, and roles that don't let
+  // anyone mention them, only for those with the mention_everyone permission (the owner, admins, and roles given it),
+  // or everyone when the server allows it for all (Server settings, everyoneMentions, off by default). Platform roles
+  // are still pinged only by a site admin. Who can't see the channel isn't pinged (see chat.mjs).
+  const mentionQ = {
+    roles: db.prepare('SELECT id, name, platform, mentionable FROM roles WHERE group_id = ?'),
+    everyoneOn: db.prepare('SELECT everyone_mentions FROM server_settings WHERE group_id = ?'),
+  };
+  const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mentioned = (words, name) => new RegExp(`(?<![\\w@])@${escapeRegExp(name)}(?![\\w])`, 'i').test(words);
+  /// Whether someone may use @everyone and @here, and mention roles that don't let just anyone.
+  function canMentionEveryone(group, userId) {
+    return powers(group, userId).perms.has('mention_everyone') || Boolean(mentionQ.everyoneOn.get(group.id)?.everyone_mentions);
+  }
+  /// Who a message pings through the roles it @mentions and @everyone / @here.
+  function rolePings(group, sender, words) {
+    words = String(words ?? '');
+    if (group.kind !== 'server' || !words.includes('@')) return [];
+    const all = canMentionEveryone(group, sender.id);
+    const ids = new Set();
+    if (all && (mentioned(words, 'everyone') || mentioned(words, 'here'))) {
+      const here = !mentioned(words, 'everyone');
+      for (const m of q.members.all(group.id)) if (!here || statusOf(m.id, m.status) !== 'offline') ids.add(m.id);
+      return [...ids];
+    }
+    const admin = moderation.isAdmin(sender);
+    // Longest names first, so @Mods Team isn't also read as @Mods (when both are roles).
+    const roles = mentionQ.roles.all(group.id).sort((a, b) => b.name.length - a.name.length);
+    let rest = words;
+    for (const role of roles) {
+      if (!mentioned(rest, role.name)) continue;
+      rest = rest.replace(new RegExp(`(?<![\\w@])@${escapeRegExp(role.name)}(?![\\w])`, 'gi'), ' ');
+      if (role.platform ? !admin : !(all || role.mentionable !== 0)) continue;
+      for (const { user_id } of pq.inRole.all(role.id)) ids.add(user_id);
+    }
+    return [...ids];
+  }
+
+  // The text channels of servers, DMs and group chats: any of them you're in.
+  // Videos sent in chats, kept as files (see media.mjs).
+  const media = createMedia({ db, fail, now, compress: compressVideos,
+    dir: mediaDir ?? `${tmpdir()}/destinova-media-${randomBytes(6).toString('hex')}` });
+  // Clearing out files no message uses, and moving videos from before out of the database (not in tests).
+  if (mediaDir) media.start();
+  const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
+    allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
+    titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
+    keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
+    checkPicture: (...a) => moderation.checkPicture(...a),
+    checkVideo: (...a) => moderation.checkVideo(...a),
+    mutedUntil: (...a) => mutedUntil(...a),
+    onBlockedWord: (...a) => wordFilterStrike(...a),
+    updateNotes,
+    isAdmin: user => moderation.isAdmin(user),
+    customEmoji: (...a) => usableEmoji(...a),
+    rolePings: (...a) => rolePings(...a),
+    linkLimits: (...a) => linkLimits(...a),
+    onServerMessage: (...a) => earnXp(...a), onTalk: userId => talkedToday(userId), media,
+    onMessage: info => pushMessage(info) });
+
+  // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
+  // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
+    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
+  // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
+  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
+    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
+  shop.routes(app, { auth, route, limiter });
+
+  function memberOfAny(req, groupId) {
+    const group = q.group.get(groupId);
+    if (!group || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
+    return group;
+  }
+  // A server you're in. The one who created it is its owner; roles can let others manage parts of it (see Permissions).
+  function memberGroup(req, groupId = req.params.groupId) {
+    const group = q.group.get(groupId);
+    if (!group || group.kind !== 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That server was not found.');
+    return group;
+  }
+  function ownedGroup(req, groupId) {
+    const group = memberGroup(req, groupId);
+    if (group.owner_id !== req.user.id) fail(403, 'Only the server’s owner can do that.');
+    return group;
+  }
+
+  // ---------- Permissions ----------
+  // A role can let its members do some of what the owner can. Admin is all of them. Someone's place is their highest
+  // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
+  // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
+  const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
+    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode'];
+  // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
+  // rather than losing them (newer apps say which they know, as knownPermissions).
+  const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
+  const NOT_ALLOWED = {
+    manage_server: 'You aren’t allowed to change this server’s settings.',
+    manage_roles: 'You aren’t allowed to manage roles here.',
+    manage_channels: 'You aren’t allowed to manage channels here.',
+    manage_messages: 'You aren’t allowed to delete other people’s messages here.',
+    kick: 'You aren’t allowed to kick people here.',
+    ban: 'You aren’t allowed to ban people here.',
+    disconnect: 'You aren’t allowed to disconnect people from voice here.',
+    mute: 'You aren’t allowed to mute people here.',
+    move: 'You aren’t allowed to move people between voice rooms here.',
+    manage_nicknames: 'You aren’t allowed to change other people’s nicknames here.',
+    mention_everyone: 'You aren’t allowed to use @everyone, @here or mention every role here.',
+  };
+  const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
+  const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
+  /// What someone can do in a server, and their place: 0 for the owner, else their highest role's position (lower is higher).
+  function powers(group, userId) {
+    if (group.owner_id === userId) return { owner: true, perms: new Set(PERMISSIONS), rank: 0 };
+    const roles = db.prepare(`SELECT r.position, r.permissions FROM roles r JOIN member_roles m ON m.role_id = r.id
+      WHERE m.group_id = ? AND m.user_id = ?`).all(group.id, userId);
+    const perms = new Set(roles.flatMap(permsOf));
+    if (perms.has('admin')) for (const p of PERMISSIONS) perms.add(p);
+    return { owner: false, perms, rank: Math.min(Infinity, ...roles.map(r => r.position)) };
+  }
+  /// What a role holds back about links for someone in a server: { noLinks, noEmbeds }. The owner, admins and those
+  /// who can manage messages are never held back.
+  function linkLimits(group, userId) {
+    if (group.kind !== 'server') return { noLinks: false, noEmbeds: false };
+    const mine = powers(group, userId);
+    if (mine.owner || mine.perms.has('manage_messages')) return { noLinks: false, noEmbeds: false };
+    const r = db.prepare(`SELECT MAX(r.no_links) AS no_links, MAX(r.no_embeds) AS no_embeds FROM roles r
+      JOIN member_roles m ON m.role_id = r.id WHERE m.group_id = ? AND m.user_id = ?`).get(group.id, userId);
+    return { noLinks: r?.no_links === 1, noEmbeds: r?.no_embeds === 1 };
+  }
+  function allowedGroup(req, permission, groupId = req.params.groupId) {
+    const group = memberGroup(req, groupId);
+    if (!powers(group, req.user.id).perms.has(permission)) fail(403, NOT_ALLOWED[permission] ?? 'You aren’t allowed to do that.');
+    return group;
+  }
+  /// Whether you're above someone in this server (the owner is above everyone; nobody is above the owner).
+  function outranks(group, actorId, targetId) {
+    if (targetId === group.owner_id) return false;
+    const actor = powers(group, actorId);
+    return actor.owner || actor.rank < powers(group, targetId).rank;
+  }
+  function mustOutrank(group, req, targetId, doing) {
+    if (!outranks(group, req.user.id, targetId)) fail(403, `You can only ${doing} people below you in the server’s roles.`);
+  }
+  /// For managing a role: it has to be below your highest role.
+  function mustBeBelow(group, req, role) {
+    const me = powers(group, req.user.id);
+    if (!me.owner && role.position <= me.rank) fail(403, 'You can only manage roles below your highest role.');
+  }
+  /// For giving a role permissions: only ones you have yourself.
+  function mustHavePerms(group, req, perms) {
+    const me = powers(group, req.user.id);
+    if (perms.some(p => !me.perms.has(p))) fail(403, 'You can only give a role permissions you have yourself.');
+  }
+
+  // ---------- Live group marks ----------
+  // Apps with a group open ask for it with the mark they last saw; the answer waits until something in the group
+  // changes (someone joins or leaves voice, rooms or members change) or GROUP_WAIT_MS pass. So everyone sees a change
+  // straight away, without asking every few seconds.
+  const GROUP_WAIT_MS = 25000;
+  // How long the DM and server lists wait for LiveKit to say who's in voice before answering without it (see occupants).
+  const LIST_VOICE_WAIT_MS = 400;
+  const groupBoot = randomBytes(4).toString('hex');
+  const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
+  const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
+  function groupChanged(id) {
+    const entry = groupLives.entry(id);
+    entry.version = groupLives.next();
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  function waitForGroup(id, mark, req) {
+    if (!mark || mark !== groupMark(id)) return Promise.resolve();
+    return new Promise(resolve => {
+      const entry = groupLives.entry(id);
+      const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+      const timer = setTimeout(done, GROUP_WAIT_MS);
+      entry.waiters.add(done);
+      req.once('close', done);
+    });
+  }
+
+  // People in [groupId]'s voice rooms moved to another one a moment ago whose app hasn't joined it yet (by id). Past
+  // the grace time (and a little more for the app to connect), where LiveKit has them is where they are.
+  function pendingMoves(groupId, inRooms) {
+    const pending = new Map();
+    for (const [id, entry] of userLives.map) {
+      const move = entry.move;
+      if (!move || move.groupId !== groupId || now() - move.at > moveGraceMs + 5e3) continue;
+      if (!inRooms.get(voiceRoom(move.roomId))?.includes(id)) pending.set(id, move);
+    }
+    return pending;
+  }
+
+  // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
+  // last told (see voiceShown).
+  async function groupDetail(group, viewerId, found = null) {
+    const members = q.members.all(group.id);
+    const names = new Map(members.map(m => [m.id, m.username]));
+    // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
+    const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
+    const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
+    const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
+    if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
+    // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
+    for (const [id, move] of pendingMoves(group.id, inRooms)) {
+      if (!roomRows.some(room => room.id === move.roomId)) continue;
+      for (const room of roomRows) {
+        const ids = inRooms.get(voiceRoom(room.id)) ?? [];
+        const others = ids.filter(other => other !== id);
+        inRooms.set(voiceRoom(room.id), room.id === move.roomId ? [...others, id] : others);
+      }
+    }
+    const rooms = roomRows.map(room => ({
+      id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
+      // At most this many people in it at once (only when it has a limit; apps from before ignore it).
+      ...(room.user_limit > 0 && { userLimit: room.user_limit }),
+      // For those who can manage channels: the roles it's private to (null: everyone).
+      ...(managing && { viewRoles: chat.viewRolesOf(room, group.id), joinRoles: chat.viewRolesOf(room, group.id, 'join_roles') }),
+      // Seen but not for you to join (it's only for some roles): apps show it locked and don't try.
+      ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }),
+      // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
+      inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
+        id, username: names.get(id),
+        ...voiceState(liveKit.described?.(voiceRoom(room.id)).get(id), voiceStates.get(`${room.id}:${id}`)),
+      })),
+    }));
+    const isOwner = group.owner_id === viewerId;
+    const mine = powers(group, viewerId);
+    const roleIdsOf = new Map();
+    for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
+    const levelsOn = Boolean(rq.settings.get(group.id)?.levels_on);
+    const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
+    const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
+    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
+      permissions: [...mine.perms],
+      // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
+      ...((mine.perms.has('mention_everyone') || Boolean(rq.settings.get(group.id)?.everyone_mentions)) && { canMentionEveryone: true }),
+      members: members.map(m => {
+        const until = mutedUntil(group.id, m.id);
+        return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
+          ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }),
+          // The name they go by in this server, if they set one (apps from before nicknames ignore it).
+          ...(nicknameOf.has(m.id) && { nickname: nicknameOf.get(m.id) }) };
+      }),
+      ...(levelsOn && { levels: true }),
+      roles: rq.roles.all(group.id).map(roleJson),
+      channels: chat.channelsFor(group.id, viewerId),
+      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId))
+        .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
+      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
+      emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
+      ...soundboardOf(group.id),
+      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }),
+      ...(eq.bannerAt.get(group.id) && { banner: eq.bannerAt.get(group.id).updated_at.toString(36) }) };
+  }
+
+  // ---------- Roles and join/leave messages ----------
+  // The owner makes roles (a name and a colour), gives them to members, and can mark some as automatic: everyone
+  // who joins gets those. A server can also post a message in a text channel when someone joins or leaves.
+  const MAX_ROLES = 50;
+  const rq = {
+    roles: db.prepare(`SELECT r.*, i.updated_at AS icon_at FROM roles r LEFT JOIN role_icons i ON i.role_id = r.id
+      WHERE r.group_id = ? ORDER BY r.position, r.created_at`),
+    setIcon: db.prepare('UPDATE roles SET icon = ? WHERE id = ?'),
+    roleIcon: db.prepare('SELECT image, type, updated_at FROM role_icons WHERE role_id = ?'),
+    putRoleIcon: db.prepare(`INSERT INTO role_icons (role_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(role_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
+    role: db.prepare('SELECT * FROM roles WHERE id = ?'),
+    roleCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS top FROM roles WHERE group_id = ?'),
+    insertRole: db.prepare(`INSERT INTO roles (id, group_id, name, color, position, auto, created_at, permissions, color2, animated,
+      hidden, plain, mentionable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    setLinkLimits: db.prepare('UPDATE roles SET no_links = ?, no_embeds = ? WHERE id = ?'),
+    updateRole: db.prepare(`UPDATE roles SET name = ?, color = ?, auto = ?, permissions = ?, color2 = ?, animated = ?, hidden = ?,
+      plain = ?, mentionable = ? WHERE id = ?`),
+    saveEveryoneMentions: db.prepare(`INSERT INTO server_settings (group_id, everyone_mentions) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET everyone_mentions = excluded.everyone_mentions`),
+    take: db.prepare('DELETE FROM member_roles WHERE role_id = ? AND user_id = ?'),
+    bans: db.prepare('SELECT u.id, u.username FROM bans b JOIN users u ON u.id = b.user_id WHERE b.group_id = ? ORDER BY u.username COLLATE NOCASE'),
+    unban: db.prepare('DELETE FROM bans WHERE group_id = ? AND user_id = ?'),
+    moveRole: db.prepare('UPDATE roles SET position = ? WHERE id = ?'),
+    deleteRole: db.prepare('DELETE FROM roles WHERE id = ?'),
+    autoRoles: db.prepare('SELECT id FROM roles WHERE group_id = ? AND auto = 1'),
+    memberRoles: db.prepare('SELECT user_id, role_id FROM member_roles WHERE group_id = ?'),
+    give: db.prepare('INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id) VALUES (?, ?, ?)'),
+    takeAll: db.prepare('DELETE FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    settings: db.prepare('SELECT * FROM server_settings WHERE group_id = ?'),
+    saveSettings: db.prepare(`INSERT INTO server_settings (group_id, welcome_channel_id, welcome_text, goodbye_channel_id, goodbye_text)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET welcome_channel_id = excluded.welcome_channel_id,
+      welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
+    channelOf: db.prepare('SELECT id, name FROM channels WHERE id = ? AND group_id = ?'),
+    saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
+    saveFilterPunish: db.prepare(`INSERT INTO server_settings (group_id, filter_punish) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
+    saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveInviteChannel: db.prepare(`INSERT INTO server_settings (group_id, invite_channel_id) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET invite_channel_id = excluded.invite_channel_id`),
+    saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET invite_button_color = excluded.invite_button_color,
+      invite_button_effect = excluded.invite_button_effect`),
+  };
+  // ---------- Levels ----------
+  // A server can turn levels on (Server settings → Levels): each message in its channels earns XP (see levels.mjs),
+  // and reaching a new level can be announced and can give roles (rewards). Everyone in it can see the leaderboard.
+  const lq = {
+    levels: db.prepare(`SELECT l.user_id, l.level FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ?`),
+    of: db.prepare('SELECT * FROM member_levels WHERE group_id = ? AND user_id = ?'),
+    save: db.prepare(`INSERT INTO member_levels (group_id, user_id, xp, level, earned_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET xp = excluded.xp, level = excluded.level, earned_at = excluded.earned_at`),
+    board: db.prepare(`SELECT l.user_id, l.xp, l.level, u.username FROM member_levels l JOIN users u ON u.id = l.user_id
+      JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id WHERE l.group_id = ? AND l.xp > 0
+      ORDER BY l.xp DESC, u.username COLLATE NOCASE LIMIT ?`),
+    above: db.prepare(`SELECT COUNT(*) AS n FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ? AND l.xp > ?`),
+    reset: db.prepare('DELETE FROM member_levels WHERE group_id = ?'),
+    rewards: db.prepare(`SELECT lr.level, lr.role_id FROM level_roles lr JOIN roles r ON r.id = lr.role_id
+      WHERE lr.group_id = ? ORDER BY lr.level, r.position`),
+    rewardsUpTo: db.prepare('SELECT role_id FROM level_roles WHERE group_id = ? AND level <= ?'),
+    clearRewards: db.prepare('DELETE FROM level_roles WHERE group_id = ?'),
+    addReward: db.prepare('INSERT OR REPLACE INTO level_roles (group_id, level, role_id) VALUES (?, ?, ?)'),
+    reachedBy: db.prepare(`SELECT l.user_id FROM member_levels l JOIN members m ON m.group_id = l.group_id AND m.user_id = l.user_id
+      WHERE l.group_id = ? AND l.level >= ?`),
+    saveSettings: db.prepare(`INSERT INTO server_settings (group_id, levels_on, level_channel_id, level_text, level_announce)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET levels_on = excluded.levels_on,
+      level_channel_id = excluded.level_channel_id, level_text = excluded.level_text, level_announce = excluded.level_announce`),
+  };
+  const MAX_LEVEL_ROLES = 25;
+  /// Gives [userId] the reward roles for the levels up to [level] they don't have yet. Whether any was given.
+  function giveLevelRoles(groupId, userId, level) {
+    let given = false;
+    for (const { role_id } of lq.rewardsUpTo.all(groupId, level)) given = rq.give.run(role_id, groupId, userId).changes > 0 || given;
+    return given;
+  }
+  /// After someone wrote in [channel]: XP for it (once a minute at most), and on a new level the announcement and the
+  /// reward roles. Never stops the message going through.
+  function earnXp(group, channel, user) {
+    try {
+      const s = rq.settings.get(group.id);
+      if (!s?.levels_on) return;
+      const row = lq.of.get(group.id, user.id);
+      const t = now();
+      if (row && t - row.earned_at < levelCooldownMs) return;
+      const xp = (row?.xp ?? 0) + XP_PER_MESSAGE;
+      const { level } = levelOf(xp);
+      lq.save.run(group.id, user.id, xp, level, t);
+      if (level <= (row?.level ?? 0)) return;
+      giveLevelRoles(group.id, user.id, level);
+      // In the level-up channel if one is chosen, else where they wrote, but only in an ordinary chat channel (not
+      // announcements, updates, rules and the like).
+      const chosen = s.level_channel_id && rq.channelOf.get(s.level_channel_id, group.id) ? s.level_channel_id : null;
+      const where = chosen ?? ((channel.kind ?? 'text') === 'text' ? channel.id : null);
+      if (s.level_announce && where) {
+        chat.postNotice(where, user.id, 'level', fill(s.level_text || defaultLevelUp, user, group).replaceAll('{level}', String(level)));
+      }
+      groupChanged(group.id);
+    } catch (error) {
+      console.error('Levels:', error.message);
+    }
+  }
+  const levelEntry = (r, rank) => ({ userId: r.user_id, username: r.username, xp: r.xp, rank, ...levelOf(r.xp) });
+  const roleJson = r => ({ id: r.id, name: r.name, color: r.color, auto: r.auto === 1, permissions: permsOf(r),
+    ...(r.platform && { platform: r.platform }),
+    // Only there when anyone can't @mention it (then only those who can mention everyone can).
+    ...(r.mentionable === 0 && { mentionable: false }),
+    ...(r.color2 != null && { color2: r.color2, animated: r.animated === 1 }),
+    // hidden: not shown on profiles; plain: doesn't colour names.
+    ...(r.hidden === 1 && { hidden: true }),
+    ...(r.plain === 1 && { plain: true }),
+    // noLinks: its members can't send links; noEmbeds: their links show no card. Neither holds back the owner, admins
+    // or those who can manage messages.
+    ...(r.no_links === 1 && { noLinks: true }),
+    ...(r.no_embeds === 1 && { noEmbeds: true }),
+    ...(r.icon && { icon: r.icon }),
+    // The picture's version: it changes when a new one is put up, so apps know to fetch it again.
+    ...(r.icon_at && { iconPicture: r.icon_at.toString(36) }) });
+  // A gradient's second colour: null (or leaving it out) for one colour.
+  const secondColor = value => value == null ? null : roleColor(value);
+  const defaultWelcome = 'Welcome {user} to {server}!';
+  const defaultGoodbye = '{user} left the server.';
+  const defaultLevelUp = '{user} reached level {level}!';
+  function settingsJson(groupId) {
+    const s = rq.settings.get(groupId);
+    return {
+      welcomeChannelId: s?.welcome_channel_id ?? null, welcomeText: s?.welcome_text || defaultWelcome,
+      goodbyeChannelId: s?.goodbye_channel_id ?? null, goodbyeText: s?.goodbye_text || defaultGoodbye,
+      levelsOn: Boolean(s?.levels_on), levelAnnounce: s ? Boolean(s.level_announce) : true,
+      levelChannelId: s?.level_channel_id ?? null, levelText: s?.level_text || defaultLevelUp,
+      levelRoles: lq.rewards.all(groupId).map(r => ({ level: r.level, roleId: r.role_id })),
+      // The word filter: words and phrases messages here may not have (see word-filter.mjs).
+      blockedWords: String(s?.blocked_words ?? '').split('\n').filter(Boolean),
+      // The profanity filter: common swearing and slurs blocked too, from a built-in list.
+      profanityFilter: Boolean(s?.profanity_filter),
+      // What happens to someone who uses a blocked word (see word-filter.mjs).
+      filterPunish: punishmentOf(s?.filter_punish),
+      // Whether everyone here can use @everyone, @here and mention every role (off: only roles with that permission).
+      everyoneMentions: Boolean(s?.everyone_mentions),
+      // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
+      inviteButton: inviteButtonOf(s),
+      // The channel people joining with the invite open in (null: the usual one); only while it's public.
+      inviteChannelId: inviteChannelOf(groupId, s),
+    };
+  }
+  const inviteChannelOf = (groupId, s = rq.settings.get(groupId)) =>
+    (s?.invite_channel_id && chat.isPublic(s.invite_channel_id, groupId) ? s.invite_channel_id : null);
+  const INVITE_EFFECTS = ['', 'shine', 'pulse', 'glow', 'rainbow'];
+  const inviteButtonOf = s => ({ color: s?.invite_button_color ?? null,
+    effect: INVITE_EFFECTS.includes(s?.invite_button_effect) ? s.invite_button_effect : '' });
+  const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
+
+  function memberJoined(group, user) {
+    chat.markGroupRead(group.id, user.id);
+    for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
+    // Back after leaving: the reward roles for the level they had.
+    const level = lq.of.get(group.id, user.id)?.level ?? 0;
+    if (level > 0 && rq.settings.get(group.id)?.levels_on) giveLevelRoles(group.id, user.id, level);
+    syncPlatformRoles(group.id);
+    const s = settingsJson(group.id);
+    if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
+  }
+  function memberLeft(group, user) {
+    rq.takeAll.run(group.id, user.id);
+    const s = settingsJson(group.id);
+    if (s.goodbyeChannelId) chat.postNotice(s.goodbyeChannelId, user.id, 'leave', fill(s.goodbyeText, user, group));
+  }
+  const roleColor = value => {
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : 0x99aab5;
+  };
+  /// A role you may manage: you have Manage roles, and it's below your highest role.
+  function managedRole(req) {
+    const role = rq.role.get(req.params.roleId);
+    if (!role) fail(404, 'That role was not found.');
+    const group = allowedGroup(req, 'manage_roles', role.group_id);
+    mustBeBelow(group, req, role);
+    return { role, group };
+  }
+
+  // ---------- Accounts ----------
+  const signLimit = limiter(attemptsPerMinute, 60e3);
+  // Looking up what an invite or friend link leads to (each card in a chat asks once).
+  const lookupLimit = limiter(120, 60e3, req => req.user.id);
+
+  // Sign-up. With email set up, this only sends a 6-digit code; the account is made when the code comes back
+  // (/api/signup/verify). Sending sign-up again sends a new code.
+  const sendLimit = limiter(Math.max(5, Math.floor(attemptsPerMinute / 2)), 10 * 60e3);
+  const validEmail = value => {
+    const email = text(value, { min: 3, max: 254, name: 'Email' }).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address.');
+    return email;
+  };
+  // A name: what people see (2–24 letters, numbers, dots and underscores; the same name can belong to several people).
+  const validName = value => {
+    const name = text(value, { min: 2, max: 24, name: 'Name' });
+    if (!/^[A-Za-z0-9_.]+$/.test(name)) fail(400, 'Names can use letters, numbers, dots and underscores.');
+    return name;
+  };
+  // The username for a new name: name#tag (4 random digits). `keepTag` is kept when it's free with that name.
+  const newHandle = (name, keepTag = null, selfId = '') =>
+    handleFor(db, name, keepTag, selfId) ?? fail(409, 'Too many people have that name. Try another one.');
+  const likeName = name => name.replace(/[\\%_]/g, '\\$&') + '#____';
+  const validPassword = value => {
+    const password = String(value ?? '');
+    if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
+    return password;
+  };
+
+  app.post('/api/signup', signLimit, sendLimit, route(async req => {
+    const email = validEmail(req.body.email);
+    const username = validName(req.body.username);
+    const password = validPassword(req.body.password);
+    // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
+    const termsAt = req.body.acceptedTerms === true ? now() : null;
+    if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
+    if (!mail.ready) {
+      const hashed = await hashPassword(password);
+      // Checked again: the same email may have signed up while the password was being hashed (a double tap).
+      if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+      const id = randomUUID();
+      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt);
+      joinEveryoneServer(id, { welcome: true });
+      return { token: startSession(id), user: publicUser(q.userById.get(id)) };
+    }
+    const code = newCode();
+    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
+    try {
+      await mail.send(codeEmail({
+        to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
+        code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t try to sign up, you can ignore this email.`,
+      }));
+    } catch (error) {
+      console.error('Sign-up email failed:', error.message);
+      fail(502, 'We couldn’t send the email. Check the address and try again.');
+    }
+    return { verify: true, email };
+  }));
+
+  app.post('/api/signup/verify', signLimit, route(async req => {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const pending = q.pending.get(email);
+    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS) {
+      fail(400, 'That code has expired. Go back and send a new one.');
+    }
+    if (!codeMatches(req.body.code, pending.code_hash)) {
+      q.pendingTry.run(email);
+      fail(400, 'That code isn’t right.');
+    }
+    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    const id = randomUUID();
+    transaction(() => {
+      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at);
+      q.dropPending.run(email, now());
+    });
+    joinEveryoneServer(id, { welcome: true });
+    return { token: startSession(id), user: publicUser(q.userById.get(id)) };
+  }));
+
+  // Forgotten password: a code by email, then a new password. Always answers the same, so it can't be used to
+  // find out who has an account.
+  app.post('/api/password/forgot', signLimit, sendLimit, route(async req => {
+    if (!mail.ready) fail(503, 'Password reset isn’t available yet.');
+    const email = validEmail(req.body.email);
+    const user = q.userByEmail.get(email);
+    if (user) {
+      const code = newCode();
+      q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
+      await mail.send(codeEmail({
+        to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
+        code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
+      })).catch(error => console.error('Reset email failed:', error.message));
+    }
+    return { sent: true };
+  }));
+
+  app.post('/api/password/reset', signLimit, route(async req => {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const user = email && q.userByEmail.get(email);
+    const reset = user && q.reset.get(user.id);
+    if (!reset || reset.expires_at < now() || reset.attempts >= CODE_ATTEMPTS) fail(400, 'That code has expired. Ask for a new one.');
+    if (!codeMatches(req.body.code, reset.code_hash)) {
+      q.resetTry.run(user.id);
+      fail(400, 'That code isn’t right.');
+    }
+    const password = validPassword(req.body.password);
+    const hashed = await hashPassword(password);
+    transaction(() => {
+      q.setPassword.run(hashed, user.id);
+      q.dropReset.run(user.id);
+      // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
+      // and messages encrypted before can't be read on this account from now on.
+      kq.dropUserKey.run(user.id);
+      q.deleteSessionsOf.run(user.id); // signs out everywhere else
+    });
+    return { token: startSession(user.id), user: publicUser(user) };
+  }));
+
+  // The test site (accountsFrom = the live site's address): the admins (ADMIN_EMAILS) can sign in with their live
+  // account without making one here. The live site checks the name and password; if they're right, the same account
+  // (name, email and password) is made here. Nobody else's account comes over, and nothing else does: servers,
+  // friends and messages stay separate.
+  async function accountFromLive(login, password) {
+    let answer;
+    try {
+      const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return null;
+      answer = await response.json();
+    } catch {
+      return null;
+    }
+    // The sign-in the live site just made isn't needed.
+    if (typeof answer?.token === 'string') {
+      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+        .catch(() => {});
+    }
+    const { username, email } = answer?.user ?? {};
+    if (typeof username !== 'string' || typeof email !== 'string') return null;
+    if (!adminEmails.includes(email.toLowerCase())) {
+      fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
+    }
+    if (q.userByEmail.get(email.toLowerCase())) {
+      fail(409, 'This test site already has an account with that email. Sign in with that one.');
+    }
+    // The same name#tag as on the live site when it's free here.
+    const [name, tag] = [shownName(username), /#(\d{4})$/.exec(username)?.[1] ?? null];
+    if (!/^[A-Za-z0-9_.]{2,24}$/.test(name)) return null;
+    const id = randomUUID();
+    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), await hashPassword(password), now(), now());
+    return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
+  }
+
+  app.post('/api/login', signLimit, route(async req => {
+    const login = String(req.body.login ?? '').trim();
+    const password = String(req.body.password ?? '');
+    let user = login && q.userByLogin.get(login.toLowerCase(), login);
+    // Only the name (without #tag) works too, while only one person has it.
+    if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(login)) {
+      const named = q.usersNamed.all(likeName(login));
+      if (named.length === 1) user = named[0];
+      else if (named.length > 1) fail(401, `More than one person is called ${login}. Sign in with your email, or your name with its # number (like ${login}#1234).`);
+    }
+    if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
+    const ok = user && await checkPassword(password, user.password);
+    if (!ok) fail(401, 'Wrong email/username or password.');
+    const suspended = moderation.suspension(user);
+    if (suspended) fail(403, suspended);
+    q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
+    if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
+    return { token: startSession(user.id), user: publicUser(user) };
+  }));
+
+  // Join as a guest (the test site only, `guests`): no email and no code, only a name. The app makes up the password
+  // and keeps the sign-in; signing out loses the account. The email is a placeholder that can't get mail (.test).
+  app.post('/api/guest', signLimit, sendLimit, route(async req => {
+    if (!guests) fail(404, 'Not found.');
+    const username = validName(req.body.username);
+    const password = validPassword(req.body.password);
+    const id = randomUUID();
+    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now());
+    joinEveryoneServer(id, { welcome: true });
+    return { token: startSession(id), user: publicUser(q.userById.get(id)) };
+  }));
+
+  app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
+  // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
+  const settingsOf = userId => {
+    try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
+  };
+  app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
+    owner: moderation.isOwner(req.user),
+    settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
+  // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
+  app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    const settings = req.body?.settings;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
+    const json = JSON.stringify(settings);
+    if (json.length > 32768) fail(413, 'Those settings are too big.');
+    const before = q.settingsOf.get(req.user.id)?.settings;
+    q.setSettings.run(json, req.user.id);
+    if (json !== before) settingsChanged(req.user.id); // your other open apps take them on at once
+    return { settings };
+  }));
+
+  // Privacy: who can message you (in DMs, and call you there). `dms`: 'open' (anyone you share a server with),
+  // 'requests' (people who aren't friends land in your message requests until you accept) or 'friends' (only friends).
+  // Apps from before requests send and read `dmsFriendsOnly`.
+  const DM_MODES = ['open', 'friends', 'requests'];
+  const privacyOf = userId => {
+    const dms = DM_MODES[q.dmsFriendsOnly.get(userId)?.on_ ?? 0] ?? 'open';
+    return { dms, dmsFriendsOnly: dms === 'friends' };
+  };
+  app.get('/api/me/privacy', auth, route(req => privacyOf(req.user.id)));
+  app.put('/api/me/privacy', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    const wanted = DM_MODES.includes(req.body?.dms) ? req.body.dms
+      : typeof req.body?.dmsFriendsOnly === 'boolean' ? (req.body.dmsFriendsOnly ? 'friends' : 'open') : null;
+    if (wanted && wanted !== privacyOf(req.user.id).dms) {
+      transaction(() => {
+        if (wanted === 'requests') q.acceptAllDms.run(req.user.id);
+        q.setDmsFriendsOnly.run(DM_MODES.indexOf(wanted), req.user.id);
+      });
+      dmsChanged(null, req.user.id);
+    }
+    return privacyOf(req.user.id);
+  }));
+
+  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
+  // messages in other servers and chats stay, shown as from "Deleted user".
+  app.delete('/api/me', auth, signLimit, route(async req => {
+    const stored = q.passwordOf.get(req.user.id).password;
+    if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
+    const ownedRooms = q.roomsOwnedBy.all(req.user.id);
+    const servers = q.groupsOf.all(req.user.id);
+    const joinedRooms = servers.flatMap(g => q.rooms.all(g.id));
+    const chats = q.chatsOf.all(req.user.id).map(g => ({ id: g.id, people: q.members.all(g.id).map(m => m.id) }));
+    transaction(() => {
+      q.handOverChats.run(req.user.id);
+      q.keepMessages.run(req.user.id);
+      q.keepPictures.run(req.user.id);
+      q.deleteUser.run(req.user.id);
+      loadDisplayNames();
+    });
+    // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
+    // server is deleted, instead of waiting out their 25-second wait into a "not found".
+    for (const g of [...servers, ...chats]) groupChanged(g.id);
+    for (const c of chats) for (const id of c.people) if (id !== req.user.id) dmsChanged(null, id);
+    lastSeen.delete(req.user.id);
+    wentAway.delete(req.user.id);
+    activities.delete(req.user.id);
+    streams.delete(req.user.id);
+    linked.delete(req.user.id);
+    await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
+      ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
+  }));
+
+  // ---------- Profile pictures ----------
+  // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
+  // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
+  const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+  const MAX_BANNER_BYTES = 10 * 1024 * 1024;
+  const avatarBody = express.raw({ type: () => true, limit: MAX_AVATAR_BYTES });
+  const readAvatar = (req, res, next) => avatarBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Profile pictures can be up to 5 MB.') : error));
+  const imageType = bytes => {
+    if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  };
+  app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
+    readAvatar, route(async req => {
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const type = bytes.length && imageType(bytes);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a profile picture' });
+      q.putAvatar.run(req.user.id, bytes, type, now());
+    }));
+  app.put('/api/me/status', auth, route(req => {
+    const status = String(req.body.status ?? '');
+    if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
+    q.setStatus.run(status, req.user.id);
+    away.delete(req.user.id); // choosing a status means they're here
+    presenceChanged(req.user.id);
+    return { status };
+  }));
+  // The app says whether you've stepped away (see `away` above). Only tells the others when what they see changes.
+  app.put('/api/me/away', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    if (typeof req.body.away !== 'boolean') fail(400, 'Bad request.');
+    const before = statusOf(req.user.id, req.user.status);
+    if (req.body.away) away.add(req.user.id);
+    else away.delete(req.user.id);
+    const shown = statusOf(req.user.id, req.user.status);
+    if (shown !== before) presenceChanged(req.user.id);
+    return { away: req.body.away, status: shown };
+  }));
+  // Your custom status: up to 60 characters of text (no swearing or slurs) and/or one emoji (an ordinary one, or a custom one as <:name:id>:
+  // yours or a server's), clearing itself after `clearAfter` minutes if given (up to 30 days). Neither text nor emoji
+  // clears it.
+  app.put('/api/me/custom-status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const text = clean(req.body.text);
+    const emoji = clean(req.body.emoji);
+    if ([...text].length > 60) fail(400, 'A custom status can be up to 60 characters.');
+    // Shown everywhere you are, so the built-in profanity filter (word-filter.mjs) always applies to it.
+    if (hasProfanity(text)) fail(400, 'Your custom status can’t have swearing or slurs in it.');
+    if (CUSTOM_EMOJI_TOKEN.test(emoji)) {
+      const id = emoji.slice(emoji.lastIndexOf(':') + 1, -1);
+      if (!eq.one.get(id) && !ueq.one.get(id)) fail(400, 'That emoji no longer exists.');
+    } else if ([...emoji].length > 16 || /\s/u.test(emoji)) fail(400, 'Choose one emoji.');
+    const minutes = req.body.clearAfter;
+    if (minutes != null && !(Number.isFinite(minutes) && minutes > 0 && minutes <= 30 * 24 * 60)) fail(400, 'Bad time to clear it.');
+    const until = text || emoji ? (minutes != null ? now() + Math.round(minutes * 60e3) : null) : null;
+    q.setCustomStatus.run(text || null, emoji || null, until, req.user.id);
+    if (text || emoji) customStatuses.set(req.user.id, { text: text || null, emoji: emoji || null, until });
+    else customStatuses.delete(req.user.id);
+    presenceChanged(req.user.id);
+    return { customStatus: customStatusOf(req.user.id) };
+  }));
+  // What you're doing (the Windows app finds the game running, or an app you added in Settings): { name, kind, since,
+  // icon } — kind 'playing' (a game) or 'using' (an app you added); since: when it started, ms, at most a day back;
+  // icon: the program's icon, a small PNG in base64 (optional). Or { name: null } when you stopped. The name is up to
+  // 64 characters, no swearing or slurs (you can write your own, and a game's name comes from its folder). Only told to
+  // others when it changes; the app says it again every few minutes, as the server forgets it when it restarts.
+  app.put('/api/me/activity', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    const name = String(req.body.name ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    if ([...name].length > 64) fail(400, 'That name is too long.');
+    if (name && hasProfanity(name)) fail(400, 'That name can’t have swearing or slurs in it.');
+    const before = activities.get(req.user.id);
+    if (!name) {
+      activities.delete(req.user.id);
+      if (before) presenceChanged(req.user.id);
+      return { activity: null };
+    }
+    const kind = req.body.kind === 'using' ? 'using' : 'playing';
+    let icon = null;
+    if (req.body.icon != null) {
+      icon = typeof req.body.icon === 'string' ? Buffer.from(req.body.icon, 'base64') : Buffer.alloc(0);
+      const png = icon.length > 8 && icon.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      if (!png || icon.length > 20e3) fail(400, 'The icon must be a small PNG.');
+    }
+    const iconId = icon && createHash('sha256').update(icon).digest('base64url').slice(0, 16);
+    const asked = Number(req.body.since);
+    const same = before?.name === name && before?.kind === kind;
+    const since = same ? before.since
+      : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
+    activities.set(req.user.id, { name, kind, since, icon, iconId });
+    if (!same || before?.iconId !== iconId) presenceChanged(req.user.id);
+    return { activity: activityOf(req.user.id, req.user.status) };
+  }));
+  // You're sharing your screen in a call: { room: id } (a server's voice room you can join) or { call: id } (a DM's or
+  // group chat's call); neither when you stopped. Only told to others when it starts, moves or stops; the app says it
+  // again every couple of minutes while it lasts (see `streams`). The start is kept while it's the same call.
+  app.put('/api/me/streaming', auth, limiter(120, 600e3, req => req.user.id), route(req => {
+    const before = streams.get(req.user.id);
+    const roomId = typeof req.body?.room === 'string' ? req.body.room : null;
+    const chatId = !roomId && typeof req.body?.call === 'string' ? req.body.call : null;
+    if (!roomId && !chatId) {
+      streams.delete(req.user.id);
+      if (before) presenceChanged(req.user.id);
+      return { streaming: null };
+    }
+    if (roomId) {
+      const room = q.room.get(roomId);
+      const group = room && q.group.get(room.group_id);
+      if (!group || !q.member.get(group.id, req.user.id) || !chat.joinsRoom(room, group, req.user.id)) fail(404, 'That room was not found.');
+    } else {
+      const group = q.group.get(chatId);
+      if (!group || group.kind === 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
+    }
+    const same = before && before.roomId === roomId && before.chatId === chatId;
+    const lapsed = before && now() - before.at > STREAM_MS;
+    streams.set(req.user.id, { roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
+    if (!same || lapsed) presenceChanged(req.user.id);
+    return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
+  }));
+  // Your Twitch and YouTube channels, to show "Streaming now" with a link while one is live: { twitch, youtube }, each
+  // its name, @handle or link as typed (null or empty: none), and `show`: whether they're also on your profile card
+  // all the time (left out: as it was). Answers with them as kept, and what's live right now.
+  const channelsOf = userId => ({ twitch: linked.get(userId)?.twitch ?? null, youtube: linked.get(userId)?.youtube ?? null });
+  const showsChannels = userId => linked.get(userId)?.show ?? q.showsChannels.get(userId)?.on_ !== 0;
+  app.get('/api/me/channels', auth, route(req =>
+    ({ channels: channelsOf(req.user.id), show: showsChannels(req.user.id), live: liveOf(req.user.id, req.user.status) })));
+  app.put('/api/me/channels', auth, limiter(30, 600e3, req => req.user.id), route(async req => {
+    const twitch = twitchChannel(req.body?.twitch), youtube = youtubeChannel(req.body?.youtube);
+    if (twitch === undefined) fail(400, 'That doesn’t look like a Twitch channel. Use its name or its twitch.tv link.');
+    if (youtube === undefined) fail(400, 'That doesn’t look like a YouTube channel. Use its @handle or its youtube.com link.');
+    const id = req.user.id;
+    const before = channelsOf(id), wasLive = JSON.stringify(liveOf(id, req.user.status));
+    const show = typeof req.body?.show === 'boolean' ? req.body.show : showsChannels(id);
+    // A mistyped Twitch name is said at once (only known with Twitch's API).
+    if (twitch && twitch !== before.twitch && await liveChannels.exists?.('twitch', twitch) === false) {
+      fail(400, `There’s no Twitch channel called “${twitch}”.`);
+    }
+    q.setChannels.run(twitch, youtube, show ? 1 : 0, id);
+    if (twitch || youtube) linked.set(id, { twitch, youtube, show });
+    else linked.delete(id);
+    // A new or changed channel is looked at right away, so it shows at once when it's live.
+    await Promise.all(STREAM_SITES.map(on => {
+      if (before[on] === channelsOf(id)[on]) return null;
+      liveState.delete(`${id}:${on}`);
+      return checkLive(id, on);
+    }));
+    const live = liveOf(id, req.user.status);
+    if (JSON.stringify(live) !== wasLive) presenceChanged(id);
+    return { channels: channelsOf(id), show, live };
+  }));
+  // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
+  app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {
+    const playing = activities.get(req.params.userId);
+    if (!playing?.icon || !activityOf(req.params.userId, q.userById.get(req.params.userId)?.status)) {
+      return next(new ApiError(404, 'No icon.'));
+    }
+    res.set({ 'content-type': 'image/png', 'cache-control': 'private, max-age=86400', etag: `"${playing.iconId}"` });
+    if (req.get('if-none-match') === `"${playing.iconId}"`) return res.status(304).end();
+    res.end(playing.icon);
+  });
+  app.delete('/api/me/avatar', auth, route(req => { q.dropAvatar.run(req.user.id); }));
+
+  // A new name. The #tag stays the same when nobody else has the new name with it; otherwise you get a new one.
+  app.put('/api/me/name', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+    const me = q.userById.get(req.user.id);
+    if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
+    const name = validName(req.body?.name);
+    // The 4 numbers after the #: the ones you chose, if nobody else has them with this name; else they stay when free.
+    const chosen = req.body?.tag == null || req.body.tag === '' ? null : String(req.body.tag).trim();
+    if (chosen != null && (!/^\d{4}$/.test(chosen) || chosen === '0000')) fail(400, 'The number after the # is 4 digits, 0001 to 9999.');
+    if (chosen != null && q.usernameTaken.get(`${name}#${chosen}`, me.id)) fail(409, `${name}#${chosen} is taken. Try other numbers.`);
+    const tag = chosen ?? /#(\d{4})$/.exec(me.username)?.[1] ?? null;
+    const username = newHandle(name, tag, me.id);
+    if (username !== me.username) {
+      q.rename.run(username, me.id);
+      loadDisplayNames();
+      presenceChanged(me.id);
+    }
+    return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
+  // The name people see (or none: the name part of your username shows).
+  app.put('/api/me/display-name', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const me = q.userById.get(req.user.id);
+    if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
+    q.setDisplayName.run(validDisplayName(req.body?.displayName), me.id);
+    loadDisplayNames();
+    presenceChanged(me.id);
+    return { user: publicUser(q.userById.get(me.id)) };
+  }));
+
+  // The font your name shows in for everyone (one of NAME_FONTS, which the apps carry), or null for the app's own.
+  app.put('/api/me/name-font', auth, limiter(30, 3600e3, req => req.user.id), route(req => {
+    const font = req.body?.nameFont ?? null;
+    if (font !== null && !NAME_FONTS.includes(font)) fail(400, 'Unknown font.');
+    q.setNameFont.run(font, req.user.id);
+    loadDisplayNames();
+    presenceChanged(req.user.id);
+    return { user: publicUser(q.userById.get(req.user.id)) };
+  }));
+
+  // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
+  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
+  app.get('/api/avatars/:username', auth, (req, res, next) => {
+    const avatar = q.avatar.get(req.params.username);
+    if (!avatar) return next(new ApiError(404, 'No picture.'));
+    const etag = `"${avatar.updated_at.toString(36)}"`;
+    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
+  });
+
+  // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
+  // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
+  // push carries this link, signed by the server and good for a day. The key is new each start; older links stop.
+  const pushPictureKey = randomBytes(32);
+  const pushPictureSig = (username, until) =>
+    createHmac('sha256', pushPictureKey).update(`${username}\n${until}`).digest('base64url');
+  function pushPicture(username) {
+    if (!q.hasAvatar.get(username)) return null;
+    const until = now() + 24 * 3600e3;
+    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}`;
+  }
+  app.get('/api/push-pictures/:username', (req, res, next) => {
+    const until = Number(req.query.until);
+    const sig = Buffer.from(String(req.query.sig ?? ''));
+    const want = Buffer.from(pushPictureSig(req.params.username, String(req.query.until ?? '')));
+    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
+    const avatar = q.avatar.get(req.params.username);
+    if (!avatar) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(Buffer.from(avatar.image));
+  });
+
+  // ---------- Bio and banner ----------
+  // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
+  // changed (base 36, for GET /api/banners/:userId; absent without one).
+  function profileShape(userId) {
+    const row = q.profileOf.get(userId) ?? {};
+    const bannerAt = q.bannerAt.get(userId)?.updated_at;
+    const badges = shownBadges(row);
+    // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
+    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style) ? row.card_style : null;
+    return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
+      ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
+      ...(badges.length && { badges }) };
+  }
+  // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
+  // admins) and 'tester' for the app's testers (everyone from before it went public, and whoever an admin adds in
+  // Settings → Admins). Each shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
+  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isTester(row) ? ['tester'] : [])];
+  const shownBadges = row => {
+    const chosen = String(row.badges ?? '').split(',');
+    return heldBadges(row).filter(b => chosen.includes(b));
+  };
+  const badgesOf = userId => {
+    const row = q.profileOf.get(userId) ?? {};
+    return { available: heldBadges(row), shown: shownBadges(row) };
+  };
+  // Which of your badges show: { badges: ['admin', 'tester'] } (any you don't hold are left out).
+  app.put('/api/me/badges', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const wanted = req.body?.badges;
+    if (!Array.isArray(wanted)) fail(400, 'Bad request.');
+    const held = heldBadges(q.profileOf.get(req.user.id) ?? {});
+    q.setBadges.run(held.filter(b => wanted.includes(b)).join(',') || null, req.user.id);
+    return { badges: badgesOf(req.user.id), profile: profileShape(req.user.id) };
+  }));
+  // The style of your profile card: one of the app's styles by name, or one put together in its Customise menu
+  // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
+  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const style = req.body?.style ?? null;
+    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
+    q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const bio = String(req.body?.bio ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if ([...bio].length > 190) fail(400, 'Your bio can be up to 190 characters.');
+    const color = req.body?.bannerColor;
+    if (color != null && !(Number.isInteger(color) && color >= 0 && color <= 0xFFFFFFFF)) fail(400, 'Bad banner colour.');
+    q.setProfile.run(bio || null, color ?? null, req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
+  // A banner picture: like a profile picture (PNG, JPEG, WebP or GIF), made wide by the app, but up to 10 MB, as
+  // moving banners (GIFs, animated WebP) go up as they are and wide ones are often big.
+  const bannerBody = express.raw({ type: () => true, limit: MAX_BANNER_BYTES });
+  const readBanner = (req, res, next) => bannerBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Banners can be up to 10 MB.') : error));
+  app.put('/api/me/banner', auth, limiter(30, 3600e3, req => req.user.id),
+    readBanner, route(async req => {
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const type = bytes.length && imageType(bytes);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a profile banner' });
+      q.putBanner.run(req.user.id, bytes, type, now());
+      return { profile: profileShape(req.user.id) };
+    }));
+  app.delete('/api/me/banner', auth, route(req => {
+    q.dropBanner.run(req.user.id);
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.get('/api/banners/:userId', auth, (req, res, next) => {
+    const banner = q.banner.get(req.params.userId);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    const etag = `"${banner.updated_at.toString(36)}"`;
+    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', banner.type).end(Buffer.from(banner.image));
+  });
+
+  // ---------- Saved profile looks ----------
+  // Your profile picture, banner and card style as they are now, kept aside (up to MAX_PROFILE_SAVES) so you can
+  // switch back to them later without uploading them again. Using one puts them back as they were saved: one saved
+  // without a banner takes your banner off (the banner colour stays). Looks saved before card styles were kept leave
+  // the card style as it is.
+  const MAX_PROFILE_SAVES = 12;
+  // Switching between them by itself: how often (minutes) people can choose, from a quarter of an hour to a month.
+  const LOOK_CYCLE_MIN = 15, LOOK_CYCLE_MAX = 30 * 24 * 60;
+  const saveShape = row => ({ id: row.id, at: row.created_at, avatar: !!row.has_avatar, banner: !!row.has_banner,
+    ...(row.card_style && { cardStyle: row.card_style }) });
+  const cycleShape = userId => {
+    const c = q.lookCycle.get(userId);
+    return c?.look_cycle_minutes ? { every: c.look_cycle_minutes, next: c.look_cycle_next } : null;
+  };
+  app.get('/api/me/profile-saves', auth, route(req =>
+    ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES, cycle: cycleShape(req.user.id) })));
+  app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
+      fail(400, 'Add a profile picture, banner or card style first.');
+    }
+    if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
+      fail(400, `You can keep up to ${MAX_PROFILE_SAVES} saved looks. Delete one first.`);
+    }
+    const id = randomUUID();
+    q.addProfileSave.run(id, now(), req.user.id);
+    return { save: saveShape(q.profileSaves.all(req.user.id).find(s => s.id === id)) };
+  }));
+  app.get('/api/me/profile-saves/:id/:part', auth, (req, res, next) => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    const part = req.params.part === 'avatar' || req.params.part === 'banner' ? req.params.part : null;
+    if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
+  });
+  // Puts a saved look back (its pictures checked again: a picture Destinova's moderators blocked since it was saved
+  // can't come back this way). A card style they may no longer use (a shop style that ran out) is left as it is.
+  // [byItself]: a timed switch, which only checks for blocked pictures (they were scanned when they went up), so
+  // switching every quarter of an hour doesn't scan them over and over.
+  async function useProfileSave(user, save, { byItself = false } = {}) {
+    const check = { blockedOnly: byItself };
+    if (save.avatar) await moderation.checkPicture(Buffer.from(save.avatar), save.avatar_type, user, { where: 'a profile picture', ...check });
+    if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, user, { where: 'a profile banner', ...check });
+    const style = save.card_style === 'plain' ? null : save.card_style;
+    transaction(() => {
+      if (save.avatar) q.putAvatar.run(user.id, save.avatar, save.avatar_type, now());
+      else q.dropAvatar.run(user.id);
+      if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
+      else q.dropBanner.run(user.id);
+      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, user.id);
+      q.setLookCycleLast.run(save.id, user.id);
+    });
+  }
+  app.post('/api/me/profile-saves/:id/use', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
+    const save = q.profileSave.get(req.params.id, req.user.id);
+    if (!save) fail(404, 'That saved look is gone.');
+    await useProfileSave(req.user, save);
+    return { profile: profileShape(req.user.id) };
+  }));
+  app.delete('/api/me/profile-saves/:id', auth, route(req => { q.dropProfileSave.run(req.params.id, req.user.id); }));
+  // Switch between your saved looks by themselves every { every: minutes } (null: stop). The first switch is one
+  // [every] from now.
+  app.put('/api/me/profile-saves/cycle', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const every = req.body?.every ?? null;
+    if (every !== null && !(Number.isInteger(every) && every >= LOOK_CYCLE_MIN && every <= LOOK_CYCLE_MAX)) {
+      fail(400, 'Choose between 15 minutes and 30 days.');
+    }
+    q.setLookCycle.run(every, every === null ? null : now() + every * 60e3, req.user.id);
+    return { cycle: cycleShape(req.user.id) };
+  }));
+  // Whoever's switch is due gets their next saved look (oldest first, going round). One that can't be used (a
+  // blocked picture) is skipped; with fewer than two looks nothing changes.
+  async function cycleLooks() {
+    for (const { id: userId } of q.lookCyclesDue.all(now())) {
+      const user = q.userById.get(userId), cycle = q.lookCycle.get(userId);
+      if (!user || !cycle?.look_cycle_minutes) continue;
+      q.setLookCycleNext.run(now() + cycle.look_cycle_minutes * 60e3, userId);
+      if (user.suspended_until && user.suspended_until > now()) continue;
+      const ids = q.profileSavesOldestFirst.all(userId).map(s => s.id);
+      if (ids.length < 2) continue;
+      const from = ids.indexOf(cycle.look_cycle_last);
+      for (let step = 1; step < ids.length; step++) {
+        const save = q.profileSave.get(ids[(from + step + ids.length) % ids.length], userId);
+        if (!save) continue;
+        try {
+          await useProfileSave(user, save, { byItself: true });
+          break;
+        } catch (error) {
+          q.setLookCycleLast.run(save.id, userId); // skipped next time round too, until it's its turn again
+          if (!(error instanceof ApiError)) console.error('Saved looks:', error);
+        }
+      }
+    }
+  }
+  let cyclingLooks = false;
+  setInterval(async () => {
+    if (cyclingLooks) return;
+    cyclingLooks = true;
+    try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
+  }, lookCycleTickMs).unref();
+
+  // ---------- Servers ----------
+  // How many people's pictures the server list gets for each server with people in voice.
+  const VOICE_PEOPLE_SHOWN = 8;
+  app.get('/api/groups', auth, route(async req => {
+    const rows = q.groupsOf.all(req.user.id);
+    // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
+    // request for all of them, and its answers are reused for two seconds).
+    const roomsOf = new Map(rows.map(g => [g.id,
+      q.rooms.all(g.id).filter(room => chat.seesPlace(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
+    const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
+    return {
+      groups: rows.map(g => {
+        const ids = [...new Set(roomsOf.get(g.id).flatMap(room => inRooms.get(room) ?? []))];
+        const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
+        // The first few of them (usernames), for the pictures when you hover the server (apps from before ignore it).
+        const voicePeople = ids.slice(0, VOICE_PEOPLE_SHOWN).map(id => q.userById.get(id)?.username).filter(Boolean);
+        return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
+          ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id),
+          // How many people are in its voice rooms (only when someone is).
+          ...(voice > 0 && { voice }), ...(voicePeople.length && { voicePeople }) };
+      }),
+    };
+  }));
+
+  // Mark everything read: every channel you can see in all your servers, DMs and group chats. { only: 'servers' }
+  // or { only: 'dms' } (DMs and group chats) marks just those; without it (as older apps send), everything.
+  app.post('/api/read-all', auth, route(req => {
+    const only = req.body?.only;
+    if (only !== undefined && only !== 'servers' && only !== 'dms') fail(400, 'Mark servers, dms or everything read.');
+    let channels = 0;
+    const read = [];
+    if (only !== 'dms') {
+      for (const g of q.groupsOf.all(req.user.id)) {
+        channels += chat.readAllIn(g.id, req.user.id);
+        read.push({ id: g.id, kind: 'server' });
+      }
+    }
+    let chats = 0;
+    if (only !== 'servers') {
+      for (const g of q.chatsOf.all(req.user.id)) {
+        chats += chat.readAllIn(g.id, req.user.id) > 0 ? 1 : 0;
+        read.push(g);
+      }
+    }
+    if (chats) dmsChanged(null, req.user.id); // gone from your other devices' DM lists too
+    pushRead(read, req.user.id, req.tokenHash);
+    return { channels, chats };
+  }));
+
+  app.post('/api/groups', auth, route(async req => {
+    const name = text(req.body.name, { max: 40, name: 'Group name' });
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
+    const id = randomUUID();
+    transaction(() => {
+      q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
+      q.insertMember.run(id, req.user.id, now());
+      // Like Discord: a category for the text channels and one for the voice rooms, which can be renamed or deleted.
+      const [text, voice] = [randomUUID(), randomUUID()];
+      q.insertCategory.run(text, id, 'Text channels', 0, now());
+      q.insertCategory.run(voice, id, 'Voice rooms', 1, now());
+      chat.addFirstChannel(id, 'general', text);
+      const room = randomUUID();
+      q.insertRoom.run(room, id, 'Lobby', now(), id);
+      q.roomCategory.run(voice, room);
+    });
+    return { group: await groupDetail(q.group.get(id), req.user.id) };
+  }));
+
+  // A new server made from a Discord server template link ({ link }): its name, roles, channels (with who can see and
+  // write in them) and voice rooms. You own it, like one you made. See discord-import.mjs.
+  app.post('/api/groups/import-discord', auth, limiter(10, 3600e3, req => req.user.id), route(async req => {
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
+    const code = templateCode(req.body.link);
+    if (!code) fail(400, 'Paste a Discord server template link (it looks like discord.new/AbCdEf).');
+    let template;
+    try { template = await discordTemplate(code); } catch (e) { fail(400, e.message); }
+    const plan = planImport(template, { channels: chat.MAX_CHANNELS, rooms: MAX_ROOMS, roles: MAX_ROLES, categories: MAX_CATEGORIES });
+    const id = randomUUID();
+    // Role icons: an emoji comes as it is; a picture is fetched from Discord and checked like any role icon.
+    const icons = await Promise.all(plan.roles.map(async role => {
+      if (!role.iconHash) return role.emoji && isEmoji(role.emoji) ? { emoji: role.emoji } : null;
+      const bytes = await discordRoleIcon(role.id, role.iconHash);
+      const type = bytes && imageType(bytes);
+      if (!type) return null;
+      try { await moderation.checkPicture(bytes, type, req.user, { where: 'a role icon from a Discord import' }); } catch { return null; }
+      return { bytes, type };
+    }));
+    transaction(() => {
+      q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
+      q.insertMember.run(id, req.user.id, now());
+      const roleIds = plan.roles.map((role, i) => {
+        const roleId = randomUUID();
+        rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1,
+          role.mentionable === false ? 0 : 1);
+        if (icons[i]?.emoji) rq.setIcon.run(icons[i].emoji, roleId);
+        else if (icons[i]) rq.putRoleIcon.run(roleId, icons[i].bytes, icons[i].type, now());
+        return roleId;
+      });
+      if (plan.everyoneMentions) rq.saveEveryoneMentions.run(id, 1);
+      const ids = list => list && list.map(i => roleIds[i]);
+      const categoryIds = plan.categories.map((name, i) => {
+        const categoryId = randomUUID();
+        q.insertCategory.run(categoryId, id, name, i, now());
+        return categoryId;
+      });
+      // In Discord's order: each channel and room in its category (or in none), sharing one order.
+      for (const item of plan.items) {
+        const categoryId = item.category == null ? null : categoryIds[item.category];
+        if (item.room) {
+          const roomId = randomUUID();
+          q.insertRoom.run(roomId, id, item.name, now(), id);
+          if (categoryId) q.roomCategory.run(categoryId, roomId);
+        } else {
+          chat.importChannel(id, { ...item, categoryId, viewRoles: ids(item.viewRoles), sendRoles: ids(item.sendRoles) });
+        }
+      }
+      if (!plan.channels.some(c => c.kind === 'text' && !c.viewRoles)) chat.importChannel(id, { name: 'general' });
+      if (!plan.rooms.length) q.insertRoom.run(randomUUID(), id, 'Lobby', now(), id);
+    });
+    return {
+      group: await groupDetail(q.group.get(id), req.user.id),
+      imported: { roles: plan.roles.length, roleIcons: icons.filter(Boolean).length,
+        roleIconsMissed: plan.roles.filter((role, i) => (role.iconHash || role.emoji) && !icons[i]).length, channels: plan.channels.length, rooms: plan.rooms.length,
+        categories: plan.categories.length, skipped: plan.skipped },
+    };
+  }));
+
+  app.post('/api/groups/join', auth, signLimit, route(async req => {
+    const code = codeOf(req.body.code);
+    const group = code && q.groupByCode.get(code);
+    if (!group) fail(404, 'No server has that invite code.');
+    if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
+    if (q.insertMember.run(group.id, req.user.id, now()).changes) {
+      memberJoined(group, req.user);
+      audit(group, req, `joined with the invite code ${code}`);
+    }
+    groupChanged(group.id);
+    // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
+    const channelId = inviteChannelOf(group.id);
+    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
+  }));
+
+  // What an invite link leads to, to ask "Join … ?" before joining.
+  app.get('/api/invites/:code', auth, lookupLimit, route(req => {
+    const group = q.groupByCode.get(codeOf(req.params.code));
+    if (!group) fail(404, 'This invite link doesn’t work anymore. Ask for a new one.');
+    const iconAt = eq.iconAt.get(group.id)?.updated_at;
+    const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
+    const members = q.members.all(group.id);
+    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      button: inviteButtonOf(rq.settings.get(group.id)),
+      joined: Boolean(q.member.get(group.id, req.user.id)),
+      ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
+  }));
+
+  // With `mark`, waits until the group has changed since then (see Live group marks).
+  app.get('/api/groups/:groupId', auth, route(async (req, res) => {
+    const first = memberGroup(req);
+    await waitForGroup(first.id, String(req.query.mark ?? ''), req);
+    if (res.destroyed) return;
+    const group = memberGroup(req); // may have been deleted, or you removed, while waiting
+    const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
+    const found = {};
+    const detail = await groupDetail(group, req.user.id, found);
+    // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
+    // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
+    // already has it, so it gets the new mark.
+    if (found.voiceMoved && groupMark(group.id) === mark) {
+      groupChanged(group.id);
+      return { group: detail, mark: groupMark(group.id) };
+    }
+    return { group: detail, mark };
+  }));
+
+  app.patch('/api/groups/:groupId', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const name = text(req.body.name, { max: 40, name: 'Group name' });
+    q.renameGroup.run(name, group.id);
+    if (name !== group.name) audit(group, req, `renamed the server to ${name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(q.group.get(group.id), req.user.id) };
+  }));
+
+  app.delete('/api/groups/:groupId', auth, route(async req => {
+    const group = ownedGroup(req);
+    const rooms = q.rooms.all(group.id);
+    q.deleteGroup.run(group.id);
+    groupChanged(group.id);
+    for (const room of rooms) roomSounds.clear(room.id);
+    await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
+  }));
+
+  app.post('/api/groups/:groupId/invite', auth, route(req => {
+    const group = allowedGroup(req, 'manage_server');
+    const code = inviteCode();
+    q.setInvite.run(code, group.id);
+    return { inviteCode: code };
+  }));
+
+  app.post('/api/groups/:groupId/leave', auth, route(req => {
+    const group = memberGroup(req);
+    if (group.owner_id === req.user.id) fail(400, 'You own this server: delete it instead of leaving.');
+    if (q.deleteMember.run(group.id, req.user.id).changes) {
+      memberLeft(group, req.user);
+      audit(group, req, 'left the server');
+    }
+    groupChanged(group.id);
+  }));
+
+  // A line in the server's audit log channels (if it has any): what [req]'s person did.
+  const audit = (group, req, words) => { if (group.kind === 'server') chat.audit(group.id, req.user.id, words); };
+  const nameOf = id => seenName(q.userById.get(id)?.username ?? 'someone');
+  const forHowLong = minutes => minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+    : minutes < 48 * 60 ? `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? '' : 's'}` : `${Math.round(minutes / 1440)} days`;
+
+  // Kick someone (Kick members), or keep them out with ban: true (Ban members). They are also dropped from voice at once.
+  app.delete('/api/groups/:groupId/members/:userId', auth, route(async req => {
+    const ban = req.query.ban === '1' || Boolean(req.body?.ban);
+    const group = allowedGroup(req, ban ? 'ban' : 'kick');
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'You can’t remove yourself.');
+    const removed = q.userById.get(target);
+    if (!removed) fail(404, 'That person isn’t in this server.');
+    if (q.member.get(group.id, target)) mustOutrank(group, req, target, ban ? 'ban' : 'kick');
+    else if (!ban || target === group.owner_id) fail(404, 'That person isn’t in this server.');
+    const left = transaction(() => {
+      const gone = q.deleteMember.run(group.id, target).changes;
+      if (ban) q.insertBan.run(group.id, target);
+      return gone;
+    });
+    if (left && removed) memberLeft(group, removed);
+    audit(group, req, `${ban ? 'banned' : 'kicked'} ${seenName(removed.username)}`);
+    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    groupChanged(group.id);
+  }));
+
+  // Who's banned, and taking a ban back (Ban members).
+  app.get('/api/groups/:groupId/bans', auth, route(req => ({ bans: rq.bans.all(allowedGroup(req, 'ban').id) })));
+  app.delete('/api/groups/:groupId/bans/:userId', auth, route(req => {
+    const group = allowedGroup(req, 'ban');
+    if (rq.unban.run(group.id, req.params.userId).changes) audit(group, req, `unbanned ${nameOf(req.params.userId)}`);
+    return { bans: rq.bans.all(group.id) };
+  }));
+
+  // ---------- Muting (the /mute command; Mute members) ----------
+  // Someone muted can read and listen, but can't write in the server's text channels (nor react) or talk in its voice
+  // rooms until the time is up (at most 28 days).
+  const MAX_MUTE_MINUTES = 28 * 24 * 60;
+  const mq = {
+    get: db.prepare('SELECT until FROM mutes WHERE group_id = ? AND user_id = ?'),
+    put: db.prepare(`INSERT INTO mutes (group_id, user_id, until) VALUES (?, ?, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET until = excluded.until`),
+    drop: db.prepare('DELETE FROM mutes WHERE group_id = ? AND user_id = ?'),
+    ended: db.prepare('SELECT group_id, user_id FROM mutes WHERE until <= ?'),
+  };
+  /// When someone's mute in a server ends (ms), or null if they aren't muted.
+  function mutedUntil(groupId, userId) {
+    const until = mq.get.get(groupId, userId)?.until;
+    return until != null && until > now() ? until : null;
+  }
+  /// Lets them talk (or not) in every voice room of the server they may be in right now.
+  async function setVoiceMuted(groupId, userId, muted) {
+    await Promise.all(q.rooms.all(groupId).map(room => liveKit.setCanPublish(voiceRoom(room.id), userId, !muted)));
+  }
+  // Mutes that ran out: their voice comes back, and everyone's apps hear that they can write again.
+  const unmuteTimer = setInterval(() => {
+    const ended = mq.ended.all(now());
+    for (const { group_id, user_id } of ended) {
+      mq.drop.run(group_id, user_id);
+      void setVoiceMuted(group_id, user_id, false);
+      groupChanged(group_id);
+    }
+  }, 15e3);
+  unmuteTimer.unref();
+
+  // ---------- The word filter's strikes ----------
+  const fq = {
+    get: db.prepare('SELECT offences, mutes, last_at FROM filter_strikes WHERE group_id = ? AND user_id = ?'),
+    put: db.prepare(`INSERT INTO filter_strikes (group_id, user_id, offences, mutes, last_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET offences = excluded.offences, mutes = excluded.mutes, last_at = excluded.last_at`),
+    drop: db.prepare('DELETE FROM filter_strikes WHERE group_id = ? AND user_id = ?'),
+  };
+  /// Someone's message had a blocked word (chat.mjs refuses it): a strike against them, as the server's word filter
+  /// settings say (a warning, a mute or a kick or ban). Returns what to add to the refusal, so they know. The owner and
+  /// moderators (who can manage messages, mute, kick or ban) are never punished (their message is still refused).
+  function wordFilterStrike(group, userId, channelId) {
+    const p = settingsJson(group.id).filterPunish;
+    if (!p.mute || !userId) return '';
+    const perms = powers(group, userId).perms;
+    if (['manage_messages', 'mute', 'kick', 'ban'].some(x => perms.has(x))) return '';
+    const at = now();
+    let s = fq.get.get(group.id, userId);
+    if (s && p.resetDays && at - s.last_at > p.resetDays * 864e5) s = null;
+    const offences = (s?.offences ?? 0) + 1;
+    const mutes = s?.mutes ?? 0;
+    const nextMute = forHowLong(muteMinutesFor(p, mutes + 1));
+    if (offences <= p.warnings) {
+      fq.put.run(group.id, userId, offences, mutes, at);
+      return offences < p.warnings ? `Warning ${offences} of ${p.warnings}.`
+        : `Last warning: next time you’ll be muted for ${nextMute}.`;
+    }
+    if (p.kickAfter && mutes >= p.kickAfter) {
+      const ban = p.removal === 'ban';
+      const user = q.userById.get(userId);
+      transaction(() => {
+        q.deleteMember.run(group.id, userId);
+        if (ban) q.insertBan.run(group.id, userId);
+        fq.drop.run(group.id, userId);
+      });
+      if (user) memberLeft(group, user);
+      chat.audit(group.id, userId, `was ${ban ? 'banned' : 'kicked'} by the word filter`);
+      void Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), userId)));
+      groupChanged(group.id);
+      return ban ? 'You’ve been banned from this server.' : 'You’ve been removed from this server.';
+    }
+    const minutes = muteMinutesFor(p, mutes + 1);
+    fq.put.run(group.id, userId, offences, mutes + 1, at);
+    mq.put.run(group.id, userId, at + minutes * 60e3);
+    void setVoiceMuted(group.id, userId, true);
+    chat.audit(group.id, userId, `was muted for ${forHowLong(minutes)} by the word filter`);
+    if (channelId) chat.postNotice(channelId, userId, 'mute', `${nameOf(userId)}, you’ve been muted for ${forHowLong(minutes)}.`);
+    groupChanged(group.id);
+    const removeNext = p.kickAfter && mutes + 1 >= p.kickAfter;
+    return `You’ve been muted for ${forHowLong(minutes)}.${removeNext ? ` Next time you’ll be ${p.removal === 'ban' ? 'banned' : 'removed'}.` : ''}`;
+  }
+
+  app.post('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
+    const group = allowedGroup(req, 'mute');
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'You can’t mute yourself.');
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    mustOutrank(group, req, target, 'mute');
+    const minutes = Math.round(Number(req.body.minutes));
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_MUTE_MINUTES) fail(400, 'Mute someone for between 1 minute and 28 days.');
+    const until = now() + minutes * 60e3;
+    mq.put.run(group.id, target, until);
+    audit(group, req, `muted ${nameOf(target)} for ${forHowLong(minutes)}`);
+    // LiveKit is told in the background: waiting for it (a call per voice room) made /mute slow to answer.
+    void setVoiceMuted(group.id, target, true);
+    // The channel /mute was typed in (apps from before this send none) tells them, so they know why they can't write.
+    const channelId = typeof req.body.channelId === 'string' ? req.body.channelId : null;
+    if (chat.canView(channelId, group.id, req.user.id)) chat.postNotice(channelId, target, 'mute', `${nameOf(target)}, you’ve been muted for ${forHowLong(minutes)}.`);
+    groupChanged(group.id);
+    return { mutedUntil: until };
+  }));
+
+  app.delete('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
+    const group = allowedGroup(req, 'mute');
+    const target = req.params.userId;
+    if (target !== req.user.id) mustOutrank(group, req, target, 'unmute');
+    if (mq.drop.run(group.id, target).changes) {
+      audit(group, req, `unmuted ${nameOf(target)}`);
+      void setVoiceMuted(group.id, target, false);
+      groupChanged(group.id);
+    }
+  }));
+
+  // Drop someone from the server's voice rooms (Disconnect members); they can join again.
+  app.post('/api/groups/:groupId/members/:userId/disconnect', auth, route(async req => {
+    const group = allowedGroup(req, 'disconnect');
+    const target = req.params.userId;
+    if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
+    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
+    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    groupChanged(group.id);
+  }));
+
+  // Move someone in one of the server's voice rooms to another (Move members). Their app hears it through /api/calls
+  // (`move`), leaves the room and joins the new one. Apps from before moves don't know it: if they're still in the old
+  // room after MOVE_GRACE_MS, they're taken out of it, so a move never leaves anyone silently in the wrong room.
+  app.post('/api/groups/:groupId/members/:userId/move', auth, route(async req => {
+    const group = allowedGroup(req, 'move');
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'Join the room yourself to move.');
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    mustOutrank(group, req, target, 'move');
+    const to = q.room.get(String(req.body?.roomId ?? ''));
+    if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
+    if (!chat.seesPlace(to, group, target)) fail(403, `${nameOf(target)} can’t see ${to.name}: it’s private to some roles.`);
+    if (!chat.joinsRoom(to, group, target)) fail(403, `${nameOf(target)} can’t join ${to.name}: only some roles can.`);
+    const rooms = q.rooms.all(group.id);
+    for (const room of rooms) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
+    // Moved a moment ago and still switching (maybe between rooms, in none): they count as in the room they're going
+    // to, so they can be moved again straight away.
+    const pending = pendingMoves(group.id, inRooms).get(target);
+    const from = pending ? rooms.find(room => room.id === pending.roomId)
+      : rooms.find(room => room.id !== to.id && inRooms.get(voiceRoom(room.id))?.includes(target));
+    if (!from) {
+      if (inRooms.get(voiceRoom(to.id))?.includes(target)) return { moved: false };
+      fail(409, `${nameOf(target)} isn’t in a voice room here.`);
+    }
+    if (from.id === to.id) return { moved: false };
+    audit(group, req, `moved ${nameOf(target)} from ${from.name} to ${to.name}`);
+    const move = { id: randomBytes(6).toString('hex'), groupId: group.id, from: from.id, roomId: to.id, roomName: to.name, by: req.user.username, at: now() };
+    userLives.entry(target).move = move;
+    callsChanged(target);
+    // Still in another of the server's rooms after the grace time (an app from before moves): taken out of it. A
+    // newer move has its own check.
+    const check = setTimeout(async () => {
+      if (userLives.entry(target).move !== move) return;
+      const others = q.rooms.all(group.id).filter(room => room.id !== to.id).map(room => voiceRoom(room.id));
+      for (const name of others) liveKit.forget(name);
+      const still = await liveKit.occupants(others);
+      await Promise.all(others.filter(name => still.get(name)?.includes(target)).map(name => liveKit.removeParticipant(name, target)));
+      groupChanged(group.id);
+    }, moveGraceMs);
+    check.unref?.();
+    groupChanged(group.id);
+    return { moved: true };
+  }));
+
+  // Anyone in a server can add one of their friends to it straight away.
+  app.post('/api/groups/:groupId/members', auth, route(async req => {
+    const group = memberGroup(req);
+    const friend = q.userById.get(String(req.body.userId ?? ''));
+    if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
+    if (q.banned.get(group.id, friend.id)) fail(403, `${seenName(friend.username)} was banned from this server.`);
+    if (q.member.get(group.id, friend.id)) fail(400, `${seenName(friend.username)} is already in ${group.name}.`);
+    if (q.insertMember.run(group.id, friend.id, now()).changes) {
+      memberJoined(group, friend);
+      audit(group, req, `added ${seenName(friend.username)} to the server`);
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // ---------- Friends ----------
+  const MAX_PENDING = 100;
+  const unfriend = (a, b) => { q.dropFriends.run(a, b, b, a); q.dropRequests.run(a, b, b, a); friendsChanged(a, b); };
+  const friendList = userId => ({ friends: q.friendsOf.all(userId).map(f => withStatus(f, userId)), incoming: q.incoming.all(userId), outgoing: q.outgoing.all(userId) });
+  function befriend(a, b) {
+    transaction(() => {
+      q.dropRequests.run(a, b, b, a);
+      q.insertFriend.run(a, b, now());
+      q.insertFriend.run(b, a, now());
+    });
+    friendsChanged(a, b);
+  }
+
+  app.get('/api/friends', auth, route(req => friendList(req.user.id)));
+
+  // Send a friend request by username. If they already asked you, you become friends straight away.
+  // A friend request to `other`, or friends at once when they already asked you.
+  function askFriend(me, other) {
+    if (other.id === me.id) fail(400, 'That’s you!');
+    if (q.isFriend.get(me.id, other.id)) fail(400, `You’re already friends with ${seenName(other.username)}.`);
+    if (q.blocks.all(me.id).some(u => u.id === other.id)) fail(400, `Unblock ${seenName(other.username)} first (Settings).`);
+    if (q.request.get(other.id, me.id)) {
+      befriend(me.id, other.id);
+      return { ...friendList(me.id), message: `You and ${seenName(other.username)} are now friends.` };
+    }
+    if (q.outgoingCount.get(me.id).n >= MAX_PENDING) fail(400, 'You have too many requests waiting. Cancel some first.');
+    // Someone who blocked you never sees your request, but you aren't told that.
+    if (!q.blockedEither.get(other.id, me.id, other.id, me.id)) {
+      q.insertRequest.run(me.id, other.id, now());
+      friendsChanged(me.id, other.id);
+    }
+    return { ...friendList(me.id), message: `Friend request sent to ${seenName(other.username)}.` };
+  }
+  const friendLimit = limiter(60, 3600e3, req => req.user.id);
+
+  app.post('/api/friends', auth, friendLimit, route(req => {
+    const name = String(req.body.username ?? '').trim().replace(/^@/, '').replace(/\s*#\s*/, '#');
+    if (/^[A-Za-z0-9_.]+$/.test(name)) fail(400, `Add the # and 4 numbers after the name, like ${name}#1234. They can see theirs on the Friends page.`);
+    const other = name && q.userByUsername.get(name);
+    if (!other) fail(404, `No one is called “${name}”. Check the name and the number.`);
+    return askFriend(req.user, other);
+  }));
+
+  // Your "add me as a friend" link: anyone who opens it can send you a friend request. POST makes a new one (the old
+  // link stops working).
+  const friendCodeOf = user => {
+    const had = q.friendCode.get(user.id)?.friend_code;
+    if (had) return had;
+    const code = inviteCode(10);
+    q.setFriendCode.run(code, user.id);
+    return code;
+  };
+  app.get('/api/me/friend-link', auth, route(req => ({ code: friendCodeOf(req.user) })));
+  app.post('/api/me/friend-link', auth, route(req => {
+    const code = inviteCode(10);
+    q.setFriendCode.run(code, req.user.id);
+    return { code };
+  }));
+  // Who a friend link belongs to, to ask "Add … as a friend?".
+  app.get('/api/friend-links/:code', auth, lookupLimit, route(req => {
+    const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+    if (!other) fail(404, 'This friend link doesn’t work anymore. Ask for a new one.');
+    const me = req.user.id;
+    const friend = other.id === me ? 'you' : q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming'
+      : q.request.get(me, other.id) ? 'outgoing' : null;
+    return { user: { id: other.id, username: other.username }, friend };
+  }));
+  app.post('/api/friend-links/:code', auth, friendLimit, route(req => {
+    const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+    if (!other) fail(404, 'This friend link doesn’t work anymore. Ask for a new one.');
+    return askFriend(req.user, other);
+  }));
+
+  app.post('/api/friends/:userId/accept', auth, route(req => {
+    if (!q.request.get(req.params.userId, req.user.id)) fail(404, 'That friend request is gone.');
+    befriend(req.user.id, req.params.userId);
+    return friendList(req.user.id);
+  }));
+
+  // Unfriend, decline a request, or cancel one you sent.
+  app.delete('/api/friends/:userId', auth, route(req => {
+    unfriend(req.user.id, req.params.userId);
+    return friendList(req.user.id);
+  }));
+
+  // ---------- Profile cards ----------
+  const callTimeOf = db.prepare('SELECT ms FROM call_time WHERE user_a = ? AND user_b = ?');
+  const dmCounts = db.prepare(`SELECT msg.user_id, COUNT(*) AS n FROM messages msg JOIN channels c ON c.id = msg.channel_id
+    WHERE c.group_id = ? AND msg.deleted = 0 GROUP BY msg.user_id`);
+  const betweenUs = (me, other) => {
+    const [a, b] = me < other ? [me, other] : [other, me];
+    const dm = q.directWith.get(me, other);
+    const counts = new Map(dm ? dmCounts.all(dm.id).map(r => [r.user_id, r.n]) : []);
+    return { callTimeTogether: callTimeOf.get(a, b)?.ms ?? 0,
+      dmMessages: { mine: counts.get(me) ?? 0, theirs: counts.get(other) ?? 0 } };
+  };
+  // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
+  app.get('/api/users/:userId', auth, route(req => {
+    const other = q.userById.get(req.params.userId);
+    const me = req.user.id;
+    const knows = other && (other.id === me || q.isFriend.get(me, other.id) || q.request.get(me, other.id)
+      || q.request.get(other.id, me) || q.sharesAny.get(other.id, me));
+    if (!knows) fail(404, 'That person was not found.');
+    const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
+    // Opened from a server (?server=id) both are in: when they joined it.
+    const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
+    const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
+    return {
+      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
+        ...withCustomStatus(other.id), ...withStreak(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+        // The Twitch and YouTube channels they linked and chose to show.
+        ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
+      mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
+        .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
+      mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
+      friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(serverJoinedAt && { serverJoinedAt }),
+      // You and them: time in calls together (ms) and messages in your DM (yours and theirs).
+      ...(other.id !== me && betweenUs(me, other.id)),
+      ...(other.id !== me && friendsOnlyFor(me, other.id) && { friendsOnly: true }),
+      ...(other.id !== me && !q.isFriend.get(me, other.id) && q.dmsFriendsOnly.get(other.id)?.on_ === 2 && { messageRequests: true }),
+      // For Destinova's owners and admins only: which app versions they last used, on which platform and when.
+      ...(moderation.isAdmin(req.user) && { apps: pq.apps.all(other.id)
+        .map(a => ({ platform: a.platform, lastAt: a.last_at, build: a.build ?? null, version: a.version ?? null })) }),
+    };
+  }));
+
+  // ---------- DMs and group chats ----------
+  // A DM is between two people; a group chat is a few friends (up to MAX_GROUP_CHAT) in one conversation. Both have one
+  // text channel, with the same texting as servers. Whoever starts a group chat owns it and can remove people; anyone
+  // in it can rename it and add their friends.
+  const chatTitle = (group, viewerId) => {
+    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => seenName(m.username));
+    if (group.kind === 'dm') return others[0] ?? 'Deleted account';
+    return group.name || others.join(', ') || 'Just you';
+  };
+  // A new message, to the iPhones of those it's for (see push.mjs): everyone else in a DM or group chat, or in a server
+  // whoever it @mentions or replies to (`pinged`, `tagged` the ones it @names). Encrypted words can't be read here: they
+  // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
+  // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
+  // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
+  function pushMessage({ group, channel, sender, words, enc, media, pinged = null, tagged = new Set() }) {
+    if (!push.on) return;
+    const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
+      .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
+    const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
+    const title = seenName(sender.username);
+    // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
+    const from = { u: sender.username, p: pushPicture(sender.username) };
+    if (group.kind !== 'server') {
+      const sealed = m => {
+        if (!enc || words.length > 3000) return null;
+        const locked = kq.lockedKey.get(group.id, enc, m.id)?.key;
+        return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
+      };
+      push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
+        userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
+        ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
+        sealed: sealed(m), from,
+      })));
+      return;
+    }
+    push.tell((pinged ?? []).map(id => ({
+      userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
+      subtitle: `${group.name} · #${channel.name}`, from,
+    })));
+  }
+  // Chats someone read (or wrote in) on the device signed in as [session]: their pushes leave Notification Centre on
+  // their iPhones (push.mjs). A DM or group chat once nothing in it is unread; a server once no mention of them or
+  // reply to them is (as the app does for what it has read itself).
+  function pushRead(groups, userId, session) {
+    if (!push.on) return;
+    const targets = [];
+    for (const g of groups) {
+      const target = `${g.kind === 'server' ? 'group' : 'dm'}:${g.id}`;
+      if (!push.shown(userId, target)) continue;
+      const left = chat.unreadOf(g.id, userId);
+      if (g.kind === 'server' ? left.mentions === 0 : !left.unread) targets.push(target);
+    }
+    if (targets.length) push.read(userId, targets, session);
+  }
+  function dmSummary(group, viewerId, encrypted = false) {
+    const channelId = chat.firstChannel(group.id);
+    return {
+      id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
+      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(m => withStatus(m, viewerId)),
+      channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
+      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at,
+    };
+  }
+  const memberChat = req => {
+    const group = memberOfAny(req, req.params.chatId);
+    if (group.kind === 'server') fail(404, 'That conversation was not found.');
+    return group;
+  };
+  const groupChat = req => {
+    const group = memberChat(req);
+    if (group.kind !== 'group') fail(400, 'That’s a DM: start a group chat to add more people.');
+    return group;
+  };
+  const blockedEither = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
+  // [other] lets only friends message them, and [me] isn't one.
+  const friendsOnlyFor = (me, other) => q.dmsFriendsOnly.get(other)?.on_ === 1 && !q.isFriend.get(me, other);
+  // A DM is a message request for [viewerId] when they take requests, the other person isn't their friend, and they
+  // haven't accepted it (or written in it): 'pending' or 'declined'; null when it's an ordinary DM for them.
+  function requestFor(group, viewerId) {
+    if (group.kind !== 'dm' || q.dmsFriendsOnly.get(viewerId)?.on_ !== 2) return null;
+    const other = q.members.all(group.id).find(m => m.id !== viewerId);
+    if (!other || q.isFriend.get(viewerId, other.id)) return null;
+    const state = q.requestState.get(group.id, viewerId)?.state;
+    return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
+  }
+  const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
+
+  // Your DMs and group chats, newest conversation first.
+  app.get('/api/dms', auth, route(async req => {
+    // Message requests come apart (`requests`, only those with a message in them), so they don't count as unread
+    // or make a sound; declined ones aren't shown at all.
+    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id) }));
+    const chats = all.filter(c => !c.request).map(c => c.g);
+    const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
+    const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
+    return {
+      dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
+        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .sort(newest),
+      requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
+        .filter(d => d.members.length === 2 && d.last)
+        .sort(newest),
+    };
+  }));
+
+  // Start a DM ({ userIds: [one person] }), which opens the one you already have, or a group chat with friends
+  // ({ userIds: [two or more], name? }).
+  app.post('/api/dms', auth, limiter(30, 3600e3, req => req.user.id), route(req => {
+    const me = req.user.id;
+    const ids = [...new Set((Array.isArray(req.body.userIds) ? req.body.userIds : []).map(String))].filter(id => id !== me);
+    if (!ids.length) fail(400, 'Choose who to message.');
+    const people = ids.map(id => q.userById.get(id) ?? fail(404, 'That person was not found.'));
+    for (const person of people) if (blockedEither(me, person.id)) fail(403, `You can’t message ${seenName(person.username)}.`);
+    if (people.length === 1 && !req.body.group) {
+      const [other] = people;
+      if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
+      if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
+      const found = q.directWith.get(me, other.id);
+      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      const id = randomUUID();
+      transaction(() => {
+        q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
+        q.insertMember.run(id, me, now());
+        q.insertMember.run(id, other.id, now());
+        chat.addFirstChannel(id, 'dm');
+      });
+      return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
+    }
+    if (people.length + 1 > MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
+    for (const person of people) if (!q.isFriend.get(me, person.id)) fail(403, `You can only add friends to a group chat (${seenName(person.username)} isn’t one yet).`);
+    const id = randomUUID();
+    transaction(() => {
+      q.insertChat.run(id, chatName(req.body.name), me, 'chat-' + randomUUID(), now(), 'group');
+      q.insertMember.run(id, me, now());
+      for (const person of people) q.insertMember.run(id, person.id, now());
+      chat.addFirstChannel(id, 'chat');
+    });
+    return { dm: dmSummary(q.group.get(id), me, readsEncrypted(req)) };
+  }));
+
+  app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
+  // message or call you there unless you become friends or let everyone message you).
+  app.post('/api/dms/:chatId/request', auth, route(req => {
+    const group = memberChat(req);
+    if (!requestFor(group, req.user.id)) fail(400, 'That isn’t a message request.');
+    q.setRequestState.run(group.id, req.user.id, req.body?.accept === true ? 'accepted' : 'declined');
+    dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+
+  app.patch('/api/dms/:chatId', auth, route(req => {
+    const group = groupChat(req);
+    q.renameGroup.run(chatName(req.body.name), group.id);
+    chat.changed(chat.firstChannel(group.id));
+    return { dm: dmSummary(q.group.get(group.id), req.user.id, readsEncrypted(req)) };
+  }));
+
+  app.post('/api/dms/:chatId/members', auth, route(req => {
+    const group = groupChat(req);
+    const friend = q.userById.get(String(req.body.userId ?? ''));
+    if (!friend || !q.isFriend.get(req.user.id, friend.id)) fail(404, 'You can only add your friends.');
+    if (q.member.get(group.id, friend.id)) fail(400, `${seenName(friend.username)} is already in this group chat.`);
+    if (q.memberCount.get(group.id).n >= MAX_GROUP_CHAT) fail(400, `A group chat can have up to ${MAX_GROUP_CHAT} people.`);
+    q.insertMember.run(group.id, friend.id, now());
+    chat.changed(chat.firstChannel(group.id));
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+
+  // The owner removes someone; anyone can remove themselves (leave). The last one out deletes the chat, and an owner
+  // who leaves hands it to whoever has been in it longest.
+  app.delete('/api/dms/:chatId/members/:userId', auth, route(async req => {
+    const group = groupChat(req);
+    const target = req.params.userId;
+    if (target !== req.user.id && group.owner_id !== req.user.id) fail(403, 'Only the group chat’s owner can remove people.');
+    transaction(() => {
+      q.deleteMember.run(group.id, target);
+      const left = q.members.all(group.id);
+      if (!left.length) q.deleteGroup.run(group.id);
+      else if (target === group.owner_id) q.setOwner.run(q.handOverTo.get(group.id).user_id, group.id);
+    });
+    chat.changed(chat.firstChannel(group.id));
+    // Someone removed (or who left) is out of the chat's call too, so they can't keep listening in.
+    await liveKit.removeParticipant(callRoom(group.id), target);
+  }));
+
+  // ---------- End-to-end encryption (DMs and group chats) ----------
+  // The app makes everything here; the server only keeps it. A person's key pair: the public half, and the private half
+  // locked (AES-GCM) with a key the app makes from their password (PBKDF2, `salt`, `iterations`). A conversation's key:
+  // random, one copy per member locked to their public key, with a new version when its people (or their keys) change.
+  const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  const b64 = (value, bytes, name) => {
+    const ok = typeof value === 'string' && B64.test(value) && Buffer.from(value, 'base64').length === bytes;
+    return ok ? value : fail(400, `That ${name} isn’t valid.`);
+  };
+  const PUBLIC_BYTES = 32;
+  const LOCKED_PRIVATE_BYTES = 12 + 32 + 16; // nonce, key, tag
+  const LOCKED_CHAT_KEY_BYTES = 32 + 12 + 32 + 16; // one-time public key, nonce, key, tag
+  const kq = {
+    userKey: db.prepare('SELECT public_key, private_key, salt, iterations FROM user_keys WHERE user_id = ?'),
+    putUserKey: db.prepare('INSERT INTO user_keys (user_id, public_key, private_key, salt, iterations, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    dropUserKey: db.prepare('DELETE FROM user_keys WHERE user_id = ?'),
+    publicKeys: db.prepare(`SELECT m.user_id AS id, k.public_key FROM members m LEFT JOIN user_keys k ON k.user_id = m.user_id
+      WHERE m.group_id = ?`),
+    current: db.prepare('SELECT MAX(version) AS version FROM chat_keys WHERE group_id = ?'),
+    version: db.prepare('SELECT 1 FROM chat_keys WHERE group_id = ? AND version = ? LIMIT 1'),
+    lockedFor: db.prepare('SELECT user_id, public_key FROM chat_keys WHERE group_id = ? AND version = ?'),
+    mine: db.prepare('SELECT version, key FROM chat_keys WHERE group_id = ? AND user_id = ? ORDER BY version'),
+    allMine: db.prepare(`SELECT k.group_id, k.version, k.key FROM chat_keys k JOIN members m ON m.group_id = k.group_id AND m.user_id = k.user_id
+      WHERE k.user_id = ? ORDER BY k.group_id, k.version`),
+    putChatKey: db.prepare('INSERT INTO chat_keys (group_id, version, user_id, public_key, key, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    lockedKey: db.prepare('SELECT key FROM chat_keys WHERE group_id = ? AND version = ? AND user_id = ?'),
+  };
+  app.get('/api/me/keys', auth, route(req => {
+    const key = kq.userKey.get(req.user.id);
+    return { key: key ? { publicKey: key.public_key, privateKey: key.private_key, salt: key.salt, iterations: key.iterations } : null };
+  }));
+  // Only once: a key pair is never replaced, as that would lock you out of your conversations (a password reset
+  // clears it, and the app then makes a new one).
+  app.put('/api/me/keys', auth, limiter(20, 3600e3, req => req.user.id), route(req => {
+    const iterations = Number(req.body.iterations);
+    if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 5000000) fail(400, 'That key isn’t valid.');
+    const row = [b64(req.body.publicKey, PUBLIC_BYTES, 'key'), b64(req.body.privateKey, LOCKED_PRIVATE_BYTES, 'key'), b64(req.body.salt, 16, 'key')];
+    if (kq.userKey.get(req.user.id)) fail(409, 'You already have an encryption key. Sign in again to unlock it.');
+    kq.putUserKey.run(req.user.id, ...row, iterations, now());
+  }));
+  // Your locked copies of the keys of every conversation you're in, so the app can open them all at once.
+  app.get('/api/me/chat-keys', auth, route(req => ({
+    keys: kq.allMine.all(req.user.id).map(k => ({ chatId: k.group_id, version: k.version, key: k.key })),
+  })));
+  // Where a conversation's encryption stands: everyone's public key (null for someone whose app doesn't have
+  // encryption yet), the current key version, whether it needs a new one (`stale`: its people or their keys have
+  // changed since), and your locked copies of each version.
+  function keyState(groupId, userId) {
+    const members = kq.publicKeys.all(groupId).map(m => ({ id: m.id, publicKey: m.public_key ?? null }));
+    const version = kq.current.get(groupId).version ?? 0;
+    const lockedFor = new Map(version ? kq.lockedFor.all(groupId, version).map(r => [r.user_id, r.public_key]) : []);
+    const stale = !version || lockedFor.size !== members.length || members.some(m => lockedFor.get(m.id) !== m.publicKey);
+    return { members, version, stale, keys: kq.mine.all(groupId, userId) };
+  }
+  app.get('/api/dms/:chatId/keys', auth, route(req => keyState(memberChat(req).id, req.user.id)));
+  // A new version of a conversation's key, locked for each person in it (all of them, each with their current
+  // public key). Two apps making one at the same moment: the second is told to use the first's.
+  app.post('/api/dms/:chatId/keys', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
+    const group = memberChat(req);
+    const version = Number(req.body.version);
+    const given = Array.isArray(req.body.keys) ? req.body.keys : [];
+    transaction(() => {
+      const state = keyState(group.id, req.user.id);
+      if (version !== state.version + 1) fail(409, 'Someone just changed this conversation’s key. Try again.');
+      if (state.members.some(m => !m.publicKey)) fail(400, 'Not everyone here can use encryption yet.');
+      const byUser = new Map(given.map(k => [String(k?.userId), k]));
+      if (byUser.size !== given.length || byUser.size !== state.members.length) fail(409, 'The people here have changed. Try again.');
+      for (const m of state.members) {
+        const k = byUser.get(m.id);
+        if (!k || k.publicKey !== m.publicKey) fail(409, 'The people here have changed. Try again.');
+        kq.putChatKey.run(group.id, version, m.id, m.publicKey, b64(k.key, LOCKED_CHAT_KEY_BYTES, 'key'), now());
+      }
+    });
+    return keyState(group.id, req.user.id);
+  }));
+
+  // A new role goes at the bottom.
+  app.post('/api/groups/:groupId/roles', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_roles');
+    const { n, top } = rq.roleCount.get(group.id);
+    if (n >= MAX_ROLES) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+    const perms = cleanPerms(req.body.permissions);
+    mustHavePerms(group, req, perms);
+    const roleName = text(req.body.name, { max: 32, name: 'Role name' });
+    const roleId = randomUUID();
+    rq.insertRole.run(roleId, group.id, roleName, roleColor(req.body.color), top + 1,
+      req.body.auto ? 1 : 0, now(), perms.join(','), secondColor(req.body.color2), req.body.animated ? 1 : 0,
+      req.body.hidden ? 1 : 0, req.body.plain ? 1 : 0, req.body.mentionable === false ? 0 : 1);
+    if (req.body.noLinks || req.body.noEmbeds) rq.setLinkLimits.run(req.body.noLinks ? 1 : 0, req.body.noEmbeds ? 1 : 0, roleId);
+    audit(group, req, `made the role ${roleName}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  app.patch('/api/roles/:roleId', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    let perms = permsOf(role);
+    // A platform role can be renamed and recoloured, but it gives nothing and nobody gets it by joining.
+    if (role.platform) {
+      req.body.permissions = null;
+      req.body.auto = null;
+    }
+    if (req.body.permissions != null) {
+      const known = req.body.knownPermissions == null ? OLD_APP_PERMISSIONS : cleanPerms(req.body.knownPermissions);
+      // Ones the app doesn't know about stay as they were.
+      const wanted = [...cleanPerms(req.body.permissions).filter(p => known.includes(p)), ...perms.filter(p => !known.includes(p))];
+      // Only the permissions you change are checked: a role can keep ones you don't have, if you leave them alone.
+      mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
+      perms = wanted;
+    }
+    rq.updateRole.run(
+      req.body.name == null ? role.name : text(req.body.name, { max: 32, name: 'Role name' }),
+      req.body.color == null ? role.color : roleColor(req.body.color),
+      req.body.auto == null ? role.auto : req.body.auto ? 1 : 0,
+      perms.join(','),
+      // Left out (as older apps do): kept. null: back to one colour.
+      req.body.color2 === undefined ? role.color2 : secondColor(req.body.color2),
+      req.body.animated == null ? role.animated : req.body.animated ? 1 : 0,
+      // Left out (as older apps do): kept.
+      req.body.hidden == null ? role.hidden : req.body.hidden ? 1 : 0,
+      req.body.plain == null ? role.plain : req.body.plain ? 1 : 0,
+      // Whether anyone can @mention it. Left out (as older apps do): kept.
+      req.body.mentionable == null ? role.mentionable : req.body.mentionable ? 1 : 0,
+      role.id,
+    );
+    // Link limits. Left out (as older apps do): kept.
+    if (req.body.noLinks != null || req.body.noEmbeds != null) {
+      const noLinks = req.body.noLinks == null ? role.no_links : req.body.noLinks ? 1 : 0;
+      const noEmbeds = req.body.noEmbeds == null ? role.no_embeds : req.body.noEmbeds ? 1 : 0;
+      rq.setLinkLimits.run(noLinks, noEmbeds, role.id);
+      if (noLinks !== role.no_links) audit(group, req, noLinks ? `stopped the role ${role.name} from sending links` : `let the role ${role.name} send links again`);
+      if (noEmbeds !== role.no_embeds) audit(group, req, noEmbeds ? `turned off link previews for the role ${role.name}` : `turned link previews back on for the role ${role.name}`);
+    }
+    if (req.body.mentionable != null && (req.body.mentionable ? 1 : 0) !== role.mentionable) {
+      audit(group, req, req.body.mentionable ? `let anyone @mention the role ${role.name}`
+        : `made the role ${role.name} mentionable only by those who can mention everyone`);
+    }
+    if (req.body.permissions != null) await dropUnseen(group); // e.g. no longer Manage channels: out of private rooms
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // A role's icon: an emoji (PUT with { emoji }) or a picture (PUT with the image's bytes, PNG, JPEG, WebP or GIF,
+  // up to 1 MB). One replaces the other. DELETE takes it away.
+  const MAX_ROLE_ICON_BYTES = 1024 * 1024;
+  const roleIconBody = express.raw({ type: t => !String(t.headers['content-type'] ?? '').includes('json'), limit: MAX_ROLE_ICON_BYTES });
+  const readRoleIcon = (req, res, next) => roleIconBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Role icons can be up to 1 MB.') : error));
+  app.put('/api/roles/:roleId/icon', auth, limiter(60, 3600e3, req => req.user.id), readRoleIcon, route(async req => {
+    const { role, group } = managedRole(req);
+    if (Buffer.isBuffer(req.body)) {
+      const type = req.body.length && imageType(req.body);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(req.body, type, req.user, { where: 'a role icon', groupId: group.id });
+      transaction(() => {
+        rq.putRoleIcon.run(role.id, req.body, type, now());
+        rq.setIcon.run(null, role.id);
+      });
+    } else {
+      const emoji = String(req.body?.emoji ?? '');
+      if (!isEmoji(emoji)) fail(400, 'Choose an emoji.');
+      transaction(() => {
+        rq.dropRoleIcon.run(role.id);
+        rq.setIcon.run(emoji, role.id);
+      });
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/roles/:roleId/icon', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    transaction(() => {
+      rq.dropRoleIcon.run(role.id);
+      rq.setIcon.run(null, role.id);
+    });
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a role's picture (like profile pictures), with an ETag for cheap re-checks.
+  app.get('/api/roles/:roleId/icon', auth, (req, res, next) => {
+    const icon = rq.roleIcon.get(req.params.roleId);
+    if (!icon) return next(new ApiError(404, 'No icon.'));
+    const etag = `"${icon.updated_at.toString(36)}"`;
+    res.set({ etag, 'cache-control': 'private, max-age=86400' });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', icon.type).end(Buffer.from(icon.image));
+  });
+
+  // ---------- Server emojis and icon ----------
+  // A server's own emojis (up to 50), put up by people who may change its settings: a name (2–32 letters, digits or
+  // _) and a picture (PNG, JPEG or WebP up to 1 MB, a GIF up to 3 MB). Messages and reactions use them as :name:, so apps that
+  // don't know them show the name. Anyone in the server can see them.
+  const MAX_EMOJIS = 50;
+  const eq = {
+    list: db.prepare('SELECT id, name FROM group_emojis WHERE group_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM group_emojis WHERE group_id = ?'),
+    byName: db.prepare('SELECT id FROM group_emojis WHERE group_id = ? AND name = ?'),
+    one: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
+    insert: db.prepare('INSERT INTO group_emojis (id, group_id, name, image, type, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    rename: db.prepare('UPDATE group_emojis SET name = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM group_emojis WHERE id = ?'),
+    iconAt: db.prepare('SELECT updated_at FROM group_icons WHERE group_id = ?'),
+    icon: db.prepare('SELECT image, type, updated_at FROM group_icons WHERE group_id = ?'),
+    putIcon: db.prepare(`INSERT INTO group_icons (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropIcon: db.prepare('DELETE FROM group_icons WHERE group_id = ?'),
+    bannerAt: db.prepare('SELECT updated_at FROM group_banners WHERE group_id = ?'),
+    banner: db.prepare('SELECT image, type, updated_at FROM group_banners WHERE group_id = ?'),
+    putBanner: db.prepare(`INSERT INTO group_banners (group_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    dropBanner: db.prepare('DELETE FROM group_banners WHERE group_id = ?'),
+  };
+  const emojiNameIn = value => /^:([A-Za-z0-9_]{2,32}):$/.exec(String(value))?.[1] ?? '';
+  const emojiName = value => {
+    const name = String(value ?? '').trim().replace(/^:|:$/g, '').replace(/[\s-]+/g, '_');
+    if (!/^[A-Za-z0-9_]{2,32}$/.test(name)) fail(400, 'Emoji names are 2 to 32 letters, digits or _.');
+    return name;
+  };
+  const MAX_SERVER_PICTURE_BYTES = 1024 * 1024;
+  const pictureBody = express.raw({ type: () => true, limit: MAX_SERVER_PICTURE_BYTES });
+  const readServerPicture = (req, res, next) => pictureBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Pictures here can be up to 1 MB.') : error));
+  // An emoji (a server's or your own): a GIF can be up to 3 MB, any other picture up to 1 MB.
+  const MAX_GIF_EMOJI_BYTES = 3 * 1024 * 1024;
+  const emojiBody = express.raw({ type: () => true, limit: MAX_GIF_EMOJI_BYTES });
+  const readEmojiPicture = (req, res, next) => emojiBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Emojis can be up to 3 MB (a GIF) or 1 MB.') : error));
+  const pictureIn = req => {
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length && imageType(bytes);
+    if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+    return { bytes, type };
+  };
+  const emojiPictureIn = req => {
+    const picture = pictureIn(req);
+    if (picture.type !== 'image/gif' && picture.bytes.length > MAX_SERVER_PICTURE_BYTES) {
+      fail(413, 'That picture is too big. Emojis can be up to 1 MB (a GIF up to 3 MB).');
+    }
+    return picture;
+  };
+  const sendPicture = (req, res, picture, version) => {
+    const etag = `"${version}"`;
+    res.set({ etag, 'cache-control': 'private, max-age=86400' });
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    res.set('content-type', picture.type).end(Buffer.from(picture.image));
+  };
+  function managedEmoji(req) {
+    const emoji = eq.one.get(req.params.emojiId);
+    if (!emoji) fail(404, 'That emoji was not found.');
+    return { emoji, group: allowedGroup(req, 'manage_server', emoji.group_id) };
+  }
+
+  // POST the picture's bytes, with the name in ?name=.
+  app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const name = emojiName(req.query.name);
+    const { bytes, type } = emojiPictureIn(req);
+    if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+    if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+    eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.patch('/api/emojis/:emojiId', auth, route(async req => {
+    const { emoji, group } = managedEmoji(req);
+    const name = emojiName(req.body?.name);
+    const taken = eq.byName.get(group.id, name);
+    if (taken && taken.id !== emoji.id) fail(400, `This server already has an emoji called :${name}:.`);
+    eq.rename.run(name, emoji.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/emojis/:emojiId', auth, route(async req => {
+    const { emoji, group } = managedEmoji(req);
+    eq.drop.run(emoji.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // An emoji's picture (a server's or someone's own) never changes (a new picture is a new emoji), so it can be kept
+  // for long.
+  app.get('/api/emojis/:emojiId', auth, (req, res, next) => {
+    const emoji = eq.one.get(req.params.emojiId) ?? ueq.one.get(req.params.emojiId);
+    if (!emoji) return next(new ApiError(404, 'No emoji.'));
+    sendPicture(req, res, emoji, emoji.id);
+  });
+
+  // ---------- Your own emojis ----------
+  // Up to 50 emojis of your own, on your profile: ones you put up, and ones you saved from a message or a reaction (a
+  // copy, so it stays when the original is deleted). Yours and those of every server you're in work anywhere (DMs and
+  // other servers too) as <:name:id>; apps from before show that as words.
+  const MAX_MY_EMOJIS = 50;
+  const ueq = {
+    list: db.prepare('SELECT id, name, source_id FROM user_emojis WHERE user_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM user_emojis WHERE user_id = ?'),
+    byName: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND name = ?'),
+    bySource: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND (source_id = ? OR id = ?)'),
+    one: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
+    insert: db.prepare('INSERT INTO user_emojis (id, user_id, name, image, type, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    rename: db.prepare('UPDATE user_emojis SET name = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM user_emojis WHERE id = ?'),
+    ofServers: db.prepare(`SELECT e.id, e.name, e.group_id FROM group_emojis e JOIN members m ON m.group_id = e.group_id
+      WHERE m.user_id = ? ORDER BY e.created_at, e.id`),
+  };
+  const emojiToken = value => /^<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9-]{8,64})>$/.exec(String(value));
+  /// Whether [userId] may use [value] in [group]: the server's own as :name:, or as <:name:id> one of theirs or of a
+  /// server they're in (given back as it's kept, with the emoji's current name).
+  function usableEmoji(group, value, userId) {
+    const token = emojiToken(value);
+    if (!token) return group?.kind === 'server' && Boolean(eq.byName.get(group.id, emojiNameIn(value)));
+    const id = token[2];
+    const mine = ueq.one.get(id);
+    if (mine?.user_id === userId) return `<:${mine.name}:${mine.id}>`;
+    const server = eq.one.get(id);
+    if (server && q.member.get(server.group_id, userId)) return `<:${server.name}:${server.id}>`;
+    return false;
+  }
+  function myEmojis(userId) {
+    const byServer = new Map();
+    for (const e of ueq.ofServers.all(userId)) {
+      byServer.set(e.group_id, [...byServer.get(e.group_id) ?? [], { id: e.id, name: e.name }]);
+    }
+    return {
+      mine: ueq.list.all(userId).map(e => ({ id: e.id, name: e.name, ...(e.source_id && { savedFrom: e.source_id }) })),
+      servers: q.groupsOf.all(userId).filter(g => byServer.has(g.id)).map(g => ({ id: g.id, name: g.name,
+        ...(g.icon_at && { icon: g.icon_at.toString(36) }), emojis: byServer.get(g.id) })),
+    };
+  }
+  /// [name], or name_2, name_3… if you already have one called that.
+  function freeName(userId, name) {
+    for (let n = 1; ; n++) {
+      const tail = n === 1 ? '' : `_${n}`;
+      const tried = name.slice(0, 32 - tail.length) + tail;
+      if (!ueq.byName.get(userId, tried)) return tried;
+    }
+  }
+  const roomForEmoji = userId => {
+    if (ueq.count.get(userId).n >= MAX_MY_EMOJIS) fail(400, `You can have up to ${MAX_MY_EMOJIS} emojis. Delete one first.`);
+  };
+  function ownEmoji(req) {
+    const emoji = ueq.one.get(req.params.emojiId);
+    if (!emoji || emoji.user_id !== req.user.id) fail(404, 'That emoji was not found.');
+    return emoji;
+  }
+
+  // Yours, and those of the servers you're in (by server).
+  app.get('/api/me/custom-emojis', auth, route(req => myEmojis(req.user.id)));
+  // POST the picture's bytes, with the name in ?name=.
+  app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
+    const name = emojiName(req.query.name);
+    const { bytes, type } = emojiPictureIn(req);
+    roomForEmoji(req.user.id);
+    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
+    return myEmojis(req.user.id);
+  }));
+  // A GIPHY GIF (its link, { url }) as an emoji, { name }: yours (usable anywhere), or the server's with { groupId }
+  // (needs Manage server). It stays animated.
+  const gifEmoji = async url => {
+    let bytes;
+    try {
+      bytes = await gifs.emojiPicture?.(url);
+    } catch {
+      fail(502, 'Couldn’t get that GIF from GIPHY. Try again in a moment.');
+    }
+    if (!bytes) fail(400, 'Only GIFs from the GIF picker can be made into emojis.');
+    return { bytes, type: 'image/gif' };
+  };
+  app.post('/api/me/custom-emojis/gif', auth, limiter(60, 3600e3, req => req.user.id), route(async req => {
+    const name = emojiName(req.body?.name);
+    const groupId = req.body?.groupId;
+    if (groupId) {
+      const group = allowedGroup(req, 'manage_server', String(groupId));
+      if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+      if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+      const { bytes, type } = await gifEmoji(req.body?.url);
+      await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+      eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
+      groupChanged(group.id);
+      return { group: await groupDetail(group, req.user.id) };
+    }
+    roomForEmoji(req.user.id);
+    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    const { bytes, type } = await gifEmoji(req.body?.url);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
+    return myEmojis(req.user.id);
+  }));
+  // Saves a copy of an emoji you saw ({ id }, a server's or someone's own) to yours, under its name (or { name }).
+  app.post('/api/me/custom-emojis/save', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    const id = String(req.body?.id ?? '');
+    const from = eq.one.get(id) ?? ueq.one.get(id);
+    if (!from) fail(404, 'That emoji was not found.');
+    if (ueq.bySource.get(req.user.id, from.source_id ?? from.id, from.id)
+      || (from.source_id && ueq.bySource.get(req.user.id, from.id, from.source_id))) {
+      fail(400, 'That emoji is already in your emojis.');
+    }
+    roomForEmoji(req.user.id);
+    const name = freeName(req.user.id, req.body?.name ? emojiName(req.body.name) : from.name);
+    const saved = randomUUID();
+    ueq.insert.run(saved, req.user.id, name, from.image, from.type, from.source_id ?? from.id, now());
+    return { ...myEmojis(req.user.id), saved: { id: saved, name } };
+  }));
+  app.patch('/api/me/custom-emojis/:emojiId', auth, route(req => {
+    const emoji = ownEmoji(req);
+    const name = emojiName(req.body?.name);
+    const taken = ueq.byName.get(req.user.id, name);
+    if (taken && taken.id !== emoji.id) fail(400, `You already have an emoji called :${name}:.`);
+    ueq.rename.run(name, emoji.id);
+    return myEmojis(req.user.id);
+  }));
+  app.delete('/api/me/custom-emojis/:emojiId', auth, route(req => {
+    ueq.drop.run(ownEmoji(req).id);
+    return myEmojis(req.user.id);
+  }));
+
+  // The server's icon, shown in the server list instead of its initials. Up to 5 MB, so moving GIFs fit (they go up as
+  // they are; still pictures are made small by the app).
+  const MAX_SERVER_ICON_BYTES = 5 * 1024 * 1024;
+  const serverIconBody = express.raw({ type: () => true, limit: MAX_SERVER_ICON_BYTES });
+  const readServerIcon = (req, res, next) => serverIconBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Server icons can be up to 5 MB.') : error));
+  app.put('/api/groups/:groupId/icon', auth, limiter(30, 3600e3, req => req.user.id), readServerIcon, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const { bytes, type } = pictureIn(req);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server icon', groupId: group.id });
+    eq.putIcon.run(group.id, bytes, type, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/groups/:groupId/icon', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    eq.dropIcon.run(group.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a server's icon (it shows on invites too).
+  app.get('/api/groups/:groupId/icon', auth, (req, res, next) => {
+    const icon = eq.icon.get(req.params.groupId);
+    if (!icon) return next(new ApiError(404, 'No icon.'));
+    sendPicture(req, res, icon, icon.updated_at.toString(36));
+  });
+
+  // The server's banner: a wide picture (made 16:9 by the app; GIFs and moving WebPs go up as they are, so up to
+  // 10 MB, like profile banners) across the top of its channel list and on its invites.
+  const groupBannerBody = express.raw({ type: () => true, limit: MAX_BANNER_BYTES });
+  const readGroupBanner = (req, res, next) => groupBannerBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Banners can be up to 10 MB.') : error));
+  app.put('/api/groups/:groupId/banner', auth, limiter(30, 3600e3, req => req.user.id), readGroupBanner, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const { bytes, type } = pictureIn(req);
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a server banner', groupId: group.id });
+    eq.putBanner.run(group.id, bytes, type, now());
+    audit(group, req, 'changed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/groups/:groupId/banner', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    eq.dropBanner.run(group.id);
+    audit(group, req, 'removed the server banner');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Anyone signed in can see a server's banner (it shows on invites too).
+  app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
+    const banner = eq.banner.get(req.params.groupId);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    sendPicture(req, res, banner, banner.updated_at.toString(36));
+  });
+  // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
+  app.get('/invite/:code/banner', (req, res, next) => {
+    const group = q.groupByCode.get(codeOf(req.params.code));
+    const banner = group && eq.banner.get(group.id);
+    if (!banner) return next(new ApiError(404, 'No banner.'));
+    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
+  });
+  // The invite as a picture of the app's invite card (invite-card.mjs), what the link shows in Discord and other apps.
+  // Kept for the same server and look (the counts included), so a link shared in a busy chat is drawn once.
+  const cards = new Map();
+  const inviteCardFacts = group => {
+    const members = q.members.all(group.id);
+    return { name: group.name, members: members.length,
+      online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
+      bannerAt: eq.bannerAt.get(group.id)?.updated_at ?? 0, iconAt: eq.iconAt.get(group.id)?.updated_at ?? 0,
+      button: inviteButtonOf(rq.settings.get(group.id)) };
+  };
+  const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
+  // Drawn once per server and look: a moving card takes a few seconds, so the link's page starts it (drawCard) and
+  // the picture, asked for right after, waits for the same drawing.
+  const drawCard = group => {
+    const facts = inviteCardFacts(group);
+    const key = `${group.id}:${cardVersion(facts)}`;
+    let card = cards.get(key);
+    if (!card) {
+      card = inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null }).catch(error => { cards.delete(key); throw error; });
+      cards.set(key, card);
+      if (cards.size > 100) cards.delete(cards.keys().next().value);
+    }
+    return { card, version: cardVersion(facts) };
+  };
+  // /card.png: the first links shared (it may be a GIF all the same; apps go by the content type).
+  app.get(['/invite/:code/card', '/invite/:code/card.png'], async (req, res, next) => {
+    try {
+      const group = q.groupByCode.get(codeOf(req.params.code));
+      if (!group) return next(new ApiError(404, 'No such invite.'));
+      const card = await drawCard(group).card;
+      if (!card) return next(new ApiError(404, 'No card.'));
+      res.set({ 'cache-control': 'public, max-age=3600', 'content-type': card.type }).end(card.bytes);
+    } catch (e) { next(e); }
+  });
+
+  // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
+  const fpq = {
+    one: db.prepare('SELECT image, type, updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM folder_pictures WHERE user_id = ?'),
+    put: db.prepare(`INSERT INTO folder_pictures (user_id, folder_id, image, type, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, folder_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    drop: db.prepare('DELETE FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+  };
+  const folderIdIn = req => {
+    const id = String(req.params.folderId ?? '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) fail(400, 'Bad request.');
+    return id;
+  };
+  app.put('/api/me/folders/:folderId/picture', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
+    const id = folderIdIn(req);
+    const { bytes, type } = pictureIn(req);
+    if (!fpq.one.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
+    await moderation.checkPicture(bytes, type, req.user, { where: 'a folder picture' });
+    const at = now();
+    fpq.put.run(req.user.id, id, bytes, type, at);
+    return { picture: at.toString(36) };
+  }));
+  app.delete('/api/me/folders/:folderId/picture', auth, route(req => {
+    fpq.drop.run(req.user.id, folderIdIn(req));
+    return {};
+  }));
+  app.get('/api/me/folders/:folderId/picture', auth, (req, res, next) => {
+    try {
+      const picture = fpq.one.get(req.user.id, folderIdIn(req));
+      if (!picture) return next(new ApiError(404, 'No picture.'));
+      sendPicture(req, res, picture, picture.updated_at.toString(36));
+    } catch (e) { next(e); }
+  });
+
+  app.delete('/api/roles/:roleId', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    if (role.platform) fail(403, 'This role is kept up to date automatically. A site admin can turn platform roles off.');
+    rq.deleteRole.run(role.id);
+    audit(group, req, `deleted the role ${role.name}`);
+    await dropUnseen(group);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The roles' order, highest first: a member's name shows in the colour of their highest role. Someone who isn't the
+  // owner only reorders the roles below their own; those above stay where they are.
+  app.put('/api/groups/:groupId/roles/order', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_roles');
+    const me = powers(group, req.user.id);
+    const ids = Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : [];
+    const movable = rq.roles.all(group.id).filter(r => me.owner || r.position > me.rank);
+    const byId = new Map(movable.map(r => [r.id, r]));
+    const order = [...new Set(ids)].filter(id => byId.has(id));
+    for (const r of movable) if (!order.includes(r.id)) order.push(r.id); // any left out keep their turn at the end
+    const slots = me.owner ? movable.map((_, i) => i + 1) : movable.map(r => r.position).sort((a, b) => a - b);
+    transaction(() => order.forEach((id, i) => rq.moveRole.run(slots[i], id)));
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // Sets exactly which roles a member has. Someone who isn't the owner only gives or takes roles below their own, without
+  // permissions they lack, to people below them (or themselves); other roles the member has stay as they are.
+  app.put('/api/groups/:groupId/members/:userId/roles', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_roles');
+    const target = req.params.userId;
+    if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    const me = powers(group, req.user.id);
+    if (target !== req.user.id) mustOutrank(group, req, target, 'change the roles of');
+    const all = rq.roles.all(group.id).filter(r => !r.platform); // platform roles look after themselves
+    const wanted = new Set((Array.isArray(req.body.roleIds) ? req.body.roleIds.map(String) : []));
+    const has = new Set(rq.memberRoles.all(group.id).filter(r => r.user_id === target).map(r => r.role_id));
+    const changes = all.filter(r => wanted.has(r.id) !== has.has(r.id));
+    for (const r of changes) {
+      mustBeBelow(group, req, r);
+      // Giving or taking alike (as the app allows): only roles without permissions you lack.
+      if (!me.owner && permsOf(r).some(p => !me.perms.has(p))) fail(403, 'You can only give or take roles with permissions you have yourself.');
+    }
+    transaction(() => {
+      for (const r of changes) wanted.has(r.id) ? rq.give.run(r.id, group.id, target) : rq.take.run(r.id, target);
+    });
+    for (const r of changes) audit(group, req, `${wanted.has(r.id) ? 'gave' : 'took'} the role ${r.name} ${wanted.has(r.id) ? 'to' : 'from'} ${nameOf(target)}`);
+    if (changes.length) await dropUnseen(group);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // From a role's own settings: gives it to members ({ add: [userIds] }), takes it from them ({ remove: [userIds] }), or
+  // gives it to everyone in the server ({ everyone: true }). Same rules as setting someone's roles: the role is below
+  // your own without permissions you lack, and only people below you (or yourself). With everyone, those above you are
+  // left as they are.
+  app.put('/api/roles/:roleId/members', auth, route(async req => {
+    const { role, group } = managedRole(req);
+    if (role.platform) fail(403, 'This role is kept up to date automatically.');
+    const me = powers(group, req.user.id);
+    if (!me.owner && permsOf(role).some(p => !me.perms.has(p))) fail(403, 'You can only give or take roles with permissions you have yourself.');
+    const members = q.members.all(group.id);
+    const inServer = new Set(members.map(m => m.id));
+    const has = new Set(rq.memberRoles.all(group.id).filter(r => r.role_id === role.id).map(r => r.user_id));
+    const mayChange = id => id === req.user.id || outranks(group, req.user.id, id);
+    const ids = value => [...new Set(Array.isArray(value) ? value.map(String) : [])];
+    let give, take = [];
+    if (req.body?.everyone === true) {
+      give = members.map(m => m.id).filter(id => !has.has(id) && mayChange(id));
+    } else {
+      give = ids(req.body?.add).filter(id => !has.has(id));
+      take = ids(req.body?.remove).filter(id => has.has(id));
+      for (const id of [...give, ...take]) {
+        if (!inServer.has(id)) fail(404, 'That person isn’t in this server.');
+        if (id !== req.user.id) mustOutrank(group, req, id, 'change the roles of');
+      }
+    }
+    transaction(() => {
+      for (const id of give) rq.give.run(role.id, group.id, id);
+      for (const id of take) rq.take.run(role.id, id);
+    });
+    if (req.body?.everyone === true) {
+      if (give.length) audit(group, req, `gave the role ${role.name} to everyone (${give.length === 1 ? '1 person' : `${give.length} people`})`);
+    } else {
+      for (const id of give) audit(group, req, `gave the role ${role.name} to ${nameOf(id)}`);
+      for (const id of take) audit(group, req, `took the role ${role.name} from ${nameOf(id)}`);
+    }
+    if (give.length || take.length) {
+      await dropUnseen(group);
+      groupChanged(group.id);
+    }
+    return { group: await groupDetail(group, req.user.id), given: give.length, taken: take.length };
+  }));
+
+  // A nickname: the name someone goes by in this server, shown there instead of their display name (same rules as
+  // display names; empty clears it). Anyone can set their own; changing someone else's takes Manage nicknames, and
+  // only for people below you (like kicking), so nobody can rename the people above them.
+  const nicknameLimit = limiter(60, 3600e3, req => req.user.id);
+  app.put('/api/groups/:groupId/members/:userId/nickname', auth, nicknameLimit, route(async req => {
+    const target = req.params.userId;
+    const self = target === req.user.id;
+    const group = self ? memberGroup(req) : allowedGroup(req, 'manage_nicknames');
+    const was = q.nicknameOf.get(group.id, target);
+    if (!was) fail(404, 'That person isn’t in this server.');
+    if (!self) mustOutrank(group, req, target, 'change the nicknames of');
+    const nickname = validDisplayName(req.body?.nickname, 'Nicknames');
+    if (nickname !== was.nickname) {
+      q.setNickname.run(nickname, group.id, target);
+      // Only a moderator's change goes in the audit log: setting your own is like changing your display name.
+      if (!self) {
+        const who = nameOf(target);
+        audit(group, req, nickname ? `changed ${who}’s nickname to ${nickname}` : `cleared ${who}’s nickname`);
+      }
+      groupChanged(group.id);
+    }
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // Everyone and the apps they've used, newest use per app (site admins only).
+  app.get('/api/admin/platforms', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return { people: pq.people.all().filter(r => r.username !== 'Deleted user')
+      .map(r => ({ username: r.username, platform: r.platform, lastAt: r.last_at })) };
+  }));
+
+  // Adds the platform roles a server is missing (all of them when turning them on; a new one, like iOS, to a server
+  // that already has the others). False when that would go over the role limit.
+  function addPlatformRoles(groupId) {
+    const have = new Set(pq.roles.all(groupId).map(r => r.platform));
+    const missing = PLATFORMS.filter(([platform]) => !have.has(platform));
+    if (!missing.length) return true;
+    const { n, top } = rq.roleCount.get(groupId);
+    if (n + missing.length > MAX_ROLES) return false;
+    transaction(() => missing.forEach(([platform, name, color], i) => {
+      const id = randomUUID();
+      rq.insertRole.run(id, groupId, name, color, top + 1 + i, 0, now(), '', null, 0, 0, 0, 1);
+      pq.setPlatform.run(platform, id);
+    }));
+    syncPlatformRoles(groupId);
+    return true;
+  }
+  // The iOS role was called iPhone at first: rename it where it still has that name.
+  db.prepare("UPDATE roles SET name = 'iOS' WHERE platform = 'ios' AND name = 'iPhone'").run();
+  // Servers that turned platform roles on before the iOS role existed get it too.
+  for (const { group_id } of db.prepare('SELECT DISTINCT group_id FROM roles WHERE platform IS NOT NULL').all()) {
+    addPlatformRoles(group_id);
+  }
+
+  // Platform roles on or off in a server (site admins only, in a server they're in).
+  app.put('/api/groups/:groupId/platform-roles', auth, route(async req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Only site admins can do that.');
+    const group = memberGroup(req, req.params.groupId);
+    const existing = pq.roles.all(group.id);
+    if (req.body.on) {
+      if (!addPlatformRoles(group.id)) fail(400, `A server can have up to ${MAX_ROLES} roles.`);
+    } else {
+      transaction(() => existing.forEach(r => rq.deleteRole.run(r.id)));
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The join and leave messages: which text channel each goes to (null: off) and what it says ({user}, {server}).
+  app.patch('/api/groups/:groupId/settings', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const current = settingsJson(group.id);
+    const channel = (key, current) => {
+      if (!(key in req.body)) return current;
+      const id = req.body[key];
+      if (id == null || id === '') return null;
+      if (!rq.channelOf.get(String(id), group.id)) fail(404, 'That text channel was not found.');
+      return String(id);
+    };
+    const words = (key, current) => (key in req.body ? text(req.body[key], { max: 300, name: 'Message' }) : current);
+    rq.saveSettings.run(group.id, channel('welcomeChannelId', current.welcomeChannelId), words('welcomeText', current.welcomeText),
+      channel('goodbyeChannelId', current.goodbyeChannelId), words('goodbyeText', current.goodbyeText));
+    // Levels: on or off, whether and where a level-up is announced (no channel: where they wrote), and what it says
+    // ({user}, {level}, {server}).
+    const flag = (key, current) => (key in req.body ? req.body[key] === true : current);
+    const levelsOn = flag('levelsOn', current.levelsOn);
+    lq.saveSettings.run(group.id, levelsOn ? 1 : 0, channel('levelChannelId', current.levelChannelId),
+      'levelText' in req.body ? text(req.body.levelText, { max: 300, name: 'Message' }) : rq.settings.get(group.id)?.level_text ?? '',
+      flag('levelAnnounce', current.levelAnnounce) ? 1 : 0);
+    if (levelsOn !== current.levelsOn) audit(group, req, `turned levels ${levelsOn ? 'on' : 'off'}`);
+    // Reward roles: [{ level, roleId }], all of them (replacing the ones before). Setting them takes managing roles,
+    // and only roles you could give yourself.
+    if ('levelRoles' in req.body) {
+      if (!Array.isArray(req.body.levelRoles)) fail(400, 'Bad request.');
+      if (req.body.levelRoles.length > MAX_LEVEL_ROLES) fail(400, `A server can have up to ${MAX_LEVEL_ROLES} level rewards.`);
+      const me = powers(group, req.user.id);
+      const before = new Map(current.levelRoles.map(r => [r.roleId, r.level]));
+      const wanted = new Map();
+      for (const entry of req.body.levelRoles) {
+        const level = Number(entry?.level);
+        if (!Number.isInteger(level) || level < 1 || level > 500) fail(400, 'A reward’s level has to be from 1 to 500.');
+        const role = rq.role.get(String(entry?.roleId ?? ''));
+        if (!role || role.group_id !== group.id || role.platform) fail(404, 'That role was not found.');
+        wanted.set(role.id, { role, level });
+      }
+      const changed = [...wanted.values()].filter(w => before.get(w.role.id) !== w.level);
+      const dropped = [...before.keys()].filter(id => !wanted.has(id));
+      if (changed.length || dropped.length) {
+        if (!me.perms.has('manage_roles')) fail(403, NOT_ALLOWED.manage_roles);
+        for (const { role } of changed) {
+          mustBeBelow(group, req, role);
+          if (!me.owner && permsOf(role).some(p => !me.perms.has(p))) fail(403, 'You can only give roles with permissions you have yourself.');
+        }
+        transaction(() => {
+          lq.clearRewards.run(group.id);
+          for (const { role, level } of wanted.values()) lq.addReward.run(group.id, level, role.id);
+          // Those already at that level get it now.
+          if (levelsOn) for (const { role, level } of changed) for (const { user_id } of lq.reachedBy.all(group.id, level)) rq.give.run(role.id, group.id, user_id);
+        });
+        for (const { role, level } of changed) audit(group, req, `made the role ${role.name} the reward for level ${level}`);
+      }
+    }
+    // Whether everyone here can use @everyone, @here and mention every role ({ everyoneMentions }).
+    if ('everyoneMentions' in req.body) {
+      const on = req.body.everyoneMentions === true;
+      if (on !== current.everyoneMentions) {
+        rq.saveEveryoneMentions.run(group.id, on ? 1 : 0);
+        audit(group, req, on ? 'let everyone use @everyone, @here and mention every role'
+          : 'let only roles allowed to use @everyone, @here and mention every role');
+      }
+    }
+    // The word filter: the whole list ({ blockedWords: [...] }), replacing the one before.
+    if ('blockedWords' in req.body) {
+      const list = tidyBlockedWords(req.body.blockedWords, fail);
+      if (list.join('\n') !== current.blockedWords.join('\n')) {
+        rq.saveBlockedWords.run(group.id, list.join('\n'));
+        // The words themselves stay out of the audit log, which more people may read.
+        audit(group, req, list.length ? `changed the word filter (${list.length} blocked)` : 'turned the word filter off');
+      }
+    }
+    // What happens to someone who uses a blocked word ({ filterPunish: { mute, warnings, ... } }, any of them).
+    if ('filterPunish' in req.body) {
+      const p = tidyPunishment(req.body.filterPunish, current.filterPunish, fail);
+      if (JSON.stringify(p) !== JSON.stringify(current.filterPunish)) {
+        rq.saveFilterPunish.run(group.id, JSON.stringify(p));
+        if (p.mute !== current.filterPunish.mute) {
+          audit(group, req, p.mute ? 'turned on muting for the word filter' : 'turned off muting for the word filter');
+        } else audit(group, req, 'changed what the word filter does');
+      }
+    }
+    // The invite card's button ({ inviteButton: { color, effect } }): color 0xRRGGBB or null for the app's accent.
+    if ('inviteButton' in req.body) {
+      const b = req.body.inviteButton ?? {};
+      const color = b.color == null ? null : Number(b.color);
+      if (color != null && !(Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF)) fail(400, 'Choose a colour.');
+      const effect = String(b.effect ?? '');
+      if (!INVITE_EFFECTS.includes(effect)) fail(400, 'Choose an effect.');
+      if (color !== current.inviteButton.color || effect !== current.inviteButton.effect) {
+        rq.saveInviteButton.run(group.id, color, effect);
+        audit(group, req, 'changed the invite button');
+      }
+    }
+    // The channel people joining with the invite open in ({ inviteChannelId }: a public text channel, or null).
+    if ('inviteChannelId' in req.body) {
+      const id = req.body.inviteChannelId == null || req.body.inviteChannelId === '' ? null : String(req.body.inviteChannelId);
+      const picked = id && rq.channelOf.get(id, group.id);
+      if (id && !picked) fail(404, 'That text channel was not found.');
+      if (id && !chat.isPublic(id, group.id)) fail(400, 'Pick a channel everyone can see: new people can’t open a private one.');
+      if (id !== current.inviteChannelId) {
+        rq.saveInviteChannel.run(group.id, id);
+        audit(group, req, id ? `made the invite open #${picked.name}` : 'made the invite open the first channel');
+      }
+    }
+    // The profanity filter: on or off ({ profanityFilter }).
+    if ('profanityFilter' in req.body) {
+      const on = req.body.profanityFilter === true;
+      if (on !== current.profanityFilter) {
+        rq.saveProfanityFilter.run(group.id, on ? 1 : 0);
+        audit(group, req, `turned the profanity filter ${on ? 'on' : 'off'}`);
+      }
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The leaderboard: the top 100 by XP, and where you are (also when you're not in it). Anyone in the server.
+  app.get('/api/groups/:groupId/levels', auth, route(req => {
+    const group = memberGroup(req);
+    const on = Boolean(rq.settings.get(group.id)?.levels_on);
+    const people = lq.board.all(group.id, 100);
+    // Equal XP, equal rank.
+    let rank = 0;
+    const board = people.map((r, i) => levelEntry(r, (rank = i > 0 && people[i - 1].xp === r.xp ? rank : i + 1)));
+    const mine = lq.of.get(group.id, req.user.id);
+    const me = board.find(e => e.userId === req.user.id) ?? levelEntry({ user_id: req.user.id, username: req.user.username, xp: mine?.xp ?? 0 },
+      (mine?.xp ?? 0) > 0 ? lq.above.get(group.id, mine.xp).n + 1 : null);
+    return { levels: { on, people: board, me, xpPerMessage: XP_PER_MESSAGE } };
+  }));
+
+  // Starts everyone's levels again from nothing (their reward roles stay). Whoever can change the server's settings.
+  app.delete('/api/groups/:groupId/levels', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    lq.reset.run(group.id);
+    audit(group, req, 'reset everyone’s levels');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // ---------- Voice rooms ----------
+  app.post('/api/groups/:groupId/rooms', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    if (q.roomCount.get(group.id).n >= MAX_ROOMS) fail(400, `A server can have up to ${MAX_ROOMS} voice rooms.`);
+    const categoryId = chat.categoryOf(group.id, req.body.categoryId);
+    const roomId = randomUUID();
+    q.insertRoom.run(roomId, group.id, text(req.body.name, { max: 32, name: 'Room name' }), now(), group.id);
+    if (categoryId) q.roomCategory.run(categoryId, roomId);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The order of a server's voice rooms: { ids } as they should be listed. Ones left out go after.
+  app.put('/api/groups/:groupId/rooms/order', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : fail(400, 'Give the rooms in order.');
+    const all = q.rooms.all(group.id).map(r => r.id);
+    const order = [...new Set(ids.filter(id => all.includes(id))), ...all.filter(id => !ids.includes(id))];
+    transaction(() => order.forEach((id, position) => q.setRoomPosition.run(position, id, group.id)));
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // ---------- Categories ----------
+  // A server's channels and rooms can be grouped in categories (a name), in their own order. Deleting one leaves its
+  // channels and rooms, outside any category.
+  const MAX_CATEGORIES = 50;
+  app.post('/api/groups/:groupId/categories', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    if (group.kind !== 'server') fail(400, 'Only servers have categories.');
+    const { n, top } = q.categoryCount.get(group.id);
+    if (n >= MAX_CATEGORIES) fail(400, `A server can have up to ${MAX_CATEGORIES} categories.`);
+    const name = text(req.body.name, { max: 40, name: 'Category name' });
+    q.insertCategory.run(randomUUID(), group.id, name, top + 1, now());
+    audit(group, req, `made the category ${name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  function categoryFor(req) {
+    const category = q.category.get(req.params.categoryId);
+    if (!category) fail(404, 'That category is gone.');
+    return { category, group: allowedGroup(req, 'manage_channels', category.group_id) };
+  }
+  // { name } renames it, { viewRoles } makes it (and everything in it) private to those roles (null: everyone).
+  app.patch('/api/categories/:categoryId', auth, route(async req => {
+    const { category, group } = categoryFor(req);
+    if (req.body.name != null || !('viewRoles' in req.body)) {
+      const name = text(req.body.name, { max: 40, name: 'Category name' });
+      q.renameCategory.run(name, category.id);
+      if (name !== category.name) audit(group, req, `renamed the category ${category.name} to ${name}`);
+    }
+    if ('viewRoles' in req.body) {
+      const roles = chat.viewRolesIn(group.id, req.body.viewRoles);
+      if (roles !== category.view_roles) {
+        q.setCategoryAccess.run(roles, category.id);
+        audit(group, req, roles == null ? `made the category ${category.name} open to everyone` : `made the category ${category.name} private`);
+        await dropUnseen(group);
+      }
+    }
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/categories/:categoryId', auth, route(async req => {
+    const { category, group } = categoryFor(req);
+    transaction(() => {
+      q.unfileChannels.run(category.id);
+      q.unfileRooms.run(category.id);
+      q.deleteCategory.run(category.id);
+    });
+    audit(group, req, `deleted the category ${category.name}`);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // The whole list at once, as dragged in the app: { categories: ids in order, items: [{ type: 'channel' | 'room', id,
+  // categoryId }] in the order they're listed (channels and rooms share it) }. Ones left out stay as they were.
+  app.put('/api/groups/:groupId/layout', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_channels');
+    const categories = new Set(q.categories.all(group.id).map(c => c.id));
+    const order = Array.isArray(req.body?.categories) ? req.body.categories.map(String).filter(id => categories.has(id)) : [];
+    const items = Array.isArray(req.body?.items) ? req.body.items : fail(400, 'Give the channels and rooms in order.');
+    transaction(() => {
+      [...new Set(order)].forEach((id, position) => q.setCategoryPosition.run(position, id, group.id));
+      items.forEach((item, position) => {
+        const categoryId = item?.categoryId == null ? null : String(item.categoryId);
+        if (categoryId != null && !categories.has(categoryId)) return;
+        (item?.type === 'room' ? q.placeRoom : q.placeChannel).run(categoryId, position, String(item?.id), group.id);
+      });
+    });
+    await dropUnseen(group);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // A room you can see (a private one only with one of its roles, or its category's; see chat.seesPlace).
+  function roomFor(req) {
+    const room = q.room.get(req.params.roomId);
+    if (!room) fail(404, 'That room was not found.');
+    const group = memberGroup(req, room.group_id);
+    if (!chat.seesPlace(room, group, req.user.id)) fail(404, 'That room was not found.');
+    return { room, group };
+  }
+  // After a room, a category or someone's roles change: takes whoever can no longer see or join a room out of its voice.
+  async function leaveUnseenRooms(group) {
+    if (group.kind !== 'server') return;
+    const rooms = q.rooms.all(group.id);
+    for (const room of rooms) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
+    await Promise.all(rooms.flatMap(room => (inRooms.get(voiceRoom(room.id)) ?? [])
+      .filter(id => !chat.joinsRoom(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
+  }
+  const dropUnseen = group => leaveUnseenRooms(group).catch(error => console.error('Leaving private rooms:', error?.message ?? error));
+
+  app.patch('/api/rooms/:roomId', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    allowedGroup(req, 'manage_channels', group.id);
+    // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
+    // people can be in it at once (0 or null: no limit), { viewRoles } makes it private to those roles (null:
+    // everyone), { joinRoles } lets only those roles join it (null: everyone who sees it). Any can be left out.
+    const limit = 'userLimit' in req.body ? roomLimit(req.body.userLimit) : null;
+    if (req.body.name != null) q.renameRoom.run(text(req.body.name, { max: 32, name: 'Room name' }), room.id);
+    if ('categoryId' in req.body) q.roomCategory.run(chat.categoryOf(group.id, req.body.categoryId), room.id);
+    if (limit != null && limit !== (room.user_limit ?? 0)) {
+      q.setRoomLimit.run(limit, room.id);
+      audit(group, req, limit ? `set the people limit of ${room.name} to ${limit}` : `removed the people limit of ${room.name}`);
+    }
+    if ('viewRoles' in req.body) {
+      if (group.kind !== 'server') fail(400, 'Only a server’s rooms can be private.');
+      const roles = chat.viewRolesIn(group.id, req.body.viewRoles);
+      if (roles !== room.view_roles) {
+        q.setRoomAccess.run(roles, room.id);
+        audit(group, req, roles == null ? `made the voice room ${room.name} open to everyone` : `made the voice room ${room.name} private`);
+      }
+    }
+    if ('joinRoles' in req.body) {
+      if (group.kind !== 'server') fail(400, 'Only a server’s rooms can be limited to some roles.');
+      const roles = chat.viewRolesIn(group.id, req.body.joinRoles);
+      if (roles !== room.join_roles) {
+        q.setRoomJoin.run(roles, room.id);
+        audit(group, req, roles == null ? `let everyone who sees ${room.name} join it` : `let only some roles join ${room.name}`);
+      }
+    }
+    if ('categoryId' in req.body || 'viewRoles' in req.body || 'joinRoles' in req.body) await dropUnseen(group);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  app.delete('/api/rooms/:roomId', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    allowedGroup(req, 'manage_channels', group.id);
+    if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
+    q.deleteRoom.run(room.id);
+    roomSounds.clear(room.id);
+    await liveKit.removeAll(voiceRoom(room.id));
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
+  // The pass for joining a room's voice: valid for a few hours, only for this room and this person.
+  // The app sends an id for the device it runs on, so a call left behind by a closed app can be cleared later.
+  const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
+  app.post('/api/rooms/:roomId/token', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    if (!chat.joinsRoom(room, group, req.user.id)) fail(403, `You can’t join ${room.name}: only some roles can.`);
+    if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
+    // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      const vr = voiceRoom(room.id);
+      liveKit.forget(vr);
+      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
+      if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
+    }
+    // Muted: in, but listening only.
+    const muted = mutedUntil(group.id, req.user.id) != null;
+    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    talkedToday(req.user.id); // joining a call counts for their talking streak
+    return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
+  }));
+
+  // The app on this device is not in voice (it just opened, or is closing): take you out of any room you are still
+  // shown in from this device. Your other devices stay in their calls.
+  app.post('/api/voice/leave', auth, route(async req => {
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    // Only calls from before this: an app switching rooms may already be in the next one (see removeDevice).
+    const asked = Date.now();
+    const groups = q.groupsOf.all(req.user.id).map(g => [g, q.rooms.all(g.id)]);
+    const chats = q.chatsOf.all(req.user.id);
+    // Only the rooms that are running can have you in them (one question to LiveKit instead of one for each of your
+    // rooms and conversations, every time an app opens).
+    const running = await Promise.resolve(liveKit.rooms?.()).then(names => names && new Set(names), () => null);
+    const names = [...groups.flatMap(([, rooms]) => rooms.map(room => voiceRoom(room.id))), ...chats.map(g => callRoom(g.id))];
+    await Promise.all(names.filter(name => !running || running.has(name))
+      .map(name => liveKit.removeDevice(name, req.user.id, device, asked)));
+    // Everyone with one of your groups open is told if you're seen to have gone from its voice (when LiveKit tells
+    // us of changes itself, it has said so already, and only the rooms just looked at are asked about again).
+    await voiceMoved(groups, { fresh: !liveKit.pushing, unknown: false });
+    // A call you started and left before anyone answered stops ringing.
+    for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
+    if (chats.some(g => calls.has(g.id))) await checkCalls();
+  }));
+
+  // The app closed a room's voice before it was properly in it (you hung up or picked another room while it was
+  // still connecting): LiveKit may have had you there for a moment, and nothing else says you've gone. This device
+  // is taken out of the room if it's still there, and everyone with the group open sees it at once.
+  app.post('/api/rooms/:roomId/left', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    // Only a connection from before this: the app may be on its way back into the room (as in /api/voice/leave).
+    await liveKit.removeDevice(voiceRoom(room.id), req.user.id, device, Date.now());
+    await voiceMoved([[group, [room]]]);
+  }));
+
+  // What your app says about you in a room's voice: microphone off, deafened (see voiceState). Everyone with the group
+  // open sees it at once. Kept until the server restarts; only shown while you're in the room.
+  const voiceStates = new Map();
+  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(async req => {
+    const { room, group } = roomFor(req);
+    if (voiceStates.size > 20000) voiceStates.clear();
+    voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
+    // Told only if it shows: not when it's what was already shown, or you aren't in the room (yet).
+    await voiceMoved([[group, [room]]], { fresh: false });
+  }));
+
+  // ---------- Who's in voice, told at once ----------
+  // What everyone with a group open was last told about each of its voice rooms: who's in it and how (microphone off,
+  // deafened, sharing), and the group's mark then. Whatever reports a change (LiveKit's own message, the app's
+  // "joined" or "left", its microphone state), everyone is told only when this differs: one join is one update.
+  const voiceShown = new Map(); // room id → { sig, version }
+  function roomSig(room, ids) {
+    const described = liveKit.described?.(voiceRoom(room.id)) ?? new Map();
+    return JSON.stringify([...ids].sort().map(id => [id, voiceState(described.get(id), voiceStates.get(`${room.id}:${id}`))]));
+  }
+  // Looks at who's in these rooms (each entry: a group and some of its rooms) and tells everyone with a group open
+  // whose voice changed. [fresh]: LiveKit is asked again, not what was last known used. [unknown]: whether a room
+  // nobody has been told about yet counts as changed (it can't, where nobody can have seen it differently).
+  async function voiceMoved(list, { fresh = true, unknown = true } = {}) {
+    const all = list.flatMap(([, rooms]) => rooms);
+    if (fresh) for (const room of all) liveKit.forget(voiceRoom(room.id));
+    const inRooms = await liveKit.occupants(all.map(room => voiceRoom(room.id)));
+    if (voiceShown.size > 50000) voiceShown.clear();
+    for (const [group, rooms] of list) {
+      const sigs = rooms.map(room => roomSig(room, inRooms.get(voiceRoom(room.id)) ?? []));
+      const moved = rooms.some((room, i) => { const was = voiceShown.get(room.id); return was ? was.sig !== sigs[i] : unknown; });
+      // LiveKit didn't answer (or isn't set up): nothing to compare, so they're told, as before, and look themselves.
+      const sure = rooms.every(room => liveKit.known?.(voiceRoom(room.id)) ?? true);
+      if (moved || !sure) groupChanged(group.id);
+      const version = groupLives.value(group.id);
+      rooms.forEach((room, i) => voiceShown.set(room.id, { sig: sigs[i], version }));
+    }
+  }
+  // An app looked at [group] and got [inRooms]: true when that isn't what everyone was last told and nobody has been
+  // told anything since (a call ended by a crash, a message from LiveKit that didn't arrive), so the others should be.
+  function voiceSeen(group, rooms, inRooms) {
+    const version = groupLives.value(group.id);
+    let moved = false;
+    for (const room of rooms) {
+      const sig = roomSig(room, inRooms.get(voiceRoom(room.id)) ?? []);
+      const was = voiceShown.get(room.id);
+      if (was && was.sig !== sig && was.version === version) moved = true;
+      voiceShown.set(room.id, { sig, version });
+    }
+    return moved;
+  }
+  // The same for DM and group chat calls: who's in each, as the conversations' lists were last told.
+  const callShown = new Map(); // chat id → ids
+  // LiveKit says the moment someone joins or leaves a room, or starts or stops sharing (its `webhook` setting, which
+  // vps/setup.sh writes): everyone who sees the room is told at once, also when no app says so (a crash, a closed
+  // browser tab, a lost connection). The test and live sites share one LiveKit, so each also hears of the other's rooms.
+  const VOICE_EVENTS = new Set(['participant_joined', 'participant_left', 'participant_connection_aborted', 'track_published',
+    'track_unpublished', 'room_finished']);
+  async function voicePushed(name) {
+    if (name.startsWith(voiceRoom(''))) {
+      const room = q.room.get(name.slice(voiceRoom('').length));
+      const group = room && q.group.get(room.group_id);
+      if (group) await voiceMoved([[group, [room]]]);
+    } else if (name.startsWith(callRoom(''))) {
+      const chatId = name.slice(callRoom('').length);
+      if (!q.group.get(chatId)) return;
+      liveKit.forget(name);
+      const ids = [...((await liveKit.occupants([name])).get(name) ?? [])].sort().join(' ');
+      if (callShown.size > 50000) callShown.clear();
+      if (callShown.get(chatId) !== ids) {
+        callShown.set(chatId, ids);
+        dmsChanged(chatId, null);
+      }
+      if (calls.has(chatId)) await checkCalls(); // the last one out: the call's line says how long it lasted, now
+    }
+  }
+  app.post('/api/livekit/webhook', express.raw({ type: () => true, limit: '256kb' }), route(req => {
+    const event = liveKit.webhook?.(req.get('authorization'), req.body);
+    if (!event) fail(401, 'Not from the voice server.');
+    const name = event.room?.name;
+    // Answered at once (LiveKit sends a room's next message only after this one), and looked into after.
+    if (typeof name === 'string' && VOICE_EVENTS.has(event.event)) {
+      voicePushed(name).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
+    }
+  }));
+
+  // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
+  // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
+  const alone = aloneWatch({
+    liveKit, limitMs: aloneMs, now,
+    onRemoved: name => {
+      const room = q.room.get(name.slice(voiceRoom('').length));
+      if (room) groupChanged(room.group_id);
+    },
+  });
+  if (liveKit?.rooms) setInterval(() => void alone.check(), aloneCheckMs).unref();
+
+  // Time in calls together, for profile cards (see together.mjs).
+  const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
+    ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
+  const together = togetherWatch({ liveKit, now, add: (a, b, ms) => {
+    try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
+  } });
+  if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
+  app.post('/api/rooms/:roomId/stay', auth, route(req => {
+    const { room } = roomFor(req);
+    alone.stay(voiceRoom(room.id), req.user.id);
+  }));
+
+  // The app has just connected to a room's voice: everyone with the group open sees you there at once.
+  // In a room with a people limit, someone who got in past it (with a pass fetched ahead, while there was still
+  // space, as apps do; or two joining at once) is taken out again: the ones who were there first stay.
+  app.post('/api/rooms/:roomId/joined', auth, route(async req => {
+    const { room, group } = roomFor(req);
+    const vr = voiceRoom(room.id);
+    // In with a pass from before the room was limited to some roles: out again.
+    if (!chat.joinsRoom(room, group, req.user.id)) {
+      await liveKit.removeParticipant(vr, req.user.id);
+      groupChanged(group.id);
+      fail(403, `You can’t join ${room.name}: only some roles can.`);
+    }
+    if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
+      liveKit.forget(vr);
+      const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
+      if (ids.includes(req.user.id) && ids.length > room.user_limit) {
+        const described = liveKit.described?.(vr) ?? new Map();
+        const joinedAt = id => {
+          const p = described.get(id);
+          const ms = Number(p?.joined_at_ms ?? p?.joinedAtMs ?? NaN);
+          return Number.isFinite(ms) && ms > 0 ? ms : Number(p?.joined_at ?? p?.joinedAt ?? NaN) * 1000;
+        };
+        const mine = joinedAt(req.user.id);
+        // Those not known to have come in after you count as there before you.
+        const before = ids.filter(id => id !== req.user.id && !(Number.isFinite(mine) && joinedAt(id) > mine)).length;
+        if (before >= room.user_limit) {
+          await liveKit.removeParticipant(vr, req.user.id);
+          groupChanged(group.id);
+          fail(409, roomFullMessage(room));
+        }
+      }
+    }
+    // The group's other rooms are asked about afresh too: you may have just left one of them (or closed it while it
+    // was still connecting), and what was known a moment ago would show you in both. Not when LiveKit tells us of
+    // changes itself and has already said you're here: then everyone knows, and nothing is asked or told again.
+    const told = liveKit.pushing && (await liveKit.occupants([vr])).get(vr)?.includes(req.user.id);
+    await voiceMoved([[group, q.rooms.all(group.id)]], { fresh: !told });
+  }));
+
+  // ---------- People limits of voice rooms ----------
+  const MAX_ROOM_LIMIT = 99;
+  function roomLimit(value) {
+    const limit = value == null || value === '' ? 0 : Number(value);
+    if (!Number.isInteger(limit) || limit < 0 || limit > MAX_ROOM_LIMIT) {
+      fail(400, `The people limit is a whole number from 1 to ${MAX_ROOM_LIMIT}, or 0 for no limit.`);
+    }
+    return limit;
+  }
+  const roomFullMessage = room => `${room.name} is full (${room.user_limit}/${room.user_limit}). Try again when someone leaves.`;
+  // Who may still go into a full room: whoever can move people between rooms (the owner, admins, Move members), and
+  // someone a moderator just moved into it.
+  function passesLimit(group, room, userId) {
+    if (powers(group, userId).perms.has('move')) return true;
+    const move = userLives.entry(userId).move;
+    return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
+  }
+
+  // ---------- What apps in a voice room wait on for soundboard plays (see room-sounds.mjs) ----------
+  const roomSounds = createRoomSounds({ now });
+  function soundRoom(req, { control = false } = {}) {
+    const { room, group } = roomFor(req);
+    if (control && mutedUntil(group.id, req.user.id) != null) fail(403, 'You’re muted in this server.');
+    return room;
+  }
+  const roomSoundState = roomId => ({ ...roomSounds.state(roomId), now: now() });
+  // With `mark`, waits until someone plays a sound in the room. (Still at .../music for the apps already out there.)
+  app.get('/api/rooms/:roomId/music', auth, route(async req => {
+    const room = soundRoom(req);
+    await roomSounds.wait(room.id, typeof req.query.mark === 'string' ? req.query.mark : null, req);
+    return roomSoundState(room.id);
+  }));
+  // Music in voice rooms was removed: apps from before that are told so when they try to add a song.
+  app.post(['/api/rooms/:roomId/music', '/api/rooms/:roomId/music/control'], auth, route(() => {
+    fail(410, 'Music in voice rooms has been removed from Destinova.');
+  }));
+  app.post(['/api/rooms/:roomId/music/loaded', '/api/rooms/:roomId/music/ended'], auth, route(() => {}));
+
+  // ---------- The soundboard (see soundboard.mjs) ----------
+  // People who may change the server's settings put up, rename and delete its sounds (like its emojis); anyone in
+  // the server who may talk plays them in a voice room, one every few seconds at most.
+  const sq = {
+    list: db.prepare('SELECT id, name, emoji, key, duration FROM group_sounds WHERE group_id = ? ORDER BY created_at, id'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM group_sounds WHERE group_id = ?'),
+    one: db.prepare('SELECT * FROM group_sounds WHERE id = ?'),
+    insert: db.prepare(`INSERT INTO group_sounds (id, group_id, name, emoji, audio, type, key, duration, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    update: db.prepare('UPDATE group_sounds SET name = ?, emoji = ? WHERE id = ?'),
+    drop: db.prepare('DELETE FROM group_sounds WHERE id = ?'),
+  };
+  const soundUrl = sound => `/api/sounds/${sound.id}/${sound.key}`;
+  // In the server's details only when it has sounds, so most servers' answers stay as they were.
+  function soundboardOf(groupId) {
+    const sounds = sq.list.all(groupId);
+    return sounds.length ? { sounds: sounds.map(s => ({ id: s.id, name: s.name, emoji: s.emoji, url: soundUrl(s),
+      ...(s.duration && { duration: s.duration }) })) } : {};
+  }
+  const soundNameIn = value => {
+    const name = soundName(value);
+    if (!name) fail(400, 'Give the sound a name.');
+    return name;
+  };
+  const soundEmojiIn = value => {
+    const emoji = String(value ?? '').trim();
+    if (!emoji) return '🔊';
+    if (!isEmoji(emoji)) fail(400, 'Choose an emoji for the sound.');
+    return emoji;
+  };
+  const soundBody = express.raw({ type: () => true, limit: MAX_SOUND_BYTES });
+  const readSound = (req, res, next) => soundBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Sounds can be up to 1 MB.') : error));
+  function managedSound(req) {
+    const sound = sq.one.get(req.params.soundId);
+    if (!sound) fail(404, 'That sound was not found.');
+    return { sound, group: allowedGroup(req, 'manage_server', sound.group_id) };
+  }
+
+  // POST the file's bytes, with ?name= and ?emoji=.
+  app.post('/api/groups/:groupId/sounds', auth, limiter(60, 3600e3, req => req.user.id), readSound, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const name = soundNameIn(req.query.name);
+    const emoji = soundEmojiIn(req.query.emoji);
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const type = bytes.length ? soundType(bytes) : undefined;
+    if (!type) fail(400, 'Choose an MP3, OGG, WAV or M4A sound.');
+    const duration = audioLength(bytes, type);
+    // A little leeway, as lengths read from headers can be a few frames out.
+    if (duration > MAX_SOUND_MS + 250) fail(400, `Sounds can be up to ${MAX_SOUND_MS / 1000} seconds long.`);
+    if (sq.count.get(group.id).n >= MAX_SOUNDS) fail(400, `A server can have up to ${MAX_SOUNDS} sounds.`);
+    sq.insert.run(randomUUID(), group.id, name, emoji, bytes, type, randomBytes(16).toString('base64url'),
+      duration || null, req.user.id, now());
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // { name, emoji }: either can be left out.
+  app.patch('/api/sounds/:soundId', auth, route(async req => {
+    const { sound, group } = managedSound(req);
+    const name = req.body?.name == null ? sound.name : soundNameIn(req.body.name);
+    const emoji = req.body?.emoji == null ? sound.emoji : soundEmojiIn(req.body.emoji);
+    sq.update.run(name, emoji, sound.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  app.delete('/api/sounds/:soundId', auth, route(async req => {
+    const { sound, group } = managedSound(req);
+    sq.drop.run(sound.id);
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // A sound's file. It never changes (a new file is a new sound), so players can keep it.
+  app.get('/api/sounds/:soundId/:key', (req, res, next) => {
+    const sound = sq.one.get(req.params.soundId);
+    if (!sound || sound.key !== req.params.key) return next(new ApiError(404, 'That sound was not found.'));
+    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(Buffer.from(sound.audio));
+  });
+  // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
+  // carries the play), so the app that played it hears it straight away too.
+  const lastSound = new Map(); // user id → when they last played a sound
+  app.post('/api/rooms/:roomId/soundboard', auth, route(req => {
+    const room = soundRoom(req, { control: true });
+    const sound = sq.one.get(String(req.body?.soundId ?? ''));
+    if (!sound || sound.group_id !== room.group_id) fail(404, 'That sound was not found.');
+    const last = lastSound.get(req.user.id);
+    if (last != null && now() - last < SOUND_COOLDOWN_MS) fail(429, 'Wait a moment before playing another sound.');
+    lastSound.set(req.user.id, now());
+    if (lastSound.size > 10000) lastSound.clear();
+    roomSounds.played(room.id, {
+      id: randomUUID(), soundId: sound.id, name: sound.name, emoji: sound.emoji, url: soundUrl(sound),
+      by: { id: req.user.id, username: req.user.username },
+    });
+    return roomSoundState(room.id);
+  }));
+
+  // ---------- Calls in DMs and group chats ----------
+  // Each DM and group chat has its own voice room. Whoever starts a call rings the others: their apps wait on
+  // /api/calls and show "… is calling" until they join, decline, the caller hangs up, or RING_MS pass.
+  const RING_MS = 45000;
+  const CALL_CHECK_MS = 15000;
+  const ringing = new Map(); // chat id → { from: { id, username }, at, done: Set(user ids that answered or declined), timer }
+  const userLives = liveEntries(now); // user id → { version, dms, pings, settings, waiters }; ones nobody follows are dropped now and then
+  const callsBoot = randomBytes(4).toString('hex');
+  const callsMark = userId => `${callsBoot}.${userLives.value(userId)}`;
+  setInterval(() => { groupLives.prune(); userLives.prune(); }, 5 * 60e3).unref();
+  function callsChanged(userId) {
+    const entry = userLives.entry(userId);
+    entry.version = userLives.next();
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  // Someone pinged you in a server: wakes your /api/calls wait, whose answer's `pings` then differs, so the app
+  // checks your servers' mentions at once (and plays its sound) instead of at its next 15-second check.
+  function pinged(userIds) {
+    for (const id of userIds) {
+      userLives.entry(id).pings = userLives.next();
+      callsChanged(id);
+    }
+  }
+  // Your friends or friend requests changed: wakes your /api/calls wait, whose answer's `friends` then differs, so
+  // the app reloads the friends list (and its "new requests" badge) at once; it doesn't check it on a timer.
+  function friendsChanged(...userIds) {
+    for (const id of userIds) {
+      userLives.entry(id).friends = userLives.next();
+      callsChanged(id);
+    }
+  }
+  // Your settings were saved (PUT /api/me/settings, e.g. the order of your server list): wakes your /api/calls wait,
+  // whose answer's `settings` then differs, so your other open apps fetch them at once instead of when next opened.
+  function settingsChanged(userId) {
+    userLives.entry(userId).settings = userLives.next();
+    callsChanged(userId);
+  }
+  // Your DMs and group chats changed (a new message, or you read one): wakes your /api/calls wait, whose answer's
+  // `dms` then differs, so the app reloads the DM list right away instead of at its next 8-second check.
+  function dmsChanged(chatId, userId) {
+    for (const id of userId ? [userId] : q.members.all(chatId).map(m => m.id)) {
+      userLives.entry(id).dms = userLives.next();
+      callsChanged(id);
+    }
+  }
+    const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
+  function stopRinging(chatId) {
+    const ring = ringing.get(chatId);
+    if (!ring) return;
+    clearTimeout(ring.timer);
+    ringing.delete(chatId);
+    ringChanged(chatId);
+  }
+  function withCall(summary, ids = []) {
+    const names = new Map(summary.members.map(m => [m.id, m.username]));
+    return { ...summary, inCall: ids.filter(id => names.has(id)).map(id => ({ id, username: names.get(id) })) };
+  }
+  function callChat(req) {
+    const group = memberChat(req);
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && blockedEither(req.user.id, m.id))) {
+      fail(403, 'You can’t call this person.');
+    }
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => m.id !== req.user.id && friendsOnlyFor(req.user.id, m.id))) {
+      fail(403, 'This person only takes calls and messages from friends.');
+    }
+    // A message request: no calls either way until it's accepted.
+    if (group.kind === 'dm' && q.members.all(group.id).some(m => requestFor(group, m.id))) {
+      fail(403, requestFor(group, req.user.id) ? 'Accept the message request to call.' : 'They haven’t accepted your message request yet.');
+    }
+    return group;
+  }
+
+  // The pass for a DM's or group chat's call.
+  app.post('/api/dms/:chatId/call/token', auth, route(req => {
+    const group = callChat(req);
+    if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
+    const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
+    talkedToday(req.user.id); // joining a call counts for their talking streak
+    return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
+  }));
+
+  // You're now in the call: if nobody else was ringing, the others' phones ring; if they were ringing you, it stops.
+  app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
+    const group = callChat(req);
+    liveKit.forget(callRoom(group.id));
+    calls.get(group.id)?.people.add(req.user.id);
+    const ring = ringing.get(group.id);
+    if (ring) {
+      ring.done.add(req.user.id);
+      const everyone = q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id));
+      if (everyone) stopRinging(group.id);
+      else ringChanged(group.id);
+      return;
+    }
+    const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
+    if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
+    callStarted(group, req.user);
+    ringing.set(group.id, {
+      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
+      timer: setTimeout(() => stopRinging(group.id), RING_MS),
+    });
+    ringChanged(group.id);
+  }));
+
+  // The app closed the call before it was properly in it (as /api/rooms/:roomId/left): this device is taken out of
+  // it if it's still there, and the others' lists stop showing you in the call.
+  app.post('/api/dms/:chatId/call/left', auth, route(async req => {
+    const group = memberChat(req);
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    await liveKit.removeDevice(callRoom(group.id), req.user.id, device, Date.now());
+    liveKit.forget(callRoom(group.id));
+    dmsChanged(group.id, null);
+    if (calls.has(group.id)) await checkCalls();
+  }));
+
+  // Each call that's going: a line in its chat says who started it and, once everyone has left, how long it lasted.
+  // Text "started a call" reads right in apps that show it as an ordinary message from the caller, too.
+  const calls = new Map(); // chat id → { messageId, startedAt, people: Set(user ids that joined) }
+  let callCheck = null;
+  function callStarted(group, user) {
+    if (calls.has(group.id)) callEnded(group.id); // the last one emptied before we noticed
+    const messageId = chat.postNotice(chat.firstChannel(group.id), user.id, 'call', 'started a call');
+    if (!messageId) return;
+    calls.set(group.id, { messageId, startedAt: Date.now(), people: new Set([user.id]) });
+    dmsChanged(group.id, null);
+    callCheck ??= setInterval(checkCalls, CALL_CHECK_MS);
+    callCheck.unref?.();
+  }
+  function callEnded(chatId) {
+    const call = calls.get(chatId);
+    calls.delete(chatId);
+    if (!call) return;
+    const minutes = Math.round((Date.now() - call.startedAt) / 60e3);
+    chat.updateNotice(call.messageId, call.people.size < 2 ? 'started a call that nobody answered' : minutes < 1 ? 'started a call that lasted under a minute'
+      : `started a call that lasted ${minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+        : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}`);
+    dmsChanged(chatId, null);
+    if (!calls.size) { clearInterval(callCheck); callCheck = null; }
+  }
+  // Calls still going when the server last stopped (a deploy restarts it) are picked up again, so they end properly.
+  for (const row of db.prepare(`SELECT m.id, m.created_at, c.group_id FROM messages m JOIN channels c ON c.id = m.channel_id
+      WHERE m.kind = 'call' AND m.text = 'started a call' ORDER BY m.created_at`).all()) {
+    if (calls.has(row.group_id)) callEnded(row.group_id);
+    calls.set(row.group_id, { messageId: row.id, startedAt: row.created_at, people: new Set(['?', '??']) }); // who answered is unknown
+  }
+  if (calls.size) { callCheck = setInterval(checkCalls, CALL_CHECK_MS); callCheck.unref?.(); }
+
+  // Ends the calls that nobody is in anymore (not while it's still ringing someone).
+  async function checkCalls() {
+    const ids = [...calls.keys()].filter(id => !ringing.has(id));
+    if (!ids.length) return;
+    for (const id of ids) liveKit.forget(callRoom(id));
+    const inCalls = await liveKit.occupants(ids.map(callRoom));
+    for (const id of ids) if (!inCalls.get(callRoom(id))?.length) callEnded(id);
+  }
+
+  app.post('/api/dms/:chatId/call/decline', auth, route(req => {
+    const group = memberChat(req);
+    const ring = ringing.get(group.id);
+    if (!ring) return;
+    ring.done.add(req.user.id);
+    callsChanged(req.user.id);
+    if (q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id))) stopRinging(group.id);
+  }));
+
+  // Calls ringing for you right now. With `mark`, waits until that changes (or 25 seconds pass).
+  app.get('/api/calls', auth, route(async (req, res) => {
+    const me = req.user.id;
+    const mark = String(req.query.mark ?? '');
+    if (mark && mark === callsMark(me)) {
+      await new Promise(resolve => {
+        const entry = userLives.entry(me);
+        const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+        const timer = setTimeout(done, GROUP_WAIT_MS);
+        entry.waiters.add(done);
+        req.once('close', done);
+      });
+      if (res.destroyed) return;
+    }
+    const nextMark = callsMark(me);
+    const calls = [];
+    for (const [chatId, ring] of ringing) {
+      if (ring.from.id === me || ring.done.has(me) || !q.member.get(chatId, me)) continue;
+      const group = q.group.get(chatId);
+      if (!group || blockedEither(me, ring.from.id)) continue;
+      calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
+    }
+    // A moderator moved you to another voice room in the last minute: the app leaves `from` and joins `roomId`.
+    const move = userLives.entry(me).move;
+    return { calls, mark: nextMark, dms: `${callsBoot}.${userLives.value(me, 'dms')}`,
+      pings: `${callsBoot}.${userLives.value(me, 'pings')}`, friends: `${callsBoot}.${userLives.value(me, 'friends')}`,
+      settings: `${callsBoot}.${userLives.value(me, 'settings')}`,
+      ...(move && now() - move.at < 60e3 && { move }) };
+  }));
+
+  // Everything an open app follows, in one waiting request: calls ringing for you, the open server and the open
+  // channel. The host only lets a few requests through to this server at once, and apps that kept one waiting for
+  // each filled them all up, so everything else queued for up to 25 seconds. (The single ones above stay for older
+  // apps.) `w` is JSON: {"calls": mark, "group:<id>": mark, "channel:<id>": mark}. Answers {marks} as soon as one
+  // of them is no longer the mark given, or after 25 seconds; a mark is null when that thing can't be followed.
+  app.get('/api/live', auth, route(async (req, res) => {
+    let want;
+    try { want = JSON.parse(String(req.query.w ?? '{}')); } catch { fail(400, 'Bad request.'); }
+    if (!want || typeof want !== 'object' || Array.isArray(want)) fail(400, 'Bad request.');
+    const keys = Object.keys(want).slice(0, 10);
+    const look = () => {
+      const marks = {};
+      const entries = [];
+      for (const key of keys) {
+        marks[key] = null;
+        try {
+          if (key === 'calls') {
+            marks[key] = callsMark(req.user.id);
+            entries.push(userLives.entry(req.user.id));
+          } else if (key.startsWith('group:')) {
+            const group = memberGroup(req, key.slice(6));
+            marks[key] = groupMark(group.id);
+            entries.push(groupLives.entry(group.id));
+          } else if (key.startsWith('channel:')) {
+            const { mark, entry } = chat.liveChannel(req, key.slice(8));
+            marks[key] = mark;
+            entries.push(entry);
+          }
+        } catch {}
+      }
+      return { marks, entries };
+    };
+    const { marks, entries } = look();
+    if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        for (const entry of entries) entry.waiters.delete(done);
+        req.off('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, GROUP_WAIT_MS);
+      for (const entry of entries) entry.waiters.add(done);
+      req.once('close', done);
+    });
+    if (res.destroyed) return;
+    return { marks: look().marks };
+  }));
+
+  // ---------- Text channels ----------
+  chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s, 10e3, req => req.user.id),
+    pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
+
+  // ---------- Link cards under messages (see links.mjs) ----------
+  links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id) });
+  // ---------- The GIF picker (see gifs.mjs) ----------
+  gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
+  // ---------- /search: Critical Ops players (see cops.mjs) ----------
+  cops.routes(app, { auth, route, fail, limit: limiter(10, 60e3, req => req.user.id) });
+
+  // ---------- Favourite GIFs, in folders you name ----------
+  // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
+  // of up to 50 folders or in none. They follow your account to every device. Each change answers with all of them:
+  // { folders, gifs } (newest first). A GIPHY preview is GIPHY's own link; any other is this server's picture proxy
+  // (made afresh each time, as its signature changes when the server restarts), so the apps load nothing from elsewhere.
+  const MAX_FAVOURITE_GIFS = 500;
+  const MAX_GIF_FOLDERS = 50;
+  const favq = {
+    folders: db.prepare('SELECT id, name FROM gif_folders WHERE user_id = ? ORDER BY created_at, id'),
+    folder: db.prepare('SELECT id, name FROM gif_folders WHERE id = ? AND user_id = ?'),
+    folderNamed: db.prepare('SELECT id FROM gif_folders WHERE user_id = ? AND lower(name) = lower(?)'),
+    folderCount: db.prepare('SELECT COUNT(*) AS n FROM gif_folders WHERE user_id = ?'),
+    addFolder: db.prepare('INSERT INTO gif_folders (id, user_id, name, created_at) VALUES (?, ?, ?, ?)'),
+    renameFolder: db.prepare('UPDATE gif_folders SET name = ? WHERE id = ?'),
+    dropFolder: db.prepare('DELETE FROM gif_folders WHERE id = ?'),
+    gifs: db.prepare('SELECT url, preview, title, folder_id FROM gif_favourites WHERE user_id = ? ORDER BY added_at DESC, url'),
+    gif: db.prepare('SELECT url FROM gif_favourites WHERE user_id = ? AND url = ?'),
+    gifCount: db.prepare('SELECT COUNT(*) AS n FROM gif_favourites WHERE user_id = ?'),
+    addGif: db.prepare('INSERT INTO gif_favourites (user_id, url, preview, title, folder_id, added_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    moveGif: db.prepare('UPDATE gif_favourites SET folder_id = ? WHERE user_id = ? AND url = ?'),
+    dropGif: db.prepare('DELETE FROM gif_favourites WHERE user_id = ? AND url = ?'),
+  };
+  const favouriteGifs = userId => ({
+    folders: favq.folders.all(userId),
+    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: giphyLink(g.preview) ?? links.proxied(g.preview), title: g.title, folder: g.folder_id })),
+  });
+  // Only GIPHY's own GIF files, so the apps load nothing from anywhere else.
+  const giphyLink = value => {
+    const url = String(value ?? '').trim();
+    return url.length <= 500 && /^https:\/\/(?:media\d*|i)\.giphy\.com\/[A-Za-z0-9_./=-]+\.(?:gif|webp)$/.test(url) ? url : null;
+  };
+  const gifFolderName = value => {
+    const name = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (!name) fail(400, 'Give the folder a name.');
+    if (name.length > 32) fail(400, 'Folder names can be up to 32 characters.');
+    return name;
+  };
+  const ownGifFolder = (req, id) => {
+    const folder = favq.folder.get(String(id ?? ''), req.user.id);
+    if (!folder) fail(404, 'That folder was not found.');
+    return folder;
+  };
+  const gifLimit = limiter(300, 600e3, req => req.user.id);
+
+  app.get('/api/me/gif-favourites', auth, route(req => favouriteGifs(req.user.id)));
+  // Adds a GIF ({ url, preview, title }) to your favourites, or moves one you have: { folder } is a folder's id, or
+  // null for none (left out: none for a new one, where it was for one you have).
+  app.post('/api/me/gif-favourites', auth, gifLimit, route(async req => {
+    const giphy = giphyLink(req.body?.url);
+    const url = giphy ?? String(req.body?.url ?? '').trim();
+    if (!giphy && (!/^https?:\/\/\S+$/i.test(url) || url.length > 500)) fail(400, 'That isn’t a GIF’s link.');
+    const folder = req.body?.folder == null ? null : ownGifFolder(req, req.body.folder).id;
+    if (favq.gif.get(req.user.id, url)) {
+      if (req.body && 'folder' in req.body) favq.moveGif.run(folder, req.user.id, url);
+    } else {
+      if (favq.gifCount.get(req.user.id).n >= MAX_FAVOURITE_GIFS) {
+        fail(400, `You can have up to ${MAX_FAVOURITE_GIFS} favourite GIFs. Remove one first.`);
+      }
+      let preview = giphy && (giphyLink(req.body?.preview) ?? url);
+      if (!preview) {
+        // Any other GIF link: its picture as the chat shows it (the link itself, or a GIF page's GIF).
+        const card = await links.preview(url).catch(() => null);
+        if (!card?.imageOnly || !card.image) fail(400, 'That GIF couldn’t be loaded.');
+        preview = card.image;
+      }
+      // Checked again: another add may have finished while the picture was looked up.
+      if (favq.gif.get(req.user.id, url)) return favouriteGifs(req.user.id);
+      favq.addGif.run(req.user.id, url, preview, String(req.body?.title ?? '').slice(0, 100), folder, now());
+    }
+    return favouriteGifs(req.user.id);
+  }));
+  // A GIF sent as a picture (not a link) to your favourites: the app sends its bytes (it has them, also from an
+  // encrypted chat), and the server keeps a copy at a public, unguessable link (/gif/<id>.gif) that's favourited
+  // like any GIF link, so it can be sent anywhere. The same GIF again is the same copy. Up to 25 MB: above what a
+  // picture in a chat can be (20 MB), so any GIF sent as one can be kept.
+  const MAX_GIF_FILE_BYTES = 25 * 1024 * 1024;
+  const MAX_GIF_FILES = 500;
+  const gifFileBody = express.raw({ type: () => true, limit: MAX_GIF_FILE_BYTES });
+  const readGifFile = (req, res, next) => gifFileBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 25 MB to favourite.') : error));
+  const gfq = {
+    byHash: db.prepare('SELECT id, host FROM gif_files WHERE user_id = ? AND hash = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n FROM gif_files WHERE user_id = ?'),
+    insert: db.prepare('INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    one: db.prepare('SELECT host, image FROM gif_files WHERE id = ?'),
+  };
+  const gifFileLink = /^\/gif\/([A-Za-z0-9_-]{22})\.gif$/;
+  links.setOwnImages?.(raw => {
+    let u;
+    try { u = new URL(raw); } catch { return null; }
+    const id = gifFileLink.exec(u.pathname)?.[1];
+    const file = id && !u.search && gfq.one.get(id);
+    return file && file.host === u.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+  });
+  app.get('/gif/:file', (req, res, next) => {
+    const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];
+    const file = id && gfq.one.get(id);
+    if (!file) return next(new ApiError(404, 'That GIF is gone.'));
+    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(Buffer.from(file.image));
+  });
+  app.post('/api/me/gif-favourites/file', auth, gifLimit, readGifFile, route(async req => {
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!bytes.length || imageType(bytes) !== 'image/gif') fail(400, 'Only GIFs can be favourited.');
+    const hash = createHash('sha256').update(bytes).digest('base64url');
+    let file = gfq.byHash.get(req.user.id, hash);
+    if (!file) {
+      if (gfq.count.get(req.user.id).n >= MAX_GIF_FILES) fail(400, `You can favourite up to ${MAX_GIF_FILES} GIFs sent as pictures.`);
+      await moderation.checkPicture(bytes, 'image/gif', req.user, { where: 'a favourite GIF' });
+      file = gfq.byHash.get(req.user.id, hash);
+      if (!file) {
+        file = { id: randomBytes(16).toString('base64url'), host: req.get('host') };
+        gfq.insert.run(file.id, req.user.id, hash, file.host, bytes, now());
+      }
+    }
+    const url = `${req.protocol}://${file.host}/gif/${file.id}.gif`;
+    if (!favq.gif.get(req.user.id, url)) {
+      if (favq.gifCount.get(req.user.id).n >= MAX_FAVOURITE_GIFS) {
+        fail(400, `You can have up to ${MAX_FAVOURITE_GIFS} favourite GIFs. Remove one first.`);
+      }
+      favq.addGif.run(req.user.id, url, url, '', null, now());
+    }
+    return { ...favouriteGifs(req.user.id), added: url };
+  }));
+  app.post('/api/me/gif-favourites/remove', auth, gifLimit, route(req => {
+    favq.dropGif.run(req.user.id, String(req.body?.url ?? '').trim());
+    return favouriteGifs(req.user.id);
+  }));
+  // Folders: { name } to make one; rename; delete (its GIFs stay favourites, in no folder).
+  app.post('/api/me/gif-folders', auth, gifLimit, route(req => {
+    const name = gifFolderName(req.body?.name);
+    if (favq.folderCount.get(req.user.id).n >= MAX_GIF_FOLDERS) fail(400, `You can have up to ${MAX_GIF_FOLDERS} folders.`);
+    if (favq.folderNamed.get(req.user.id, name)) fail(400, `You already have a folder called ${name}.`);
+    const id = randomUUID();
+    favq.addFolder.run(id, req.user.id, name, now());
+    return { ...favouriteGifs(req.user.id), created: id };
+  }));
+  app.patch('/api/me/gif-folders/:folderId', auth, gifLimit, route(req => {
+    const folder = ownGifFolder(req, req.params.folderId);
+    const name = gifFolderName(req.body?.name);
+    const taken = favq.folderNamed.get(req.user.id, name);
+    if (taken && taken.id !== folder.id) fail(400, `You already have a folder called ${name}.`);
+    favq.renameFolder.run(name, folder.id);
+    return favouriteGifs(req.user.id);
+  }));
+  app.delete('/api/me/gif-folders/:folderId', auth, gifLimit, route(req => {
+    favq.dropFolder.run(ownGifFolder(req, req.params.folderId).id);
+    return favouriteGifs(req.user.id);
+  }));
+
+  // ---------- Safety: blocking and reporting ----------
+  app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));
+  app.post('/api/blocks/:userId', auth, route(req => {
+    if (req.params.userId === req.user.id) fail(400, 'You can’t block yourself.');
+    if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
+    transaction(() => {
+      q.insertBlock.run(req.user.id, req.params.userId);
+      unfriend(req.user.id, req.params.userId);
+    });
+  }));
+  app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
+
+  // ---------- Tickets, for Claude ----------
+  // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
+  // <key>) instead of an account, so Claude can read what people ask for when the owner says to. Read only: it changes
+  // nothing (except the status route below). Without TICKETS_KEY (or with one shorter than 24 characters) it isn't there.
+  // ?status=open,in_progress keeps those (default: all).
+  const ticketsKeyHash = typeof ticketsKey === 'string' && ticketsKey.length >= 24 ? createHash('sha256').update(ticketsKey).digest() : null;
+  const tx = {
+    all: db.prepare(`SELECT t.*, u.username, c.name AS channel_name, g.name AS group_name,
+        (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes
+      FROM tickets t JOIN users u ON u.id = t.user_id JOIN channels c ON c.id = t.channel_id JOIN groups g ON g.id = c.group_id
+      ORDER BY t.updated_at DESC LIMIT 500`),
+    replies: db.prepare(`SELECT r.kind, r.text, r.created_at, r.pictures, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id
+      WHERE r.ticket_id = ? ORDER BY r.created_at, r.rowid LIMIT 200`),
+  };
+  const ticketsKeyOk = req => {
+    if (!ticketsKeyHash) fail(404, 'Not found.');
+    const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
+    if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
+  };
+  // A ticket's or reply's pictures and videos, as addresses to fetch them from with the same key (below).
+  const ticketPictureLinks = value => {
+    try {
+      const ids = JSON.parse(value ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string').map(id => `/api/admin/tickets/pictures/${id}`) : [];
+    } catch {
+      return [];
+    }
+  };
+  tx.picture = db.prepare(`SELECT p.image, p.type, p.file, p.video FROM pictures p WHERE p.id = ? AND (
+      EXISTS (SELECT 1 FROM tickets t, json_each(t.pictures) j WHERE t.pictures IS NOT NULL AND j.value = p.id)
+      OR EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) j WHERE r.pictures IS NOT NULL AND j.value = p.id))`);
+  app.get('/api/admin/tickets/pictures/:pictureId', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+    try {
+      ticketsKeyOk(req);
+      const picture = tx.picture.get(req.params.pictureId);
+      if (!picture) fail(404, 'That picture is gone.');
+      res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      if (picture.video) return media.send(req, res, next, picture); // a video (kept as a file), streamed in parts
+      res.end(Buffer.from(picture.image));
+    } catch (error) {
+      next(error);
+    }
+  });
+  // iPhone push notifications, for checking from afar why they don't arrive (see push.mjs): whether Apple's key is set,
+  // the saved iPhones and what Apple answered for the last pushes. POST { username } sends that person a test push.
+  app.get('/api/admin/push', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.report();
+  }));
+  app.post('/api/admin/push/test', limiter(10, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return push.test(req.body?.username);
+  }));
+  app.get('/api/admin/tickets', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const statuses = String(req.query.status ?? '').split(',').map(x => x.trim()).filter(Boolean);
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      tickets: tx.all.all().filter(t => !statuses.length || statuses.includes(t.status)).map(t => ({
+        id: t.id, server: t.group_name, channel: t.channel_name, number: t.number, kind: t.kind, status: t.status, title: t.title,
+        body: t.body, author: t.username, votes: t.votes, appVersion: t.app_version ?? null, platform: t.platform ?? null,
+        ...(t.pictures && { pictures: ticketPictureLinks(t.pictures) }),
+        createdAt: iso(t.created_at), updatedAt: iso(t.updated_at),
+        replies: tx.replies.all(t.id).map(r => ({ author: r.username, text: r.text, ...(r.kind && { kind: r.kind }),
+          ...(r.pictures && { pictures: ticketPictureLinks(r.pictures) }), at: iso(r.created_at) })),
+      })),
+    };
+  }));
+
+  // Closing a ticket (or setting another status) with the same key, when the owner says to: e.g. one that's already
+  // done or a duplicate. Body: { status: 'done' | 'closed' | 'in_progress' | 'open', reply?: 'Added in 0.1.12.' }.
+  // It's recorded as from the owner of the ticket's server, as if they set it in the app.
+  tx.owner = db.prepare('SELECT g.owner_id FROM tickets t JOIN channels c ON c.id = t.channel_id JOIN groups g ON g.id = c.group_id WHERE t.id = ?');
+  app.post('/api/admin/tickets/:ticketId/status', limiter(60, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const owner = tx.owner.get(req.params.ticketId)?.owner_id;
+    if (!owner || !chat.setTicketStatus(req.params.ticketId, req.body?.status, owner, req.body?.reply)) fail(404, 'That ticket is gone.');
+    return { ticket: { id: req.params.ticketId, status: req.body.status } };
+  }));
+
+  // ---------- Performance reports, for Claude ----------
+  // While someone records in Settings → Performance, the app sends the report every minute and once more when they
+  // stop (PUT, with an id the app made, so each send replaces the one before). Kept compressed and encrypted with
+  // AES-256-GCM under a key made from TICKETS_KEY, so the database alone doesn't show them; read back as plain text
+  // with that key (like the tickets). Without TICKETS_KEY they aren't taken (404) and the app says so.
+  const MAX_PERF_REPORTS = 300;
+  const MAX_PERF_REPORT_BYTES = 4 * 1024 * 1024;
+  const perfKey = ticketsKeyHash ? createHash('sha256').update('destinova performance reports\0').update(ticketsKey).digest() : null;
+  const perfSeal = text => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', perfKey, iv);
+    const sealed = Buffer.concat([cipher.update(gzipSync(Buffer.from(text, 'utf8'))), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), sealed]);
+  };
+  const perfOpen = data => {
+    const bytes = Buffer.from(data);
+    const decipher = createDecipheriv('aes-256-gcm', perfKey, bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    return gunzipSync(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])).toString('utf8');
+  };
+  const px = {
+    get: db.prepare('SELECT user_id FROM performance_reports WHERE id = ?'),
+    upsert: db.prepare(`INSERT INTO performance_reports (id, user_id, created_at, updated_at, platform, app_version, done, size, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
+      platform = excluded.platform, app_version = excluded.app_version, done = excluded.done, size = excluded.size, data = excluded.data`),
+    trim: db.prepare('DELETE FROM performance_reports WHERE id NOT IN (SELECT id FROM performance_reports ORDER BY updated_at DESC LIMIT ?)'),
+    all: db.prepare(`SELECT p.id, p.created_at, p.updated_at, p.platform, p.app_version, p.done, p.size, u.username
+      FROM performance_reports p JOIN users u ON u.id = p.user_id ORDER BY p.updated_at DESC LIMIT 100`),
+    one: db.prepare('SELECT data FROM performance_reports WHERE id = ?'),
+  };
+  const perfBody = express.text({ type: () => true, limit: MAX_PERF_REPORT_BYTES });
+  const readPerfBody = (req, res, next) => perfBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'That report is too big to send.') : error));
+  const perfText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
+  app.put('/api/performance-reports/:id', auth, limiter(40, 600e3, req => req.user.id), readPerfBody, route(req => {
+    if (!perfKey) fail(404, 'This server doesn’t take performance reports.');
+    if (!/^[a-f0-9]{16,64}$/.test(req.params.id)) fail(400, 'That report id isn’t right.');
+    const text = typeof req.body === 'string' ? req.body : '';
+    if (!text.trim()) fail(400, 'The report is empty.');
+    const owner = px.get.get(req.params.id)?.user_id;
+    if (owner && owner !== req.user.id) fail(404, 'That report was not found.');
+    transaction(() => {
+      px.upsert.run(req.params.id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
+        req.query.done === '1' ? 1 : 0, Buffer.byteLength(text), perfSeal(text));
+      px.trim.run(MAX_PERF_REPORTS);
+    });
+  }));
+  app.get('/api/admin/performance-reports', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    const iso = ms => new Date(ms).toISOString();
+    return {
+      reports: px.all.all().map(r => ({ id: r.id, author: r.username, platform: r.platform, appVersion: r.app_version,
+        finished: r.done === 1, bytes: r.size, startedAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+        report: `/api/admin/performance-reports/${r.id}` })),
+    };
+  }));
+  app.get('/api/admin/performance-reports/:id', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+    try {
+      ticketsKeyOk(req);
+      const row = px.one.get(req.params.id);
+      if (!row) fail(404, 'That report is gone.');
+      let text;
+      try {
+        text = perfOpen(row.data);
+      } catch {
+        fail(410, 'That report was saved with another TICKETS_KEY and can’t be read.');
+      }
+      res.set({ 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+      res.end(text);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Reports, read and acted on by the app's admins (ADMIN_EMAILS).
+  moderation.routes(app, { auth, route, limiter, raw: express.raw, removeMessage: message => chat.erase(message) });
+
+  // ---------- Numbers, for the admins ----------
+  // ---------- Crash reports ----------
+  // At its next start, an app that closed unexpectedly sends why (on Android, the record the phone keeps), so crashes
+  // can be found without the phone in hand. Signed in or not (a crash can come before signing in). Admins read them.
+  const MAX_CRASH_REPORTS = 500;
+  const crashText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
+  app.post('/api/crash-reports', limiter(20, 3600e3), route(req => {
+    const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
+    const userId = token ? q.session.get(hashToken(token))?.user_id ?? null : null;
+    const body = req.body ?? {};
+    const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
+    const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,
+      reason, description, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    transaction(() => {
+      for (const r of reports) {
+        if (!r || typeof r !== 'object') continue;
+        // Older Android apps also sent Android clearing the app from memory while it was off screen: not a crash.
+        if (/^(LOW_MEMORY|SIGNALED)$/.test(r.reason) && /in the background(?! with voice)/.test(r.description ?? '')) continue;
+        insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
+          crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
+          crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
+      }
+      db.prepare('DELETE FROM crash_reports WHERE id <= (SELECT id FROM crash_reports ORDER BY id DESC LIMIT 1 OFFSET ?)')
+        .run(MAX_CRASH_REPORTS);
+    });
+  }));
+  app.get('/api/admin/crash-reports', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return {
+      reports: db.prepare(`SELECT c.*, u.username FROM crash_reports c LEFT JOIN users u ON u.id = c.user_id
+        ORDER BY c.id DESC LIMIT 100`).all().map(c => ({
+        id: c.id, at: new Date(c.created_at).toISOString(), crashedAt: c.crashed_at ? new Date(c.crashed_at).toISOString() : null, username: c.username, platform: c.platform,
+        appVersion: c.app_version, device: c.device, os: c.os, reason: c.reason, description: c.description, trace: c.trace,
+      })),
+    };
+  }));
+
+  // The app review account's sign-ins (see noteReviewLogin below).
+  app.get('/api/admin/review-logins', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return {
+      username: reviewAccounts.map(a => a.username).join(', ') || null,
+      logins: db.prepare('SELECT at, platform FROM review_logins ORDER BY id DESC LIMIT 20').all()
+        .map(l => ({ at: new Date(l.at).toISOString(), platform: l.platform })),
+    };
+  }));
+
+  // How many people signed up and use Destinova. "Online" is whose app is open now; "active" is who used it in that
+  // time (a sign-in is marked used at most once an hour, so it's close, not exact).
+  const statsQ = { count: (sql, ...args) => db.prepare(sql).get(...args).n };
+  const daysAgo = days => now() - days * 864e5;
+  const startOfDay = () => { const d = new Date(now()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+  app.get('/api/admin/stats', auth, route(async req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    const c = statsQ.count;
+    const online = [...lastSeen.values()].filter(at => now() - at <= ONLINE_MS).length;
+    const active = since => c('SELECT COUNT(DISTINCT user_id) AS n FROM sessions WHERE used_at >= ?', since);
+    const today = startOfDay();
+    // Sign-ups per day (UTC) for the last 30 days, oldest first, days without any included.
+    const perDay = new Map(db.prepare(`SELECT CAST((created_at - ?) / 86400000 AS INTEGER) AS day, COUNT(*) AS n FROM users
+      WHERE created_at >= ? GROUP BY day`).all(today - 29 * 864e5, today - 29 * 864e5).map(r => [r.day, r.n]));
+    return {
+      users: {
+        total: c("SELECT COUNT(*) AS n FROM users WHERE id != 'deleted'"),
+        today: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', today),
+        week: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(7)),
+        month: c('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', daysAgo(30)),
+        unverified: c('SELECT COUNT(*) AS n FROM pending_signups'),
+        suspended: c('SELECT COUNT(*) AS n FROM users WHERE suspended_until > ?', now()),
+      },
+      // How many people have used each app (since this was first counted).
+      platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
+      online,
+      active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
+      voice: await liveKit.inVoice?.() ?? null,
+      // The machine itself (see machine.mjs) and whether the voice server accepts our keys.
+      machine: machine?.snapshot() ?? null,
+      voiceServer: await liveKit.status?.() ?? null,
+      servers: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'server'"),
+      groupChats: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'group'"),
+      dms: c("SELECT COUNT(*) AS n FROM groups WHERE kind = 'dm'"),
+      messages: {
+        today: c('SELECT COUNT(*) AS n FROM messages WHERE created_at >= ? AND kind IS NULL', today),
+        total: c('SELECT COUNT(*) AS n FROM messages WHERE kind IS NULL'),
+      },
+      signupsPerDay: Array.from({ length: 30 }, (_, day) => ({ day: new Date(today - (29 - day) * 864e5).toISOString().slice(0, 10), count: perDay.get(day) ?? 0 })),
+      newest: db.prepare("SELECT username, created_at FROM users WHERE id != 'deleted' ORDER BY created_at DESC LIMIT 10").all()
+        .map(u => ({ username: u.username, joinedAt: u.created_at })),
+    };
+  }));
+
+  // ---------- Your data (GDPR right of access and portability) ----------
+  // Everything the server has about you, as one JSON file. The app asks for a one-time link (valid a few minutes) and
+  // opens it in the browser, which downloads the file; that works the same on the website, phones and PCs.
+  const exportTickets = new Map(); // ticket → { userId, until }
+  app.post('/api/me/export', auth, limiter(10, 3600e3, req => req.user.id), route(req => {
+    for (const [ticket, t] of exportTickets) if (t.until < now()) exportTickets.delete(ticket);
+    const ticket = randomBytes(24).toString('base64url');
+    exportTickets.set(ticket, { userId: req.user.id, until: now() + 5 * 60e3 });
+    return { url: `/api/export/${ticket}` };
+  }));
+  app.get('/api/export/:ticket', (req, res, next) => {
+    try {
+      const t = exportTickets.get(req.params.ticket);
+      exportTickets.delete(req.params.ticket);
+      if (!t || t.until < now()) fail(404, 'That download link has expired. Ask for a new one in the app.');
+      const data = exportOf(t.userId);
+      res.set({ 'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="destinova-data-${shownName(data.account.username)}.json"` })
+        .send(JSON.stringify(data, null, 2));
+    } catch (error) {
+      next(error);
+    }
+  });
+  function exportOf(userId) {
+    const all = (sql, ...args) => db.prepare(sql).all(...args);
+    const user = db.prepare('SELECT id, email, username, display_name, status, created_at, terms_at FROM users WHERE id = ?').get(userId) ?? fail(404, 'Not found.');
+    const at = ms => (ms == null ? null : new Date(ms).toISOString());
+    const key = db.prepare('SELECT public_key, created_at FROM user_keys WHERE user_id = ?').get(userId);
+    return {
+      about: 'Everything Destinova’s server stores about you. End-to-end encrypted messages and pictures (enc is set) are '
+        + 'only stored scrambled: the server can’t read them, so they are included as they are stored.',
+      exportedAt: at(now()),
+      account: { id: user.id, email: user.email, username: user.username, displayName: user.display_name, status: user.status, createdAt: at(user.created_at),
+        termsAcceptedAt: at(user.terms_at), hasProfilePicture: Boolean(db.prepare('SELECT 1 FROM avatars WHERE user_id = ?').get(userId)),
+        encryptionPublicKey: key?.public_key ?? null, ...profileShape(userId), settings: settingsOf(userId) },
+      memberships: all(`SELECT g.id, g.kind, g.name, g.owner_id = ? AS owner, m.joined_at FROM members m JOIN groups g ON g.id = m.group_id
+        WHERE m.user_id = ? ORDER BY m.joined_at`, userId, userId).map(g => ({ id: g.id, kind: g.kind, name: g.name || null,
+        owner: Boolean(g.owner), joinedAt: at(g.joined_at) })),
+      friends: all(`SELECT u.username, f.created_at FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ?`, userId)
+        .map(f => ({ username: f.username, since: at(f.created_at) })),
+      friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
+      blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
+      messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.more_pictures, m.reply_to, m.created_at, m.edited_at, m.deleted
+        FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
+        .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),
+          picture: m.picture_id, ...(m.more_pictures && { morePictures: JSON.parse(m.more_pictures) }), replyTo: m.reply_to, sentAt: at(m.created_at), editedAt: at(m.edited_at), deleted: Boolean(m.deleted) })),
+      emojis: all('SELECT id, name, created_at FROM user_emojis WHERE user_id = ? ORDER BY created_at', userId)
+        .map(e => ({ id: e.id, name: e.name, addedAt: at(e.created_at) })),
+      reactions: all('SELECT message_id, emoji, created_at FROM reactions WHERE user_id = ?', userId)
+        .map(r => ({ message: r.message_id, emoji: r.emoji, at: at(r.created_at) })),
+      reportsMade: all('SELECT target_name, reason, created_at, resolved_at FROM reports WHERE reporter_id = ?', userId)
+        .map(r => ({ about: r.target_name, reason: r.reason, at: at(r.created_at), resolvedAt: at(r.resolved_at) })),
+    };
+  }
+
+  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
+    pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false }));
+  app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
+
+  // ---------- Privacy policy and terms of use (see legal.mjs) ----------
+  legalRoutes(app, legal);
+
+  // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
+  // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).
+  appLinkRoutes(app, { androidCerts, appleTeamId, androidCertFile: webDir ? join(webDir, 'downloads', 'android-cert-sha256.txt') : null });
+
+  // ---------- The browser version ----------
+  if (webDir && existsSync(webDir)) {
+    // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers
+    // check for a newer copy every time; an unchanged file is answered with a quick "not modified". Only the
+    // rendering engine (canvaskit), which changes with the Flutter version alone, is kept for a day.
+    const cacheControl = path => /[\\/]canvaskit[\\/]/.test(path) ? 'public, max-age=86400' : 'no-cache';
+    // The build squeezes the big files ahead of time (file.br next to file, see build.yml), much smaller than what
+    // gets squeezed on the fly: browsers that can open them get those, which makes the site load faster.
+    const root = resolve(webDir);
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || !/\bbr\b/.test(req.get('accept-encoding') ?? '')) return next();
+      let path;
+      try { path = resolve(root, '.' + decodeURIComponent(req.path)); } catch { return next(); }
+      if (!path.startsWith(root + sep) || !/\.(wasm|m?js|json|otf|ttf)$/.test(path) || !existsSync(path + '.br')) return next();
+      res.set({ 'content-encoding': 'br', vary: 'Accept-Encoding', 'cache-control': cacheControl(path) });
+      res.type(extname(path));
+      res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
+    });
+    // The front page (home.html): what Destinova is, with its downloads. The web app itself opens at /app (and every
+    // other address). Without home.html, / is the app as before.
+    // The features page (features.html) is at /features.
+    app.get('/', (_req, res) => res.set('cache-control', 'no-cache')
+      .sendFile(existsSync(join(webDir, 'home.html')) ? 'home.html' : 'index.html', { root: webDir }));
+    app.get('/features', (_req, res) => res.set('cache-control', 'no-cache')
+      .sendFile(existsSync(join(webDir, 'features.html')) ? 'features.html' : 'index.html', { root: webDir }));
+    app.use(express.static(webDir, {
+      setHeaders: (res, path) => {
+        res.set('cache-control', cacheControl(path));
+        if (/\.apk$/.test(path)) res.set('content-type', 'application/vnd.android.package-archive');
+      },
+    }));
+    // Invite and friend links open the site, which asks "Join …?" or "Add … as a friend?". Shared in a chat app, they
+    // show a card saying what they are.
+    // [image]: a wide picture (a server's banner) shown big on the card instead of the app's icon.
+    const page = (title, description, image = null) => {
+      const html = readFileSync(`${webDir}/index.html`, 'utf8');
+      const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`);
+      // No [description]: no line under the title at all (apps would show the site's own otherwise).
+      out = description == null
+        ? out.replace(/\s*<meta (property="og:description"|name="description") content="[^"]*">/g, '')
+        : out.replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+      if (image) {
+        out = out
+          .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
+          .replace(/\s*<meta property="og:image:(width|height)" content="[^"]*">/g, '')
+          .replace(/(<meta name="twitter:card" content=")[^"]*/, '$1summary_large_image');
+      }
+      return out;
+    };
+    app.get('/invite/:code', (req, res) => {
+      const group = q.groupByCode.get(codeOf(req.params.code));
+      // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
+      // button) where the server can draw it, else the banner alone.
+      const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
+      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}`;
+      const image = group && (canDrawCards()
+        ? `${base}/card?v=${drawCard(group).version}`
+        : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
+      res.set('cache-control', 'no-cache').type('html').send(group
+        ? page(`You’re invited to ${group.name}`, null, image)
+        : page('Destinova', 'This invite link doesn’t work anymore.'));
+    });
+    app.get('/add/:code', (req, res) => {
+      const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
+      res.set('cache-control', 'no-cache').type('html').send(other
+        ? page(`Add ${seenName(other.username)} on Destinova`, `${seenName(other.username)} wants to be friends on Destinova.`)
+        : page('Destinova', 'This friend link doesn’t work anymore.'));
+    });
+    app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
+      .send(page('Download Destinova', 'Get Destinova for Windows, Android and iOS: voice chat that doesn’t silence your game.')));
+    // A download that isn't there (the apps weren't built for this site yet) says so, instead of opening the site.
+    app.get('/downloads/{*path}', (_req, res) => res.status(404).type('text')
+      .send('This download isn’t available yet. Try again in a few minutes, or ask whoever runs this site.'));
+    app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
+  }
+
+  app.use((error, _req, res, _next) => {
+    if (error instanceof ApiError) return res.status(error.status).json({ ...error.extra, error: error.message });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
+    console.error(error);
+    res.status(500).json({ error: 'Something went wrong on the server.' });
+  });
+  // The newest update's notes go into the updates channels that don't have them yet. Given as a function (server.mjs),
+  // they're read again every minute: an app build (Windows, Android, iPhone) is added by the deploy once it's out,
+  // without the server restarting, and its post goes out then.
+  chat.shareUpdate();
+  if (typeof updateNotes === 'function') {
+    setInterval(() => {
+      try { chat.shareUpdate(); } catch (error) { console.error('Posting the update notes failed:', error); }
+    }, updateNotesEveryMs).unref();
+  }
+
+  // ---------- Everyone in one server (for now) ----------
+  // With autoJoinInvite (AUTO_JOIN_INVITE, an invite code or link), everyone is put in that server: new accounts as
+  // they're made, and everyone already here once (the first time the server starts with that invite), without a
+  // welcome message each. Whoever leaves stays out; whoever is banned from it isn't put back.
+  function joinEveryoneServer(userId, { welcome = false } = {}) {
+    const code = autoJoinInvite && codeOf(autoJoinInvite);
+    const group = code && q.groupByCode.get(code);
+    if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
+    if (!q.insertMember.run(group.id, userId, now()).changes) return null;
+    if (!welcome) chat.markGroupRead(group.id, userId);
+    if (welcome) {
+      memberJoined(group, q.userById.get(userId));
+      chat.audit(group.id, userId, 'joined (new account, put in this server automatically)');
+    }
+    else for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
+    return group;
+  }
+  {
+    const code = autoJoinInvite && codeOf(autoJoinInvite);
+    const group = code && q.groupByCode.get(code);
+    if (group && !db.prepare('SELECT 1 FROM everyone_joined WHERE code = ?').get(code)) {
+      transaction(() => {
+        for (const { id } of db.prepare('SELECT id FROM users').all()) joinEveryoneServer(id);
+        db.prepare('INSERT INTO everyone_joined (code, at) VALUES (?, ?)').run(code, now());
+      });
+      syncPlatformRoles(group.id);
+      groupChanged(group.id);
+    }
+    // Levels are on in that server: turned on once, the first time the server starts with that invite, so its owners
+    // can still turn them off afterwards.
+    if (group && !db.prepare('SELECT 1 FROM everyone_levels WHERE code = ?').get(code)) {
+      transaction(() => {
+        db.prepare(`INSERT INTO server_settings (group_id, levels_on) VALUES (?, 1)
+          ON CONFLICT(group_id) DO UPDATE SET levels_on = 1`).run(group.id);
+        db.prepare('INSERT INTO everyone_levels (code, at) VALUES (?, ?)').run(code, now());
+      });
+      groupChanged(group.id);
+    }
+  }
+
+  // ---------- The app review account (see review-account.mjs) ----------
+  // Its sign-ins (when, and which app) are shown to the admins in the moderation tab, so they can see when a reviewer
+  // tried the app. Only the newest 100 are kept.
+  function noteReviewLogin(req) {
+    const platform = String(req.get('x-platform') ?? '').slice(0, 20) || (/^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null);
+    db.prepare('INSERT INTO review_logins (at, platform) VALUES (?, ?)').run(now(), platform);
+    db.prepare('DELETE FROM review_logins WHERE id <= (SELECT id FROM review_logins ORDER BY id DESC LIMIT 1 OFFSET 100)').run();
+  }
+  // Each made once, without an email code, if neither its name nor its email is taken.
+  for (const account of reviewAccounts) {
+    // Already made: it takes the password given here (a changed hash is a changed password; see review-account.mjs).
+    const made = q.userByEmail.get(account.email);
+    if (made) {
+      if (made.password !== account.password) q.setPassword.run(account.password, made.id);
+      continue;
+    }
+    if (q.userByName.get(account.username)) continue;
+    // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
+    const id = randomUUID();
+    q.insertUser.run(id, account.email, account.username, account.password, now(), now());
+    joinEveryoneServer(id);
+  }
+
+  return app;
+}

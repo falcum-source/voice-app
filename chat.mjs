@@ -1,0 +1,2132 @@
+// Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
+// Replies, reactions (any emoji, several per person), "Seen by" under your newest message, who is typing, editing,
+// and deleting for everyone or only for you.
+//
+// New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
+// of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
+// someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { liveEntries } from './live.mjs';
+import { shownName } from './db.mjs';
+import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
+import { hasLink } from './links.mjs';
+
+export const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+/// How many different emojis one person can put on a message, and how many different ones a message can have.
+const MAX_REACTIONS_EACH = 20;
+const MAX_REACTION_KINDS = 20;
+// One emoji, as people see it: a picture character with its skin tone, variation and joined parts (👍🏽, ❤️, 👨‍👩‍👧),
+// a flag (🇳🇱) or a keycap (1️⃣).
+const EMOJI = '(?:\\p{Regional_Indicator}{2}|[0-9#*]\\ufe0f?\\u20e3|\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*(?:\\u200d\\p{Extended_Pictographic}[\\ufe0f\\p{Emoji_Modifier}]*)*)';
+export const isEmoji = value => value.length <= 32 && new RegExp(`^${EMOJI}$`, 'u').test(value);
+export const emojisIn = text => text.match(new RegExp(EMOJI, 'gu')) ?? [];
+const RECENT_EMOJIS = 5;
+const MAX_CHANNELS = 30;
+const PAGE = 50;
+const MAX_TEXT = 2000;
+const MAX_PINS = 50;
+// The waits slow mode can be set to, in seconds (0: off), as the app offers them.
+export const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
+const TYPING_MS = 6000;
+const WAIT_MS = 25000;
+export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
+// A video's first frame, sent by the app for an encrypted video (a small JPEG, scrambled).
+const MAX_POSTER_BYTES = 1024 * 1024;
+export const MAX_ALBUM = 10; // the most pictures and videos sent together in one message
+export const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// A voice message is up to 15 minutes; even uncompressed (the website's WAV, 16 kHz mono) that fits in 32 MB.
+export const MAX_VOICE_BYTES = 32 * 1024 * 1024;
+export const MAX_VOICE_MS = 15 * 60e3;
+// What a reply quotes in place of a message the viewer can't see.
+export const HIDDEN_TEXT = 'Message hidden';
+// What kind of picture some bytes are (PNG, JPEG, WebP or GIF), from their first bytes; undefined for anything else.
+// End-to-end encrypted DMs and group chats: the app sends `cipher` (base64 of the scrambled words) and `enc` (the
+// version of the conversation's key) instead of `text`, and pictures scrambled the same way. The server keeps them as
+// they come and can't read them. Apps from before encryption say nothing about it (the x-e2ee header) and get
+// LOCKED_TEXT instead, as they couldn't show them anyway.
+export const LOCKED_TEXT = '🔒 Encrypted message. Update Destinova to read it.';
+const MAX_CIPHER = 12000; // 2000 characters of up to 4 bytes, scrambled, in base64
+// Whole groups of 4 only: the apps' base64 decoder throws on anything else, which broke the chat (and DM list) for everyone in it.
+export const isCipher = value => typeof value === 'string' && value.length >= 40 && value.length <= MAX_CIPHER && value.length % 4 === 0 &&
+  /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+export const readsEncrypted = req => req.get('x-e2ee') === '1';
+
+// Whether a message's words are only a link to a GIF (the app's GIF picker sends GIPHY's; as isLoneGifLink in the
+// app's gif_picker.dart): the app shows the GIF, so its notification says "Sent a GIF".
+const GIF_LINK = /^https?:\/\/(?:[^\s/]+\/[^\s?#]*\.gif(?:[?#]\S*)?|(?:www\.)?giphy\.com\/(?:gifs|stickers)\/\S+|(?:media\d*|i)\.giphy\.com\/\S+|(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/\S+)$/i;
+export const isLoneGifLink = words => GIF_LINK.test(String(words ?? '').trim());
+
+export function pictureType(bytes) {
+  if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+}
+
+// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; undefined for anything else.
+export function videoType(bytes) {
+  if (bytes.subarray(4, 8).toString('latin1') === 'ftyp') return bytes.subarray(8, 12).toString('latin1') === 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'video/webm';
+}
+
+// What kind of recording some bytes are (M4A/AAC, Ogg, WebM, WAV or MP3), from their first bytes; undefined for
+// anything else.
+export function audioType(bytes) {
+  if (bytes.length < 12) return undefined;
+  if (bytes.subarray(4, 8).toString('latin1') === 'ftyp') return 'audio/mp4';
+  if (bytes.subarray(0, 4).toString('latin1') === 'OggS') return 'audio/ogg';
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'audio/webm';
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WAVE') return 'audio/wav';
+  if (bytes.subarray(0, 3).toString('latin1') === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+}
+
+// A file's name as people sent it, made safe to show and to save: no folders, no characters Windows refuses, no
+// invisible ones, not too long (the end, with its extension, is kept). 'file' when nothing is left.
+export function fileName(value) {
+  let name = String(value ?? '').split(/[\\/]/).pop()
+    .replace(/[\u0000-\u001f\u007f<>:"|?*​-‏‪-‮⁦-⁩]/g, '').replace(/\s+/g, ' ').trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (name.length > 120) {
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
+    name = name.slice(0, 120 - extension.length).trim() + extension;
+  }
+  return name || 'file';
+}
+
+// What a file says it is (its MIME type, as the app guessed from its name) when it looks like one; else plain bytes.
+const fileType = value => {
+  const type = String(value ?? '').toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,100}$/.test(type) ? type : 'application/octet-stream';
+};
+
+// Which app the person asking uses (web, windows, android, ios; null: an older app that doesn't say) and its build
+// number (x-app-build; null if it doesn't say), for the length of their request (see app.mjs). An update's post for
+// one platform's build is only shown there, and in an app only once it has that build (see viewerHasBuild).
+export const viewer = new AsyncLocalStorage();
+export function viewerBuild(req) {
+  const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
+  return Number.isSafeInteger(build) && build > 0 ? build : null;
+}
+// Whether the person asking may see an update post made for app build [build] (null: any). The website always
+// may (it's updated as it's posted); an app only once it has that build or a newer one, so nobody hears of an update
+// they can't get yet (an iPhone build takes Apple a while). Older apps don't say their build: they see it once updated.
+// Outside a request (no viewer): yes.
+function viewerHasBuild(build) {
+  const store = viewer.getStore();
+  if (build == null || !store || store.platform === 'web') return 1;
+  return (store.build ?? 0) >= build ? 1 : 0;
+}
+export function viewerPlatform(req) {
+  const said = String(req.get('x-platform') ?? '').toLowerCase();
+  if (['web', 'windows', 'android', 'ios'].includes(said)) return said;
+  return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
+}
+
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
+  keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
+  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media }) {
+  db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
+  db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
+  const q = {
+    channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode, links_only FROM channels
+      WHERE group_id = ?
+      ORDER BY position IS NULL, position, created_at, id`),
+    channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
+    channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
+    // A new channel goes at the end (after the voice rooms too: channels and rooms share one order in a category).
+    insertChannel: db.prepare(`INSERT INTO channels (id, group_id, name, created_at, position, kind)
+      VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM channels WHERE group_id = ?5
+        UNION ALL SELECT position FROM rooms WHERE group_id = ?5)), ?6)`),
+    setCategory: db.prepare('UPDATE channels SET category_id = ? WHERE id = ?'),
+    categoryIn: db.prepare('SELECT id FROM categories WHERE id = ? AND group_id = ?'),
+    auditChannels: db.prepare("SELECT id FROM channels WHERE group_id = ? AND kind = 'audit'"),
+    setPosition: db.prepare('UPDATE channels SET position = ? WHERE id = ? AND group_id = ?'),
+    setAccess: db.prepare('UPDATE channels SET view_roles = ?, send_roles = ? WHERE id = ?'),
+    group: db.prepare('SELECT * FROM groups WHERE id = ?'),
+    myRoles: db.prepare('SELECT role_id FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    categoryRoles: db.prepare('SELECT view_roles FROM categories WHERE id = ?'),
+    roleIds: db.prepare('SELECT id FROM roles WHERE group_id = ?'),
+    renameChannel: db.prepare('UPDATE channels SET name = ? WHERE id = ?'),
+    deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
+    // Messages from people you blocked, ones you deleted for yourself and ones deleted for everyone are left out.
+    page: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+      ORDER BY m.seq DESC LIMIT ?`),
+    message: db.prepare('SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?'),
+    useEmoji: db.prepare(`INSERT INTO recent_emojis (user_id, emoji, used_at) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, emoji) DO UPDATE SET used_at = excluded.used_at`),
+    recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
+    dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
+      (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded, no_reply_ping) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
+    insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
+      wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
+    pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
+      FROM pictures WHERE id = ?`),
+    poster: db.prepare('SELECT channel_id, poster, enc FROM pictures WHERE id = ?'),
+    setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
+    attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
+    isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
+    attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
+    pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
+    insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
+      VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
+    attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
+    dropPicture: db.prepare('DELETE FROM pictures WHERE id = ?'),
+    setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
+    // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
+    dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
+    setNoEmbeds: db.prepare('UPDATE messages SET no_embeds = ? WHERE id = ?'),
+    editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
+    eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
+    hidden: db.prepare('SELECT 1 FROM hidden_messages WHERE user_id = ? AND message_id = ?'),
+    hide: db.prepare('INSERT OR IGNORE INTO hidden_messages (user_id, message_id) VALUES (?, ?)'),
+    reactionsOn: db.prepare(`SELECT r.message_id, r.user_id, r.emoji, u.username FROM reactions r JOIN users u ON u.id = r.user_id
+      WHERE r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.rowid`),
+    react: db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)'),
+    unreact: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ?'),
+    unreactOne: db.prepare('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?'),
+    reactionKinds: db.prepare('SELECT COUNT(DISTINCT emoji) AS n FROM reactions WHERE message_id = ?'),
+    dropReactions: db.prepare('DELETE FROM reactions WHERE message_id = ?'),
+    latestSeq: db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE channel_id = ?'),
+    reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
+      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ?`),
+    markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
+    readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
+    // Someone joining a server starts with everything already in it read (in a tickets channel, its tickets), so
+    // only what's posted after they joined lights up.
+    markGroupRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at)
+      SELECT id, @me, n, @at FROM (SELECT c.id, MAX(COALESCE((SELECT MAX(seq) FROM messages m WHERE m.channel_id = c.id), 0),
+        COALESCE((SELECT MAX(number) FROM tickets t WHERE t.channel_id = c.id), 0)) AS n FROM channels c WHERE c.group_id = @group)
+      WHERE n > 0
+      ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
+    // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
+    // Ones you deleted for yourself don't count either: the chat never loads them, so reading it can't mark them read.
+    // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
+    // owner should see them light up too.
+    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
+        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT 100))
+      -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
+        AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT 100)) AS n,
+      c.kind, c.ticket_settings
+      FROM channels c WHERE c.group_id = @group`),
+    // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
+    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
+      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM messages m
+      JOIN channels c ON c.id = m.channel_id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
+      WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
+        AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = ?), 0)
+        AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+      ORDER BY m.seq DESC LIMIT 500`),
+    usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
+    pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
+    pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
+    // A channel's pinned messages, newest pin first (not from people you blocked, nor ones you deleted for yourself).
+    pins: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+      ORDER BY m.pinned_at DESC LIMIT ?`),
+    follows: db.prepare('SELECT channel_id, follow FROM channel_follows WHERE user_id = ?'),
+    setFollow: db.prepare(`INSERT INTO channel_follows (channel_id, user_id, follow) VALUES (?, ?, ?)
+      ON CONFLICT (channel_id, user_id) DO UPDATE SET follow = excluded.follow`),
+    // The updates channels you follow that have an update you haven't read.
+    newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
+      WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
+        AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)))`),
+    notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
+    pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
+    memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
+    last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, m.kind, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id = ? AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+      ORDER BY m.seq DESC LIMIT 1`),
+    otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
+    blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
+    blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
+    friendsOnlyBlocks: db.prepare(`SELECT 1 FROM users u WHERE u.id = ? AND u.dms_friends_only = 1
+      AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id)`),
+    // They take message requests (dms_friends_only 2), aren't friends with you, and declined your DM.
+    requestDeclined: db.prepare(`SELECT 1 FROM users u JOIN dm_requests r ON r.user_id = u.id AND r.group_id = ? AND r.state = 'declined'
+      WHERE u.id = ? AND u.dms_friends_only = 2 AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id)`),
+    // Writing in a DM answers its request, if it was one.
+    acceptRequest: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, 'accepted')
+      ON CONFLICT (group_id, user_id) DO UPDATE SET state = 'accepted'`),
+    setSlowMode: db.prepare('UPDATE channels SET slow_mode = ? WHERE id = ?'),
+    setLinksOnly: db.prepare('UPDATE channels SET links_only = ? WHERE id = ?'),
+    // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
+    // count, so deleting a message doesn't get around slow mode).
+    lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
+      ORDER BY seq DESC LIMIT 1`),
+    blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
+  };
+
+  // ---------- Live marks: what each open channel waits on ----------
+  const bootId = randomBytes(4).toString('hex');
+  // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }; channels nobody follows are
+  // dropped now and then (see live.mjs).
+  const lives = liveEntries(now, { busy: entry => entry.typing.size > 0, fresh: () => ({ typing: new Map() }) });
+  const live = lives.map;
+  const liveOf = id => lives.entry(id);
+  const markOf = id => `${bootId}.${lives.value(id)}`;
+  setInterval(() => lives.prune(), 5 * 60e3).unref?.();
+  // Marks emoji as just used by someone, in order (the last one ends up the most recent); keeps their latest 20.
+  function useEmojis(userId, emojis) {
+    if (!emojis.length) return;
+    const t = now();
+    emojis.forEach((emoji, i) => q.useEmoji.run(userId, emoji, t - emojis.length + i + 1));
+    q.dropOldEmojis.run(userId, userId);
+  }
+
+  function bump(id) {
+    const entry = liveOf(id);
+    entry.version = lives.next();
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  }
+  // Waits until the channel's mark is not `mark` anymore (or WAIT_MS pass, or the request goes away).
+  function waitForChange(id, mark, req, ms = WAIT_MS) {
+    if (!mark || mark !== markOf(id)) return Promise.resolve();
+    return new Promise(resolve => {
+      const entry = liveOf(id);
+      const done = () => { clearTimeout(timer); entry.waiters.delete(done); req.off('close', done); resolve(); };
+      const timer = setTimeout(done, ms);
+      entry.waiters.add(done);
+      req.once('close', done);
+    });
+  }
+  function setTyping(channelId, user, typing) {
+    const entry = liveOf(channelId);
+    const was = entry.typing.get(user.id);
+    clearTimeout(was?.timer);
+    if (!typing) {
+      entry.typing.delete(user.id);
+      if (was) bump(channelId);
+      return;
+    }
+    const timer = setTimeout(() => { entry.typing.delete(user.id); bump(channelId); }, TYPING_MS);
+    timer.unref?.();
+    entry.typing.set(user.id, { name: user.username, until: now() + TYPING_MS, timer });
+    if (!was) bump(channelId);
+  }
+
+  // In a DM, someone who blocked you (or whom you blocked) can't be messaged, nor old messages to them edited.
+  const blockedBetween = (a, b) => Boolean(q.blockedEither.get(a, b, b, a));
+  function mayWriteIn(group, userId) {
+    notMuted(group, userId);
+    if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
+      fail(403, 'You can’t message this person.');
+    }
+    // They only take messages from friends (Privacy & safety), and this person isn't one.
+    if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => q.friendsOnlyBlocks.get(o.user_id, userId))) {
+      fail(403, 'This person only takes messages from friends.');
+    }
+    if (group.kind === 'dm') {
+      if (q.otherMembers.all(group.id, userId).some(o => q.requestDeclined.get(group.id, o.user_id, userId))) {
+        fail(403, 'This person didn’t accept your message request.');
+      }
+      q.acceptRequest.run(group.id, userId);
+    }
+  }
+
+  /// Someone muted in a server (/mute) can't write or react in its channels until it ends.
+  function notMuted(group, userId) {
+    const until = group.kind === 'server' ? mutedUntil(group.id, userId) : null;
+    if (until == null) return;
+    const minutes = Math.max(1, Math.ceil((until - now()) / 60e3));
+    const left = minutes < 120 ? `${minutes} more minute${minutes === 1 ? '' : 's'}`
+      : minutes < 48 * 60 ? `${Math.ceil(minutes / 60)} more hours` : `${Math.ceil(minutes / 1440)} more days`;
+    fail(403, `You’re muted in this server for ${left}.`);
+  }
+
+  // ---------- Slow mode and the word filter ----------
+  // Slow mode makes everyone wait between messages in a channel; those who can manage messages or channels don't
+  // (they're the ones keeping it calm, and may need to answer quickly), nor roles given 'Ignore slow mode'.
+  const slowModeOf = channel => (SLOW_MODES.includes(channel.slow_mode) ? channel.slow_mode : 0);
+  const slowModeExempt = (group, userId) =>
+    can(group, userId, 'bypass_slow_mode') || can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  /// How many milliseconds [userId] still has to wait before writing in [channel] (0: they can write now).
+  function slowModeLeft(channel, group, userId) {
+    const seconds = group.kind === 'server' ? slowModeOf(channel) : 0;
+    if (!seconds || slowModeExempt(group, userId)) return 0;
+    const last = q.lastSent.get(userId, channel.id)?.created_at;
+    return last == null ? 0 : Math.max(0, last + seconds * 1000 - now());
+  }
+  // "12 seconds", or "4 minutes" for longer waits (rounded up, so it's never too soon).
+  const waitWords = ms => {
+    const seconds = Math.max(1, Math.ceil(ms / 1000));
+    if (seconds <= 90) return `${seconds} second${seconds === 1 ? '' : 's'}`;
+    const minutes = Math.ceil(seconds / 60);
+    return `${minutes} minutes`;
+  };
+  const slowModeWords = seconds => (seconds < 60 ? `${seconds} seconds`
+    : seconds < 3600 ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}` : '1 hour');
+  /// Refuses a message sent too soon in a slow-mode channel. The words say how long is left, so apps from before slow
+  /// mode (which only show the error) still make sense of it.
+  function notTooSoon(channel, group, userId) {
+    const left = slowModeLeft(channel, group, userId);
+    if (left > 0) fail(429, `Slow mode: you can send another message in ${waitWords(left)}.`);
+  }
+  /// Refuses words that have one of the server's blocked words (Server settings → Word filter), or, with its
+  /// profanity filter on, swearing or a slur from the built-in list. It applies to
+  /// everyone, moderators and the owner too: it's the server's rule, the same for all, and a moderator can still word
+  /// a warning without the word itself. Encrypted messages are only in DMs and group chats, which have no filter.
+  /// The refusal doesn't repeat the word. It may also count as a strike against them (a warning, a mute or a kick: see
+  /// the server's word filter settings), which the refusal says.
+  function allowedWords(group, words, enc, userId, channelId) {
+    if (group.kind !== 'server' || enc || !words) return;
+    const s = q.blockedWords.get(group.id);
+    const list = String(s?.blocked_words ?? '').split('\n').filter(Boolean);
+    if (hasBlockedWord(words, list) || (s?.profanity_filter && hasProfanity(words))) {
+      const more = onBlockedWord(group, userId, channelId);
+      fail(400, more ? `${BLOCKED_TEXT} ${more}` : BLOCKED_TEXT);
+    }
+  }
+  /// Refuses a message with a link from someone whose role can't send links (Server settings → Roles). Returns whether
+  /// their links show no card (a role with "No link previews"), to keep with the message.
+  function allowedLinks(group, userId, words, enc) {
+    if (group.kind !== 'server' || enc) return false;
+    const limits = linkLimits(group, userId);
+    if (limits.noLinks && hasLink(words)) fail(403, 'Your role doesn’t let you send links in this server.');
+    return limits.noEmbeds;
+  }
+  /// Links only: a server channel where every message has to have a link in it (pictures, files and polls without one
+  /// are refused too). Those who can manage messages or channels can still write anything there, to explain the
+  /// channel or answer.
+  const linksOnly = (channel, group) => group.kind === 'server' && channel.links_only === 1;
+  const linksOnlyExempt = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  function onlyLinks(channel, group, userId, words) {
+    if (!linksOnly(channel, group) || linksOnlyExempt(group, userId) || hasLink(words)) return;
+    fail(400, `#${channel.name} is for links only: put a link in your message.`);
+  }
+
+  // ---------- Shapes sent to the app ----------
+  const pictureShape = id => {
+    const p = q.pictureInfo.get(id);
+    return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }), ...(p.has_poster && { poster: true }) }
+      : undefined;
+  };
+  // The error for an upload that's too big, as the server's other errors are.
+  const tooBig = message => {
+    try {
+      fail(413, message);
+    } catch (error) {
+      return error;
+    }
+  };
+  const isVideo = pictureId => q.isVideo.get(pictureId)?.video === 1;
+  // A message's picture or video: as `picture`, or as `video` (so apps from before videos don't try to show one as a
+  // picture).
+  // Files and voice messages go as `file` and `voice`, which apps from before them don't know.
+  const attachment = pictureId => {
+    const kind = attachmentKind(pictureId);
+    if (kind) {
+      const p = q.attachmentInfo.get(pictureId);
+      return { [kind]: kind === 'file' ? fileShape(p) : voiceShape(p) };
+    }
+    return { [isVideo(pictureId) ? 'video' : 'picture']: pictureShape(pictureId) };
+  };
+  // A file or voice message ('file' or 'voice'); undefined for a picture or video.
+  const attachmentKind = pictureId => q.attachmentKind.get(pictureId)?.kind ?? undefined;
+  // A message's other pictures and videos, after its first (see more_pictures in db.mjs).
+  const morePictures = row => {
+    try {
+      const ids = JSON.parse(row.more_pictures ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  // Deletes a message's pictures, files and videos (all of them).
+  const dropPicturesOf = row => {
+    for (const id of [row.picture_id, ...morePictures(row)]) if (id) q.dropPicture.run(id);
+  };
+  // A file as the app shows it: its name and type (in an encrypted chat the name is scrambled and the type left out:
+  // the app works it out from the name), and its size. A voice message: its length (ms) and loudness bars.
+  const fileShape = p => ({ id: p.id, name: p.name ?? 'file', size: p.size,
+    ...(p.enc ? { enc: p.enc } : { type: p.type }) });
+  const voiceShape = p => ({ id: p.id, duration: p.duration ?? 0,
+    ...(p.wave && { wave: p.wave }), ...(p.enc && { enc: p.enc }) });
+  // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video, "File" or
+  // "Voice message").
+  const kindPreview = { file: '📎 File', voice: '🎤 Voice message' };
+  const isGif = pictureId => q.pictureMime.get(pictureId)?.type === 'image/gif';
+  const preview = row => row.text || (row.picture_id
+    ? (morePictures(row).length ? `📷 ${morePictures(row).length + 1} photos`
+      : kindPreview[attachmentKind(row.picture_id)]
+        ?? (isVideo(row.picture_id) ? '🎬 Video' : isGif(row.picture_id) ? '📷 GIF' : '📷 Photo')) : '');
+  // What a new message sends, for its notification when it has no words to show (or they're encrypted): "📷 Sent an
+  // image", "🎬 Sent a video", "📷 Sent a GIF" (an uploaded GIF, or only a GIF's link), "📷 Sent 3 images", a file or a
+  // voice message; null for one that's only words.
+  const sentNote = (picture, more, words, enc) => {
+    if (!picture) return !enc && isLoneGifLink(words) ? '📷 Sent a GIF' : null;
+    const kind = attachmentKind(picture.id);
+    if (kind === 'voice') return '🎤 Sent a voice message';
+    if (kind === 'file') return '📎 Sent a file';
+    const all = [picture, ...more];
+    if (all.length > 1) {
+      const videos = all.filter(p => p.video).length;
+      return videos === all.length ? `🎬 Sent ${all.length} videos`
+        : videos ? `📷 Sent ${all.length} images and videos` : `📷 Sent ${all.length} images`;
+    }
+    if (picture.video) return '🎬 Sent a video';
+    return !picture.enc && isGif(picture.id) ? '📷 Sent a GIF' : '📷 Sent an image';
+  };
+  // What apps from before files and voice messages show for one sent without words (they can't show the file).
+  const durationText = ms => `${Math.floor(ms / 60e3)}:${String(Math.floor(ms / 1e3) % 60).padStart(2, '0')}`;
+  const sizeText = bytes => bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const fallbackText = pictureId => {
+    const p = q.attachmentInfo.get(pictureId);
+    return p.kind === 'file' ? `📎 ${p.name} (${sizeText(p.size)}). Update Destinova to download it.`
+      : `🎤 Voice message (${durationText(p.duration ?? 0)}). Update Destinova to play it.`;
+  };
+  // An encrypted message's words: for apps that can open them, the scrambled words and the key version (the app
+  // makes its own preview); for older apps, a note to update.
+  const words = (row, encrypted, max) => {
+    if (!row.enc) return { text: preview(row).slice(0, max) };
+    if (!encrypted) return { text: LOCKED_TEXT };
+    return { text: '', cipher: row.text, enc: row.enc,
+      ...(row.picture_id && ({ file: { hasFile: true }, voice: { hasVoice: true } }[attachmentKind(row.picture_id)]
+        ?? (isVideo(row.picture_id) ? { hasVideo: true } : { hasPicture: true }))) };
+  };
+  // A reply to a message the viewer can't see (its writer is blocked, or they deleted it for themselves) doesn't quote it.
+  const replyPreview = (row, viewerId, encrypted) => {
+    if (!row) return { deleted: true };
+    if (row.deleted) return { id: row.id, username: row.username, deleted: true };
+    if (q.blocked.get(viewerId, row.user_id) || q.hidden.get(viewerId, row.id)) {
+      return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, text: HIDDEN_TEXT, hidden: true, mine: row.user_id === viewerId };
+    }
+    return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
+  };
+  function shape(rows, viewerId, encrypted = false) {
+    const reactions = new Map();
+    for (const r of q.reactionsOn.all(JSON.stringify(rows.map(row => row.id)))) {
+      const list = reactions.get(r.message_id) ?? [];
+      let group = list.find(g => g.emoji === r.emoji);
+      if (!group) list.push(group = { emoji: r.emoji, users: [], mine: false });
+      group.users.push(r.username);
+      if (r.user_id === viewerId) group.mine = true;
+      reactions.set(r.message_id, list);
+    }
+    const polls = pollsOf(rows.filter(row => !row.deleted).map(row => row.id), viewerId);
+    // Ones that pinged you through a role they @mention, or @everyone / @here (apps highlight them like an @you).
+    const pinged = new Set(q.pingsOf.all(viewerId, JSON.stringify(rows.map(row => row.id))).map(r => r.message_id));
+    return rows.map(row => ({
+      id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
+      text: row.deleted ? '' : row.text, at: row.created_at,
+      ...(row.enc && !row.deleted && (encrypted ? { text: '', cipher: row.text, enc: row.enc } : { text: LOCKED_TEXT })),
+      // A file or voice message without words: words for apps from before them, marked so newer apps leave them out.
+      ...(!row.enc && !row.deleted && !row.text && row.picture_id && attachmentKind(row.picture_id)
+        && { text: fallbackText(row.picture_id), textIsFallback: true }),
+      ...(row.edited_at && { editedAt: row.edited_at }),
+      ...(row.deleted && { deleted: true }),
+      ...(row.reply_to && !row.kind && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
+      // A notice about a message (a pin): that message's id, to go to it.
+      ...(row.reply_to && row.kind && { aboutId: row.reply_to }),
+      ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
+      // The rest of an album, each as { picture } or { video } (apps from before albums show only the first).
+      ...(row.more_pictures && !row.deleted && (encrypted || !row.enc) && {
+        more: morePictures(row).filter(id => pictureShape(id)).map(id => ({ [isVideo(id) ? 'video' : 'picture']: pictureShape(id) })),
+      }),
+      reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
+      ...(row.kind && { kind: row.kind }),
+      ...(row.forwarded && !row.deleted && { forwarded: true }),
+      ...(row.reply_to && row.no_reply_ping && !row.kind && { replyPing: false }),
+      // Sent by someone whose role has "No link previews": apps show its links without cards.
+      ...(row.no_embeds && !row.deleted && { noEmbeds: true }),
+      ...(row.pinned_at && !row.deleted && { pinned: true }),
+      ...(polls.has(row.id) && { poll: polls.get(row.id) }),
+      ...(pinged.has(row.id) && !row.deleted && { pingedMe: true }),
+    }));
+  }
+
+  // The words of a message being sent or edited: plain `text`, or (DMs and group chats) `cipher` with the key
+  // version `enc` it was scrambled with.
+  function messageWords(req, group) {
+    if (req.body.cipher == null) {
+      const words = String(req.body.text ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+      if (words.length > MAX_TEXT) fail(400, `Messages can be up to ${MAX_TEXT} characters.`);
+      return { words, enc: null };
+    }
+    return { words: isCipher(req.body.cipher) ? req.body.cipher : fail(400, 'That encrypted message isn’t valid.'), enc: encVersion(req.body.enc, group) };
+  }
+  function encVersion(value, group) {
+    const enc = Number(value);
+    if (group.kind === 'server' || !Number.isInteger(enc) || enc < 1 || !keyVersion(group.id, enc)) fail(400, 'That conversation’s key has changed. Try again.');
+    return enc;
+  }
+
+  // ---------- Who can see and write in a server's channel ----------
+  // A channel can be for some roles only (view_roles), and writing in it for some roles only (send_roles). The owner,
+  // admins and whoever can manage channels always can, so nobody can lock out the people who set it.
+  // Its type (kind) limits it further: an announcement channel only takes messages from those who can manage messages,
+  // a rules channel only from those who can manage channels, and an audit log only from the server itself (what
+  // moderators do); it's seen by moderators, and by the roles it's opened to.
+  const roleList = value => (value == null ? null : String(value).split(',').filter(Boolean));
+  const MODERATOR_PERMISSIONS = ['manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'mute', 'disconnect'];
+  // A channel in a private category is only for that category's roles as well (both have to let you in).
+  function access(channel, group, userId) {
+    if (group.kind !== 'server') return { view: true, send: true };
+    const viewRoles = roleList(channel.view_roles);
+    const sendRoles = roleList(channel.send_roles);
+    const manager = can(group, userId, 'manage_channels');
+    let mine = null;
+    const has = list => (mine ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id)), list.some(id => mine.has(id)));
+    const categoryRoles = channel.category_id ? roleList(q.categoryRoles.get(channel.category_id)?.view_roles) : null;
+    const inCategory = manager || !categoryRoles || has(categoryRoles);
+    if (channel.kind === 'audit') {
+      const view = inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
+      return { view, send: false };
+    }
+    let view = true, send = true;
+    if (!manager) {
+      view = inCategory && (!viewRoles || has(viewRoles));
+      send = view && (!sendRoles || has(sendRoles));
+    }
+    if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
+    if (channel.kind === 'rules') send &&= manager;
+    return { view, send };
+  }
+  /// Whether someone can see a server's voice room or category ([place]: its row, with view_roles and, for a room,
+  /// category_id): everyone unless it's private (view_roles) or in a private category; then only those roles. The owner,
+  /// admins and whoever can manage channels always can.
+  function seesPlace(place, group, userId) {
+    if (!place || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+    const own = roleList(place.view_roles);
+    const category = place.category_id ? roleList(q.categoryRoles.get(place.category_id)?.view_roles) : null;
+    if (!own && !category) return true;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return [own, category].every(list => !list || list.some(id => mine.has(id)));
+  }
+  /// Whether someone can join a server's voice room: they see it, and it's open to everyone who sees it (join_roles
+  /// null) or they have one of its join roles. The owner, admins and whoever can manage channels always can.
+  function joinsRoom(room, group, userId) {
+    if (!seesPlace(room, group, userId)) return false;
+    if (!room || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+    const join = roleList(room.join_roles);
+    if (!join) return true;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return join.some(id => mine.has(id));
+  }
+  /// Role ids for a place's view_roles from a request's value: null (everyone) or a list of the server's roles
+  /// (others dropped; an empty list leaves only those who can manage channels).
+  function viewRolesIn(groupId, value) {
+    if (value == null) return null;
+    if (!Array.isArray(value)) fail(400, 'Choose roles.');
+    const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+    return [...new Set(value.map(String).filter(id => roles.has(id)))].join(',');
+  }
+  /// For those who can manage channels: the roles a place is private to (only ones that still exist), or null.
+  function viewRolesOf(place, groupId, column = 'view_roles') {
+    const list = roleList(place[column]);
+    if (!list) return null;
+    const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+    return list.filter(id => roles.has(id));
+  }
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates'];
+  const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
+
+  /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
+  /// [actorId]'s line.
+  // What a deleted message said, for the audit log: “its words” (cut short) and whether it had a picture.
+  function quoteOf(message) {
+    const words = message.enc ? '' : String(message.text ?? '').replace(/\s+/g, ' ').trim();
+    const cut = words.length > 150 ? `${words.slice(0, 150)}…` : words;
+    const kind = message.picture_id && attachmentKind(message.picture_id);
+    const what = kind === 'voice' ? 'voice message' : kind || (message.picture_id && isVideo(message.picture_id) ? 'video' : 'picture');
+    return `${cut ? `: “${cut}”` : ''}${message.picture_id ? (cut ? ` (with a ${what})` : ` (a ${what})`) : ''}`;
+  }
+  // A line in each of the server's audit logs. With `picture`: a copy of that picture goes with it (kept there after
+  // the original is deleted).
+  const copyPicture = db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached)
+    SELECT ?, ?, user_id, image, type, width, height, created_at, 1 FROM pictures WHERE id = ? AND enc IS NULL AND video = 0 AND kind IS NULL`);
+  function audit(groupId, actorId, words, { picture = null } = {}) {
+    for (const { id } of q.auditChannels.all(groupId)) {
+      const copy = picture ? randomUUID() : null;
+      const copied = copy && copyPicture.run(copy, id, picture).changes > 0;
+      postNotice(id, actorId, 'audit', words, { picture: copied ? copy : null });
+    }
+  }
+  // The channels of a server you can see (in their order).
+  function visibleChannels(groupId, userId) {
+    const group = q.group.get(groupId);
+    return q.channels.all(groupId).filter(c => !group || access(c, group, userId).view);
+  }
+
+  // A channel you can see ({ send: true }: and write in), with its group.
+  function channelFor(req, id = req.params.channelId, { send = false } = {}) {
+    const channel = q.channel.get(id);
+    if (!channel) fail(404, 'That channel was not found.');
+    const group = memberGroup(req, channel.group_id);
+    const allowed = access(channel, group, req.user.id);
+    if (!allowed.view) fail(404, 'That channel was not found.');
+    if (send && !allowed.send) fail(403, `You can’t send messages in #${channel.name}.`);
+    return { channel, group };
+  }
+  function messageFor(req) {
+    const message = q.message.get(req.params.messageId);
+    if (!message) fail(404, 'That message is gone.');
+    const { channel, group } = channelFor(req, message.channel_id);
+    return { message, channel, group };
+  }
+  // Channel names like Discord's: lower case, with dashes instead of spaces.
+  const channelName = value => text(value, { max: 32, name: 'Channel name' }).toLowerCase().replace(/[\s#]+/g, '-').replace(/^-+|-+$/g, '') || fail(400, 'Choose a channel name.');
+
+  // Who a new server message pings: those it @names and whoever it replies to (unless `replyTo` is null because the
+  // reply's ping is off), if they can see the channel.
+  // With `tagged`, the ones it @names (or tags through a role) are added to that set; the rest only get a reply.
+  function pingedBy(channel, group, senderId, words, replyTo, extra = [], tagged = null) {
+    const ids = new Set(extra);
+    for (const id of extra) tagged?.add(id);
+    if (replyTo) {
+      const original = q.message.get(replyTo);
+      if (original) ids.add(original.user_id);
+    }
+    const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
+      .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
+    if (named.size) {
+      for (const m of q.memberNames.all(group.id)) {
+        if (named.has(shownName(m.username).toLowerCase())) { ids.add(m.id); tagged?.add(m.id); }
+      }
+    }
+    ids.delete(senderId);
+    // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
+    return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
+  }
+
+  // ---------- What the group page shows ----------
+  // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
+  // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
+  // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices,
+  // and in `tags.latest` the newest of them (who sent it and its words, for the notification).
+  function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
+    const username = shownName(q.usernameOf.get(userId)?.username);
+    const counts = new Map();
+    if (!username) return counts;
+    const named = namesYou(username);
+    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
+      if (!visible.has(row.channel_id)) continue;
+      const tagged = named.test(row.text) || row.role_ping === 1;
+      if (row.reply_user === userId || tagged) {
+        counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
+        if (tags && !tags.latest && row.username) tags.latest = { username: row.username, text: (row.text ?? '').slice(0, 200) };
+      }
+      if (tagged && tags) tags.n++;
+    }
+    return counts;
+  }
+  // Whether some words @name [username] (and not someone whose name only starts the same).
+  const namesYou = username => new RegExp(`(?<![\\w@])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_]|\\.[A-Za-z0-9_])`, 'i');
+
+  // ---------- Inbox: the messages that tagged you ----------
+  // Across all your servers (or one: ?groupId=), newest first, read or not, sent since you joined: those that @name you, ping you through a
+  // role or @everyone / @here, or reply to you, in channels you can see. ?beforeSeq= gets the next page. Each says
+  // its server and channel, whether you've read it yet (`unread`), and why it's here (`reason`: 'mention' or 'reply').
+  const INBOX_PAGE = 30;
+  const INBOX_BATCH = 300;
+  const inboxGroups = db.prepare(`SELECT g.id, g.name FROM groups g JOIN members m ON m.group_id = g.id
+    WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`);
+  const inboxRows = db.prepare(`SELECT m.*, u.username, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user,
+      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = @me) AS role_ping,
+      m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = @me), 0) AS is_unread
+    FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to
+    WHERE m.channel_id IN (SELECT value FROM json_each(@channels)) AND m.seq < @before AND m.user_id != @me
+      AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
+      AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+      AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
+      -- Only since you joined that server: tags from before (or from an earlier time you were in it) aren't for you now.
+      AND m.created_at >= (SELECT mb.joined_at FROM members mb JOIN channels ch ON ch.group_id = mb.group_id
+        WHERE ch.id = m.channel_id AND mb.user_id = @me)
+      AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+      AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
+    ORDER BY m.seq DESC LIMIT ${INBOX_BATCH}`);
+  function inbox(req) {
+    const me = req.user.id;
+    const username = shownName(q.usernameOf.get(me)?.username);
+    let groups = inboxGroups.all(me);
+    if (req.query.groupId) {
+      groups = groups.filter(g => g.id === String(req.query.groupId));
+      if (!groups.length) fail(404, 'That server was not found.');
+    }
+    const channels = new Map();
+    for (const g of groups) for (const c of visibleChannels(g.id, me)) channels.set(c.id, { channel: c, group: g });
+    const named = namesYou(username);
+    const found = [];
+    let before = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
+    let exhausted = false;
+    // Rows the words only might tag you in are checked here; a batch can hold few real ones, so a few batches at most.
+    for (let batch = 0; batch < 5 && found.length <= INBOX_PAGE; batch++) {
+      const rows = inboxRows.all({ me, name: username, before, channels: JSON.stringify([...channels.keys()]) });
+      for (const row of rows) {
+        const tagged = named.test(row.text) || row.role_ping === 1;
+        if (tagged || row.reply_user === me) found.push({ row, reason: tagged ? 'mention' : 'reply' });
+      }
+      if (rows.length < INBOX_BATCH) { exhausted = true; break; }
+      before = rows.at(-1).seq;
+    }
+    const more = found.length > INBOX_PAGE || !exhausted;
+    const page = found.slice(0, INBOX_PAGE);
+    const shaped = shape(page.map(f => f.row), me, readsEncrypted(req));
+    return {
+      messages: shaped.map((m, i) => {
+        const { row, reason } = page[i];
+        const { channel, group } = channels.get(row.channel_id);
+        return { ...m, channelId: channel.id, channelName: channel.name, groupId: group.id, groupName: group.name,
+          reason, ...(row.is_unread === 1 && { unread: true }) };
+      }),
+      more,
+      // Where the next page starts (also past rows that turned out not to tag you).
+      ...(more && { nextBeforeSeq: found.length > INBOX_PAGE ? page.at(-1).row.seq : before }),
+    };
+  }
+  // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
+  // can manage channels) which roles they're limited to.
+  function channelsFor(groupId, userId) {
+    const group = q.group.get(groupId);
+    const channels = visibleChannels(groupId, userId);
+    const visible = new Set(channels.map(c => c.id));
+    const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
+    const mentions = mentionCounts(groupId, userId, visible);
+    const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
+    const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
+    const existing = list => list && list.filter(id => roles.has(id));
+    const follows = new Map(q.follows.all(userId).map(f => [f.channel_id, Boolean(f.follow)]));
+    const exempt = group?.kind === 'server' && slowModeExempt(group, userId);
+    return channels.map(c => ({
+      // An updates channel: whether you get a notification for each update (null: not asked yet).
+      id: c.id, name: c.name, kind: kindOf(c), unread: counts.get(c.id) ?? 0, mentions: mentions.get(c.id) ?? 0,
+      position: c.position ?? 0, ...(c.category_id && { categoryId: c.category_id }),
+      canSend: !group || access(c, group, userId).send,
+      ...(c.kind === 'updates' && { follow: follows.get(c.id) ?? null }),
+      ...(managing && { viewRoles: existing(roleList(c.view_roles)), sendRoles: existing(roleList(c.send_roles)) }),
+      // Slow mode (seconds between messages), and whether it leaves you out.
+      ...(group?.kind === 'server' && slowModeOf(c) && { slowMode: slowModeOf(c), ...(exempt && { slowModeExempt: true }) }),
+      // Links only, and whether it leaves you out.
+      ...(group && linksOnly(c, group) && { linksOnly: true, ...(linksOnlyExempt(group, userId) && { linksOnlyExempt: true }) }),
+    }));
+  }
+  // Each channel's unread count. In a private tickets channel others' tickets are only new to those who look after
+  // its tickets (the rest can't see them).
+  function unreadCounts(groupId, userId) {
+    const rows = q.unread.all({ me: userId, group: groupId });
+    if (!rows.some(row => row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private)) return rows;
+    const group = q.group.get(groupId);
+    return rows.map(row => (row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private
+      && !(group && managesTickets(group, userId, row)) ? { ...row, n: 0 } : row));
+  }
+  // For the server list: whether anything is new, and how many messages are for you.
+  function unreadOf(groupId, userId) {
+    const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
+    const unread = unreadCounts(groupId, userId).some(row => row.n > 0 && visible.has(row.id));
+    let mentions = 0;
+    const tags = { n: 0 };
+    if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
+    // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
+    const updates = unread ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
+    return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
+  }
+  const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
+  // Marks every channel you can see in a server, DM or group chat read up to its newest message (a tickets channel: its
+  // newest ticket). Returns how many channels it moved on.
+  function readAllIn(groupId, userId) {
+    const at = now();
+    let changed = 0;
+    for (const c of visibleChannels(groupId, userId)) {
+      const newest = c.kind === 'tickets' ? tq.newest.get(c.id).n : q.latestSeq.get(c.id).seq ?? 0;
+      if (newest > (q.readSeq.get(c.id, userId)?.seq ?? 0)) {
+        q.markRead.run(c.id, userId, newest, at);
+        bump(c.id);
+        changed++;
+      }
+    }
+    return changed;
+  }
+  const markGroupRead = (groupId, userId) => q.markGroupRead.run({ group: groupId, me: userId, at: now() });
+  /// A channel made by importing a server: [name] tidied like any channel name; viewRoles / sendRoles are role ids or null.
+  function importChannel(groupId, { name, kind = 'text', viewRoles = null, sendRoles = null, categoryId = null }) {
+    let tidy;
+    try { tidy = channelName(name); } catch { tidy = 'channel'; }
+    const id = randomUUID();
+    q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' ? kind : null);
+    if (categoryId) q.setCategory.run(categoryId, id);
+    if (viewRoles || sendRoles) q.setAccess.run(viewRoles?.join(',') ?? null, sendRoles?.join(',') ?? null, id);
+    return id;
+  }
+  const addFirstChannel = (groupId, name = 'general', categoryId = null) => {
+    const id = randomUUID();
+    q.insertChannel.run(id, groupId, name, now(), groupId, null);
+    if (categoryId) q.setCategory.run(categoryId, id);
+  };
+  /// The category [value] names in [groupId] (null for none); fails when it isn't one of the server's.
+  const categoryOf = (groupId, value) => {
+    if (value == null || value === '') return null;
+    if (!q.categoryIn.get(String(value), groupId)) fail(404, 'That category is gone.');
+    return String(value);
+  };
+  const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
+  // The newest message in a channel, for the DM list. `kind`: it's a line the server wrote (a call's), which the app
+  // shows in its own words.
+  function lastMessage(channelId, viewerId, encrypted = false) {
+    const row = channelId && q.last.get(channelId, viewerId, viewerId);
+    if (!row) return null;
+    return { ...(row.deleted ? { text: '' } : words(row, encrypted, 120)), deleted: Boolean(row.deleted), at: row.created_at,
+      username: row.username, mine: row.user_id === viewerId, ...(row.kind && { kind: row.kind }) };
+  }
+
+  // ---------- Searching messages ----------
+  // `q`: words that must all be in the message (in any order, any case); `from`: whose (a user id, or a name with or
+  // without its #tag); `after` / `before`: when (milliseconds, or a date the browser can read), `after` counting from
+  // that moment and `before` up to it; `beforeSeq`: the next page, older than that message. Newest first,
+  // SEARCH_PAGE at a time.
+  // Left out: deleted messages, ones you deleted for yourself, those of people you blocked, and lines the server
+  // writes about joining, leaving, calls and levels (the audit log's and updates' lines are kept: they're worth
+  // finding). End-to-end encrypted messages can't be searched here (the server can't read them): `encrypted` says some
+  // were skipped, and the app searches the ones it has opened itself.
+  const SEARCH_PAGE = 50;
+  const likeWord = word => `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;
+  function searchTime(value, name) {
+    if (value == null || value === '') return null;
+    const ms = /^\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value));
+    return Number.isFinite(ms) ? ms : fail(400, `That ${name} date isn’t valid.`);
+  }
+  function search(req, group, channels) {
+    const words = String(req.query.q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 10).map(w => w.slice(0, 100));
+    const from = String(req.query.from ?? '').trim().replace(/^@/, '').slice(0, 64);
+    const after = searchTime(req.query.after, 'after');
+    const before = searchTime(req.query.before, 'before');
+    if (!words.length && !from) fail(400, 'Type some words to search for, or whose messages.');
+    const beforeSeq = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
+    const ids = JSON.stringify(channels.map(c => c.id));
+    const params = [ids, beforeSeq, req.user.id, req.user.id];
+    let where = '';
+    for (const word of words) {
+      where += " AND m.text LIKE ? ESCAPE '\\'";
+      params.push(likeWord(word));
+    }
+    if (from) {
+      // A name matches with any #tag after it (or none, for older accounts and the exact handle).
+      where += " AND (m.user_id = ? OR u.username = ? OR u.username LIKE ? ESCAPE '\\')";
+      params.push(from, from, `${from.replace(/[\\%_]/g, c => `\\${c}`)}#____`);
+    }
+    if (after != null) { where += ' AND m.created_at >= ?'; params.push(after); }
+    if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
+    const rows = db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
+      WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
+        AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
+      ORDER BY m.seq DESC LIMIT ${SEARCH_PAGE + 1}`).all(...params);
+    const more = rows.length > SEARCH_PAGE;
+    const page = rows.slice(0, SEARCH_PAGE);
+    const byId = new Map(channels.map(c => [c.id, c]));
+    const nameOf = channel => (group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id));
+    const shaped = shape(page, req.user.id, readsEncrypted(req));
+    const encrypted = group.kind !== 'server' && Boolean(db.prepare(`SELECT 1 FROM messages
+      WHERE channel_id IN (SELECT value FROM json_each(?)) AND enc IS NOT NULL AND deleted = 0 LIMIT 1`).get(ids));
+    return {
+      messages: shaped.map((m, i) => ({ ...m, channelId: page[i].channel_id, channelName: nameOf(byId.get(page[i].channel_id)),
+        groupId: group.id })),
+      more, encrypted,
+    };
+  }
+
+  // ---------- Routes ----------
+  function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
+    // Whether you get a notification for each update posted in an updates channel.
+    app.put('/api/channels/:channelId/follow', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      if (channel.kind !== 'updates') fail(400, `#${channel.name} isn’t an updates channel.`);
+      q.setFollow.run(channel.id, req.user.id, req.body?.follow ? 1 : 0);
+      groupChanged(group.id);
+    }));
+
+    app.post('/api/groups/:groupId/channels', auth, route(req => {
+      const group = allowedGroup(req, 'manage_channels');
+      if (q.channelCount.get(group.id).n >= MAX_CHANNELS) fail(400, `A server can have up to ${MAX_CHANNELS} text channels.`);
+      const kind = req.body.kind == null ? 'text' : String(req.body.kind);
+      if (!CHANNEL_KINDS.includes(kind)) fail(400, 'Choose what kind of channel it is.');
+      if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
+      // Destinova's own update notes: only its admins choose which servers get them.
+      if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
+      const id = randomUUID();
+      const categoryId = categoryOf(group.id, req.body.categoryId);
+      q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
+      if (categoryId) q.setCategory.run(categoryId, id);
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel' }[kind];
+      audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
+      if (kind === 'updates') shareUpdate();
+      groupChanged(group.id);
+      return { channel: { id, name: q.channel.get(id).name } };
+    }));
+
+    // The order of a server's channels: { ids } as they should be listed. Ones left out go after.
+    app.put('/api/groups/:groupId/channels/order', auth, route(req => {
+      const group = allowedGroup(req, 'manage_channels');
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : fail(400, 'Give the channels in order.');
+      const all = q.channels.all(group.id).map(c => c.id);
+      const order = [...new Set(ids.filter(id => all.includes(id))), ...all.filter(id => !ids.includes(id))];
+      transaction(() => order.forEach((id, position) => q.setPosition.run(position, id, group.id)));
+      groupChanged(group.id);
+    }));
+
+    // Renaming a channel ({ name }), and who can see it and write in it ({ viewRoles, sendRoles }: role ids, or null
+    // for everyone). Each can be left out to keep it.
+    app.patch('/api/channels/:channelId', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      allowedGroup(req, 'manage_channels', group.id);
+      if (req.body.name != null) {
+        const name = channelName(req.body.name);
+        q.renameChannel.run(name, channel.id);
+        if (name !== channel.name) audit(group.id, req.user.id, `renamed #${channel.name} to #${name}`);
+      }
+      // Into a category (null: into none).
+      if ('categoryId' in req.body) q.setCategory.run(categoryOf(group.id, req.body.categoryId), channel.id);
+      if ('viewRoles' in req.body || 'sendRoles' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can be limited to some roles.');
+        const roles = new Set(q.roleIds.all(group.id).map(r => r.id));
+        const list = (key, current) => {
+          if (!(key in req.body)) return current;
+          const value = req.body[key];
+          if (value == null) return null;
+          if (!Array.isArray(value)) fail(400, 'Choose roles.');
+          return [...new Set(value.map(String).filter(id => roles.has(id)))].join(',');
+        };
+        q.setAccess.run(list('viewRoles', channel.view_roles), list('sendRoles', channel.send_roles), channel.id);
+      }
+      // Links only (true/false): every message has to have a link.
+      if ('linksOnly' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can be for links only.');
+        const on = req.body.linksOnly === true;
+        if (on !== (channel.links_only === 1)) {
+          q.setLinksOnly.run(on ? 1 : 0, channel.id);
+          audit(group.id, req.user.id, on ? `made #${channel.name} links only` : `let people write anything in #${channel.name} again`);
+        }
+      }
+      // Slow mode: seconds between someone's messages, one of SLOW_MODES (0 or null: off).
+      if ('slowMode' in req.body) {
+        if (group.kind !== 'server') fail(400, 'Only a server’s channels can have slow mode.');
+        const seconds = req.body.slowMode == null ? 0 : Number(req.body.slowMode);
+        if (!SLOW_MODES.includes(seconds)) fail(400, 'Choose how long slow mode makes people wait.');
+        if (seconds !== slowModeOf(channel)) {
+          q.setSlowMode.run(seconds, channel.id);
+          audit(group.id, req.user.id, seconds ? `set slow mode in #${channel.name} to ${slowModeWords(seconds)}`
+            : `turned slow mode off in #${channel.name}`);
+        }
+      }
+      bump(channel.id);
+      groupChanged(group.id);
+    }));
+
+    app.delete('/api/channels/:channelId', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      allowedGroup(req, 'manage_channels', group.id);
+      if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
+      q.deleteChannel.run(channel.id);
+      audit(group.id, req.user.id, `deleted the channel #${channel.name}`);
+      bump(channel.id);
+      live.delete(channel.id);
+      groupChanged(group.id);
+    }));
+
+    // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
+    // With `mark`, waits until something has changed since then.
+    app.get('/api/channels/:channelId/messages', auth, route(async (req, res) => {
+      const { channel, group } = channelFor(req);
+      await waitForChange(channel.id, String(req.query.mark ?? ''), req);
+      if (res.destroyed) return;
+      const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
+      const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
+      const more = rows.length > PAGE;
+      const page = rows.slice(0, PAGE).reverse();
+      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other).
+      const typing = [...(live.get(channel.id)?.typing ?? new Map())]
+        .filter(([id, t]) => id !== req.user.id && t.until > now() && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
+        .map(([, t]) => t.name);
+      const waitLeft = slowModeLeft(channel, group, req.user.id);
+      return {
+        channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind,
+          // Slow mode: its seconds, whether it leaves you out, and how many milliseconds you still have to wait (only
+          // while you do).
+          ...(group.kind === 'server' && slowModeOf(channel) && { slowMode: slowModeOf(channel),
+            ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
+          ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
+          ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
+        messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
+        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
+          .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
+        members: q.memberCount.get(group.id).n,
+        // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
+        readSeq: q.readSeq.get(channel.id, req.user.id)?.seq ?? 0,
+      };
+    }));
+
+    app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      mayWriteIn(group, req.user.id);
+      notTooSoon(channel, group, req.user.id);
+      const { words, enc } = messageWords(req, group);
+      allowedWords(group, words, enc, req.user.id, channel.id);
+      onlyLinks(channel, group, req.user.id, words);
+      const noEmbeds = allowedLinks(group, req.user.id, words, enc);
+      let picture = null;
+      if (req.body.pictureId) {
+        picture = q.pictureInfo.get(String(req.body.pictureId));
+        if (!picture || picture.channel_id !== channel.id || picture.user_id !== req.user.id || picture.attached) {
+          fail(404, 'That picture didn’t upload. Try sending it again.');
+        }
+      }
+      // An album: more pictures and videos with the first (not files or voice messages).
+      const more = [];
+      const moreIds = Array.isArray(req.body.morePictureIds) ? req.body.morePictureIds.map(String) : [];
+      if (moreIds.length) {
+        if (!picture || attachmentKind(picture.id)) fail(400, 'Send several pictures or videos together, not files.');
+        if (moreIds.length > MAX_ALBUM - 1) fail(400, `Send up to ${MAX_ALBUM} pictures or videos at a time.`);
+        for (const moreId of moreIds) {
+          const p = q.pictureInfo.get(moreId);
+          if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || attachmentKind(p.id)
+            || p.id === picture.id || more.some(m => m.id === p.id)) {
+            fail(404, 'One of the pictures didn’t upload. Try sending them again.');
+          }
+          more.push(p);
+        }
+      }
+      if (!words && !picture) fail(400, 'Write a message first.');
+      if ((picture?.enc || more.some(p => p.enc)) && !enc) fail(400, 'Send the words of an encrypted picture encrypted too.');
+      let replyTo = null;
+      if (req.body.replyTo) {
+        const original = q.message.get(String(req.body.replyTo));
+        if (!original || original.channel_id !== channel.id) fail(404, 'The message you replied to is gone.');
+        replyTo = original.id;
+      }
+      // `replyPing: false`: a reply that doesn't ping the person it answers (older apps leave it out: it pings).
+      const noReplyPing = req.body.replyPing === false;
+      const id = randomUUID();
+      // Everyone in a role it @mentions, or @everyone / @here (for those allowed, see rolePings in app.mjs), who can see the channel.
+      const roleTagged = enc || group.kind !== 'server' ? []
+        : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
+      transaction(() => {
+        q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0,
+          replyTo && noReplyPing ? 1 : 0);
+        if (noEmbeds) q.setNoEmbeds.run(1, id);
+        for (const uid of roleTagged) q.notePing.run(id, uid);
+        if (picture) q.attachPicture.run(picture.id);
+        if (more.length) {
+          q.setMorePictures.run(JSON.stringify(more.map(p => p.id)), id);
+          for (const p of more) q.attachPicture.run(p.id);
+        }
+        const { seq } = q.message.get(id);
+        q.markRead.run(channel.id, req.user.id, seq, now());
+      });
+      // Emoji in it count as recently used (the last one in the message the most recent).
+      if (!enc) useEmojis(req.user.id, emojisIn(words));
+      setTyping(channel.id, req.user, false);
+      bump(channel.id);
+      onRead(group, req.user.id, req.tokenHash); // writing here is having read it
+      // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
+      if (group.kind !== 'server') {
+        onDmActivity(group.id, null);
+        onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc) });
+      } else {
+        // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
+        const tagged = new Set();
+        const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
+        onPing(pinged);
+        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
+      }
+      onTalk(req.user.id); // a day of their talking streak
+      // Levels (if the server has them on): XP for writing, maybe a level-up.
+      if (group.kind === 'server') onServerMessage(group, channel, req.user);
+      return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
+    }));
+
+    // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
+    // photos smaller first. Sending a message with the returned id then shows it in the chat.
+    app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : bytes.length ? pictureType(bytes) : undefined;
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      // Unencrypted pictures are checked first (see moderation.mjs); encrypted ones can't be.
+      if (!enc) {
+        await checkPicture(bytes, type, req.user, {
+          where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+          server: group.kind === 'server',
+        });
+      }
+      const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc, 0);
+      return { picture: pictureShape(id) };
+    }));
+
+    // A video to send (MP4, MOV or WebM, up to 250 MB), like a picture: its raw bytes, with its size as ?width=&height=
+    // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. It's
+    // written straight to a file (see media.mjs), and an unencrypted one is then made smaller there. An unencrypted one
+    // is checked for sexual content from a few of its frames first (see moderation.mjs).
+    app.post('/api/channels/:channelId/videos', auth, pictureLimit, route(async req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const id = randomUUID();
+      // An encrypted one may be a little over: the scrambling adds a few bytes.
+      const got = await media.receive(req, id, MAX_VIDEO_BYTES + (enc ? 1024 : 0), () => tooBig('Videos can be up to 250 MB.'));
+      try {
+        const type = enc ? (got.size > 28 ? 'application/octet-stream' : undefined) : got.size ? videoType(got.head) : undefined;
+        if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
+        // Checked from a few of its frames, like a picture (an encrypted one can't be).
+        if (!enc) {
+          await checkVideo(() => media.frames(got.name), req.user, {
+            where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+            server: group.kind === 'server', hash: got.hash,
+          });
+        }
+        const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+        q.dropUnsent.run(now() - 24 * 3600e3);
+        q.insertVideoFile.run(id, channel.id, req.user.id, type, size(req.query.width), size(req.query.height), now(), enc, got.name, got.size);
+      } catch (error) {
+        media.remove(got.name);
+        throw error;
+      }
+      if (!enc) {
+        // Its first frame, shown in the chat before it's played (before it's made smaller, which may take a while).
+        await media.makePoster(id).catch(error => console.error(`Video ${id} got no poster:`, error.message));
+        media.compressLater(id);
+      }
+      return { video: pictureShape(id) };
+    }));
+
+    // Any file to send (up to 25 MB), like a picture: its raw bytes, with its name as ?name= and what it is as ?type=
+    // (both from the app). In an encrypted chat the bytes come scrambled and the name too (as the words are: base64);
+    // the type is left out there (and a little over 25 MB let in, for the scrambling's few extra bytes). Files aren't
+    // opened by the server, except that an unencrypted picture is checked like one; people can report the rest.
+    app.post('/api/channels/:channelId/files', auth, pictureLimit, (req, res, next) =>
+      raw({ type: () => true, limit: MAX_FILE_BYTES + 1024 })(req, res, error =>
+        next(error?.type === 'entity.too.large' ? tooBig('Files can be up to 25 MB.') : error)),
+    route(async req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      if (!bytes.length || (enc && bytes.length <= 28)) fail(400, 'That file is empty.');
+      let name;
+      if (!enc) name = fileName(req.query.name);
+      else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
+      else fail(400, 'That encrypted file name isn’t valid.');
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      const type = enc ? 'application/octet-stream' : fileType(req.query.type);
+      // A picture sent as a file is checked like any picture (an encrypted one can't be).
+      const picture = enc ? undefined : pictureType(bytes);
+      if (picture) {
+        await checkPicture(bytes, picture, req.user, {
+          where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
+          server: group.kind === 'server',
+        });
+      }
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'file', name, null, null);
+      return { file: fileShape(q.attachmentInfo.get(id)) };
+    }));
+
+    // A voice message to send (up to 15 minutes): the recording's raw bytes (M4A, Ogg, WebM, WAV or MP3), with its
+    // length in milliseconds as ?duration= and its loudness bars as ?wave= (digits 0-9; scrambled in an encrypted
+    // chat).
+    app.post('/api/channels/:channelId/voice', auth, pictureLimit, (req, res, next) =>
+      raw({ type: () => true, limit: MAX_VOICE_BYTES })(req, res, error =>
+        next(error?.type === 'entity.too.large' ? tooBig('Voice messages can be up to 15 minutes.') : error)),
+    route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      notMuted(group, req.user.id);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
+      const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : audioType(bytes);
+      if (!type) fail(400, 'That recording couldn’t be read. Try recording it again.');
+      // A little over 15 minutes is let through: the app stops at 15, and its count may run a moment ahead.
+      const duration = Math.round(Number(req.query.duration) || 0);
+      if (duration > MAX_VOICE_MS + 5e3) fail(400, 'Voice messages can be up to 15 minutes.');
+      const wave = req.query.wave == null || req.query.wave === '' ? null : String(req.query.wave);
+      if (wave && !(enc ? isCipher(wave) && wave.length <= 1000 : /^[0-9]{1,100}$/.test(wave))) fail(400, 'That voice message isn’t valid.');
+      const id = randomUUID();
+      q.dropUnsent.run(now() - 24 * 3600e3);
+      const length = Math.min(Math.max(duration, 0), MAX_VOICE_MS);
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'voice', null, wave, length);
+      return { voice: voiceShape(q.attachmentInfo.get(id)) };
+    }));
+
+    // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it. A video comes in
+    // parts when the player asks for a range (it plays as it loads).
+    app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
+      try {
+        const picture = q.pictureFile.get(req.params.pictureId);
+        if (!picture) fail(404, 'That picture is gone.');
+        channelFor(req, picture.channel_id);
+        res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' });
+        // A file is only ever downloaded, never shown in the browser as a page from this site (it could be anything,
+        // even a web page with scripts in it).
+        if (picture.kind === 'file') {
+          const name = picture.enc ? 'file' : picture.name ?? 'file';
+          // The name twice: plain letters for old browsers, and in full (any language) for the rest.
+          const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+          const full = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+          res.set({
+            'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
+            'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${full}`,
+          });
+          return res.end(Buffer.from(picture.image));
+        }
+        media.send(req, res, next, picture);
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // A video's first frame (a JPEG), shown before it's played: `poster` in its shape says it has one. Never changes.
+    app.get('/api/pictures/:pictureId/poster', auth, (req, res, next) => {
+      try {
+        const row = q.poster.get(req.params.pictureId);
+        if (!row?.poster?.length) fail(404, 'That video has no picture.');
+        channelFor(req, row.channel_id);
+        res.set({ 'content-type': row.enc ? 'application/octet-stream' : 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+        res.end(Buffer.from(row.poster));
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // The first frame of an encrypted video you've just uploaded, made and scrambled by your app (the server can't
+    // read the video, so it can't make one itself). Only before it's sent, and only once. Its raw scrambled bytes.
+    app.put('/api/pictures/:pictureId/poster', auth, pictureLimit, raw({ type: () => true, limit: MAX_POSTER_BYTES }), route(req => {
+      const p = q.pictureInfo.get(req.params.pictureId);
+      if (!p || !p.video || p.user_id !== req.user.id) fail(404, 'That video is gone.');
+      // An unencrypted one gets its first frame from the server (which checks it like any picture).
+      if (!p.enc) fail(400, 'The server makes this video’s picture itself.');
+      if (p.attached || p.has_poster) fail(409, 'That video already has its picture.');
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (bytes.length <= 28) fail(400, 'Send the video’s first frame.');
+      q.setPoster.run(bytes, p.id);
+      return { video: pictureShape(p.id) };
+    }));
+
+    // A link to play a video you can see, for players that can't send the sign-in header (see media.mjs). Encrypted
+    // ones aren't streamed: the app has to open the whole video first.
+    app.get('/api/pictures/:pictureId/stream', auth, route(req => {
+      const picture = q.pictureInfo.get(req.params.pictureId);
+      if (!picture || !picture.video) fail(404, 'That video is gone.');
+      channelFor(req, picture.channel_id);
+      if (picture.enc) fail(400, 'Encrypted videos can’t be streamed.');
+      return { url: media.link(picture.id, req.user.id) };
+    }));
+    // What such a link plays, in parts as the player asks for them.
+    app.get('/api/media/:pictureId', (req, res, next) => {
+      try {
+        const file = media.opened(req.params.pictureId, req.query);
+        if (file === undefined) fail(403, 'That link has run out. Open the video again.');
+        const picture = q.pictureFile.get(req.params.pictureId);
+        if (!picture || !picture.video) fail(404, 'That video is gone.');
+        res.set('cache-control', 'private, max-age=21600');
+        // The file the link was made for (a smaller copy may have replaced it since; it's kept while links to it last).
+        media.send(req, res, next, file ? { file, type: picture.type === 'application/octet-stream' ? 'video/mp4' : picture.type }
+          : picture);
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    // You have seen the channel up to message `seq` (the newest one when left out).
+    app.post('/api/channels/:channelId/read', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      const latest = q.latestSeq.get(channel.id).seq ?? 0;
+      const seq = Math.min(Number(req.body?.seq) || latest, latest);
+      const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      if (seq > before) {
+        q.markRead.run(channel.id, req.user.id, seq, now());
+        bump(channel.id);
+        if (group.kind !== 'server') onDmActivity(group.id, req.user.id); // read here: gone from your other devices too
+        onRead(group, req.user.id, req.tokenHash);
+      }
+    }));
+
+    app.post('/api/channels/:channelId/typing', auth, route(req => {
+      const { channel } = channelFor(req);
+      setTyping(channel.id, req.user, Boolean(req.body?.typing));
+    }));
+
+    // ---------- Pinned messages ----------
+    // Pin or unpin a message ({ pinned }): in a server, whoever can manage messages; in a DM or group chat, anyone in it.
+    app.post('/api/messages/:messageId/pin', auth, route(req => {
+      const { message, channel, group } = messageFor(req);
+      if (message.deleted || message.kind) fail(400, 'That message can’t be pinned.');
+      if (group.kind === 'server' && !can(group, req.user.id, 'manage_messages')) fail(403, 'Only people who can manage messages can pin them here.');
+      if (group.kind !== 'server') mayWriteIn(group, req.user.id);
+      const pinned = req.body?.pinned !== false;
+      if (pinned && !message.pinned_at && q.pinCount.get(channel.id).n >= MAX_PINS) {
+        fail(400, `A channel can have up to ${MAX_PINS} pinned messages. Unpin one first.`);
+      }
+      if (pinned !== Boolean(message.pinned_at)) {
+        q.pin.run(pinned ? now() : null, pinned ? req.user.id : null, message.id);
+        if (group.kind === 'server') {
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
+          audit(group.id, req.user.id, `${pinned ? 'pinned' : 'unpinned'} ${whose} in #${channel.name}`);
+        }
+        // A line in the chat, like "ana joined": who pinned or unpinned a message (both kind 'pin', so apps already
+        // out show it with the pushpin).
+        // It keeps which message (`about`), so tapping "pinned" in it goes to that message.
+        postNotice(channel.id, req.user.id, 'pin', `${shownName(req.user.username)} ${pinned ? 'pinned' : 'unpinned'} a message.`, { about: message.id });
+        bump(channel.id);
+      }
+      return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
+    }));
+
+    app.get('/api/channels/:channelId/pins', auth, route(req => {
+      const { channel } = channelFor(req);
+      return { messages: shape(q.pins.all(channel.id, req.user.id, req.user.id, MAX_PINS), req.user.id, readsEncrypted(req)) };
+    }));
+
+    // ---------- Search ----------
+    // Search one channel, or every channel of a server (or DM) you can see. See `search` below.
+    app.get('/api/channels/:channelId/search', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      return search(req, group, [channel]);
+    }));
+    app.get('/api/groups/:groupId/search', auth, route(req => {
+      const group = memberGroup(req, req.params.groupId);
+      return search(req, group, visibleChannels(group.id, req.user.id));
+    }));
+
+    // Edit your own message.
+    app.patch('/api/messages/:messageId', auth, route(req => {
+      const { message } = messageFor(req);
+      if (message.user_id !== req.user.id) fail(403, 'You can only edit your own messages.');
+      if (message.deleted) fail(400, 'That message was deleted.');
+      // A line like "ana joined" or a call's is written by the server, not a message to edit.
+      if (message.kind) fail(400, 'That can’t be edited.');
+      // A poll's words are its question and options: changing them after people voted would change what they voted for.
+      if (pq.poll.get(message.id)) fail(400, 'A poll can’t be edited.');
+      const { channel, group } = channelFor(req, message.channel_id, { send: true });
+      mayWriteIn(group, req.user.id);
+      const { words, enc } = messageWords(req, group);
+      if (words !== message.text) allowedWords(group, words, enc, req.user.id, message.channel_id);
+      if (words !== message.text) onlyLinks(channel, group, req.user.id, words);
+      const noEmbeds = words !== message.text ? allowedLinks(group, req.user.id, words, enc) : message.no_embeds === 1;
+      if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
+      if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
+      // An older app can't open an encrypted message, so it can't edit one either.
+      if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');
+      if (words !== message.text || enc !== message.enc) q.editMessage.run(words, enc, now(), message.id);
+      bump(message.channel_id);
+      return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
+    }));
+
+    // Delete for everyone (your own messages; in a server, someone with Manage messages can do it to anyone's) or only for you.
+    app.delete('/api/messages/:messageId', auth, route(req => {
+      const { message, channel, group } = messageFor(req);
+      const everyone = req.query.for !== 'me';
+      if (everyone && message.kind === 'audit') fail(403, 'The audit log can’t be changed.');
+      if (everyone) {
+        // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
+        const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
+        if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
+        // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
+        // which only the audit log's readers (moderators) can still see.
+        if (group.kind === 'server' && !message.kind) {
+          const whose = message.user_id === req.user.id ? 'their own message' : `a message by ${shownName(q.usernameOf.get(message.user_id)?.username ?? 'someone')}`;
+          audit(group.id, req.user.id, `deleted ${whose} in #${channel.name}${quoteOf(message)}`, { picture: message.picture_id });
+        }
+        erase(message);
+      } else {
+        q.hide.run(req.user.id, message.id);
+      }
+      bump(message.channel_id);
+      return { deleted: true, forEveryone: everyone };
+    }));
+
+    // The /clear command: deletes the newest messages in a server's channel for everyone (Manage messages), up to 100
+    // at a time. Gives how many went.
+    const MAX_CLEAR = 100;
+    const newest = db.prepare('SELECT * FROM messages WHERE channel_id = ? AND deleted = 0 ORDER BY seq DESC LIMIT ?');
+    app.post('/api/channels/:channelId/clear', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      if (group.kind !== 'server' || !can(group, req.user.id, 'manage_messages')) fail(403, 'You aren’t allowed to delete other people’s messages here.');
+      if (channel.kind === 'audit') fail(403, 'The audit log can’t be changed.');
+      const count = Math.floor(Number(req.body.count));
+      if (!Number.isFinite(count) || count < 1 || count > MAX_CLEAR) fail(400, `Clear between 1 and ${MAX_CLEAR} messages at a time.`);
+      const gone = newest.all(channel.id, count);
+      transaction(() => {
+        for (const message of gone) {
+          q.eraseMessage.run(message.id);
+          q.dropReactions.run(message.id);
+          dropPicturesOf(message);
+        }
+      });
+      bump(channel.id);
+      if (gone.length) audit(group.id, req.user.id, `cleared ${gone.length} message${gone.length === 1 ? '' : 's'} in #${channel.name}`);
+      return { deleted: gone.length };
+    }));
+
+    // React with any emoji (or one of the server's own). With `multi` (newer apps) each emoji is toggled on its own,
+    // so one person can put several on a message; the same one again takes just that one off. Without it (apps from
+    // before), a new one replaces all of yours and the same one again (or an empty one) takes yours off.
+    app.post('/api/messages/:messageId/react', auth, route(req => {
+      const { message, group } = messageFor(req);
+      if (message.deleted) fail(400, 'That message was deleted.');
+      notMuted(group, req.user.id);
+      const emoji = String(req.body?.emoji ?? '');
+      const multi = req.body?.multi === true;
+      // A custom emoji: the server's own (:name:, in that server only), or one of yours or of a server you're in
+      // (<:name:id>, anywhere). It isn't kept in your recent ones (apps from before show it as words).
+      const custom = Boolean(emoji) && customEmoji(group, emoji, req.user.id);
+      if (emoji && !custom && !isEmoji(emoji)) fail(400, 'Choose an emoji to react with.');
+      const reaction = typeof custom === 'string' ? custom : emoji;
+      const mine = q.reactionsOn.all(JSON.stringify([message.id])).filter(r => r.user_id === req.user.id).map(r => r.emoji);
+      if (multi) {
+        if (!reaction) fail(400, 'Choose an emoji to react with.');
+        if (mine.includes(reaction)) {
+          q.unreactOne.run(message.id, req.user.id, reaction);
+          bump(message.channel_id);
+          return { reacted: null, removed: reaction };
+        }
+        if (mine.length >= MAX_REACTIONS_EACH) fail(400, `You can add up to ${MAX_REACTIONS_EACH} reactions to a message.`);
+        if (q.reactionKinds.get(message.id).n >= MAX_REACTION_KINDS
+          && !q.reactionsOn.all(JSON.stringify([message.id])).some(r => r.emoji === reaction)) {
+          fail(400, `A message can have up to ${MAX_REACTION_KINDS} different reactions.`);
+        }
+        if (!custom) useEmojis(req.user.id, [emoji]);
+        q.react.run(message.id, req.user.id, reaction, now());
+        bump(message.channel_id);
+        return { reacted: reaction };
+      }
+      const adding = Boolean(reaction) && mine[0] !== reaction;
+      if (adding && !custom) useEmojis(req.user.id, [emoji]);
+      // Changing your reaction takes the old ones off first, so the new one comes last even within the same millisecond.
+      q.unreact.run(message.id, req.user.id);
+      if (adding) q.react.run(message.id, req.user.id, reaction, now());
+      bump(message.channel_id);
+      return { reacted: adding ? reaction : null };
+    }));
+
+    // The messages that tagged you, in all your servers or one (see `inbox`).
+    app.get('/api/me/mentions', auth, route(req => inbox(req)));
+
+    // Your 5 most recently used emoji (newest first), for the reactions bar. Fewer if you haven't used 5 yet.
+    app.get('/api/me/emojis', auth, route(req => ({
+      emojis: q.recentEmojis.all(req.user.id, RECENT_EMOJIS).map(r => r.emoji),
+    })));
+
+    ticketRoutes(app, { auth, route, sendLimit });
+    pollRoutes(app, { auth, route, sendLimit });
+  }
+
+  // ---------- Polls ----------
+  // A poll is a message with a question and 2–10 options people vote on (one, or several with `multi`), open until
+  // its time is up (or for good) or its creator ends it. The message's own text is a readable stand-in ("📊 Poll: …"
+  // with the options) for apps from before polls, which don't know the `poll` field; newer apps show the poll instead.
+  // Server channels only: DMs and group chats are end-to-end encrypted, and a poll's question and options would be
+  // readable by the server, so they'd quietly be the one thing in the chat that isn't private.
+  const MAX_POLL_OPTIONS = 10;
+  const MAX_QUESTION = 300;
+  const MAX_OPTION = 80;
+  const MAX_POLL_SECONDS = 30 * 24 * 3600;
+  const pq = {
+    poll: db.prepare('SELECT * FROM polls WHERE message_id = ?'),
+    polls: db.prepare('SELECT * FROM polls WHERE message_id IN (SELECT value FROM json_each(?))'),
+    votes: db.prepare('SELECT message_id, user_id, option FROM poll_votes WHERE message_id IN (SELECT value FROM json_each(?))'),
+    insert: db.prepare('INSERT INTO polls (message_id, question, options, multi, ends_at) VALUES (?, ?, ?, ?, ?)'),
+    vote: db.prepare('INSERT INTO poll_votes (message_id, user_id, option, created_at) VALUES (?, ?, ?, ?)'),
+    unvote: db.prepare('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?'),
+    end: db.prepare('UPDATE polls SET ended_at = ? WHERE message_id = ? AND ended_at IS NULL'),
+  };
+  const pollEnded = poll => poll.ended_at != null || (poll.ends_at != null && now() >= poll.ends_at);
+
+  // The polls among these messages (message id → what the app shows): each option's votes and whether you picked
+  // it, how many people voted, and when it ends or ended.
+  function pollsOf(ids, viewerId) {
+    const found = new Map();
+    if (!ids.length) return found;
+    const list = JSON.stringify(ids);
+    const polls = pq.polls.all(list);
+    if (!polls.length) return found;
+    const votes = pq.votes.all(list);
+    for (const poll of polls) {
+      const options = JSON.parse(poll.options).map(text => ({ text, votes: 0, mine: false }));
+      const voters = new Set();
+      for (const v of votes) {
+        if (v.message_id !== poll.message_id || !options[v.option]) continue;
+        options[v.option].votes++;
+        if (v.user_id === viewerId) options[v.option].mine = true;
+        voters.add(v.user_id);
+      }
+      const ended = pollEnded(poll);
+      found.set(poll.message_id, {
+        question: poll.question, options, multi: Boolean(poll.multi), voters: voters.size, ended,
+        ...(poll.ends_at != null && { endsAt: poll.ends_at }),
+        ...(ended && { endedAt: poll.ended_at ?? poll.ends_at }),
+      });
+    }
+    return found;
+  }
+
+  function pollFor(req) {
+    const found = messageFor(req);
+    const poll = found.message.deleted ? null : pq.poll.get(found.message.id);
+    if (!poll) fail(404, 'That poll is gone.');
+    return { ...found, poll };
+  }
+  const shaped = (req, id) => ({ message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] });
+
+  function pollRoutes(app, { auth, route, sendLimit }) {
+    // A new poll: { question, options: [2–10 words], multi?: bool, duration?: seconds (none or 0: no end) }.
+    app.post('/api/channels/:channelId/polls', auth, sendLimit, route(req => {
+      const { channel, group } = channelFor(req, req.params.channelId, { send: true });
+      if (group.kind !== 'server') fail(400, 'Polls work in server channels only: this chat is end-to-end encrypted, and a poll wouldn’t be.');
+      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      mayWriteIn(group, req.user.id);
+      const clean = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+      const question = clean(req.body?.question);
+      if (!question || question.length > MAX_QUESTION) fail(400, `Ask a question of up to ${MAX_QUESTION} characters.`);
+      const given = Array.isArray(req.body?.options) ? req.body.options.map(clean).filter(Boolean) : [];
+      if (given.length < 2 || given.length > MAX_POLL_OPTIONS) fail(400, `A poll needs 2–${MAX_POLL_OPTIONS} options.`);
+      if (given.some(o => o.length > MAX_OPTION)) fail(400, `Options can be up to ${MAX_OPTION} characters.`);
+      if (new Set(given.map(o => o.toLowerCase())).size !== given.length) fail(400, 'Each option must be different.');
+      notTooSoon(channel, group, req.user.id);
+      allowedWords(group, [question, ...given].join('\n'), null, req.user.id, channel.id);
+      allowedLinks(group, req.user.id, [question, ...given].join('\n'), null);
+      onlyLinks(channel, group, req.user.id, [question, ...given].join('\n'));
+      const duration = req.body?.duration == null ? 0 : Number(req.body.duration);
+      if (!Number.isInteger(duration) || duration < 0 || (duration > 0 && duration < 60) || duration > MAX_POLL_SECONDS) {
+        fail(400, 'Choose how long the poll runs (up to 30 days).');
+      }
+      const id = randomUUID();
+      const at = now();
+      // What apps from before polls show: the question and the options, and that updating lets them vote.
+      const standIn = `📊 Poll: ${question}\n${given.map((o, i) => `${i + 1}. ${o}`).join('\n')}\nUpdate Destinova to vote.`;
+      transaction(() => {
+        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0);
+        pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
+        q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
+      });
+      setTyping(channel.id, req.user, false);
+      bump(channel.id);
+      onServerMessage(group, channel, req.user);
+      return shaped(req, id);
+    }));
+
+    // Your vote: { options: [indexes] } replaces what you picked before (one at most unless several answers are
+    // allowed); an empty list takes your vote back.
+    app.put('/api/messages/:messageId/vote', auth, route(req => {
+      const { message, group, poll } = pollFor(req);
+      notMuted(group, req.user.id);
+      if (pollEnded(poll)) fail(400, 'This poll has ended.');
+      const count = JSON.parse(poll.options).length;
+      const picked = Array.isArray(req.body?.options) ? [...new Set(req.body.options.map(Number))] : null;
+      if (!picked || picked.some(i => !Number.isInteger(i) || i < 0 || i >= count)) fail(400, 'Choose one of the poll’s options.');
+      if (!poll.multi && picked.length > 1) fail(400, 'This poll takes one answer.');
+      transaction(() => {
+        pq.unvote.run(message.id, req.user.id);
+        for (const i of picked) pq.vote.run(message.id, req.user.id, i, now());
+      });
+      bump(message.channel_id);
+      return shaped(req, message.id);
+    }));
+
+    // Ends a poll now: its creator, or (as they can delete it anyway) someone who can manage messages.
+    app.post('/api/messages/:messageId/poll/end', auth, route(req => {
+      const { message, group, poll } = pollFor(req);
+      if (message.user_id !== req.user.id && !can(group, req.user.id, 'manage_messages')) fail(403, 'Only whoever made the poll can end it.');
+      if (!pollEnded(poll)) {
+        pq.end.run(now(), message.id);
+        bump(message.channel_id);
+      }
+      return shaped(req, message.id);
+    }));
+  }
+
+  // ---------- Tickets channels ----------
+  // A tickets channel (kind 'tickets') holds bug reports, feature requests and questions instead of messages. Whoever
+  // can write in it opens tickets and replies to them; those who look after its tickets (manage messages, manage
+  // channels, or one of its helper roles) set their status, and the person who opened one can close it or open it
+  // again. Everyone who sees the channel sees every ticket, so the same bug isn't reported twice, unless the channel
+  // is private: then each person sees only their own (a support desk).
+  //
+  // Each server sets up its own tickets channels (whoever can manage channels): the types of ticket people choose
+  // from (with a name, an icon and what to write), private or not, votes on or off, words shown above the list and in
+  // the form, the roles that look after the tickets, and whether the app's version and platform go with each ticket.
+  const TICKET_STATUSES = ['open', 'in_progress', 'done', 'closed'];
+  const TICKET_ICONS = ['bug', 'idea', 'question', 'note', 'help', 'report', 'shop', 'person', 'shield', 'star', 'chat', 'tool'];
+  const DEFAULT_TICKET_TYPES = [
+    { id: 'bug', name: 'Bug', icon: 'bug', hint: 'What happened, and what did you expect? How can someone make it happen again?' },
+    { id: 'feature', name: 'Feature request', icon: 'idea', hint: 'What would you like, and what would you use it for?' },
+    { id: 'question', name: 'Question', icon: 'question', hint: 'What do you want to know?' },
+    { id: 'other', name: 'Other', icon: 'note', hint: 'Tell us more.' },
+  ];
+  const MAX_TICKET_TYPES = 10;
+  // A tickets channel's settings (its ticket_settings column), with the defaults for what isn't set.
+  function ticketSettings(channel) {
+    let saved = null;
+    try {
+      saved = JSON.parse(channel?.ticket_settings ?? 'null');
+    } catch {}
+    if (!saved || typeof saved !== 'object') saved = {};
+    return {
+      types: Array.isArray(saved.types) && saved.types.length ? saved.types : DEFAULT_TICKET_TYPES,
+      private: saved.private === true,
+      votes: saved.votes !== false,
+      appInfo: saved.appInfo !== false,
+      intro: typeof saved.intro === 'string' ? saved.intro : '',
+      helperRoles: Array.isArray(saved.helperRoles) ? saved.helperRoles : [],
+    };
+  }
+  // A ticket's type from what was asked for: one of the channel's types. An app from before custom types only knows
+  // the default ones: what it sends goes in as the channel's first type.
+  function ticketKind(settings, value) {
+    if (settings.types.some(t => t.id === value)) return value;
+    if (DEFAULT_TICKET_TYPES.some(t => t.id === value)) return settings.types[0].id;
+    fail(400, 'Choose what kind of ticket it is.');
+  }
+  // The settings as the app gets them (the helper roles only for those who can change them).
+  function settingsShape(settings, group, userId) {
+    const shape = { ...settings };
+    if (!can(group, userId, 'manage_channels')) delete shape.helperRoles;
+    else {
+      const roles = new Set(q.roleIds.all(group.id).map(r => r.id));
+      shape.helperRoles = settings.helperRoles.filter(id => roles.has(id));
+    }
+    return shape;
+  }
+  // Settings from a request ({ types, private, votes, appInfo, intro, helperRoles }; what's left out stays as it was).
+  function settingsFrom(body, current, groupId) {
+    const next = { ...current };
+    if (body.types !== undefined) {
+      if (body.types === null) next.types = DEFAULT_TICKET_TYPES;
+      else {
+        if (!Array.isArray(body.types) || !body.types.length) fail(400, 'Add at least one type of ticket.');
+        if (body.types.length > MAX_TICKET_TYPES) fail(400, `A tickets channel can have up to ${MAX_TICKET_TYPES} types.`);
+        const ids = new Set();
+        next.types = body.types.map(type => {
+          const given = typeof type?.id === 'string' && /^[a-z0-9_-]{1,24}$/.test(type.id) && !ids.has(type.id) ? type.id : null;
+          const id = given ?? `t${randomUUID().slice(0, 8)}`;
+          ids.add(id);
+          const hint = String(type?.hint ?? '').replace(/\s+/g, ' ').trim();
+          if (hint.length > 200) fail(400, 'What to write for a type must be up to 200 characters.');
+          return {
+            id, name: text(type?.name, { min: 1, max: 30, name: 'A type’s name' }),
+            icon: TICKET_ICONS.includes(type?.icon) ? type.icon : 'note', hint,
+          };
+        });
+      }
+    }
+    for (const key of ['private', 'votes', 'appInfo']) {
+      if (body[key] !== undefined) next[key] = body[key] === true;
+    }
+    if (body.intro !== undefined) next.intro = body.intro == null ? '' : longText(body.intro, { min: 0, max: 1000, name: 'The words above the tickets' });
+    if (body.helperRoles !== undefined) {
+      if (body.helperRoles !== null && !Array.isArray(body.helperRoles)) fail(400, 'Choose roles.');
+      const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
+      next.helperRoles = [...new Set((body.helperRoles ?? []).map(String).filter(id => roles.has(id)))];
+    }
+    return next;
+  }
+  const tq = {
+    // Most-voted first, then the most recently active. With a person (a private channel): only their tickets.
+    list: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_replies r WHERE r.ticket_id = t.id AND r.kind IS NULL) AS replies,
+        (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
+        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = @me) AS voted
+      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.channel_id = @channel AND (@only IS NULL OR t.user_id = @only)
+      ORDER BY CASE WHEN @votes THEN votes ELSE 0 END DESC, t.updated_at DESC LIMIT 500`),
+    setSettings: db.prepare('UPDATE channels SET ticket_settings = ? WHERE id = ?'),
+    one: db.prepare(`SELECT t.*, u.username, (SELECT COUNT(*) FROM ticket_votes v WHERE v.ticket_id = t.id) AS votes,
+        EXISTS (SELECT 1 FROM ticket_votes v WHERE v.ticket_id = t.id AND v.user_id = ?) AS voted
+      FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?`),
+    vote: db.prepare('INSERT OR IGNORE INTO ticket_votes (ticket_id, user_id, created_at) VALUES (?, ?, ?)'),
+    unvote: db.prepare('DELETE FROM ticket_votes WHERE ticket_id = ? AND user_id = ?'),
+    next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets WHERE channel_id = ?'),
+    newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM tickets WHERE channel_id = ?'),
+    insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at,
+        pictures) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`),
+    replies: db.prepare(`SELECT r.*, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id WHERE r.ticket_id = ?
+      ORDER BY r.created_at, r.rowid LIMIT 1000`),
+    reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at, pictures) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    setPictures: db.prepare('UPDATE tickets SET pictures = ? WHERE id = ?'),
+    replyPictures: db.prepare('SELECT pictures FROM ticket_replies WHERE ticket_id = ? AND pictures IS NOT NULL'),
+    touch: db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?'),
+    status: db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?'),
+    edit: db.prepare('UPDATE tickets SET kind = ?, title = ?, body = ?, updated_at = ?, edited_at = ? WHERE id = ?'),
+    remove: db.prepare('DELETE FROM tickets WHERE id = ?'),
+  };
+
+  // Words written over several lines (a description, a reply): line breaks kept, at most two blank lines in a row.
+  const longText = (value, { min = 1, max, name }) => {
+    const clean = String(value ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (clean.length < min || clean.length > max) fail(400, `${name} must be ${min}–${max} characters.`);
+    return clean;
+  };
+  const shortLabel = (value, max) => (value == null ? null : String(value).trim().slice(0, max) || null);
+
+  // Pictures and videos with a ticket or a reply: ids from the list in its `pictures` column (both kinds in the one
+  // list), and as the app shows them: `pictures` and `videos` apart, so apps from before videos only see pictures.
+  const MAX_TICKET_PICTURES = 6;
+  const MAX_TICKET_VIDEOS = 2;
+  const ticketPictureIds = value => {
+    try {
+      const ids = JSON.parse(value ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  const ticketPictures = value => ticketPictureIds(value).filter(id => !isVideo(id)).map(pictureShape).filter(Boolean);
+  const ticketVideos = value => ticketPictureIds(value).filter(isVideo).map(pictureShape).filter(Boolean);
+  // The pictures (?pictureIds) and videos (?videoIds) asked for: each one you uploaded to this channel and haven't sent
+  // yet, or (when changing a ticket) one it already has. No files or voice messages. When changing a ticket, a kind
+  // that isn't given keeps what it had (so an app from before videos keeps a ticket's videos when it changes it).
+  const chosenPictures = (req, channel, { had = [] } = {}) => {
+    const editing = req.method === 'PATCH';
+    const pick = (given, video) => {
+      if (given == null) return editing ? had.filter(id => isVideo(id) === video) : [];
+      if (!Array.isArray(given)) fail(400, video ? 'Those videos aren’t valid.' : 'Those pictures aren’t valid.');
+      const ids = [...new Set(given.map(String))];
+      const most = video ? MAX_TICKET_VIDEOS : MAX_TICKET_PICTURES;
+      if (ids.length > most) fail(400, video ? `Add up to ${most} videos.` : `Add up to ${most} pictures.`);
+      for (const id of ids) {
+        if (had.includes(id) && isVideo(id) === video) continue;
+        const p = q.pictureInfo.get(id);
+        if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || Boolean(p.video) !== video || p.enc
+          || attachmentKind(id)) {
+          fail(404, video ? 'One of the videos didn’t upload. Try adding it again.' : 'One of the pictures didn’t upload. Try adding it again.');
+        }
+      }
+      return ids;
+    };
+    return [...pick(req.body?.pictureIds, false), ...pick(req.body?.videoIds, true)];
+  };
+  const keepPictures = ids => {
+    for (const id of ids) q.attachPicture.run(id);
+  };
+  const dropPictures = ids => {
+    for (const id of ids) q.dropPicture.run(id);
+  };
+
+  // With the channel's settings: the name and icon of its type too (a type that was taken out shows as "Other").
+  const ticketShape = (row, settings = null) => ({
+    id: row.id, number: row.number, kind: row.kind, title: row.title, status: row.status,
+    ...(settings && (type => ({ kindName: type?.name ?? 'Other', kindIcon: type?.icon ?? 'note' }))(settings.types.find(t => t.id === row.kind))),
+    author: { id: row.user_id, username: row.username }, createdAt: row.created_at, updatedAt: row.updated_at,
+    ...(row.edited_at && { editedAt: row.edited_at }),
+    ...(row.replies != null && { replies: row.replies }),
+    votes: row.votes ?? 0, voted: Boolean(row.voted),
+    ...(row.app_version && { appVersion: row.app_version }), ...(row.platform && { platform: row.platform }),
+    channelId: row.channel_id,
+    ...(row.pictures && (ids => ({ pictureCount: ids.filter(id => !isVideo(id)).length, videoCount: ids.filter(isVideo).length }))(
+      ticketPictureIds(row.pictures))),
+  });
+
+  function ticketsChannel(req, id, { send = false } = {}) {
+    const found = channelFor(req, id, { send });
+    if (found.channel.kind !== 'tickets') fail(400, `#${found.channel.name} isn’t a tickets channel.`);
+    return found;
+  }
+  // Whether someone looks after a tickets channel's tickets: moderators, and its helper roles.
+  function managesTickets(group, userId, channel) {
+    if (can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels')) return true;
+    const helpers = ticketSettings(channel).helperRoles;
+    if (!helpers.length || group.kind !== 'server') return false;
+    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return helpers.some(id => mine.has(id));
+  }
+  function ticketFor(req, { send = false } = {}) {
+    const ticket = tq.one.get(req.user.id, req.params.ticketId);
+    if (!ticket) fail(404, 'That ticket is gone.');
+    const found = ticketsChannel(req, ticket.channel_id, { send });
+    const settings = ticketSettings(found.channel);
+    // In a private channel, someone else's ticket is only there for those who look after them.
+    if (settings.private && ticket.user_id !== req.user.id && !managesTickets(found.group, req.user.id, found.channel)) {
+      fail(404, 'That ticket is gone.');
+    }
+    return { ticket, settings, ...found };
+  }
+
+  // Sets a ticket's status as `userId` (recorded as a 'status' reply, as in the app), with an optional reply before it.
+  // Also used by the admin route that Claude closes tickets with (app.mjs). Returns false if there's no such ticket.
+  function setTicketStatus(ticketId, status, userId, note = null) {
+    if (!TICKET_STATUSES.includes(status)) fail(400, 'That status isn’t one of the choices.');
+    const ticket = tq.one.get(userId, ticketId);
+    if (!ticket) return false;
+    const words = note == null || !String(note).trim() ? null : longText(note, { min: 1, max: 3000, name: 'A reply' });
+    if (status === ticket.status && !words) return true;
+    const at = now();
+    transaction(() => {
+      if (words) tq.reply.run(randomUUID(), ticket.id, userId, null, words, at, null);
+      if (status !== ticket.status) {
+        tq.status.run(status, at + (words ? 1 : 0), ticket.id);
+        tq.reply.run(randomUUID(), ticket.id, userId, 'status', status, at + (words ? 1 : 0), null);
+      } else {
+        tq.touch.run(at, ticket.id);
+      }
+    });
+    bump(ticket.channel_id);
+    return true;
+  }
+
+  function ticketRoutes(app, { auth, route, sendLimit }) {
+    // The channel’s tickets, the most voted first (then the most recently active), and what you may do in it.
+    app.get('/api/channels/:channelId/tickets', auth, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId);
+      const { send } = access(channel, group, req.user.id);
+      // Looking at the list is reading the channel: its tickets (numbered in order) are seen up to the newest.
+      // `seenUpTo` is how far you had seen before, so the app can tag the new ones.
+      const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      const newest = tq.newest.get(channel.id).n;
+      if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
+      const settings = ticketSettings(channel);
+      const canManage = managesTickets(group, req.user.id, channel);
+      const only = settings.private && !canManage ? req.user.id : null;
+      const tickets = tq.list.all({ me: req.user.id, channel: channel.id, only, votes: settings.votes ? 1 : 0 });
+      return {
+        tickets: tickets.map(t => ticketShape(t, settings)), canOpen: send, canManage, seenUpTo,
+        settings: settingsShape(settings, group, req.user.id), canSetUp: can(group, req.user.id, 'manage_channels'),
+      };
+    }));
+
+    // How the channel works (whoever can manage channels): see settingsFrom.
+    app.put('/api/channels/:channelId/ticket-settings', auth, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId);
+      allowedGroup(req, 'manage_channels', group.id);
+      const settings = settingsFrom(req.body ?? {}, ticketSettings(channel), group.id);
+      tq.setSettings.run(JSON.stringify(settings), channel.id);
+      audit(group.id, req.user.id, `changed how tickets work in #${channel.name}`);
+      bump(channel.id);
+      groupChanged(group.id);
+      return { settings: settingsShape(settings, group, req.user.id) };
+    }));
+
+    app.post('/api/channels/:channelId/tickets', auth, sendLimit, route(req => {
+      const { channel, group } = ticketsChannel(req, req.params.channelId, { send: true });
+      mayWriteIn(group, req.user.id);
+      const settings = ticketSettings(channel);
+      const kind = ticketKind(settings, req.body?.kind);
+      const title = text(req.body?.title, { min: 3, max: 120, name: 'The title' });
+      const body = longText(req.body?.body, { min: 1, max: 5000, name: 'The description' });
+      const pictures = chosenPictures(req, channel);
+      const id = randomUUID();
+      const at = now();
+      transaction(() => {
+        tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
+          settings.appInfo ? shortLabel(req.body?.appVersion, 40) : null, settings.appInfo ? shortLabel(req.body?.platform, 40) : null, at, at,
+          pictures.length ? JSON.stringify(pictures) : null);
+        keepPictures(pictures);
+        // Your own ticket isn't new to you.
+        q.markRead.run(channel.id, req.user.id, tq.newest.get(channel.id).n, at);
+      });
+      bump(channel.id);
+      groupChanged(group.id); // the channel lights up for everyone else at once
+      return { ticket: ticketShape(tq.one.get(req.user.id, id), settings) };
+    }));
+
+    // One ticket: its description and replies (with its changes of status), and what you may do with it.
+    app.get('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, channel, group, settings } = ticketFor(req);
+      const mine = ticket.user_id === req.user.id;
+      return {
+        ticket: { ...ticketShape(ticket, settings), body: ticket.body, pictures: ticketPictures(ticket.pictures),
+          videos: ticketVideos(ticket.pictures) },
+        replies: tq.replies.all(ticket.id).map(r => ({
+          id: r.id, author: { id: r.user_id, username: r.username }, text: r.text, createdAt: r.created_at, ...(r.kind && { kind: r.kind }),
+          ...(r.pictures && { pictures: ticketPictures(r.pictures), videos: ticketVideos(r.pictures) }),
+        })),
+        canReply: access(channel, group, req.user.id).send,
+        canManage: managesTickets(group, req.user.id, channel),
+        mine,
+        settings: settingsShape(settings, group, req.user.id),
+      };
+    }));
+
+    app.post('/api/tickets/:ticketId/replies', auth, sendLimit, route(req => {
+      const { ticket, channel, group } = ticketFor(req, { send: true });
+      mayWriteIn(group, req.user.id);
+      const pictures = chosenPictures(req, channel);
+      // Words, pictures and videos, or some of them.
+      const words = pictures.length && !String(req.body?.text ?? '').trim() ? ''
+        : longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
+      const at = now();
+      transaction(() => {
+        tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at, pictures.length ? JSON.stringify(pictures) : null);
+        keepPictures(pictures);
+        tq.touch.run(at, ticket.id);
+      });
+      bump(ticket.channel_id);
+    }));
+
+    // Its status (moderators; the person who opened it can close it or open it again), or its title and description
+    // (the person who opened it, or a moderator).
+    app.patch('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, channel, group, settings } = ticketFor(req);
+      const manager = managesTickets(group, req.user.id, channel);
+      const mine = ticket.user_id === req.user.id;
+      const at = now();
+      if (req.body?.status !== undefined) {
+        const status = TICKET_STATUSES.includes(req.body.status) ? req.body.status : fail(400, 'That status isn’t one of the choices.');
+        if (!manager && !(mine && (status === 'closed' || (status === 'open' && ticket.status === 'closed')))) {
+          fail(403, 'Only moderators can change a ticket’s status.');
+        }
+        if (status !== ticket.status) setTicketStatus(ticket.id, status, req.user.id);
+      }
+      if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined
+        || req.body?.pictureIds !== undefined || req.body?.videoIds !== undefined) {
+        if (!manager && !mine) fail(403, 'Only the person who opened it, or a moderator, can change it.');
+        mayWriteIn(group, req.user.id);
+        const kind = req.body.kind === undefined || req.body.kind === ticket.kind ? ticket.kind : ticketKind(settings, req.body.kind);
+        const title = req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' });
+        const body = req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' });
+        // Its pictures and videos (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
+        const had = ticketPictureIds(ticket.pictures);
+        const pictures = req.body.pictureIds === undefined && req.body.videoIds === undefined ? null
+          : chosenPictures(req, channel, { had });
+        transaction(() => {
+          tq.edit.run(kind, title, body, at, at, ticket.id);
+          if (pictures) {
+            tq.setPictures.run(pictures.length ? JSON.stringify(pictures) : null, ticket.id);
+            keepPictures(pictures.filter(id => !had.includes(id)));
+            dropPictures(had.filter(id => !pictures.includes(id)));
+          }
+        });
+      }
+      bump(ticket.channel_id);
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id), settings) };
+    }));
+
+    // Your vote for a ticket (true), or taking it back (false): one per person, the most-voted show first.
+    app.put('/api/tickets/:ticketId/vote', auth, sendLimit, route(req => {
+      const { ticket, group, channel, settings } = ticketFor(req);
+      if (req.body?.vote === false) {
+        tq.unvote.run(ticket.id, req.user.id);
+      } else {
+        if (!settings.votes) fail(400, `Votes are off in #${channel.name}.`);
+        notMuted(group, req.user.id);
+        tq.vote.run(ticket.id, req.user.id, now());
+      }
+      bump(ticket.channel_id);
+      return { ticket: ticketShape(tq.one.get(req.user.id, ticket.id), settings) };
+    }));
+
+    app.delete('/api/tickets/:ticketId', auth, route(req => {
+      const { ticket, channel, group } = ticketFor(req);
+      const mine = ticket.user_id === req.user.id;
+      if (!mine && !managesTickets(group, req.user.id, channel)) fail(403, 'Only the person who opened it, or a moderator, can delete it.');
+      transaction(() => {
+        dropPictures([...ticketPictureIds(ticket.pictures), ...tq.replyPictures.all(ticket.id).flatMap(r => ticketPictureIds(r.pictures))]);
+        tq.remove.run(ticket.id);
+      });
+      bump(ticket.channel_id);
+      if (!mine) audit(group.id, req.user.id, `deleted ticket #${ticket.number} (“${ticket.title}”) in #${channel.name}`);
+    }));
+  }
+
+  // Deletes a message for everyone: its words, picture and reactions.
+  function erase(message) {
+    transaction(() => {
+      q.eraseMessage.run(message.id);
+      q.dropReactions.run(message.id);
+      dropPicturesOf(message);
+    });
+    bump(message.channel_id);
+  }
+
+  // A line of its own in a chat rather than a message: someone joined or left a server ('join' / 'leave'), pinned a
+  // message ('pin'), or a call started in a DM or group chat ('call'). Gives the message's id. `about`: the message it
+  // is about (a pin's), kept in reply_to with its ping off, so it's never taken for a reply to that message's sender.
+  function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null, about = null, build = null } = {}) {
+    const channel = channelId && q.channel.get(channelId);
+    if (!channel || !words) return null;
+    const id = randomUUID();
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, no_reply_ping, created_at, picture_id, kind, platform, build) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, channel.id, userId, words.slice(0, max), about, about ? 1 : 0, now(), picture, kind, platform, build);
+    bump(channel.id);
+    return id;
+  }
+  // ---------- Updates channels ----------
+  // Update notes go into every updates channel once, as a notice of kind 'update' in the server owner's name; a
+  // channel made later gets the newest. `updateNotes` (see server.mjs) is { id, version, text } or a list of them, or a
+  // function giving that (read again each time). An entry with a `platform` is that platform's build (the website,
+  // Windows, Android, iOS), listed by the deploy once that build has gone out: each platform gets its own post,
+  // "Destinova 0.1.5 for Windows", shown only on that platform (see `viewer`). A channel that already got the notes as
+  // one post (before builds were posted per platform) doesn't get them again.
+  const PLATFORM_NAMES = { web: 'on the web', windows: 'for Windows', android: 'for Android', ios: 'for iOS' };
+  const uq = {
+    channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
+      WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),
+    posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
+  };
+  function shareUpdate() {
+    const current = typeof updateNotes === 'function' ? updateNotes() : updateNotes;
+    const list = (Array.isArray(current) ? current : [current]).filter(notes => notes?.id && notes.text);
+    let count = 0;
+    for (const notes of list) {
+      const key = notes.platform ? `${notes.id}:${notes.platform}` : notes.id;
+      const where = PLATFORM_NAMES[notes.platform];
+      const words = `${appTitle}${notes.version ? ` ${notes.version}` : ''}${where ? ` ${where}` : ''}\n\n${notes.text}`;
+      const channels = uq.channels.all(key, notes.id);
+      for (const { id, group_id, owner_id } of channels) {
+        transaction(() => {
+          // An app's post only reaches apps with that build (`build`, see viewerHasBuild); the website's reaches all.
+          const build = notes.platform && notes.platform !== 'web' && Number.isSafeInteger(notes.build) ? notes.build : null;
+          postNotice(id, owner_id, 'update', words, { max: 8000, platform: notes.platform ?? null, build });
+          uq.posted.run(id, key, now());
+        });
+        groupChanged(group_id); // followers' apps hear of it (a notification)
+      }
+      count += channels.length;
+    }
+    return count;
+  }
+
+  // Rewords a notice, e.g. a call's once it has ended.
+  function updateNotice(messageId, words) {
+    const row = db.prepare('SELECT channel_id FROM messages WHERE id = ? AND kind IS NOT NULL').get(messageId);
+    if (!row) return;
+    db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(words.slice(0, MAX_TEXT), messageId);
+    bump(row.channel_id);
+  }
+
+  // For /api/live: a channel's mark and its waiters, if `req`'s person may read it (throws if not).
+  function liveChannel(req, id) {
+    channelFor(req, id);
+    return { mark: markOf(id), entry: liveOf(id) };
+  }
+
+  // Whether [userId] can see the channel [channelId] of the server [groupId].
+  function canView(channelId, groupId, userId) {
+    const channel = channelId && q.channel.get(channelId);
+    const group = q.group.get(groupId);
+    return Boolean(channel && group && channel.group_id === group.id && access(channel, group, userId).view);
+  }
+  /// Whether everyone in the server [groupId] sees the channel [channelId]: it isn't private to some roles, isn't in a
+  /// private category and isn't an audit log (where new people can be sent when they join with the invite).
+  function isPublic(channelId, groupId) {
+    const channel = channelId && q.channel.get(channelId);
+    if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
+    return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
+  }
+  return { routes, canView, isPublic, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+}
