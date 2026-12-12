@@ -195,7 +195,11 @@ class FrameAsks {
     if (!on) return;
     if (!again) {
       if (_started.length > 400) _started.clear();
-      _started[callback] = 'animation started by ${_name(StackTrace.current)}';
+      final name = _name(StackTrace.current);
+      _started[callback] = 'animation started by $name';
+      // A moving picture (GIF, moving banner) asks for each of its frames this way, never "again", so it was missing
+      // from the report while it kept the app drawing behind a game.
+      if (_due) _count('one frame asked by $name');
     } else if (_due) {
       _count(_started[callback] ?? 'an animation started before the recording');
     }
