@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../banners.dart';
 import 'theme.dart';
+import 'window_active.dart';
 
 class ProfileBanner extends StatefulWidget {
   const ProfileBanner({
@@ -88,16 +89,19 @@ class _ProfileBannerState extends State<ProfileBanner> {
         child: picture == null
             ? null
             : LayoutBuilder(
-                // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller).
-                builder: (context, constraints) => Image.memory(
-                  picture,
-                  cacheWidth: constraints.maxWidth.isFinite
-                      ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
-                      : null,
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  filterQuality: FilterQuality.medium,
-                  errorBuilder: (_, _, _) => const SizedBox(),
+                // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). Moves only while
+                // the app is the window you're using.
+                builder: (context, constraints) => WhileActive(
+                  child: Image.memory(
+                    picture,
+                    cacheWidth: constraints.maxWidth.isFinite
+                        ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
+                        : null,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.medium,
+                    errorBuilder: (_, _, _) => const SizedBox(),
+                  ),
                 ),
               ),
       ),

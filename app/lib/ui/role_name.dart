@@ -126,13 +126,17 @@ class RoleIcon extends StatelessWidget {
     final version = role.iconPicture;
     Widget image(Uint8List bytes) => ClipRRect(
       borderRadius: BorderRadius.circular(size * .2),
-      child: Image.memory(
-        bytes,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+      // A moving role picture moves only while the app is the window you're using (it's next to names in the
+      // member list, on screen the whole time).
+      child: WhileActive(
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        ),
       ),
     );
     if (picture != null) return image(picture!);

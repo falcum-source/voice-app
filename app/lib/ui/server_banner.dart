@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../banners.dart';
+import 'window_active.dart';
 
 class ServerBanner extends StatefulWidget {
   const ServerBanner({super.key, required this.groupId, required this.version, this.height, this.placeholder});
@@ -59,18 +60,22 @@ class _ServerBannerState extends State<ServerBanner> {
     final shown = bytes == null
         ? (widget.placeholder ?? const SizedBox())
         : LayoutBuilder(
-            // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller).
-            builder: (context, constraints) => Image.memory(
-              bytes,
-              cacheWidth: constraints.maxWidth.isFinite
-                  ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
-                  : null,
-              width: double.infinity,
-              height: double.infinity,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              filterQuality: FilterQuality.medium,
-              errorBuilder: (_, _, _) => widget.placeholder ?? const SizedBox(),
+            // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). A moving banner only
+            // moves while the app is the window you're using: each of its frames redraws the whole window, which
+            // kept the app drawing ~40 frames a second behind a game.
+            builder: (context, constraints) => WhileActive(
+              child: Image.memory(
+                bytes,
+                cacheWidth: constraints.maxWidth.isFinite
+                    ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
+                    : null,
+                width: double.infinity,
+                height: double.infinity,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.medium,
+                errorBuilder: (_, _, _) => widget.placeholder ?? const SizedBox(),
+              ),
             ),
           );
     final height = widget.height;
