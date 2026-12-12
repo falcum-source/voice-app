@@ -561,6 +561,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'show_channels')) {
     db.exec('ALTER TABLE users ADD COLUMN show_channels INTEGER NOT NULL DEFAULT 1');
   }
+  // Talking streaks (see streaks.mjs): how many days in a row they've talked, up to streak_last ('YYYY-MM-DD',
+  // Belgian time; NULL: never).
+  for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
   // Only friends can message you: no new DMs, messages or calls in a DM from anyone who isn't a friend (1: on).
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'dms_friends_only')) {
     db.exec('ALTER TABLE users ADD COLUMN dms_friends_only INTEGER NOT NULL DEFAULT 0');
