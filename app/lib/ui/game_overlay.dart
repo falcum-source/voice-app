@@ -91,7 +91,19 @@ class GameOverlay extends ChangeNotifier {
     _voice = voice;
     voice.addListener(_push);
     voice.speakers.addListener(_push);
+    voice.addListener(_pushSharing);
     _push();
+  }
+
+  bool _sharing = false;
+
+  /// The overlay, notifications and in-game chat are kept out of capture only while you share your screen: a window
+  /// kept out of capture stops NVIDIA ShadowPlay recording (windows/runner/capture_guard.h).
+  void _pushSharing() {
+    final sharing = _voice?.sharingScreen ?? false;
+    if (sharing == _sharing) return;
+    _sharing = sharing;
+    unawaited(Desktop.shareCapture(sharing));
   }
 
   String? _sent; // what the overlay was last told, so the same isn't sent again on every speaker change

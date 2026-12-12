@@ -205,6 +205,10 @@ class Desktop {
   /// (each name, picture, color, speaking, muted, deafened, you).
   static Future<void> updateOverlay(Map<String, Object?> args) => _call('overlayUpdate', args);
 
+  /// Whether you're sharing your screen: the overlay, notifications and in-game chat are kept out of capture only
+  /// then (windows/runner/capture_guard.h).
+  static Future<void> shareCapture(bool sharing) => _call('shareCapture', {'sharing': sharing});
+
   /// A picture for the overlay, under [key]: [rgba] is [width] x [height], red green blue alpha, top row first.
   static Future<void> overlayPicture(String key, int width, int height, Uint8List rgba) =>
       _call('overlayPicture', {'key': key, 'width': width, 'height': height, 'pixels': rgba});
