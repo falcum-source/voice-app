@@ -20,6 +20,7 @@ import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowActive;
 import 'resize_edge.dart';
 import 'swipe_back.dart';
 
@@ -647,8 +648,12 @@ class ConnectionSignal extends StatefulWidget {
 }
 
 class _ConnectionSignalState extends State<ConnectionSignal> {
-  // The ping is measured every few seconds; looking every two is plenty.
-  late final Timer _tick = Timer.periodic(const Duration(seconds: 2), (_) => setState(() {}));
+  // The ping is measured every few seconds; looking every two is plenty. Not while nobody can see it (the app in the
+  // background, or a page over it): each look draws a frame.
+  late final Timer _tick = Timer.periodic(const Duration(seconds: 2), (_) {
+    if (_shown && windowActive.value) setState(() {});
+  });
+  bool _shown = true;
 
   @override
   void initState() {
@@ -664,6 +669,7 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
 
   @override
   Widget build(BuildContext context) {
+    _shown = TickerMode.valuesOf(context).enabled;
     final voice = widget.voice;
     final waiting = voice.connecting || voice.reconnecting;
     final level = waiting ? null : voice.connectionLevel;
@@ -987,7 +993,11 @@ class Elapsed extends StatefulWidget {
 }
 
 class _ElapsedState extends State<Elapsed> {
-  late final Timer _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  // Not while nobody can see it (the app in the background, or a page over it): each second draws a frame.
+  late final Timer _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+    if (_shown && windowActive.value) setState(() {});
+  });
+  bool _shown = true;
 
   @override
   void initState() {
@@ -1003,6 +1013,7 @@ class _ElapsedState extends State<Elapsed> {
 
   @override
   Widget build(BuildContext context) {
+    _shown = TickerMode.valuesOf(context).enabled;
     final d = DateTime.now().difference(widget.since);
     String two(int n) => n.toString().padLeft(2, '0');
     final h = d.inHours;
