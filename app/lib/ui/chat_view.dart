@@ -2921,6 +2921,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           rows: _rows,
           picking: _picking,
           picked: _lit.contains(m.id),
+          // Highlighted messages right next to each other share one band, rounded only at its outer corners.
+          pickedAbove: prev != null &&
+              prev.kind == null &&
+              _lit.contains(prev.id) &&
+              !identical(m, firstUnread) &&
+              m.at.difference(prev.at) <= _timeGap &&
+              _sameDay(prev.at, m.at),
+          pickedBelow: next != null &&
+              next.kind == null &&
+              _lit.contains(next.id) &&
+              !identical(next, firstUnread) &&
+              next.at.difference(m.at) <= _timeGap &&
+              _sameDay(m.at, next.at),
           onPick: () => _pick(m),
           receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
           onHold: _hold,
@@ -4341,6 +4354,8 @@ class _MessageRow extends StatefulWidget {
     required this.rows,
     required this.picking,
     required this.picked,
+    this.pickedAbove = false,
+    this.pickedBelow = false,
     required this.onPick,
     required this.receipt,
     required this.onHold,
@@ -4366,6 +4381,10 @@ class _MessageRow extends StatefulWidget {
   /// nothing else. [picked]: it's one of them.
   final bool picking;
   final bool picked;
+
+  /// The message above (or below) is highlighted too: the band carries on into it, so that side isn't rounded.
+  final bool pickedAbove;
+  final bool pickedBelow;
   final VoidCallback onPick;
   final String? receipt;
   final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
@@ -4612,7 +4631,13 @@ class _MessageRowState extends State<_MessageRow> {
           absorbing: widget.picking,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 110),
-            color: accent.withValues(alpha: widget.picked ? .2 : 0),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: widget.picked ? .2 : 0),
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(widget.pickedAbove ? 0 : 12),
+                bottom: Radius.circular(widget.pickedBelow ? 0 : 12),
+              ),
+            ),
             child: _SwipeToReply(
               enabled: canHold && !m.deleted && m.kind == null,
               onReply: widget.onReply,
