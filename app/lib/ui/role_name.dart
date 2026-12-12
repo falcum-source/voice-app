@@ -81,7 +81,7 @@ class RoleName extends StatelessWidget {
     if (!animated) return paint(0);
     // Its own layer, so only the name is drawn again as it slides, not everything around it.
     return RepaintBoundary(
-      child: ListenableBuilder(listenable: _slideClock, builder: (context, _) => paint(_slideClock.value)),
+      child: ListenableBuilder(listenable: whileShown(context, _slideClock), builder: (context, _) => paint(_slideClock.value)),
     );
   }
 }

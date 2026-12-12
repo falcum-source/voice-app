@@ -15,7 +15,7 @@ class Pulse extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _clock,
+    animation: whileShown(context, _clock),
     builder: (context, child) {
       final v = _clock.value;
       final t = Curves.easeInOut.transform(v < .5 ? v * 2 : (1 - v) * 2);

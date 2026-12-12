@@ -5758,7 +5758,7 @@ class _TypingRowState extends State<_TypingRow> {
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(color: _theirBubble, borderRadius: BorderRadius.circular(16)),
                     child: AnimatedBuilder(
-                      animation: dots,
+                      animation: whileShown(context, dots),
                       builder: (context, _) => Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
