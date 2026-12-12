@@ -6,9 +6,9 @@
   },
   "windows": {
     "id": "2026-12-11-evening",
-    "version": "0.1.29-test.1707",
+    "version": "0.1.29-test.1717",
     "text": "## Added\n- Streaming now: a screen you share shows on your profile card (with Watch) and under your name in a DM. Linked Twitch and YouTube channels show there too.\n- What people are playing shows in the member list and a DM's header.\n- Profile cards: new effects (dragons, fire, lightning, smoke, snow, rain, glow), and saved looks (Settings, Your account).\n- Run Destinova as administrator (Settings, App settings), for shortcuts in games that run as administrator.\n- Hover a server to see who's in voice there.\n- Noise removal: what was Test is now Standard.\n- Tickets can have videos; GIFs can be bigger (25 MB as a picture, 3 MB as an emoji).\n\n## Fixed\n- Calls no longer make Windows turn other apps' sound down.\n- In-game chat no longer brings the whole app up over the game.\n- Voice lists update the moment someone joins or leaves.\n- Activity: a game's time no longer starts over after it was minimised; Google Play Games titles show by their own name.\n- The app looks for an update only on its first start after Windows starts, and no longer shows a \"closed unexpectedly\" box.\n- Lighter on the computer: the Go live picker, chat scrolling and the talking rings.\n- Server order, folders and settings follow your other devices at once; dragging a category takes its channels along.\n- Smaller chat fixes: the New messages line, reactions, drop-downs.\n\n## Removed\n- The setting for where the call buttons sit in full screen: they're always at the bottom.\n\n## To test\n- Other apps' sound staying at full volume in a call.\n- Run as administrator with shortcuts in a game.\n- Streaming now on a profile card.\n- The new card effects and saved looks.",
-    "build": 1707
+    "build": 1717
   },
   "android": {
     "id": "2026-12-11-release",
