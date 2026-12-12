@@ -36,6 +36,7 @@ void main() {
     const emulator = r'C:\Program Files\Google\Play Games\current\emulator\crosvm.exe';
     expect(isEmulator(emulator), true);
     expect(gameName(emulator, 'Critical Ops'), 'Critical Ops');
+    expect(gameName(emulator, 'Critical Ops: Multiplayer FPS - FarthestMoonlight133'), 'Critical Ops: Multiplayer FPS');
     expect(gameName(emulator, 'Clash Royale'), 'Clash Royale');
     expect(gameName(emulator, ''), isNull);
     expect(gameName(emulator, 'Google Play Games'), isNull);
