@@ -16,6 +16,7 @@ import 'app_usage.dart';
 import 'audio_mode.dart' show readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
+import 'graphics_cache.dart';
 import 'perf_context.dart';
 import 'start_time.dart';
 import 'ui/theme.dart' show Appearance;
@@ -1205,6 +1206,7 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
     if (StartTime.describe() case final start?) b.writeln(start);
+    if (GraphicsCache.limit case final cache?) b.writeln('Drawing cache limit: ${(cache / (1 << 20)).round()} MB');
     final look = Appearance.instance;
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
