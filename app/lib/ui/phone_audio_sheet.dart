@@ -149,6 +149,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               ),
             const Divider(height: 20),
             _heading('MICROPHONE'),
+            if (c.inputNow != null) _note('Now: ${c.inputNow!.name}'),
             if (c.inputNote != null) _note(c.inputNote!),
             _option(
               icon: Icons.auto_awesome_rounded,

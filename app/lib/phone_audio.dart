@@ -41,6 +41,7 @@ class PhoneAudioChoices {
     this.outputs = const [],
     this.inputs = const [],
     this.now,
+    this.inputNow,
     this.canChooseOutput = true,
     this.outputNote,
     this.inputNote,
@@ -52,6 +53,9 @@ class PhoneAudioChoices {
 
   /// Where sound plays now, where that's known.
   final PhoneAudioDevice? now;
+
+  /// iPhone: the microphone recording now, where that's known.
+  final PhoneAudioDevice? inputNow;
   final bool canChooseOutput;
   final String? outputNote;
   final String? inputNote;
@@ -102,7 +106,9 @@ class PhoneAudio extends ChangeNotifier {
     }
     _changedTimer?.cancel();
     _changedTimer = Timer(const Duration(milliseconds: 400), () async {
-      if (isAndroid && _inVoice && input == null && _inputChosen) await _applyInput();
+      // Android: the voice engine's microphone is set again (a device coming or going, or the call's route changing,
+      // can move it), the chosen one or, after a choice, "Automatic"'s pick.
+      if (isAndroid && _inVoice && (input != null || _inputChosen)) await _applyInput();
       await _refreshNow();
       notifyListeners();
     });
@@ -164,7 +170,9 @@ class PhoneAudio extends ChangeNotifier {
     notifyListeners();
     if (_inVoice) {
       await _applyOutput();
-      if (isIOS) await _applyInput();
+      // iPhone: setting the speaker up again makes iOS forget the chosen microphone. Android: a new call route can
+      // move the voice engine's microphone.
+      if (isIOS || input != null || _inputChosen) await _applyInput();
       await _refreshNow();
       notifyListeners();
     }
@@ -412,6 +420,8 @@ class PhoneAudio extends ChangeNotifier {
       }
     }
     final inputs = [for (final m in available) port(m, '')];
+    final recording = map['input'] as String?;
+    final inputNow = recording == null ? null : inputs.where((d) => d.address == recording).firstOrNull;
     // Sound on a Bluetooth headset without its microphone listed (game audio mode uses its music profile): offer it.
     final music = playing.where((d) => d.kind == PhoneAudioKind.bluetooth).firstOrNull;
     String? inputNote;
@@ -428,6 +438,7 @@ class PhoneAudio extends ChangeNotifier {
       inputs: inputs,
       inputNote: inputNote,
       now: now,
+      inputNow: inputNow,
       systemPicker: true,
       outputNote: iphoneGameAudio.value
           ? 'Game audio mode is on while sound plays on headphones. Choosing the speaker makes voice a normal call.'

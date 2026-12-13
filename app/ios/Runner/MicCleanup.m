@@ -529,14 +529,41 @@ static NSDictionary *routesNow(void) {
   };
 }
 
-// The microphone with this UID (nil or not found: iOS chooses again).
+// The microphone chosen in the app (its UID; nil: iOS chooses). Main queue only.
+// iOS forgets a preferred input whenever the session is set up again (LiveKit does that when the speaker preference
+// changes, the app does it switching between game audio and call mode or for a Bluetooth headset's microphone), and
+// the voice engine then recorded from iOS's own choice again: switching microphones seemed to do nothing. So the
+// choice is kept here and set again on every route change where iOS has dropped it ([keepInput]).
+static NSString *gWantedInput;
+
+static AVAudioSessionPortDescription *availableInput(NSString *uid) {
+  for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.availableInputs ?: @[]) {
+    if ([port.UID isEqualToString:uid]) return port;
+  }
+  return nil;
+}
+
+// Sets the chosen microphone again if iOS no longer has it as the preferred one (only then, so setting it, which
+// itself changes the route, doesn't loop). Not there now (unplugged, or a Bluetooth headset on its music profile):
+// left until it is.
+static void keepInput(void) {
+  NSString *uid = gWantedInput;
+  if (uid == nil) return;
+  AVAudioSession *session = AVAudioSession.sharedInstance;
+  if ([session.preferredInput.UID isEqualToString:uid]) return;
+  AVAudioSessionPortDescription *want = availableInput(uid);
+  if (want == nil) return;
+  NSError *error = nil;
+  if (![session setPreferredInput:want error:&error]) NSLog(@"Input choice again: %@", error);
+}
+
+// The microphone with this UID (nil: iOS chooses again). False if it isn't there now (it's set once it is).
 static BOOL setInput(id uid) {
   AVAudioSession *session = AVAudioSession.sharedInstance;
+  gWantedInput = [uid isKindOfClass:[NSString class]] ? [uid copy] : nil;
   AVAudioSessionPortDescription *want = nil;
-  if ([uid isKindOfClass:[NSString class]]) {
-    for (AVAudioSessionPortDescription *port in session.availableInputs ?: @[]) {
-      if ([port.UID isEqualToString:uid]) want = port;
-    }
+  if (gWantedInput != nil) {
+    want = availableInput(gWantedInput);
     if (want == nil) return NO;
   }
   NSError *error = nil;
@@ -585,6 +612,7 @@ static BOOL showRoutePicker(void) {
 
 static void pickMicSoon(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    keepInput();
     pickMic();
   });
 }
@@ -1005,6 +1033,9 @@ static int dfnFilter(void *ctx, float *frame) {
       result(routes);
     } else if ([call.method isEqualToString:@"setInput"]) {
       result(@(setInput(call.arguments)));
+    } else if ([call.method isEqualToString:@"keepInput"]) {
+      keepInput();
+      result(nil);
     } else if ([call.method isEqualToString:@"micModes"]) {
       result(micModes());
     } else if ([call.method isEqualToString:@"showMicModes"]) {
