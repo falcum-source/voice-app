@@ -298,6 +298,16 @@ class StreamOut extends ChangeNotifier {
     }
   }
 
+  /// The last stream's readings from the screen extension (iPhone), for the performance report.
+  String? lastStats;
+
+  Future<void> loadStats() async {
+    if (!isIOS) return;
+    try {
+      lastStats = await _channel.invokeMethod<String>('stats');
+    } catch (_) {}
+  }
+
   /// A made-up alert on the stream (iPhone, while live), to see how they look.
   Future<void> testAlert() async {
     try {

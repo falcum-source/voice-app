@@ -609,6 +609,9 @@ enum StreamOutBridge {
           authSession = nil
           result(nil)
         }
+      case "stats":
+        // The last stream's readings (the extension's stream_stats.txt), for the performance report.
+        result(file("stream_stats.txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) })
       case "levels":
         // Your voice's and the phone's sound's volume on the stream (read by the extension every two seconds).
         if let map = call.arguments as? [String: Any], let target = file("stream_levels.json"),

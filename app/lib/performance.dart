@@ -19,6 +19,7 @@ import 'device_heat.dart';
 import 'graphics_cache.dart';
 import 'perf_context.dart';
 import 'start_time.dart';
+import 'stream_out.dart';
 import 'ui/theme.dart' show Appearance;
 import 'ui/window_active.dart' show FrameAsks, windowActive;
 import 'updater.dart' show appVersion;
@@ -411,6 +412,7 @@ class PerformanceRecorder extends ChangeNotifier {
     }
     _sending = true;
     try {
+      await StreamOut.instance.loadStats();
       await api.sendPerformanceReport(id, report(voice), done: done, version: appVersion);
       if (_reportId != id) return; // a new recording started meanwhile
       sentAt = DateTime.now();
@@ -1466,6 +1468,18 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       for (final d in decoders) {
         b.writeln('  Watching: $d');
+      }
+    }
+    // The last stream to Twitch or YouTube from the phone (the screen extension's own readings, every 2 s).
+    if (StreamOut.instance.lastStats case final stats? when stats.trim().isNotEmpty) {
+      b.writeln();
+      b.writeln('Last stream from the phone (the screen extension: frames in from iOS and sent, time to draw each, '
+          'what was sent, its memory; iOS closes it past about 50 MB)');
+      final lines = stats.trim().split('\n');
+      // Long streams: the start, then every few readings.
+      final every = (lines.length / 150).ceil().clamp(1, 1000);
+      for (var i = 0; i < lines.length; i++) {
+        if (i == 0 || i % every == 0 || i == lines.length - 1) b.writeln('  ${lines[i]}');
       }
     }
     return b.toString();

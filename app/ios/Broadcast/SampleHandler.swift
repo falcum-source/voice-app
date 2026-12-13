@@ -283,9 +283,12 @@ final class StreamOut: NSObject {
     private let height: Int
     private let fps: Int
     private let hevc: Bool
+    private let voiceClean: Bool
     private let bitrate: Int
     private let statusFile: URL
     private let levelsFile: URL
+    private let statsFile: URL
+    private var statsLines = 0
     private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
@@ -347,9 +350,11 @@ final class StreamOut: NSObject {
         self.height = height
         self.fps = fps
         self.hevc = hevc
+        voiceClean = clean && mic
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
         levelsFile = container.appendingPathComponent("stream_levels.json")
+        statsFile = container.appendingPathComponent("stream_stats.txt")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
     }
@@ -391,7 +396,11 @@ final class StreamOut: NSObject {
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         picture.alerts?.start()
+        let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
+            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, noise removal \(voiceClean ? "on" : "off"), "
+            + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
         queue.async {
+            self.writeStats(header: header)
             self.readLevels()
             self.write()
             self.connection.connect(self.url)
@@ -402,6 +411,7 @@ final class StreamOut: NSObject {
         timer.setEventHandler { [weak self] in
             self?.readLevels()
             self?.write()
+            self?.writeStats()
         }
         timer.resume()
         self.timer = timer
@@ -507,6 +517,47 @@ final class StreamOut: NSObject {
         guard let data = try? Data(contentsOf: levelsFile),
               let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         voice.setLevels(voice: (map["voice"] as? NSNumber)?.floatValue ?? 1, sound: (map["sound"] as? NSNumber)?.floatValue ?? 1)
+    }
+
+    /// How the stream ran, every two seconds, for the app's performance report (lib/performance.dart): frames, the
+    /// time to draw them, what's sent, memory (iOS closes the extension past about 50 MB) and heat. Started fresh with
+    /// each stream; at most an hour of it.
+    private func writeStats(header: String? = nil) {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        let time = clock.string(from: Date())
+        if let header = header {
+            try? "Stream started \(time): \(header)\n".write(to: statsFile, atomically: true, encoding: .utf8)
+            statsLines = 0
+            return
+        }
+        guard statsLines < 1800, let handle = try? FileHandle(forWritingTo: statsFile) else { return }
+        defer { try? handle.close() }
+        statsLines += 1
+        let s = picture.takeStats()
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "normal"
+        case .fair: heat = "warm"
+        case .serious: heat = "hot"
+        case .critical: heat = "too hot"
+        @unknown default: heat = "?"
+        }
+        let line = String(format: "%@ | %@ | in %d fps | sent %d fps | draw %.1f ms, worst %.1f | %.1f Mbit/s | memory %.0f MB | heat %@\n",
+                          time, state, s.framesIn / 2, s.framesOut / 2, s.drawAverage, s.drawWorst,
+                          Double(stream.info.currentBytesPerSecond) * 8 / 1e6, StreamOut.memoryMB(), heat)
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+    }
+
+    /// The extension's own memory, as iOS counts it against its limit.
+    static func memoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
     }
 
     private func write(error: String? = nil) {
@@ -620,7 +671,44 @@ final class StreamPicture {
     }
 
     /// The frame to send for this frame of the screen; nil to skip it.
+    // For the performance report (StreamOut's stream_stats.txt): frames in from iOS, frames sent, and drawing time.
+    private let statsLock = NSLock()
+    private var framesIn = 0, framesOut = 0, drawTotal = 0.0, drawWorst = 0.0
+
+    /// The counts since the last call: frames in and out, and the average and worst drawing time (ms).
+    func takeStats() -> (framesIn: Int, framesOut: Int, drawAverage: Double, drawWorst: Double) {
+        statsLock.lock()
+        defer {
+            framesIn = 0
+            framesOut = 0
+            drawTotal = 0
+            drawWorst = 0
+            statsLock.unlock()
+        }
+        return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst)
+    }
+
     func draw(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        let began = CACurrentMediaTime()
+        statsLock.lock()
+        framesIn += 1
+        statsLock.unlock()
+        let made = drawFrame(sample)
+        if made != nil {
+            let ms = (CACurrentMediaTime() - began) * 1000
+            statsLock.lock()
+            framesOut += 1
+            drawTotal += ms
+            drawWorst = max(drawWorst, ms)
+            statsLock.unlock()
+        }
+        return made
+    }
+
+    // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
+    private static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
+
+    private func drawFrame(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
         var image = CIImage(cvPixelBuffer: source)
         // How the phone is held (iOS 16 and newer say it).
@@ -639,7 +727,13 @@ final class StreamPicture {
         let w = e.width * sx, h = e.height * sy
         // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
         image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+        if abs(sx - 1) < 0.01, abs(sy - 1) < 0.01 {
+            // Already the right size.
+        } else if StreamPicture.sharpScaling {
+            image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+        } else {
+            image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        }
         let scaled = image.extent
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = image.composited(over: black)
