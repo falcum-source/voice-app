@@ -282,6 +282,7 @@ final class StreamOut: NSObject {
     private let width: Int
     private let height: Int
     private let fps: Int
+    private let hevc: Bool
     private let bitrate: Int
     private let statusFile: URL
     private let voice: StreamVoice
@@ -324,6 +325,7 @@ final class StreamOut: NSObject {
             width: width, height: height, fps: number("fps", 30),
             bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
             clean: (map["clean"] as? NSNumber)?.boolValue ?? true,
+            hevc: (map["hevc"] as? NSNumber)?.boolValue ?? false,
             picture: StreamPicture(width: width, height: height, fit: map["fit"] as? String ?? "stretch",
                                    overlay: layer("overlay"), badge: layer("badge"),
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
@@ -333,7 +335,7 @@ final class StreamOut: NSObject {
             container: container)
     }
 
-    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool,
+    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool, hevc: Bool,
                  picture: StreamPicture, container: URL) {
         self.picture = picture
         self.url = url
@@ -342,18 +344,33 @@ final class StreamOut: NSObject {
         self.width = width
         self.height = height
         self.fps = fps
+        self.hevc = hevc
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
     }
 
+    /// Whether this device has a hardware HEVC encoder for that size.
+    static func encodesHEVC(width: Int, height: Int) -> Bool {
+        var session: VTCompressionSession?
+        let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true] as CFDictionary
+        let made = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: spec, imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil,
+            refcon: nil, compressionSessionOut: &session)
+        if let session = session { VTCompressionSessionInvalidate(session) }
+        return made == noErr && session != nil
+    }
+
     func start() {
+        // HEVC (sharper for the same bitrate) when the app asked for it (YouTube takes it, over enhanced RTMP; Twitch
+        // doesn't) and this device encodes it in hardware; else H.264 High (sharper than Main; every phone can).
+        let hevc = self.hevc && StreamOut.encodesHEVC(width: width, height: height)
         var video = VideoCodecSettings(
             videoSize: CGSize(width: width, height: height),
             bitRate: bitrate,
-            // High: a sharper picture for the same bitrate than Main (every phone that runs the app can encode it).
-            profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
+            profileLevel: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel as String : kVTProfileLevel_H264_High_AutoLevel as String,
             scalingMode: .letterbox,
             bitRateMode: .average,
             maxKeyFrameIntervalDuration: 2)

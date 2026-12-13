@@ -237,6 +237,8 @@ class StreamOut extends ChangeNotifier {
         'mic': mic,
         if (isIOS) 'fit': fit.name,
         if (isIOS) 'clean': clean,
+        // YouTube takes HEVC (the extension uses it when the phone encodes it in hardware); Twitch only H.264.
+        if (isIOS) 'hevc': site == StreamSite.youtube,
         if (layer != null) 'overlay': layer.png,
         if (layer != null) 'overlayRect': layer.rect,
         if (badge != null) 'badge': badge.png,
