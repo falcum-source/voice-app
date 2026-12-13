@@ -178,6 +178,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
   bool _canBetter = false;
+  bool _canAv1 = false;
+  bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
   List<MediaDevice>? _cameras;
@@ -220,8 +222,13 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       unawaited(_checkWindow());
     }
     unawaited(() async {
-      final codec = VoiceController.testingH265 ? 'h265' : 'av1';
-      if (await VoiceController.canShareIn(codec) && mounted) setState(() => _canBetter = true);
+      final h265 = await VoiceController.canShareIn('h265'), av1 = await VoiceController.canShareIn('av1');
+      if (!mounted) return;
+      setState(() {
+        _canH265 = h265;
+        _canAv1 = av1;
+        _canBetter = isTestApp ? h265 || av1 : (VoiceController.testingH265 ? h265 : av1);
+      });
     }());
   }
 
@@ -404,15 +411,45 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             if (_canBetter) ...[
               const SizedBox(height: 10),
+              if (isTestApp) ...[
+                // Testers only (test apps): pick the codec, to compare them.
+                Row(
+                  children: [
+                    const Text('Codec (testers)', style: TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 12),
+                    DropdownBox<ScreenCodec>(
+                      value: VoiceController.testCodec,
+                      items: [
+                        for (final c in ScreenCodec.values)
+                          if (c == VoiceController.testCodec ||
+                              c == ScreenCodec.auto ||
+                              c == ScreenCodec.h264 ||
+                              (c == ScreenCodec.av1 && _canAv1) ||
+                              (c == ScreenCodec.h265 && _canH265))
+                            DropdownMenuItem<ScreenCodec>(value: c, child: Text(c.label)),
+                      ],
+                      onChanged: (c) async {
+                        if (c == null) return;
+                        await widget.voice.setTestCodec(c);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
               Text(
-                VoiceController.testingH265
-                    ? 'H.265 trial. Check the stream statistics for H.265 on both computers.'
+                isTestApp && VoiceController.testCodec != ScreenCodec.auto
+                    ? '${VoiceController.testCodec.note}. Check the codec in the stream statistics on both computers.'
+                    : VoiceController.testingH265
+                    ? 'H.265 trial library: your screen goes out in H.265. Check the stream statistics for H.265 on '
+                          'both computers.'
                     : 'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
-                      'H.264 otherwise. It follows who watches while you’re live.',
+                          'H.264 otherwise. It follows who watches while you’re live.',
                 style: const TextStyle(color: mutedText, fontSize: 12),
               ),
               for (final failed in VoiceController.codecTrouble.entries)
-                if (failed.key == (VoiceController.testingH265 ? 'h265' : 'av1'))
+                if (failed.key != 'h264')
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(

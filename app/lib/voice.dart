@@ -126,6 +126,19 @@ enum StreamView {
   final VideoQuality quality;
 }
 
+/// The codec a tester shares their screen in (test Windows apps only; see VoiceController.testCodec). Everyone else
+/// gets [auto]: the app chooses.
+enum ScreenCodec {
+  auto('Automatic', 'The app chooses: AV1 when your graphics card makes it and everyone watching plays it, else H.264'),
+  av1('AV1', 'Made on the graphics card (RTX 40, RX 7000, Arc or newer)'),
+  h265('H.265', 'Made on the graphics card; stays H.265 when it fails, so the test shows it'),
+  h264('H.264', 'Plays everywhere');
+
+  const ScreenCodec(this.label, this.note);
+  final String label;
+  final String note;
+}
+
 /// What was agreed for a shared screen you watch (see VoiceController.streamArrival).
 class StreamArrival {
   const StreamArrival({this.codec, this.heldBack = false, this.muted = false, this.plays, this.turnedDown = false});
@@ -783,6 +796,7 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
+      if (_testApp) testCodec = ScreenCodec.values.asNameMap()[prefs.getString('testScreenCodec')] ?? ScreenCodec.auto;
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
         _codecFailed.add('av1');
@@ -2155,15 +2169,44 @@ class VoiceController extends ChangeNotifier {
   /// The bitrate a screen shared at [quality] goes out at, before the call's limit (kbit/s).
   int kbpsFor(ScreenQuality quality) {
     final rate = screenKbps ?? quality.kbps;
-    return testingH265 ? min(rate, 40000) : rate; // HEVC Main tier, level 5.1
+    return _autoCodecs.contains('h265') ? min(rate, 40000) : rate; // HEVC Main tier, level 5.1
   }
 
-  // The H.265 trial must exercise HEVC even on PCs with AV1 hardware.
+  static const _testApp = bool.fromEnvironment('TEST_APP');
+
+  /// The H.265 trial library (webrtc-win-h265-playback) runs: with [testCodec] on Automatic, the screen goes out in
+  /// H.265, also on a graphics card that makes AV1, and stays H.265 when it fails so the test shows it.
   static bool get testingH265 => WebRtcLibrary.trials.any(
     (t) => t.id == WebRtcLibrary.inUse && t.name.startsWith('webrtc-win-h265-playback'),
   );
 
-  static List<String> get _autoCodecs => testingH265 ? const ['h265'] : const ['av1'];
+  /// The codec a tester picked in Go live (test apps only; saved on this device). Everyone else: [ScreenCodec.auto].
+  static ScreenCodec testCodec = ScreenCodec.auto;
+
+  Future<void> setTestCodec(ScreenCodec codec) async {
+    testCodec = codec;
+    notifyListeners();
+    try {
+      await (await SharedPreferences.getInstance()).setString('testScreenCodec', codec.name);
+    } catch (e) {
+      debugPrint('Saving the test codec: $e');
+    }
+  }
+
+  /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first: the best one this
+  /// computer's graphics card makes, the voice server takes and everyone watching plays, and H.264 otherwise. Only one
+  /// stream ever goes out: while someone watches who can't play it, the screen is shared in a codec they all play
+  /// instead (see [_checkScreenCodec]). H.265 only for testers (the H.265 trial library, or picked in Go live).
+  static List<String> get _autoCodecs => switch (_testApp ? testCodec : ScreenCodec.auto) {
+    ScreenCodec.av1 => const ['av1'],
+    ScreenCodec.h265 => const ['h265'],
+    ScreenCodec.h264 => const [],
+    ScreenCodec.auto => testingH265 ? const ['h265'] : const ['av1'],
+  };
+
+  /// A tester's H.265 share that fails stays H.265 (kept for the stream statistics and report) instead of switching
+  /// to another codec, so the test shows the failure.
+  static bool get _holdH265 => _testApp && _autoCodecs.contains('h265');
 
   /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
   /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and
@@ -2405,7 +2448,7 @@ class VoiceController extends ChangeNotifier {
         }
         if (!timer.isActive) return; // shared anew or stopped while this was read
         timer.cancel();
-        if (codec == 'h265' && testingH265) {
+        if (codec == 'h265' && _holdH265) {
           codecTrouble[codec] = trouble;
           debugPrint('H.265 trial failed: $trouble. Keeping the publication for diagnostics.');
           notifyListeners();
