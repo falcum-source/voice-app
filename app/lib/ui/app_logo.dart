@@ -49,7 +49,8 @@ void paintAppLogo(
       Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(1024, 1024), [light, accent, deep], [0, .45, 1]),
     );
   } else {
-    _paintGlass(canvas, square, accent: accent, light: light, deep: deep, look: look, clearness: clearness, opaque: opaque);
+    _paintGlass(canvas, square, accent: accent, look: look, clearness: clearness, opaque: opaque);
+    ink = accent; // the D and its waves in the accent on the dark glass
   }
   // The D: a straight back with rounded corners and a half circle around (410, 512).
   const centre = Offset(410, 512);
@@ -87,68 +88,62 @@ void paintAppLogo(
   canvas.restore();
 }
 
-// A glass square: the accent as tinted glass, a soft shine across its top, and a thin bright edge.
+// A glass square, as the app's own panels: dark smoky glass faintly tinted with the accent, a soft glow of the accent
+// in it, a faint shine across its top and a thin edge. The D is then drawn in the accent (see [paintAppLogo]).
 void _paintGlass(
   Canvas canvas,
   RRect square, {
   required Color accent,
-  required Color light,
-  required Color deep,
   required LogoLook look,
   required double clearness,
   required bool opaque,
 }) {
   final frosted = look == LogoLook.frosted;
+  const all = Rect.fromLTWH(0, 0, 1024, 1024);
+  final hsl = HSLColor.fromColor(accent);
+  final smoke = hsl.withLightness(.09).withSaturation(hsl.saturation * .35).toColor();
   canvas.save();
   canvas.clipRRect(square);
-  if (opaque) {
-    // What the glass is over: a dark ground with two glows in the accent's colours, as the app's frosted panels are.
-    final hsl = HSLColor.fromColor(accent);
-    final ground = hsl.withLightness(.3).withSaturation(hsl.saturation * .7).toColor();
-    final other = hsl.withHue((hsl.hue + 40) % 360).withLightness(.62).toColor();
-    canvas.drawRect(const Rect.fromLTWH(0, 0, 1024, 1024), Paint()..color = ground);
-    for (final (centre, radius, colour) in [
-      (const Offset(260, 240), 720.0, light),
-      (const Offset(880, 860), 560.0, other),
-    ]) {
-      canvas.drawCircle(
-        centre,
-        radius,
-        Paint()..shader = ui.Gradient.radial(centre, radius, [colour.withValues(alpha: .95), colour.withValues(alpha: 0)]),
-      );
-    }
-  }
-  // The glass: milky with frost, just tinted when see-through.
-  final alpha = frosted ? (opaque ? .45 : .72) : (1 - .75 * clearness).clamp(.22, .85);
-  final milk = frosted ? .3 : .08;
-  final colours = [light, accent, deep].map((c) => Color.lerp(c, Colors.white, milk)!.withValues(alpha: alpha)).toList();
-  canvas.drawRect(
-    const Rect.fromLTWH(0, 0, 1024, 1024),
-    Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(1024, 1024), colours, [0, .45, 1]),
-  );
-  // The shine: brightest at the top left, gone by the middle.
-  canvas.drawRect(
-    const Rect.fromLTWH(0, 0, 1024, 1024),
+  if (opaque) canvas.drawRect(all, Paint()..color = const Color(0xFF0B0D0E));
+  // The glass: frosted is nearly solid, see-through follows the glass level.
+  final alpha = frosted ? (opaque ? 1.0 : .86) : (.85 - .55 * clearness).clamp(.3, .85);
+  canvas.drawRect(all, Paint()..color = smoke.withValues(alpha: alpha));
+  // The accent glowing faintly through it, from the bottom right, as the glows behind the app's frosted panels.
+  const glowCentre = Offset(900, 940);
+  canvas.drawCircle(
+    glowCentre,
+    760,
     Paint()
-      ..shader = ui.Gradient.linear(const Offset(0, 0), const Offset(560, 700), [
-        Colors.white.withValues(alpha: frosted ? .42 : .3),
+      ..shader = ui.Gradient.radial(glowCentre, 760, [
+        accent.withValues(alpha: frosted ? .34 : .26),
+        accent.withValues(alpha: 0),
+      ]),
+  );
+  // The shine.
+  canvas.drawRect(
+    all,
+    Paint()
+      ..shader = ui.Gradient.linear(Offset.zero, const Offset(520, 640), [
+        Colors.white.withValues(alpha: frosted ? .12 : .09),
         Colors.white.withValues(alpha: 0),
       ]),
   );
   canvas.restore();
-  // The edge.
-  final width = 1024 / 40;
-  canvas.drawRRect(
-    square.deflate(width / 2),
-    Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = width
-      ..shader = ui.Gradient.linear(const Offset(0, 0), const Offset(1024, 1024), [
-        Colors.white.withValues(alpha: .7),
-        Colors.white.withValues(alpha: .15),
-        Colors.white.withValues(alpha: .35),
-      ], [0, .6, 1]),
-  );
+  // The edge (left out on the iPhone, where iOS draws its own).
+  if (!opaque) {
+    const width = 1024 / 48;
+    canvas.drawRRect(
+      square.deflate(width / 2),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
+        ..shader = ui.Gradient.linear(Offset.zero, const Offset(1024, 1024), [
+          Colors.white.withValues(alpha: .32),
+          Colors.white.withValues(alpha: .08),
+          accent.withValues(alpha: .35),
+        ], [0, .55, 1]),
+    );
+  }
 }
 
 /// The logo at [size], following the appearance.
