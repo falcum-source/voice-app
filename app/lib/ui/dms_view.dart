@@ -48,7 +48,7 @@ class _HomeSearchBar extends StatelessWidget {
           void open() {
             final bar = context.findRenderObject();
             final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
-            unawaited(showMessageSearch(context, state, null, from: from));
+            unawaited(showMessageSearch(context, state, _isWide(context) ? state.chat : null, from: from));
           }
 
           if (box.maxWidth < 96) {

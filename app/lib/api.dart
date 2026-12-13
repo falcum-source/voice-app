@@ -3759,11 +3759,13 @@ class Api {
     String? groupId,
     String words = '',
     String? from,
+    String? has,
     DateTime? after,
     DateTime? before,
     int? beforeSeq,
   }) async {
     final params = {
+      'has': ?has,
       if (words.trim().isNotEmpty) 'q': words.trim(),
       if (from != null && from.isNotEmpty) 'from': from,
       if (after != null) 'after': '${after.millisecondsSinceEpoch}',
