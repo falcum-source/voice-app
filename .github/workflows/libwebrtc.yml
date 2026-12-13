@@ -55,6 +55,10 @@ jobs:
         with: { repository: webrtc-sdk/libwebrtc, ref: '${{ env.LIBWEBRTC_COMMIT }}', path: libwebrtc }
       - name: Add the hardware H.264 encoder
         run: python destinova/native/libwebrtc/apply.py libwebrtc
+      - name: Apply the opt-in H.265 and AV1 pacing trial
+        if: env.RELEASE_TAG == 'webrtc-win-encoder-pacing'
+        working-directory: libwebrtc
+        run: git apply --ignore-space-change ../destinova/native/libwebrtc/pacing.patch
       - name: Build
         # C:\ as webrtc-build does: the D:\ work drive is too small for a WebRTC checkout.
         working-directory: webrtc-build

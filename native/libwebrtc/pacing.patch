@@ -1,0 +1,265 @@
+diff --git a/src/rtc_desktop_capturer_impl.cc b/src/rtc_desktop_capturer_impl.cc
+index 26e1b6e..22b2e24 100644
+--- a/src/rtc_desktop_capturer_impl.cc
++++ b/src/rtc_desktop_capturer_impl.cc
+@@ -446,6 +446,7 @@ void RTCDesktopCapturerImpl::CaptureFrame() {
+     const int64_t interval_us = 1000000 / fps;
+     const int64_t now_us = webrtc::TimeMicros();
+-    // Starting, or far behind (the computer was busy): from now, without a burst to catch up.
+-    if (next_us == 0 || now_us - next_us > 2 * interval_us) next_us = now_us;
++    // After a stall, avoid sending back-to-back captures into an already busy encoder.
++    // Keep the original deadline for small timer jitter.
++    if (next_us == 0 || now_us - next_us > interval_us / 2) next_us = now_us;
+     next_us += interval_us;
+     capturer_->CaptureFrame();
+diff --git a/src/win/wmf_av1_encoder.cc b/src/win/wmf_av1_encoder.cc
+index 4a69dd5..b0c1e5a 100644
+--- a/src/win/wmf_av1_encoder.cc
++++ b/src/win/wmf_av1_encoder.cc
+@@ -94,10 +94,10 @@ std::string FriendlyName(IMFActivate* activate) {
+ }
+
+-void SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
++HRESULT SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
+   VARIANT var;
+   VariantInit(&var);
+   var.vt = VT_UI4;
+   var.ulVal = value;
+-  api->SetValue(&key, &var);
++  return api->SetValue(&key, &var);
+ }
+
+@@ -301,5 +301,7 @@ void WmfAv1Encoder::ConfigureCodecApi() {
+   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+   // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
+-  SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 60 * 60);
++  if (FAILED(SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 0xffffffffu))) {
++    SetCodecValue(api.Get(), CODECAPI_AVEncMPVGOPSize, 3600);
++  }
+ }
+
+@@ -343,9 +345,11 @@ int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
+   width_ = codec_settings->width & ~1;
+   height_ = codec_settings->height & ~1;
++  blocked_since_ms_ = last_rate_ms_ = -1;
++  deferred_bps_ = 0;
++  key_frame_owed_ = false;
+   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
+   cap_.Reset();
+   cap_.SetLimit(CapLimit(target_bitrate_bps_));
+   asked_percent_ = 100;
+-  key_frame_owed_ = false;
+   cap_note_.clear();
+   cap_noted_ = 0;
+@@ -637,10 +641,18 @@ HRESULT WmfAv1Encoder::PumpEvent(bool wait) {
+
+ HRESULT WmfAv1Encoder::EncodeAsync(const VideoFrame& frame) {
++  // Drain ready output, but never block the WebRTC queue on GetEvent.
++  // Retry with fresh pixels next tick. A stuck device must still surface an error.
+   int serviced = 0;
+-  while (pending_input_requests_ == 0) {
+-    if (++serviced > kMaxEventsPerEncode) return MF_E_NOTACCEPTING;
+-    HRESULT hr = PumpEvent(/*wait=*/true);
+-    if (FAILED(hr)) return hr;
++  while (!pending_input_requests_ && ++serviced <= kMaxEventsPerEncode) {
++    HRESULT event = PumpEvent(/*wait=*/false);
++    if (event == MF_E_NO_EVENTS_AVAILABLE) break;
++    if (FAILED(event)) return event;
++  }
++  if (!pending_input_requests_) {
++    const int64_t now = webrtc::TimeMillis();
++    if (blocked_since_ms_ < 0) blocked_since_ms_ = now;
++    return now - blocked_since_ms_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
+   }
++  blocked_since_ms_ = -1;
+   --pending_input_requests_;
+   HRESULT hr = ProcessInput(frame);
+@@ -658,4 +670,7 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
+   if (!initialized_ || !callback_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+
++  if (deferred_bps_ && webrtc::TimeMillis() - last_rate_ms_ >= 500)
++    ApplyRate(deferred_bps_);
++
+   bool key_frame = key_frame_owed_;
+   if (frame_types) {
+@@ -708,5 +723,8 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
+     }
+   }
+-  if (hr == MF_E_NOTACCEPTING) return WEBRTC_VIDEO_CODEC_OK;  // dropped this frame
++  if (hr == MF_E_NOTACCEPTING) {
++    key_frame_owed_ = key_frame;
++    return WEBRTC_VIDEO_CODEC_OK;
++  }
+   if (FAILED(hr)) {
+     // Hand over to the CPU encoder for the rest of this share (see wmf_av1_factory.cc).
+@@ -734,5 +752,20 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
+   const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
+   cap_.SetLimit(CapLimit(wanted > 0 ? wanted : bps));
++  // Some drivers start a new GOP on every rate write. Apply cuts immediately,
++  // coalesce small increases for up to 500 ms, and never write duplicates.
++  deferred_bps_ = 0;
+   if (bps == target_bitrate_bps_) return;
++  const int64_t now = webrtc::TimeMillis();
++  if (bps > target_bitrate_bps_ && bps - target_bitrate_bps_ < target_bitrate_bps_ / 10 &&
++      last_rate_ms_ >= 0 && now - last_rate_ms_ < 500) {
++    deferred_bps_ = bps;
++    return;
++  }
++  ApplyRate(bps);
++}
++
++void WmfAv1Encoder::ApplyRate(uint32_t bps) {
++  deferred_bps_ = 0;
++  last_rate_ms_ = webrtc::TimeMillis();
+   target_bitrate_bps_ = bps;
+   Microsoft::WRL::ComPtr<ICodecAPI> api;
+diff --git a/src/win/wmf_av1_encoder.h b/src/win/wmf_av1_encoder.h
+index 42f510c..c7e76ce 100644
+--- a/src/win/wmf_av1_encoder.h
++++ b/src/win/wmf_av1_encoder.h
+@@ -86,4 +86,8 @@ class WmfAv1Encoder : public VideoEncoder {
+   bool is_async_ = false;
+   int pending_input_requests_ = 0;
++  int64_t blocked_since_ms_ = -1;
++  void ApplyRate(uint32_t bps);
++  uint32_t deferred_bps_ = 0;
++  int64_t last_rate_ms_ = -1;
+   std::map<LONGLONG, FrameTiming> frame_timing_;
+   FrameTiming last_timing_;
+diff --git a/src/win/wmf_h265_encoder.cc b/src/win/wmf_h265_encoder.cc
+index 383cb55..1e782f8 100644
+--- a/src/win/wmf_h265_encoder.cc
++++ b/src/win/wmf_h265_encoder.cc
+@@ -3,4 +3,5 @@
+
+ #include "src/win/wmf_h265_encoder.h"
++#include "rtc_base/time_utils.h"
+
+ #include <codecapi.h>
+@@ -285,6 +286,10 @@ HRESULT WmfH265Encoder::ConfigureOutputType() {
+       var.ulVal = 0;
+       api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);
+-      var.ulVal = 2 * frame_rate_;  // recovery if the driver ignores an IDR request
+-      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);
++      // Infinite GOP if supported. Some MFTs only accept a finite GOP.
++      var.ulVal = 0xffffffffu;
++      if (FAILED(api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var))) {
++        var.ulVal = 3600;
++        api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);
++      }
+       var.vt = VT_BOOL;
+       var.boolVal = VARIANT_TRUE;
+@@ -407,4 +412,7 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
+   width_ = codec_settings->width;
+   height_ = codec_settings->height;
++  blocked_since_ms_ = last_rate_ms_ = -1;
++  deferred_bps_ = 0;
++  key_frame_owed_ = false;
+   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
+   max_bitrate_bps_ = codec_settings->maxBitrate * 1000;
+@@ -825,20 +833,18 @@ HRESULT WmfH265Encoder::PumpEvent(bool wait) {
+
+ HRESULT WmfH265Encoder::EncodeAsync(const VideoFrame& frame) {
++  // Drain ready output, but never block the WebRTC queue on GetEvent.
++  // Retry with fresh pixels next tick. A stuck device must still surface an error.
+   int serviced = 0;
+-
+-  // Wait for the MFT to ask for input, servicing output it produces meanwhile.
+-  while (pending_input_requests_ == 0) {
+-    if (++serviced > kMaxEventsPerEncode) {
+-      RTC_LOG(LS_ERROR) << "HEVC MFT never requested input; dropping frame.";
+-      return MF_E_NOTACCEPTING;
+-    }
+-    HRESULT hr = PumpEvent(/*wait=*/true);
+-    if (FAILED(hr)) {
+-      RTC_LOG(LS_ERROR) << "Waiting for HEVC MFT input request failed: "
+-                        << HrStr(hr);
+-      return hr;
+-    }
++  while (!pending_input_requests_ && ++serviced <= kMaxEventsPerEncode) {
++    HRESULT event = PumpEvent(/*wait=*/false);
++    if (event == MF_E_NO_EVENTS_AVAILABLE) break;
++    if (FAILED(event)) return event;
+   }
+-
++  if (!pending_input_requests_) {
++    const int64_t now = webrtc::TimeMillis();
++    if (blocked_since_ms_ < 0) blocked_since_ms_ = now;
++    return now - blocked_since_ms_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
++  }
++  blocked_since_ms_ = -1;
+   --pending_input_requests_;
+   HRESULT hr = ProcessInput(frame);
+@@ -862,6 +868,10 @@ int WmfH265Encoder::Encode(const VideoFrame& input_image,
+   }
+
++  if (deferred_bps_ && webrtc::TimeMillis() - last_rate_ms_ >= 500)
++    ApplyRate(deferred_bps_);
++
+   // Check for keyframe request
+-  bool force_key_frame = false;
++  bool force_key_frame = key_frame_owed_;
++  key_frame_owed_ = false;
+   if (frame_types) {
+     for (const auto& frame_type : *frame_types) {
+@@ -888,4 +898,8 @@ int WmfH265Encoder::Encode(const VideoFrame& input_image,
+   if (is_async_) {
+     HRESULT async_hr = EncodeAsync(input_image);
++    if (async_hr == MF_E_NOTACCEPTING) {
++      key_frame_owed_ = force_key_frame;
++      return WEBRTC_VIDEO_CODEC_OK;
++    }
+     if (FAILED(async_hr)) {
+       RTC_LOG(LS_ERROR) << "Async HEVC encode failed: " << HrStr(async_hr);
+@@ -904,4 +918,8 @@ int WmfH265Encoder::Encode(const VideoFrame& input_image,
+     }
+     hr = ProcessInput(input_image);
++    if (hr == MF_E_NOTACCEPTING) {
++      key_frame_owed_ = force_key_frame;
++      return WEBRTC_VIDEO_CODEC_OK;
++    }
+   }
+   if (FAILED(hr)) {
+@@ -933,8 +951,25 @@ void WmfH265Encoder::SetRates(const RateControlParameters& parameters) {
+   if (!initialized_ || !encoder_) return;
+
+-  target_bitrate_bps_ = parameters.bitrate.get_sum_bps();
+-  frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps);
+-  if (frame_rate_ == 0) frame_rate_ = 30;
++  const uint32_t bps = parameters.bitrate.get_sum_bps();
++  if (parameters.framerate_fps >= 1)
++    frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);
++  if (!bps) return;
++  // Some drivers start a new GOP on every rate write. Apply cuts immediately,
++  // coalesce small increases for up to 500 ms, and never write duplicates.
++  deferred_bps_ = 0;
++  if (bps == target_bitrate_bps_) return;
++  const int64_t now = webrtc::TimeMillis();
++  if (bps > target_bitrate_bps_ && bps - target_bitrate_bps_ < target_bitrate_bps_ / 10 &&
++      last_rate_ms_ >= 0 && now - last_rate_ms_ < 500) {
++    deferred_bps_ = bps;
++    return;
++  }
++  ApplyRate(bps);
++}
+
++void WmfH265Encoder::ApplyRate(uint32_t bps) {
++  deferred_bps_ = 0;
++  last_rate_ms_ = webrtc::TimeMillis();
++  target_bitrate_bps_ = bps;
+   // Update bitrate via CODECAPI
+   Microsoft::WRL::ComPtr<ICodecAPI> codec_api;
+diff --git a/src/win/wmf_h265_encoder.h b/src/win/wmf_h265_encoder.h
+index fe9fb09..6e5feca 100644
+--- a/src/win/wmf_h265_encoder.h
++++ b/src/win/wmf_h265_encoder.h
+@@ -86,4 +86,9 @@ class WmfH265Encoder : public VideoEncoder {
+   // Number of METransformNeedInput events received but not yet consumed.
+   int pending_input_requests_ = 0;
++  int64_t blocked_since_ms_ = -1;
++  void ApplyRate(uint32_t bps);
++  uint32_t deferred_bps_ = 0;
++  int64_t last_rate_ms_ = -1;
++  bool key_frame_owed_ = false;
+   std::map<LONGLONG, FrameTiming> frame_timing_;
+   FrameTiming last_timing_;
