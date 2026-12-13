@@ -1559,6 +1559,9 @@ class VoiceController extends ChangeNotifier {
   /// first call). Told to the room with what you watch (see [_announce]), so someone sharing a screen in H.265 knows
   /// whether everyone watching can play it (see [_watchersPlay]). The Windows app lists what its graphics card
   /// can also encode, which is what plays there without loading the processor.
+  /// The iPhone (and iPad) leaves AV1 out: WebRTC plays it there only on the processor (dav1d), and a 1440p 60 fps
+  /// screen in AV1 took most of an iPhone 13's core, as one full-size copy even in a small tile. A screen watched from
+  /// one goes out in H.264 instead, which the iPhone plays on its video hardware, in the smaller copy the tile needs.
   static List<String>? _plays;
 
   /// For the performance report: the codecs this app tells the room it plays.
@@ -1572,7 +1575,7 @@ class VoiceController extends ChangeNotifier {
       _plays = {
         for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
           if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
-      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c)).toList()..sort();
+      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(_iPhone && c == 'av1')).toList()..sort();
     } catch (e) {
       debugPrint('Video codecs played: $e');
       _plays = const [];
