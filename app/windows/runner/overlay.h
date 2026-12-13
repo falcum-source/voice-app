@@ -5,7 +5,8 @@
 // ring on whoever is talking, in a corner of the screen over the game. It's a window of its own, see-through and
 // clicked through (the game keeps the mouse and keyboard), drawn with GDI+ and kept above other windows. It never
 // touches the main window or its see-through glass. Games in exclusive full screen draw over every window, so it
-// shows over games in borderless or windowed mode.
+// shows over games in borderless or windowed mode. With Settings::as_window it's a normal window instead, for
+// recording.
 
 #include <windows.h>
 
@@ -32,6 +33,10 @@ struct Settings {
   double opacity = 0.9;       // of the whole overlay
   bool only_talking = false;  // only the people talking (and no one while nobody is)
   bool only_full_screen = true;  // only while the window in front covers its whole screen (a game, mostly)
+  // Shown as a normal window instead (on the taskbar, moved and sized like any other, not over games), so OBS and
+  // other recorders can capture it as a window. Off by default: the overlay as above.
+  bool as_window = false;
+  bool green_background = false;  // the window's background: a green screen for OBS's chroma key, else dark
 };
 
 // Keeps [rgba] (width x height, red green blue alpha, not premultiplied, top row first) as the picture [key].

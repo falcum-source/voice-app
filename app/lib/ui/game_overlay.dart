@@ -3,7 +3,8 @@
 // of its own that clicks go through, shown while you're in a call and a game (or anything full screen) is in front;
 // never over the app itself. Games in exclusive full screen draw over every window: it shows over borderless or
 // windowed ones. It's kept out of shared screens and recordings. Settings → Voice & audio → In-game overlay (its on/off
-// also on the main Settings page); kept on this device only.
+// also on the main Settings page); kept on this device only. "Show as a window" makes it a normal window instead, for
+// OBS and other recorders to capture.
 //
 // Its shortcut ([GameChat]) opens your messages over the game in the same phone-style box as on a stream watched full
 // screen (phone_chat_box.dart), in a small window of its own above the game with the keyboard (another view of the same
@@ -70,12 +71,21 @@ class GameOverlay extends ChangeNotifier {
   /// How see-through it is, 0.3 to 1.
   double get opacity => _prefs?.getDouble('overlayOpacity') ?? .9;
 
+  /// Shown as a normal window instead of over games, so OBS and other recorders can capture it (tester request).
+  /// Off by default.
+  bool get asWindow => _prefs?.getBool('overlayAsWindow') ?? false;
+
+  /// As a window: a green background for OBS's chroma key, instead of a dark one.
+  bool get greenBackground => _prefs?.getBool('overlayGreenBackground') ?? false;
+
   Future<void> setOn(bool value) => _save(() => _prefs?.setBool('overlayOn', value));
   Future<void> setCorner(OverlayCorner value) => _save(() => _prefs?.setString('overlayCorner', value.name));
   Future<void> setSize(OverlaySize value) => _save(() => _prefs?.setString('overlaySize', value.name));
   Future<void> setOnlyTalking(bool value) => _save(() => _prefs?.setBool('overlayOnlyTalking', value));
   Future<void> setOnlyFullScreen(bool value) => _save(() => _prefs?.setBool('overlayOnlyFullScreen', value));
   Future<void> setOpacity(double value) => _save(() => _prefs?.setDouble('overlayOpacity', value));
+  Future<void> setAsWindow(bool value) => _save(() => _prefs?.setBool('overlayAsWindow', value));
+  Future<void> setGreenBackground(bool value) => _save(() => _prefs?.setBool('overlayGreenBackground', value));
 
   Future<void> _save(Future<bool>? Function() write) async {
     final saving = write();
@@ -136,6 +146,8 @@ class GameOverlay extends ChangeNotifier {
       'opacity': opacity,
       'onlyTalking': onlyTalking,
       'onlyFullScreen': onlyFullScreen,
+      'asWindow': asWindow,
+      'greenBackground': greenBackground,
       'title': active ? voice.roomName ?? '' : '',
       'members': rows,
     };

@@ -373,6 +373,8 @@ bool FlutterWindow::OnCreate() {
           settings.opacity = DoubleArgument(args, "opacity");
           settings.only_talking = BoolArgument(args, "onlyTalking");
           settings.only_full_screen = BoolArgument(args, "onlyFullScreen");
+          settings.as_window = BoolArgument(args, "asWindow");
+          settings.green_background = BoolArgument(args, "greenBackground");
           std::vector<overlay::Member> members;
           const auto found = args.find(flutter::EncodableValue("members"));
           const auto* list = found == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&found->second);
