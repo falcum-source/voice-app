@@ -1670,7 +1670,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const style = req.body?.style ?? null;
-    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
     return { profile: profileShape(req.user.id) };

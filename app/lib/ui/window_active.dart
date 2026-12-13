@@ -137,16 +137,24 @@ class _Still implements Listenable {
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
 /// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
 class SlowClock extends ChangeNotifier {
-  SlowClock(this.period, {this.fps = 30, this.effect = false});
+  SlowClock(this.period, {this.fps = 30, this.effect = false, this.displaySync = false});
   final Duration period;
   final int fps;
   final bool effect;
 
+  /// Use the display timestamp for continuous animation. All painters see
+  /// the same phase even when the frame takes a while to draw.
+  final bool displaySync;
+  Ticker? _ticker;
+  Duration _elapsed = Duration.zero;
   Timer? _timer;
   final _watch = Stopwatch();
   int _users = 0;
 
-  double get value => (_watch.elapsedMicroseconds % period.inMicroseconds) / period.inMicroseconds;
+  double get value {
+    final micros = displaySync ? _elapsed.inMicroseconds : _watch.elapsedMicroseconds;
+    return (micros % period.inMicroseconds) / period.inMicroseconds;
+  }
 
   @override
   void addListener(VoidCallback listener) {
@@ -188,6 +196,19 @@ class SlowClock extends ChangeNotifier {
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
+    if (displaySync) {
+      if (!run) {
+        _ticker?.dispose();
+        _ticker = null;
+      } else if (_ticker == null) {
+        final start = _elapsed;
+        _ticker = Ticker((elapsed) {
+          _elapsed = start + elapsed;
+          notifyListeners();
+        })..start();
+      }
+      return;
+    }
     if (run && _timer == null) {
       _watch.start();
       _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
