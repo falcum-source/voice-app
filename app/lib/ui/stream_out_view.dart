@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
+import 'stream_overlay_editor.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
 
@@ -226,11 +227,44 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               onTap: () => out.save(quality: q),
             ),
         ]),
+        if (isIOS)
+          SettingsSection('Picture', [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<StreamFit>(
+                    segments: [for (final f in StreamFit.values) ButtonSegment(value: f, label: Text(f.label))],
+                    selected: {out.fit},
+                    onSelectionChanged: busy ? null : (picked) => out.save(fit: picked.first),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    switch (out.fit) {
+                      StreamFit.stretch => 'Your screen fills the whole 16:9 picture, stretched to fit.',
+                      StreamFit.crop => 'Your screen fills the whole 16:9 picture; the edges that don’t fit are cut off.',
+                      StreamFit.bars => 'Your whole screen, with black bars where it isn’t 16:9.',
+                    },
+                    style: TextStyle(color: mutedText, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            ListTile(
+              enabled: !busy,
+              leading: const Icon(Icons.dashboard_customize_outlined),
+              title: const Text('Layout'),
+              subtitle: const Text('Pictures and text on top of your stream'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const StreamOverlayEditor())),
+            ),
+          ]),
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: 4),
           child: Text(
             'Friends in your call are heard on the stream with game audio mode on (Voice & audio). Some games and '
-            'apps don’t allow their sound to be recorded. Turn your phone sideways for a full picture.',
+            'apps don’t allow their sound to be recorded. Turn your phone sideways for the best picture.',
             style: TextStyle(color: mutedText, fontSize: 12),
           ),
         ),

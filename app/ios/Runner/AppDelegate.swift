@@ -568,6 +568,16 @@ enum StreamOutBridge {
           return
         }
         map["armedAt"] = Date().timeIntervalSince1970
+        // The layout's picture (lib/stream_overlay.dart) goes in its own file, for the extension to lay over the screen.
+        if let overlay = file("stream_overlay.png") {
+          try? FileManager.default.removeItem(at: overlay)
+          if let png = map["overlay"] as? FlutterStandardTypedData, (try? png.data.write(to: overlay, options: .atomic)) != nil {
+            map["overlay"] = "stream_overlay.png"
+          } else {
+            map.removeValue(forKey: "overlay")
+            map.removeValue(forKey: "overlayRect")
+          }
+        }
         if let status = file("stream_out_status.json") { try? FileManager.default.removeItem(at: status) }
         do {
           try JSONSerialization.data(withJSONObject: map).write(to: config, options: .atomic)

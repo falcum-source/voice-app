@@ -17,6 +17,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart' show isAndroid, isIOS;
+import 'stream_overlay.dart';
 
 /// Where to stream to.
 enum StreamSite {
@@ -35,11 +36,22 @@ enum StreamSite {
 enum StreamQuality {
   p720('720p, 30 fps', 1280, 720, 30, 3500000),
   p720fps60('720p, 60 fps', 1280, 720, 60, 4500000),
-  p1080('1080p, 30 fps', 1920, 1080, 30, 6000000);
+  p1080('1080p, 30 fps', 1920, 1080, 30, 6000000),
+  p1080fps60('1080p, 60 fps', 1920, 1080, 60, 8000000);
 
   const StreamQuality(this.label, this.width, this.height, this.fps, this.bitrate);
   final String label;
   final int width, height, fps, bitrate;
+}
+
+/// How the screen fills the stream's 16:9 picture (iPhone).
+enum StreamFit {
+  stretch('Stretch'),
+  crop('Crop'),
+  bars('Black bars');
+
+  const StreamFit(this.label);
+  final String label;
 }
 
 class StreamOut extends ChangeNotifier {
@@ -87,10 +99,12 @@ class StreamOut extends ChangeNotifier {
 
   // Saved on the phone only.
   static const _siteKey = 'streamOut.site', _qualityKey = 'streamOut.quality', _micKey = 'streamOut.mic';
+  static const _fitKey = 'streamOut.fit';
   static String _keyKey(StreamSite s) => 'streamOut.key.${s.name}';
   static const _serverKey = 'streamOut.server';
 
   StreamQuality quality = StreamQuality.p720;
+  StreamFit fit = StreamFit.stretch;
   bool mic = true;
   final keys = <StreamSite, String>{};
   String server = '';
@@ -102,6 +116,7 @@ class StreamOut extends ChangeNotifier {
     site = StreamSite.values.asNameMap()[prefs.getString(_siteKey)] ?? StreamSite.twitch;
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
     mic = prefs.getBool(_micKey) ?? true;
+    fit = StreamFit.values.asNameMap()[prefs.getString(_fitKey)] ?? StreamFit.stretch;
     for (final s in StreamSite.values) {
       keys[s] = prefs.getString(_keyKey(s)) ?? '';
     }
@@ -114,8 +129,12 @@ class StreamOut extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> save({StreamSite? site, StreamQuality? quality, String? key, String? server}) async {
+  Future<void> save({StreamSite? site, StreamQuality? quality, StreamFit? fit, String? key, String? server}) async {
     final prefs = await SharedPreferences.getInstance();
+    if (fit != null) {
+      this.fit = fit;
+      await prefs.setString(_fitKey, fit.name);
+    }
     if (site != null) {
       this.site = site;
       await prefs.setString(_siteKey, site.name);
@@ -173,6 +192,8 @@ class StreamOut extends ChangeNotifier {
     final cut = url.lastIndexOf('/');
     try {
       if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
+      // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
+      final layer = isIOS ? await StreamOverlay.instance.render(quality.width, quality.height) : null;
       final answer = await _channel.invokeMethod<String>('start', {
         'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS) 'name': url.substring(cut + 1),
@@ -184,6 +205,9 @@ class StreamOut extends ChangeNotifier {
         'fps': quality.fps,
         'bitrate': quality.bitrate,
         'mic': mic,
+        if (isIOS) 'fit': fit.name,
+        if (layer != null) 'overlay': layer.png,
+        if (layer != null) 'overlayRect': layer.rect,
       });
       if (answer == 'armed') {
         _watch();
