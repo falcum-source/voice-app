@@ -30,6 +30,7 @@ foreach ($tag in $tags) {
   New-Item -ItemType Directory $work | Out-Null
   gh release download $tag -R $env:GITHUB_REPOSITORY -p $zipName -p "$zipName.shasum" -D $work 2>$null
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work $zipName))) {
+    if ($tag -eq 'webrtc-win-encoder-pacing') { throw "Pacing trial requested but missing from $tag" }
     Write-Host "No $tag library: skipped."
     $global:LASTEXITCODE = 0
     continue
