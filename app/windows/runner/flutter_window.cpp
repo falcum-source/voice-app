@@ -375,6 +375,16 @@ bool FlutterWindow::OnCreate() {
           settings.only_full_screen = BoolArgument(args, "onlyFullScreen");
           settings.as_window = BoolArgument(args, "asWindow");
           settings.green_background = BoolArgument(args, "greenBackground");
+          settings.place_x = DoubleArgument(args, "placeX");
+          settings.place_y = DoubleArgument(args, "placeY");
+          settings.moving = BoolArgument(args, "moving");
+          // Dragged to a new spot while being placed: the app keeps it.
+          overlay::SetOnPlaced([this](double x, double y) {
+            if (!desktop_channel_) return;
+            desktop_channel_->InvokeMethod("overlayPlaced", std::make_unique<flutter::EncodableValue>(
+                                                                flutter::EncodableList{flutter::EncodableValue(x),
+                                                                                       flutter::EncodableValue(y)}));
+          });
           std::vector<overlay::Member> members;
           const auto found = args.find(flutter::EncodableValue("members"));
           const auto* list = found == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&found->second);

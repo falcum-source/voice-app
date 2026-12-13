@@ -32,7 +32,10 @@ enum OverlayCorner {
   topLeft('Top left'),
   topRight('Top right'),
   bottomLeft('Bottom left'),
-  bottomRight('Bottom right');
+  bottomRight('Bottom right'),
+
+  /// Wherever you dragged it ([GameOverlay.startMoving]).
+  custom('Your own spot');
 
   const OverlayCorner(this.label);
   final String label;
@@ -49,7 +52,9 @@ enum OverlaySize {
 }
 
 class GameOverlay extends ChangeNotifier {
-  GameOverlay._();
+  GameOverlay._() {
+    Desktop.onOverlayPlaced = (x, y) => unawaited(_placed(x, y));
+  }
   static final instance = GameOverlay._();
 
   /// Only the Windows app has it.
@@ -67,6 +72,33 @@ class GameOverlay extends ChangeNotifier {
 
   /// Only over games and other full screen windows (off: over any app but this one).
   bool get onlyFullScreen => _prefs?.getBool('overlayOnlyFullScreen') ?? true;
+
+  /// Your own spot ([OverlayCorner.custom]), as shares of the screen's width and height (overlay.h's place_x).
+  double get placeX => _prefs?.getDouble('overlayPlaceX') ?? .02;
+  double get placeY => _prefs?.getDouble('overlayPlaceY') ?? .3;
+
+  /// Being dragged into place: shown over everything (the app too), with people in it even outside a call.
+  bool moving = false;
+
+  void startMoving() {
+    if (moving) return;
+    moving = true;
+    notifyListeners();
+    _push();
+  }
+
+  void stopMoving() {
+    if (!moving) return;
+    moving = false;
+    notifyListeners();
+    _push();
+  }
+
+  Future<void> _placed(double x, double y) async {
+    await _prefs?.setDouble('overlayPlaceX', x);
+    await _prefs?.setDouble('overlayPlaceY', y);
+    await setCorner(OverlayCorner.custom);
+  }
 
   /// How see-through it is, 0.3 to 1.
   double get opacity => _prefs?.getDouble('overlayOpacity') ?? .9;
@@ -124,10 +156,13 @@ class GameOverlay extends ChangeNotifier {
     final voice = _voice;
     if (voice == null) return;
     final members = voice.connected ? voice.members : const <VoiceMember>[];
-    final active = on && members.isNotEmpty;
-    _watchPictures(active ? members : const []);
+    final inCall = on && members.isNotEmpty;
+    // Being placed outside a call: a few made-up people, so there's something to drag.
+    final sample = on && moving && !inCall;
+    final active = inCall || sample;
+    _watchPictures(inCall ? members : const []);
     final rows = [
-      if (active)
+      if (inCall)
         for (final m in members)
           {
             'name': m.name,
@@ -137,6 +172,17 @@ class GameOverlay extends ChangeNotifier {
             'muted': m.muted,
             'deafened': m.deafened,
             'you': m.isYou,
+          },
+      if (sample)
+        for (final (name, speaking, muted) in const [('You', true, false), ('Alex', false, false), ('Sam', false, true)])
+          {
+            'name': name,
+            'picture': '',
+            'color': Avatar.colorFor(name).toARGB32(),
+            'speaking': speaking,
+            'muted': muted,
+            'deafened': false,
+            'you': name == 'You',
           },
     ];
     final args = {
@@ -148,7 +194,10 @@ class GameOverlay extends ChangeNotifier {
       'onlyFullScreen': onlyFullScreen,
       'asWindow': asWindow,
       'greenBackground': greenBackground,
-      'title': active ? voice.roomName ?? '' : '',
+      'placeX': placeX,
+      'placeY': placeY,
+      'moving': moving && !asWindow,
+      'title': inCall ? voice.roomName ?? '' : (sample ? 'Voice channel' : ''),
       'members': rows,
     };
     final said = args.toString();

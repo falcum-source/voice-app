@@ -113,6 +113,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (!cleanup_.Process(buffer, num_frames)) Settle(buffer, num_frames);
     const Clock::time_point cleaned = Clock::now();
     chain_.Process(buffer, num_frames);
+    Listen(buffer, num_frames, now);
     // For the performance report: how long the clean-up and the chain took (this runs 100 times a second).
     const Clock::time_point done = Clock::now();
     const int64_t cleanup_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(cleaned - now).count();
@@ -121,6 +122,20 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     chain_ns_.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(done - cleaned).count(),
                         std::memory_order_relaxed);
     if (cleanup_ns > worst_ns_.load(std::memory_order_relaxed)) worst_ns_.store(cleanup_ns, std::memory_order_relaxed);
+  }
+
+  // Whether you're talking, for your own green ring (Dart's micLoudAgo): how long ago (ms) the sound going out was
+  // last loud enough to count as talking, -1 if not since the microphone opened; null (Dart) once no sound has come
+  // for a while (a muted or closed microphone). Read straight from the sound, so the ring lights within a block or
+  // two instead of waiting for the voice engine's stats (read a few times a second, an average over that time).
+  struct Loudness {
+    int64_t loud_ago_ms, heard_ago_ms;
+  };
+  Loudness TakeLoudness() {
+    const int64_t now = NowMs();
+    const int64_t loud = loud_ms_.load(std::memory_order_relaxed);
+    const int64_t heard = heard_ms_.load(std::memory_order_relaxed);
+    return {loud == 0 ? -1 : now - loud, heard == 0 ? -1 : now - heard};
   }
 
   // Since the last call: 10 ms blocks processed, the time the clean-up and the chain took in all, the clean-up's
@@ -224,6 +239,24 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   Clock::time_point settle_until_{};
   Clock::time_point last_sound_{}, opened_until_{};
   static constexpr std::chrono::milliseconds kBreak{300};
+  // The same loudness as Dart's _loudEnough (root mean square, 0 to 1), over two blocks in a row so one click
+  // doesn't light the ring.
+  static constexpr float kLoudEnough = 0.012f;
+  static int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() + 1;
+  }
+  void Listen(const float* buffer, int num_frames, Clock::time_point now) {
+    double sum = 0;
+    for (int i = 0; i < num_frames; i++) sum += static_cast<double>(buffer[i]) * buffer[i];
+    const double rms = std::sqrt(sum / num_frames) / 32768.0;
+    loud_blocks_ = rms >= kLoudEnough ? loud_blocks_ + 1 : 0;
+    const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() + 1;
+    heard_ms_.store(ms, std::memory_order_relaxed);
+    if (loud_blocks_ >= 2) loud_ms_.store(ms, std::memory_order_relaxed);
+  }
+
+  std::atomic<int64_t> loud_ms_{0}, heard_ms_{0};
+  int loud_blocks_ = 0;
   MicDenoise denoise_{};
   MicCleanup cleanup_;
   float raw_[MIC_DENOISE_MAX_BLOCK] = {};
@@ -320,6 +353,14 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
           {flutter::EncodableValue("chainMs"), flutter::EncodableValue(t.chain_ms)},
           {flutter::EncodableValue("worstMs"), flutter::EncodableValue(t.worst_ms)},
           {flutter::EncodableValue("running"), flutter::EncodableValue(t.running)},
+      }));
+      return;
+    }
+    if (call.method_name() == "loudness") {
+      const MicChainProcessor::Loudness l = g_processor->TakeLoudness();
+      result->Success(flutter::EncodableValue(flutter::EncodableMap{
+          {flutter::EncodableValue("loudAgo"), flutter::EncodableValue(l.loud_ago_ms)},
+          {flutter::EncodableValue("heardAgo"), flutter::EncodableValue(l.heard_ago_ms)},
       }));
       return;
     }

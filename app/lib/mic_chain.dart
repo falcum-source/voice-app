@@ -40,6 +40,22 @@ Future<bool> settleMic() async {
   }
 }
 
+/// Windows: how long ago (ms) the sound you send was last loud enough to count as talking, -1 if not yet; read
+/// straight from the sound (native mic_chain_windows.cpp), so your own green ring needn't wait for WebRTC's stats.
+/// Null elsewhere, or when the app's sound chain isn't getting the microphone's sound (then the stats are used).
+Future<int?> micLoudAgo() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return null;
+  try {
+    final map = await _mic.invokeMapMethod<String, Object?>('loudness');
+    final heard = (map?['heardAgo'] as num?)?.toInt();
+    final loud = (map?['loudAgo'] as num?)?.toInt();
+    if (heard == null || loud == null || heard < 0 || heard > 300) return null;
+    return loud;
+  } catch (error) {
+    return null;
+  }
+}
+
 bool get _phoneApp =>
     !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 

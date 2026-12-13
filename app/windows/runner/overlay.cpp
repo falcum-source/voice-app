@@ -31,6 +31,7 @@ constexpr UINT_PTR kRedrawTimer = 2;
 constexpr ULONGLONG kRedrawGapMs = 100;
 constexpr size_t kMostRows = 10;  // more people than this: the rest as "+3 more"
 constexpr size_t kMostPictures = 150;
+constexpr wchar_t kMoveHint[] = L"Drag it anywhere, then Done in Settings";
 
 // The app's colours (lib/ui/theme.dart): the speaking ring's green, the text, a dark backing so it reads over a game.
 const Gdiplus::Color kGreen(255, 0xC9, 0xF5, 0x69);
@@ -55,6 +56,8 @@ bool changed = true;
 HMONITOR drawn_on = nullptr;
 ULONGLONG drawn_at = 0;   // GetTickCount64 of the last redraw
 bool redraw_due = false;  // a redraw waits for [kRedrawTimer]
+bool dragging = false;    // being dragged (Settings::moving): not put back where it was till you let go
+std::function<void(double, double)> on_placed;
 
 // As a window (Settings::as_window), for recording. [window] is then a normal window, drawn from [picture] when
 // Windows asks; nothing above (staying on top, hiding behind the app or outside games) is done for it.
@@ -198,21 +201,28 @@ void Avatar(Gdiplus::Graphics& g, float s, float x, float y, float d, const Memb
 void Render() {
   if (!window) return;
   std::vector<const Member*> shown;
+  const bool moving = settings.moving && !window_mode;
+  if (moving && dragging) return;  // Windows moves it; drawn again once it's let go
   for (const auto& m : members) {
-    if (!settings.only_talking || m.speaking) shown.push_back(&m);
+    if (moving || !settings.only_talking || m.speaking) shown.push_back(&m);
   }
   HWND front = window_mode ? nullptr : GetForegroundWindow();
   // As a window: shown all through the call (empty while nobody talks, with only the people talking), so a recorder
   // keeps it.
+  // Being placed: over everything, the app included.
   const bool visible = window_mode ? settings.on && !closed_by_you
+                       : moving    ? settings.on && !shown.empty()
                                    : settings.on && !shown.empty() && front && front != window && !IsOurs(front) &&
-                                         (!settings.only_full_screen || CoversScreen(front));
+                                      (!settings.only_full_screen || CoversScreen(front));
   if (!visible) {
     if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
     return;
   }
 
-  HMONITOR monitor = MonitorFromWindow(window_mode ? window : front, MONITOR_DEFAULTTONEAREST);
+  // Being placed: on the screen it's on (dragged to another), at first the app's.
+  HMONITOR monitor = MonitorFromWindow(
+      window_mode || (moving && IsWindowVisible(window)) ? window : (front ? front : GetDesktopWindow()),
+      MONITOR_DEFAULTTONEAREST);
   if (!changed && monitor == drawn_on && IsWindowVisible(window)) {
     if (!window_mode && Covered()) {
       SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -233,7 +243,7 @@ void Render() {
   const float s = DpiOf(monitor) / 96.0f * static_cast<float>(std::clamp(settings.size, 0.5, 2.0));
 
   const float pad = 4 * s, d = 26 * s, row = d + 2 * pad, gap = 4 * s, icon = 18 * s, most_name = 190 * s;
-  const bool header = !settings.only_talking && !room_title.empty();
+  const bool header = (moving || !settings.only_talking) && !room_title.empty();
   const float header_h = header ? 20 * s : 0;
   const size_t rows = shown.size() > kMostRows ? kMostRows - 1 : shown.size();
   const size_t more = shown.size() - rows;
@@ -271,18 +281,30 @@ void Render() {
     }
     if (more) widest = (std::max)(widest, text_width(more_text, small_font) + 24 * s);
     if (header) widest = (std::max)(widest, text_width(room_title, small_font) + 8 * s);
+    if (moving) widest = (std::max)(widest, text_width(kMoveHint, small_font) + 24 * s);
   }
   DeleteDC(scratch_dc);
   const float rows_h = static_cast<float>(rows) * row + (rows ? static_cast<float>(rows - 1) * gap : 0) +
                        (more ? gap + 22 * s : 0);
   const int width = (std::max)(1, static_cast<int>(std::ceil(widest + 4 * s)));
-  const int height = (std::max)(1, static_cast<int>(std::ceil(header_h + rows_h + 4 * s)));
-  const bool right = settings.corner == 1 || settings.corner == 3;
-  const bool bottom = settings.corner == 2 || settings.corner == 3;
+  const float hint_h = moving ? gap + 22 * s : 0;  // being placed: how to, under it
+  const int height = (std::max)(1, static_cast<int>(std::ceil(header_h + rows_h + hint_h + 4 * s)));
+  const bool custom = settings.corner == 4 && !window_mode;
+  const bool right = custom ? settings.place_x > 0.5 : settings.corner == 1 || settings.corner == 3;
+  const bool bottom = custom ? settings.place_y > 0.5 : settings.corner == 2 || settings.corner == 3;
   const int margin = static_cast<int>(16 * s);
   const RECT& area = screen.rcMonitor;
   POINT at = {right ? area.right - margin - width : area.left + margin,
               bottom ? area.bottom - margin - height : area.top + margin};
+  if (custom) {
+    // Your own spot, held by the edge on its side; kept on the screen.
+    const LONG w = area.right - area.left, h = area.bottom - area.top;
+    const LONG x = area.left + std::lround(std::clamp(settings.place_x, 0.0, 1.0) * w);
+    const LONG y = area.top + std::lround(std::clamp(settings.place_y, 0.0, 1.0) * h);
+    at = {right ? x - width : x, bottom ? y - height : y};
+    at.x = std::clamp<LONG>(at.x, area.left, (std::max)(area.left, area.right - width));
+    at.y = std::clamp<LONG>(at.y, area.top, (std::max)(area.top, area.bottom - height));
+  }
 
   // Drawn into a see-through bitmap, given to Windows with its transparency (a layered window).
   BITMAPINFO info = {};
@@ -366,6 +388,27 @@ void Render() {
       Gdiplus::StringFormat centre(&line);
       centre.SetAlignment(Gdiplus::StringAlignmentCenter);
       g.DrawString(more_text.c_str(), -1, &small_font, Gdiplus::RectF(x, y, w, h), &centre, &ink);
+      y += h + gap;
+    }
+
+    if (moving) {
+      // How to place it, in a green-edged pill, and a dashed green edge round all of it.
+      Gdiplus::RectF measured;
+      g.MeasureString(kMoveHint, -1, &small_font, Gdiplus::PointF(0, 0), &measured);
+      const float w = measured.Width + 20 * s, h = 22 * s;
+      const float x = right ? left + widest - w : left;
+      Gdiplus::GraphicsPath pill;
+      RoundedRect(pill, x, y, w, h, h / 2);
+      Gdiplus::SolidBrush backing(kBackingSpeaking), ink(kInk);
+      Gdiplus::Pen edge(kGreen, 1.5f * s);
+      g.FillPath(&backing, &pill);
+      g.DrawPath(&edge, &pill);
+      Gdiplus::StringFormat centre(&line);
+      centre.SetAlignment(Gdiplus::StringAlignmentCenter);
+      g.DrawString(kMoveHint, -1, &small_font, Gdiplus::RectF(x, y, w, h), &centre, &ink);
+      Gdiplus::Pen dashed(kGreen, 1.5f * s);
+      dashed.SetDashStyle(Gdiplus::DashStyleDash);
+      g.DrawRectangle(&dashed, 1 * s, 1 * s, static_cast<float>(width) - 2 * s, static_cast<float>(height) - 2 * s);
     }
   }
 
@@ -389,7 +432,8 @@ void Render() {
   SIZE size = {width, height};
   POINT origin = {0, 0};
   BLENDFUNCTION blend = {AC_SRC_OVER, 0,
-                         static_cast<BYTE>(std::lround(std::clamp(settings.opacity, 0.2, 1.0) * 255)), AC_SRC_ALPHA};
+                         static_cast<BYTE>(moving ? 255 : std::lround(std::clamp(settings.opacity, 0.2, 1.0) * 255)),
+                         AC_SRC_ALPHA};
   UpdateLayeredWindow(window, screen_dc, &at, &size, memory, &origin, 0, &blend, ULW_ALPHA);
   SelectObject(memory, old);
   DeleteObject(bitmap);
@@ -496,9 +540,40 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
       Render();
       return 0;
     case WM_NCHITTEST:
-      return HTTRANSPARENT;  // clicks go to the game under it
+      // Clicks go to the game under it; while it's being placed, it's dragged by any part of it.
+      return settings.moving ? HTCAPTION : HTTRANSPARENT;
+    case WM_SETCURSOR:
+      if (settings.moving) {
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        return TRUE;
+      }
+      break;
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
+    case WM_ENTERSIZEMOVE:
+      dragging = true;
+      return 0;
+    case WM_EXITSIZEMOVE: {
+      // Let go: the spot, held by the edge on its side (overlay.h), for the app to keep.
+      dragging = false;
+      RECT box;
+      MONITORINFO screen = {sizeof(screen)};
+      if (GetWindowRect(hwnd, &box) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &screen)) {
+        const RECT& area = screen.rcMonitor;
+        const double w = (std::max)(1L, area.right - area.left), h = (std::max)(1L, area.bottom - area.top);
+        const bool right = (box.left + box.right) / 2 > (area.left + area.right) / 2;
+        const bool bottom = (box.top + box.bottom) / 2 > (area.top + area.bottom) / 2;
+        const double x = std::clamp(((right ? box.right : box.left) - area.left) / w, 0.0, 1.0);
+        const double y = std::clamp(((bottom ? box.bottom : box.top) - area.top) / h, 0.0, 1.0);
+        settings.corner = 4;
+        settings.place_x = x;
+        settings.place_y = y;
+        if (on_placed) on_placed(x, y);
+      }
+      changed = true;
+      Render();
+      return 0;
+    }
     case WM_DESTROY:
       KillTimer(hwnd, kTimer);
       KillTimer(hwnd, kRedrawTimer);
@@ -612,6 +687,13 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   }
   if (!settings.on) closed_by_you = false;
   if (settings.on) Create();
+  if (window && !window_mode) {
+    // Clicked through, except while it's being placed (a layered window that's WS_EX_TRANSPARENT never gets the
+    // mouse).
+    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    const LONG_PTR want = settings.moving ? ex & ~WS_EX_TRANSPARENT : ex | WS_EX_TRANSPARENT;
+    if (want != ex) SetWindowLongPtrW(window, GWL_EXSTYLE, want);
+  }
   if (!settings.on && window) {
     DestroyWindow(window);
     window = nullptr;
@@ -619,6 +701,8 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   }
   Render();
 }
+
+void SetOnPlaced(std::function<void(double x, double y)> placed) { on_placed = std::move(placed); }
 
 void Close() {
   if (window) DestroyWindow(window);

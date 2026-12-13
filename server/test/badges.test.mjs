@@ -85,3 +85,38 @@ test('until Destinova goes public every account is a tester, until an admin take
     early.close();
   }
 });
+
+test('an admin gives the Supporter badge, which shows on the card until they turn it off or it is taken', async () => {
+  const signUp = async (email, username) =>
+    (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+  const boss = (await call('POST', '/api/login', null, { login: 'boss@example.com', password: 'hunter2hunter2' })).body;
+  const sam = await signUp('sam@example.com', 'sam');
+  const viewer = await signUp('v@example.com', 'viewer');
+  const group = (await call('POST', '/api/groups', sam.token, { name: 'Fans' })).body.group;
+  await call('POST', '/api/groups/join', viewer.token, { code: group.inviteCode });
+  const card = async () => (await call('GET', `/api/users/${sam.user.id}`, viewer.token)).body.user.badges;
+
+  // Only an admin gives it; nobody can turn it on without it.
+  assert.equal((await call('POST', '/api/admin/supporters', viewer.token, { name: 'sam' })).status, 403);
+  await call('PUT', '/api/me/badges', sam.token, { badges: ['supporter'] });
+  assert.equal(await card(), undefined);
+
+  const given = await call('POST', '/api/admin/supporters', boss.token, { name: 'sam' });
+  assert.equal(given.status, 200);
+  assert.deepEqual(given.body.supporters.map(s => s.id), [sam.user.id]);
+  assert.deepEqual((await call('GET', '/api/me', sam.token)).body.badges, { available: ['supporter'], shown: ['supporter'] });
+  assert.deepEqual(await card(), ['supporter']);
+
+  // They can hide it, and giving it again doesn't turn it back on.
+  await call('PUT', '/api/me/badges', sam.token, { badges: [] });
+  assert.equal(await card(), undefined);
+  await call('POST', '/api/admin/supporters', boss.token, { name: 'sam' });
+  assert.equal(await card(), undefined);
+  await call('PUT', '/api/me/badges', sam.token, { badges: ['supporter'] });
+  assert.deepEqual(await card(), ['supporter']);
+
+  // Taken away: it goes.
+  await call('DELETE', `/api/admin/supporters/${sam.user.id}`, boss.token);
+  assert.equal(await card(), undefined);
+  assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.supporters.length, 0);
+});
