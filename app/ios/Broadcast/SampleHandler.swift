@@ -389,6 +389,9 @@ final class StreamOut: NSObject {
         // (2 Mbit/s for 1080p) on calm pictures, so YouTube warned and every movement turned blocky.
         if #available(iOS 16.0, *) { video.bitRateMode = .constant }
         stream.videoSettings = video
+        // Told to YouTube/Twitch when the stream starts (HaishinKit says 30 unless set): with 30 there, YouTube
+        // showed a 30 fps stream until it had counted the frames itself.
+        stream.frameRate = Double(fps)
         var audio = stream.audioSettings
         audio.bitRate = 128_000
         stream.audioSettings = audio

@@ -37,12 +37,13 @@ enum StreamSite {
 /// How the stream is sent: size, frames per second and its bitrate. The bitrate stays the same all the time (as OBS
 /// does), high enough that fast games don't turn blocky. 1440p is sent even from a smaller screen: YouTube gives a
 /// 1440p stream a better encoding, so it looks sharper than a 1080p one even when watched at 1080p.
+// Bitrates: YouTube's recommended ones for HEVC (support.google.com/youtube/answer/2853702, Dec 2026).
 enum StreamQuality {
-  p720('720p, 30 fps', 1280, 720, 30, 4500000),
+  p720('720p, 30 fps', 1280, 720, 30, 6000000),
   p720fps60('720p, 60 fps', 1280, 720, 60, 6000000),
-  p1080('1080p, 30 fps', 1920, 1080, 30, 8000000),
+  p1080('1080p, 30 fps', 1920, 1080, 30, 10000000),
   p1080fps60('1080p, 60 fps', 1920, 1080, 60, 12000000),
-  p1440('1440p, 30 fps', 2560, 1440, 30, 16000000),
+  p1440('1440p, 30 fps', 2560, 1440, 30, 15000000),
   p1440fps60('1440p, 60 fps', 2560, 1440, 60, 24000000);
 
   const StreamQuality(this.label, this.width, this.height, this.fps, this.bitrate);
