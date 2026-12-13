@@ -125,3 +125,17 @@ Future<bool> canInstallUpdates() => install.canInstall();
 
 /// Android: opens the setting that allows Destinova to install its updates.
 Future<void> openInstallSettings() => install.openInstallSettings();
+
+/// Android: whether the copy from before the app id changed (com.falcum.destinova) is still on the phone. It installed
+/// this one as its update, so the phone has both.
+Future<bool> oldAndroidAppInstalled() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+  try {
+    return await install.oldAppInstalled();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Android: opens the old copy's App info page, where Uninstall is.
+Future<void> openOldAndroidApp() => install.openOldApp();

@@ -181,6 +181,8 @@ void launch(AppState state) {
   // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
   // once (the first start) to allow Destinova to install its updates.
   unawaited(checkForAndroidUpdate(state.api.baseUrl, state.prefs, app.showUpdate, app.askForInstallPermission));
+  // Android: the copy from before the app id changed is still on the phone (it installed this one): offers to remove it.
+  unawaited(checkForOldAndroidApp(app.askToRemoveOldApp));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();
   // destinovacall.com/download opens straight on the download page, signed in or not.
@@ -356,6 +358,11 @@ class DestinovaApp extends StatelessWidget {
   void showBackgroundLimitWarning() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(askToLiftBackgroundLimit(context));
+  });
+
+  void askToRemoveOldApp() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showRemoveOldApp(context));
   });
 
   void askForInstallPermission() => WidgetsBinding.instance.addPostFrameCallback((_) {
