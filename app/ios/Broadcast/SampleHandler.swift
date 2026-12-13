@@ -7,6 +7,7 @@
 // the sheet opened (Settings → Stream to Twitch or YouTube): then nothing goes to the app or the call.
 
 import AVFoundation
+import CoreImage
 import CoreMedia
 import Darwin
 // Only in test builds for now (ios/Podfile): without it, the streaming below is left out.
@@ -267,8 +268,8 @@ final class AppSound {
 /// any other is a screen shared in a call. What the stream is doing goes back in `stream_out_status.json`, which the
 /// app reads.
 ///
-/// Picture: the screen, turned the way the phone is held (iOS 16 and newer), fitted into 16:9. Sound: what the phone
-/// plays, with your voice mixed in (StreamVoice below).
+/// Picture: the screen, turned the way the phone is held, filled into 16:9 with the overlay on top (StreamPicture
+/// below). Sound: what the phone plays, with your voice mixed in (StreamVoice below).
 final class StreamOut: NSObject {
     private let url: String
     private let name: String
@@ -279,10 +280,10 @@ final class StreamOut: NSObject {
     private let bitrate: Int
     private let statusFile: URL
     private let voice: StreamVoice
+    private let picture: StreamPicture
 
     private let connection = RTMPConnection()
     private lazy var stream = RTMPStream(connection: connection)
-    private var rotator: Any? // VideoRotator, iOS 16 and newer
     private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.stream")
     private var timer: DispatchSourceTimer?
     private var state = "connecting"
@@ -305,14 +306,26 @@ final class StreamOut: NSObject {
               let url = map["url"] as? String, !url.isEmpty,
               let name = map["name"] as? String else { return nil }
         func number(_ key: String, _ fallback: Int) -> Int { (map[key] as? NSNumber)?.intValue ?? fallback }
+        let width = number("width", 1280), height = number("height", 720)
+        // The pictures the app drew (the layout; "Powered by Destinova"), and where they go: [x, y, width, height] from
+        // the top left.
+        func layer(_ name: String) -> (URL, CGRect)? {
+            guard let file = map[name] as? String, let rect = map["\(name)Rect"] as? [NSNumber], rect.count == 4 else { return nil }
+            return (container.appendingPathComponent(file),
+                    CGRect(x: rect[0].doubleValue, y: rect[1].doubleValue, width: rect[2].doubleValue, height: rect[3].doubleValue))
+        }
         return StreamOut(
             url: url, name: name, place: map["where"] as? String ?? "the stream",
-            width: number("width", 1280), height: number("height", 720), fps: number("fps", 30),
+            width: width, height: height, fps: number("fps", 30),
             bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
+            picture: StreamPicture(width: width, height: height, fit: map["fit"] as? String ?? "stretch",
+                                   overlay: layer("overlay"), badge: layer("badge")),
             container: container)
     }
 
-    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, container: URL) {
+    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool,
+                 picture: StreamPicture, container: URL) {
+        self.picture = picture
         self.url = url
         self.name = name
         self.place = place
@@ -340,7 +353,6 @@ final class StreamOut: NSObject {
         stream.audioSettings = audio
         // Sends less on slow internet, and back up to the chosen quality when it can.
         stream.bitrateStrategy = IOStreamVideoAdaptiveBitRateStrategy(mamimumVideoBitrate: bitrate)
-        if #available(iOS 16.0, *) { rotator = VideoRotator() }
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         queue.async {
@@ -370,13 +382,7 @@ final class StreamOut: NSObject {
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         switch type {
         case .video:
-            if #available(iOS 16.0, *), let rotator = rotator as? VideoRotator {
-                if case .success(let turned) = rotator.rotate(buffer: sampleBuffer) {
-                    stream.append(turned)
-                }
-            } else {
-                stream.append(sampleBuffer)
-            }
+            if let drawn = picture.draw(sampleBuffer) { stream.append(drawn) }
         case .audioApp:
             stream.append(voice.mixed(into: sampleBuffer) ?? sampleBuffer)
         case .audioMic:
@@ -459,6 +465,115 @@ final class StreamOut: NSObject {
         if let data = try? JSONSerialization.data(withJSONObject: map) {
             try? data.write(to: statusFile, options: .atomic)
         }
+    }
+}
+
+/// The stream's picture, drawn for each frame of the screen: turned the way the phone is held, filled into the
+/// stream's size (16:9) as chosen in the app (stretched, cropped or with black bars), with the overlay the app drew
+/// (its pictures and text, stream_overlay.png in the app group) on top, and "Powered by Destinova" (stream_badge.png)
+/// for 12 seconds every five minutes, from 30 seconds in. Drawn on the graphics chip with Core Image,
+/// into the 4:2:0 frames the encoder takes, so it stays small in memory (iOS closes this extension past about 50 MB).
+final class StreamPicture {
+    private let size: CGSize
+    private let fit: String
+    private let overlay: CIImage?
+    private let badge: CIImage?
+    private var firstFrame: Double?
+    private let black: CIImage
+    // No colour matching: the screen and the overlay's colours go out as they are, as in other streaming apps.
+    private let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
+    private var pool: CVPixelBufferPool?
+    private var format: CMVideoFormatDescription?
+
+    /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
+    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?) {
+        size = CGSize(width: width, height: height)
+        self.fit = fit
+        black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(origin: .zero, size: size))
+        self.overlay = StreamPicture.load(overlay, height: size.height)
+        self.badge = StreamPicture.load(badge, height: size.height)
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ]
+        CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+    }
+
+    /// A picture the app drew, put in its place ([layer]: the file, and where it goes in pixels from the top left).
+    private static func load(_ layer: (URL, CGRect)?, height: CGFloat) -> CIImage? {
+        guard let layer = layer, layer.1.width > 0, layer.1.height > 0,
+              let image = CIImage(contentsOf: layer.0, options: [.colorSpace: NSNull()]),
+              image.extent.width > 0, image.extent.height > 0 else { return nil }
+        let e = image.extent, rect = layer.1
+        // Core Image counts from the bottom left.
+        return image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+            .concatenating(CGAffineTransform(scaleX: rect.width / e.width, y: rect.height / e.height))
+            .concatenating(CGAffineTransform(translationX: rect.minX, y: height - rect.maxY)))
+    }
+
+    /// How much of the badge shows at [time] seconds into the stream (0 to 1): 12 seconds every five minutes, from
+    /// 30 seconds in, fading in and out over half a second.
+    private static func badgeShown(at time: Double) -> CGFloat {
+        guard time >= 30 else { return 0 }
+        let t = (time - 30).truncatingRemainder(dividingBy: 300)
+        guard t < 12 else { return 0 }
+        return CGFloat(min(1, t / 0.5, (12 - t) / 0.5))
+    }
+
+    /// The frame to send for this frame of the screen; nil to skip it.
+    func draw(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
+        var image = CIImage(cvPixelBuffer: source)
+        // How the phone is held (iOS 16 and newer say it).
+        if let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
+           let orientation = CGImagePropertyOrientation(rawValue: raw.uint32Value), orientation != .up {
+            image = image.oriented(orientation)
+        }
+        let e = image.extent
+        guard e.width > 0, e.height > 0 else { return nil }
+        var sx = size.width / e.width, sy = size.height / e.height
+        switch fit {
+        case "crop": sx = max(sx, sy); sy = sx
+        case "bars": sx = min(sx, sy); sy = sx
+        default: break // "stretch": the whole screen fills the picture
+        }
+        let w = e.width * sx, h = e.height * sy
+        image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+            .concatenating(CGAffineTransform(scaleX: sx, y: sy))
+            .concatenating(CGAffineTransform(translationX: (size.width - w) / 2, y: (size.height - h) / 2)))
+        var picture = image.composited(over: black)
+        if let overlay = overlay { picture = overlay.composited(over: picture) }
+        if let badge = badge, case let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds, now.isFinite {
+            let start = firstFrame ?? now
+            firstFrame = start
+            let shown = StreamPicture.badgeShown(at: now - start)
+            if shown >= 1 {
+                picture = badge.composited(over: picture)
+            } else if shown > 0 {
+                let faded = badge.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
+                ])
+                picture = faded.composited(over: picture)
+            }
+        }
+        var made: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) == kCVReturnSuccess, let out = made else { return nil }
+        context.render(picture, to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: nil)
+        if format == nil {
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: out, formatDescriptionOut: &format)
+        }
+        guard let format = format else { return nil }
+        var timing = CMSampleTimingInfo()
+        guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return nil }
+        var result: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: out, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result)
+        return result
     }
 }
 
