@@ -3855,7 +3855,13 @@ class MembersView extends StatelessWidget {
                 subtitle: state.isBlocked(m.id)
                     ? const Text('Blocked', style: TextStyle(color: danger))
                     : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull)
-                    ? ActivityLine(activity: m.activity, streaming: m.streaming != null, live: m.live.firstOrNull)
+                    ? ActivityLine(
+                        activity: m.activity,
+                        streaming: m.streaming != null,
+                        live: m.live.firstOrNull,
+                        userId: m.id,
+                        api: state.api,
+                      )
                     : _customStatus(m) == null
                     ? null
                     : CustomStatusLine(_customStatus(m)),
