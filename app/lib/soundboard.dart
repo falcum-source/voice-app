@@ -44,7 +44,9 @@ class Soundboard extends ChangeNotifier {
   Future<void> init() async {
     try {
       for (var i = 0; i < 3; i++) {
-        final player = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
+        // No progress bar for effects. The default updater requests a frame for every position read.
+        final player = AudioPlayer()..positionUpdater = null;
+        player.setReleaseMode(ReleaseMode.stop);
         if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
           await player.setAudioContext(
             AudioContext(

@@ -184,6 +184,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   String? _selected; // a source id or a camera id, depending on [_kind]
   final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
   Timer? _refresh;
+  int _sourceRequest = 0;
 
   @override
   void initState() {
@@ -238,10 +239,14 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   // The previews update every few seconds while the list is open.
   Future<void> _loadSources() async {
     _refresh?.cancel();
+    final request = ++_sourceRequest;
+    final type = _sourceType;
     try {
       await VoiceLibrary.load();
-      final list = await desktopCapturer.getSources(types: [_sourceType]);
-      if (!mounted) return;
+      if (!mounted || request != _sourceRequest) return;
+      final list = await desktopCapturer.getSources(types: [type]);
+      // A late answer from the previous tab must not install a second periodic timer.
+      if (!mounted || request != _sourceRequest) return;
       setState(() {
         _sources
           ..clear()
@@ -274,7 +279,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       _selected = null;
     });
     if (kind == _ShareKind.camera) {
+      _sourceRequest++;
       _refresh?.cancel();
+      _sources.clear();
       unawaited(_loadCameras());
     } else if (!kIsWeb) {
       unawaited(_loadSources());

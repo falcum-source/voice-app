@@ -966,6 +966,23 @@ class AppearanceSettings extends StatelessWidget {
             ),
             isThreeLine: true,
           ),
+          AppSwitchTile(
+            value: look.alwaysAnimate,
+            onChanged: look.setAlwaysAnimate,
+            secondary: const Icon(Icons.gif_box_outlined),
+            title: const Text('Keep profile pictures moving'),
+            subtitle: Text(
+              isPhone
+                  ? 'Moving profile pictures play all the time, not just in someone’s profile. Uses a little more '
+                        'battery.'
+                  : look.effectsOnlyInFront
+                  ? 'Moving profile pictures play all the time, not just when you point at them. Turn off “Only move '
+                        'while you’re in the app” to keep them and banners moving behind other windows too.'
+                  : 'Moving profile pictures play all the time, not just when you point at them. They, banners, '
+                        'server icons and GIFs also keep moving behind other windows, which uses more processor.',
+            ),
+            isThreeLine: true,
+          ),
         ]),
         Center(
           child: TextButton.icon(

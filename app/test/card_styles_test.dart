@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:destinova/ui/card_customiser.dart';
 import 'package:destinova/ui/card_styles.dart';
 
+import 'profile_scope.dart';
+
 void main() {
   testWidgets('samples move only on screen', (tester) async {
     var rebuilds = 0;
@@ -192,7 +194,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     String? saved = 'nothing yet';
-    await tester.pumpWidget(
+    await tester.pumpWidget(profileScope(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
@@ -201,7 +203,7 @@ void main() {
           ),
         ),
       ),
-    );
+    ));
     await tester.tap(find.text('open'));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('RED AND PURPLE'), findsOneWidget);
@@ -223,7 +225,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     String? saved = 'nothing yet';
-    await tester.pumpWidget(
+    await tester.pumpWidget(profileScope(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
@@ -232,7 +234,7 @@ void main() {
           ),
         ),
       ),
-    );
+    ));
     await tester.tap(find.text('open'));
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.text('Custom gradient'));

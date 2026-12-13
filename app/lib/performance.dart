@@ -1283,7 +1283,14 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       final memory = _stats(list.map((s) => s.usage?.memoryMb));
       final gpuMemory = _stats(list.map((s) => s.usage?.gpuMemoryMb));
-      if (memory != null) b.writeln('  App memory: ${memory.avg.round()} MB average, ${memory.top.round()} MB highest');
+      final ram = _stats(list.map((s) => s.usage?.privateRamMb));
+      if (ram != null) {
+        b.writeln('  Private RAM (Task Manager): ${ram.avg.round()} MB average, ${ram.top.round()} MB highest');
+      }
+      if (memory != null) {
+        final label = ram == null ? 'App memory' : 'Private committed memory';
+        b.writeln('  $label: ${memory.avg.round()} MB average, ${memory.top.round()} MB highest');
+      }
       if (gpuMemory != null) {
         b.writeln('  App graphics memory: ${gpuMemory.avg.round()} MB average, ${gpuMemory.top.round()} MB highest');
       }
@@ -1406,7 +1413,8 @@ class PerformanceRecorder extends ChangeNotifier {
         for (final e in engines) {
           line.write(' | $e ${_pct(u.gpuEngine(e))}');
         }
-        if (u.memoryMb != null) line.write(' | ${u.memoryMb!.round()} MB');
+        if (u.privateRamMb != null) line.write(' | RAM ${u.privateRamMb!.round()} MB');
+        if (u.memoryMb != null) line.write(' | ${u.privateRamMb == null ? '' : 'commit '}${u.memoryMb!.round()} MB');
       }
       if (s.frames != null) line.write(' | ${s.frames!.round()} frames/s');
       if (s.inFront == false) line.write(' | behind');

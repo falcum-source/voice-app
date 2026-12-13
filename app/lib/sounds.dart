@@ -19,7 +19,9 @@ class Sounds {
   /// keeps playing under it.
   Future<void> init() async {
     try {
-      final player = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
+      // No progress bar for effects. The default updater requests a frame for every position read.
+      final player = AudioPlayer()..positionUpdater = null;
+      player.setReleaseMode(ReleaseMode.stop);
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await player.setAudioContext(
           AudioContext(
@@ -33,7 +35,8 @@ class Sounds {
       }
       await player.setVolume(.6);
       _player = player;
-      final alerts = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
+      final alerts = AudioPlayer()..positionUpdater = null;
+      alerts.setReleaseMode(ReleaseMode.stop);
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await alerts.setAudioContext(
           AudioContext(
@@ -47,7 +50,7 @@ class Sounds {
       }
       await alerts.setVolume(_alertLoudness * alertVolume);
       _alerts = alerts;
-      final ring = AudioPlayer();
+      final ring = AudioPlayer()..positionUpdater = null;
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await ring.setAudioContext(
           AudioContext(

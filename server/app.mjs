@@ -93,7 +93,11 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   return (req, _res, next) => {
     const key = keyOf(req);
     const t = now();
-    const recent = (hits.get(key) ?? []).filter(at => t - at < windowMs);
+    // Most requests expire nothing. Reuse the timestamp array instead of copying it on every hit.
+    const recent = hits.get(key) ?? [];
+    let expired = 0;
+    while (expired < recent.length && t - recent[expired] >= windowMs) expired++;
+    if (expired) recent.splice(0, expired);
     if (recent.length >= limit) return next(new ApiError(429, 'Too many attempts. Wait a minute and try again.'));
     recent.push(t);
     hits.set(key, recent);
@@ -666,9 +670,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   function notePlatform(userId, platform, { build = null, version = null } = {}) {
     if (!platform) return;
     const key = `${userId}:${platform}`;
+    const at = now();
     const last = platformWritten.get(key);
-    if (last && now() - last.at < 3600e3 && last.build === build && last.version === version) return;
-    platformWritten.set(key, { at: now(), build, version });
+    if (last && at - last.at < 3600e3 && last.build === build && last.version === version) return;
+    // Keep write order so we only visit expired entries and the first fresh one.
+    for (const [id, entry] of platformWritten) {
+      if (at - entry.at < 3600e3) break;
+      platformWritten.delete(id);
+    }
+    platformWritten.delete(key);
+    platformWritten.set(key, { at, build, version });
     const first = !pq.has.get(userId, platform);
     pq.note.run(userId, platform, now(), build, version);
     if (!first) return;

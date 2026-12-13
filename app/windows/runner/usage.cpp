@@ -125,11 +125,26 @@ class CpuReader {
     last_system_total_ = system_total;
     last_system_busy_ = system_busy;
 
-    PROCESS_MEMORY_COUNTERS_EX memory = {};
-    memory.cb = sizeof(memory);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
-                             sizeof(memory))) {
-      usage.memory_mb = static_cast<double>(memory.PrivateUsage) / (1024.0 * 1024.0);
+    // PROCESS_MEMORY_COUNTERS_EX2 layout, also when the build targets an older Windows SDK.
+    // Ask for both counters in one call. Older Windows may only fill the EX prefix.
+    struct MemoryCounters {
+      PROCESS_MEMORY_COUNTERS_EX base;
+      SIZE_T private_working_set;
+      ULONG64 shared_commit;
+    } memory = {};
+    constexpr double mb = 1024.0 * 1024.0;
+    memory.base.cb = sizeof(memory);
+    auto* counters = reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), counters, sizeof(memory))) {
+      usage.memory_mb = static_cast<double>(memory.base.PrivateUsage) / mb;
+      if (memory.private_working_set > 0) {
+        usage.private_ram_mb = static_cast<double>(memory.private_working_set) / mb;
+      }
+    } else {
+      memory.base.cb = sizeof(memory.base);
+      if (GetProcessMemoryInfo(GetCurrentProcess(), counters, sizeof(memory.base))) {
+        usage.memory_mb = static_cast<double>(memory.base.PrivateUsage) / mb;
+      }
     }
     return usage;
   }

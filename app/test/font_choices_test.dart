@@ -7,6 +7,8 @@ import 'package:destinova/ui/role_name.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'profile_scope.dart';
+
 void main() {
   test('the app has the same name fonts as the server', () {
     final server = File('../server/app.mjs').readAsStringSync();
@@ -69,7 +71,7 @@ void main() {
   testWidgets('a name shows in the font its person picked, "You" in your own', (tester) async {
     learnNames({'username': 'ana#4821', 'nameFont': 'pacifico'});
     String? familyOf(String text) => tester.widget<Text>(find.text(text)).style?.fontFamily;
-    await tester.pumpWidget(
+    await tester.pumpWidget(profileScope(
       const MaterialApp(
         home: Column(
           children: [
@@ -79,7 +81,7 @@ void main() {
           ],
         ),
       ),
-    );
+    ));
     expect(familyOf('ana'), 'destinova-name-pacifico');
     expect(familyOf('You'), 'destinova-name-pacifico');
     expect(familyOf('ben'), isNot('destinova-name-pacifico'));

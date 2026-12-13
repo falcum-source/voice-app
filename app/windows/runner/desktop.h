@@ -104,6 +104,7 @@ struct Usage {
   double system_cpu_percent = -1;  // the whole computer, the same way
   int cores = 0;                 // logical processors
   double memory_mb = -1;         // this app's own memory (private bytes)
+  double private_ram_mb = -1;    // private working set (Task Manager, Processes)
   double gpu_memory_mb = -1;     // this app's memory on graphics cards (dedicated)
   std::vector<GpuEngineUse> gpu;  // empty where Windows has no GPU counters (before Windows 10 1709)
 };

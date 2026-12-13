@@ -26,6 +26,10 @@ class DeviceHeat {
   /// Hot enough that the app does less (see above).
   static bool get hot => state.value >= 2;
 
+  /// Both Standard (0) and the iPhone default (2) run DeepFilterNet on every 10 ms block.
+  /// Keep RNNoise alone while iOS reports serious or critical heat.
+  static int micEngine(int selected) => hot ? 1 : selected;
+
   static String nameOf(int s) => const ['normal', 'warm', 'hot', 'very hot'][s.clamp(0, 3)];
 
   static bool _started = false;

@@ -135,8 +135,14 @@ class _ReportCard extends StatelessWidget {
     final refusedProfilePicture = report['refusedProfilePicture'] == true;
     // Their profile picture now (the check let it through but flagged it, or someone reported it): block it, or let them
     // keep it. One the check only flagged starts on keeping it; a refused one or one a person reported, on removing it.
-    final pictureChoice = profilePicture || refusedProfilePicture;
-    final flaggedOnly = profilePicture && !refusedProfilePicture && report['source'] == 'auto';
+    // The same for their profile banner.
+    final refusedBanner = report['refusedBanner'] == true;
+    final banner = report['banner'] == true && !profilePicture;
+    final refused = refusedProfilePicture || refusedBanner;
+    final pictureChoice = profilePicture || refusedProfilePicture || banner || refusedBanner;
+    final flaggedOnly = (profilePicture || banner) && !refused && report['source'] == 'auto';
+    final isBanner = (banner || refusedBanner) && !profilePicture && !refusedProfilePicture;
+    final what = isBanner ? 'banner' : 'profile picture';
     var removePicture = pictureChoice && !flaggedOnly;
     var keepPicture = flaggedOnly;
     var days = 0;
@@ -173,7 +179,7 @@ class _ReportCard extends StatelessWidget {
                     title: const Text('Remove the message for everyone'),
                   ),
                 if (pictureChoice) ...[
-                  Text(refusedProfilePicture ? 'The refused profile picture' : 'Their profile picture',
+                  Text(refused ? 'The refused $what' : 'Their $what',
                       style: const TextStyle(color: mutedText)),
                   const SizedBox(height: 6),
                   Wrap(
@@ -200,8 +206,8 @@ class _ReportCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     keepPicture
-                        ? refusedProfilePicture
-                              ? 'It becomes their profile picture, and they can put it up again.'
+                        ? refused
+                              ? 'It becomes their $what again, and they can put it up again.'
                               : 'It stays up, and the picture check won’t flag it for them again.'
                         : 'Nobody can put this picture up again.',
                     style: const TextStyle(color: mutedText, fontSize: 12),
@@ -279,7 +285,7 @@ class _ReportCard extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Unblock the picture?'),
         content: const Text('Anyone can put it up again, and the picture check won’t flag it for them. '
-            'If it was their profile picture and they have none now, it goes back up.'),
+            'If it was their profile picture or banner and they have none now, it goes back up.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Unblock')),

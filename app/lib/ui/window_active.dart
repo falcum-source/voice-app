@@ -10,19 +10,29 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../device_heat.dart';
 import 'cursors.dart';
 import 'theme.dart' show Appearance;
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
 final windowActive = ValueNotifier<bool>(true);
 
+/// True while the app can be seen, even behind another window that has the keyboard; false minimized or hidden (on a
+/// phone: in the background).
+final windowShown = ValueNotifier<bool>(true);
+
 AppLifecycleListener? _listener;
 
-/// Keeps [windowActive] up to date. Called once when the app starts.
+void _lifecycle(AppLifecycleState state) {
+  windowActive.value = state == AppLifecycleState.resumed;
+  windowShown.value = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+}
+
+/// Keeps [windowActive] and [windowShown] up to date. Called once when the app starts.
 void watchWindowActive() {
-  _listener ??= AppLifecycleListener(onStateChange: (state) => windowActive.value = state == AppLifecycleState.resumed);
+  _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
-  if (now != null) windowActive.value = now == AppLifecycleState.resumed;
+  if (now != null) _lifecycle(now);
 }
 
 /// True while a chat's messages are scrolling, and for a moment after ([noteChatScrolled]).
@@ -38,7 +48,8 @@ void noteChatScrolled() {
   _chatScrollQuiet = Timer(const Duration(milliseconds: 250), () => chatScrolling.value = false);
 }
 
-/// Animations and GIFs inside [child] only move while the app is the window you're using; with
+/// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
+/// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
 /// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
 /// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
 class WhileActive extends StatefulWidget {
@@ -74,9 +85,16 @@ class _WhileActiveState extends State<WhileActive> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.stillWhileScrolling ? Listenable.merge([windowActive, chatScrolling]) : windowActive,
+    listenable: Listenable.merge([
+      windowActive,
+      windowShown,
+      Appearance.picturesMoveBehind,
+      if (widget.stillWhileScrolling) chatScrolling,
+    ]),
     builder: (context, child) => TickerMode(
-      enabled: windowActive.value && (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+      enabled:
+          (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
+          (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
       child: child!,
     ),
     child: widget.child,
@@ -122,6 +140,7 @@ class SlowClock extends ChangeNotifier {
     if (_users++ == 0) {
       windowActive.addListener(_sync);
       if (effect) {
+        DeviceHeat.state.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -135,6 +154,7 @@ class SlowClock extends ChangeNotifier {
     if (--_users == 0) {
       windowActive.removeListener(_sync);
       if (effect) {
+        DeviceHeat.state.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
@@ -153,7 +173,7 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final run = _users > 0 && moving;
+    final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
     if (run && _timer == null) {
       _watch.start();
       _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
@@ -344,7 +364,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
-    _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    // Keep delivering hover events, but don't unlock the monitor's full refresh rate behind a game.
+    if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
+      _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    }
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }

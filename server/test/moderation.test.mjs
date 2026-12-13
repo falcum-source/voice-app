@@ -407,6 +407,42 @@ test('a refused profile picture is kept for the admins, who block it or let them
   assert.match((await again.json()).error, /removed by Destinova’s moderators/);
 });
 
+test('a refused banner goes back up when the admins let them keep it', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [lea, max] = [await person('banlea'), await person('banmax')];
+  verdicts.set(8, { explicit: 0.9, sexy: 0, verdict: 'block' });
+  verdicts.set(9, { explicit: 0.75, sexy: 0, verdict: 'review' });
+  const put = (who, bytes) => fetch(base + '/api/me/banner', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
+  const bannerOf = who => fetch(`${base}/api/banners/${who.id}`, { headers: { authorization: 'Bearer ' + mod } });
+  const reports = async () => (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports;
+  const open = async who => (await reports()).find(r => r.target.id === who.id && !r.resolvedAt);
+
+  // Refused, then let through: it becomes their banner, and they can put it up again.
+  assert.equal((await put(lea, picture(8))).status, 400);
+  const leaReport = await open(lea);
+  assert.equal(leaReport.refusedBanner, true);
+  assert.equal(leaReport.refusedProfilePicture, false);
+  await api('POST', `/api/admin/reports/${leaReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
+  const banner = await bannerOf(lea);
+  assert.equal(banner.status, 200);
+  assert.ok(Buffer.from(await banner.arrayBuffer()).equals(picture(8)));
+  assert.equal((await reports()).find(r => r.id === leaReport.id).action, 'let them keep the banner');
+  assert.equal((await put(lea, picture(8))).status, 200);
+  assert.equal(await open(lea), undefined);
+
+  // Flagged and let through: the admins can take it off their profile and block it.
+  assert.equal((await put(max, picture(9))).status, 200);
+  const maxReport = await open(max);
+  assert.equal(maxReport.banner, true);
+  await api('POST', `/api/admin/reports/${maxReport.id}/resolve`, { token: mod, body: { removePicture: true } });
+  assert.equal((await bannerOf(max)).status, 404);
+  assert.equal((await put(max, picture(9))).status, 400);
+  // Unblocked again: back up as their banner.
+  await api('POST', `/api/admin/reports/${maxReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
+  assert.equal((await bannerOf(max)).status, 200);
+  assert.match((await reports()).find(r => r.id === maxReport.id).action, /removed the banner.*later unblocked the picture, let them keep the banner$/);
+});
+
 test('a flagged profile picture can be kept, and a blocked one unblocked', async () => {
   const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
   const [jon, kai] = [await person('pfpjon'), await person('pfpkai')];

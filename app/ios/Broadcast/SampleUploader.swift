@@ -21,7 +21,7 @@ private enum Constants {
 
 class SampleUploader {
     
-    private static var imageContext = CIContext(options: nil)
+    private static let imageContext = CIContext(options: [.cacheIntermediates: false])
     
     @Atomic private var isReady = false
     private var connection: SocketConnection
@@ -51,11 +51,15 @@ class SampleUploader {
         
         isReady = false
 
-        dataToSend = prepare(sample: buffer)
-        byteIndex = 0
-
+        guard let message = autoreleasepool(invoking: { prepare(sample: buffer) }) else {
+            isReady = true
+            return false
+        }
         serialQueue.async { [weak self] in
-            self?.sendDataChunk()
+            guard let self else { return }
+            self.dataToSend = message
+            self.byteIndex = 0
+            self.sendDataChunk()
         }
         
         return true
@@ -69,28 +73,23 @@ private extension SampleUploader {
             self?.isReady = true
         }
         connection.streamHasSpaceAvailable = { [weak self] in
-            self?.serialQueue.async {
-                if let success = self?.sendDataChunk() {
-                    self?.isReady = !success
-                }
-            }
+            self?.serialQueue.async { [weak self] in self?.sendDataChunk() }
         }
     }
     
-    @discardableResult func sendDataChunk() -> Bool {
-        guard let dataToSend = dataToSend else {
-            return false
-        }
+    func sendDataChunk() {
+        // A writable socket during JPEG preparation must not admit another frame.
+        guard let dataToSend else { return }
       
         var bytesLeft = dataToSend.count - byteIndex
         var length = bytesLeft > Constants.bufferMaxLength ? Constants.bufferMaxLength : bytesLeft
 
-        length = dataToSend[byteIndex..<(byteIndex + length)].withUnsafeBytes {
+        length = dataToSend.withUnsafeBytes {
             guard let ptr = $0.bindMemory(to: UInt8.self).baseAddress else {
                 return 0
             }
 
-            return connection.writeToStream(buffer: ptr, maxLength: length)
+            return connection.writeToStream(buffer: ptr.advanced(by: byteIndex), maxLength: length)
         }
 
         if length > 0 {
@@ -100,12 +99,12 @@ private extension SampleUploader {
             if bytesLeft == 0 {
                 self.dataToSend = nil
                 byteIndex = 0
+                isReady = true
             }
         } else {
             os_log(.debug, log: broadcastLogger, "writeBufferToStream failure")
         }
       
-        return true
     }
     
     func prepare(sample buffer: CMSampleBuffer) -> Data? {
@@ -114,8 +113,7 @@ private extension SampleUploader {
             return nil
         }
         
-        CVPixelBufferLockBaseAddress(imageBuffer, .readOnly)
-        
+        // Core Image consumes the pixel buffer directly. CPU locking would force synchronization.
         let fullWidth = CVPixelBufferGetWidth(imageBuffer)
         let fullHeight = CVPixelBufferGetHeight(imageBuffer)
         let scale = min(1.0, Constants.maxLongSide / Double(max(fullWidth, fullHeight, 1)))
@@ -126,8 +124,6 @@ private extension SampleUploader {
 
         let scaleTransform = CGAffineTransform(scaleX: CGFloat(width) / CGFloat(fullWidth), y: CGFloat(height) / CGFloat(fullHeight))
         let bufferData = self.jpegData(from: imageBuffer, scale: scaleTransform)
-        
-        CVPixelBufferUnlockBaseAddress(imageBuffer, .readOnly)
         
         guard let messageData = bufferData else {
             os_log(.debug, log: broadcastLogger, "corrupted image buffer")
