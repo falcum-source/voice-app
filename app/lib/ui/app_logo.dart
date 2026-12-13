@@ -148,7 +148,14 @@ void _paintGlass(
   }
 }
 
-/// The logo at [size], following the appearance.
+/// The look the logo has now: see-through with the Windows app's see-through window, frosted with frosted glass.
+LogoLook get appLogoLook {
+  final appearance = Appearance.instance;
+  if (appearance.seeThrough && canSeeThrough) return LogoLook.seeThrough;
+  return appearance.frosted ? LogoLook.frosted : LogoLook.solid;
+}
+
+/// The logo at [size], following the appearance (colour and glass look).
 class AppLogo extends StatelessWidget {
   const AppLogo({super.key, required this.size});
   final double size;
@@ -156,20 +163,27 @@ class AppLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Appearance.instance,
-    builder: (context, _) => CustomPaint(size: Size.square(size), painter: _LogoPainter(accent, accentInk)),
+    builder: (context, _) => CustomPaint(
+      size: Size.square(size),
+      painter: _LogoPainter(accent, accentInk, appLogoLook, Appearance.instance.glassLevel),
+    ),
   );
 }
 
 class _LogoPainter extends CustomPainter {
-  _LogoPainter(this.accent, this.ink);
+  _LogoPainter(this.accent, this.ink, this.look, this.clearness);
   final Color accent;
   final Color ink;
+  final LogoLook look;
+  final double clearness;
 
   @override
-  void paint(Canvas canvas, Size size) => paintAppLogo(canvas, size.shortestSide, accent: accent, ink: ink);
+  void paint(Canvas canvas, Size size) =>
+      paintAppLogo(canvas, size.shortestSide, accent: accent, ink: ink, look: look, clearness: clearness);
 
   @override
-  bool shouldRepaint(_LogoPainter old) => old.accent != accent || old.ink != ink;
+  bool shouldRepaint(_LogoPainter old) =>
+      old.accent != accent || old.ink != ink || old.look != look || old.clearness != clearness;
 }
 
 /// The logo as an image of [size] pixels.
@@ -276,11 +290,7 @@ class AppIconSync {
   }
 
   // What the icons show now: the colour and the look.
-  static LogoLook get _look {
-    final appearance = Appearance.instance;
-    if (appearance.seeThrough && canSeeThrough) return LogoLook.seeThrough;
-    return appearance.frosted ? LogoLook.frosted : LogoLook.solid;
-  }
+  static LogoLook get _look => appLogoLook;
 
   static String get _key {
     final look = _look;
