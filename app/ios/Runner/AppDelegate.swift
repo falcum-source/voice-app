@@ -132,6 +132,19 @@ import UserNotifications
             String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
           }
           result(model)
+        case "setAppIcon":
+          // The home-screen icon in the appearance's colour (lib/ui/app_logo.dart): one of the AppIcon-<name> icons
+          // built into the app, or nil for its own. iOS shows a note each time it changes, so only when it differs.
+          let name = (call.arguments as? [String: Any])?["name"] as? String
+          let app = UIApplication.shared
+          guard app.supportsAlternateIcons, app.alternateIconName != name else {
+            result(nil)
+            return
+          }
+          app.setAlternateIconName(name) { error in
+            if let error { NSLog("App icon: \(error.localizedDescription)") }
+            DispatchQueue.main.async { result(nil) }
+          }
         default:
           result(FlutterMethodNotImplemented)
         }

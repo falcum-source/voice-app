@@ -5,6 +5,7 @@
 #include <cguid.h>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 
 #include <algorithm>
@@ -1292,6 +1293,129 @@ void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<st
   if (new_small) window_small = new_small;
   // The tray icon is its own copy (it keeps it while the window's change).
   tray::SetIcon(Pick(small_size, sizes, pixels));
+}
+
+namespace {
+
+// The newest shortcut icon asked for: an older one still being put on gives way to it.
+std::atomic<int> shortcut_icon_turn{0};
+std::mutex shortcut_icon_lock;
+
+std::wstring Lower(std::wstring text) {
+  for (auto& c : text) c = static_cast<wchar_t>(std::towlower(c));
+  return text;
+}
+
+std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+  PWSTR got = nullptr;
+  std::wstring path;
+  if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &got)) && got) path = got;
+  CoTaskMemFree(got);
+  return path;
+}
+
+// Every .lnk in [folder] (and its subfolders, [depth] deep).
+void Shortcuts(const std::wstring& folder, int depth, std::vector<std::wstring>* found) {
+  if (folder.empty()) return;
+  WIN32_FIND_DATAW item;
+  HANDLE search = FindFirstFileW((folder + L"\\*").c_str(), &item);
+  if (search == INVALID_HANDLE_VALUE) return;
+  do {
+    const std::wstring name = item.cFileName;
+    if (name == L"." || name == L"..") continue;
+    const std::wstring path = folder + L"\\" + name;
+    if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (depth > 0 && !(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) Shortcuts(path, depth - 1, found);
+    } else if (name.size() > 4 && Lower(name.substr(name.size() - 4)) == L".lnk") {
+      found->push_back(path);
+    }
+  } while (FindNextFileW(search, &item));
+  FindClose(search);
+}
+
+void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
+  std::lock_guard<std::mutex> hold(shortcut_icon_lock);
+  if (turn != shortcut_icon_turn.load()) return;
+  wchar_t exe[MAX_PATH] = {};
+  if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return;
+  const std::wstring exe_path = exe;
+  const std::wstring app_folder = exe_path.substr(0, exe_path.find_last_of(L'\\'));
+  std::wstring icon = app_folder + L"\\destinova.ico";
+  std::wstring icons_folder;
+  wchar_t local[MAX_PATH] = {};
+  if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
+    icons_folder = std::wstring(local) + L"\\Destinova\\app-icons";
+  }
+  if (!ico.empty()) {
+    if (icons_folder.empty()) return;
+    CreateDirectoryW((std::wstring(local) + L"\\Destinova").c_str(), nullptr);
+    CreateDirectoryW(icons_folder.c_str(), nullptr);
+    // A new file for each colour: Windows keeps icons it has seen by their file's name.
+    icon = icons_folder + L"\\icon-" + name + L".ico";
+    HANDLE file = CreateFileW(icon.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    const BOOL ok = WriteFile(file, ico.data(), static_cast<DWORD>(ico.size()), &wrote, nullptr);
+    CloseHandle(file);
+    if (!ok || wrote != ico.size()) return;
+  } else if (GetFileAttributesW(icon.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    // Not installed by the installer (a build run from its folder): its exe's own icon.
+    icon = exe_path;
+  }
+
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  std::vector<std::wstring> links;
+  Shortcuts(KnownFolder(FOLDERID_Programs), 2, &links);
+  Shortcuts(KnownFolder(FOLDERID_Desktop), 0, &links);
+  const std::wstring roaming = KnownFolder(FOLDERID_RoamingAppData);
+  if (!roaming.empty()) {
+    Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar", 0, &links);
+    Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\StartMenu", 0, &links);
+  }
+  const std::wstring exe_lower = Lower(exe_path), icon_lower = Lower(icon);
+  bool changed = false;
+  for (const auto& link : links) {
+    IShellLinkW* shortcut = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shortcut)))) break;
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(&file)))) {
+      if (SUCCEEDED(file->Load(link.c_str(), STGM_READWRITE))) {
+        wchar_t target[MAX_PATH] = {}, current[MAX_PATH] = {};
+        int index = 0;
+        if (SUCCEEDED(shortcut->GetPath(target, MAX_PATH, nullptr, SLGP_UNCPRIORITY)) && Lower(target) == exe_lower) {
+          shortcut->GetIconLocation(current, MAX_PATH, &index);
+          if (Lower(current) != icon_lower || index != 0) {
+            if (SUCCEEDED(shortcut->SetIconLocation(icon.c_str(), 0)) && SUCCEEDED(file->Save(link.c_str(), TRUE))) {
+              SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, link.c_str(), nullptr);
+              changed = true;
+            }
+          }
+        }
+      }
+      file->Release();
+    }
+    shortcut->Release();
+  }
+  if (changed) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr);
+  if (SUCCEEDED(com)) CoUninitialize();
+
+  // The other colours' files aren't used by any shortcut now.
+  if (icons_folder.empty()) return;
+  WIN32_FIND_DATAW item;
+  HANDLE search = FindFirstFileW((icons_folder + L"\\icon-*.ico").c_str(), &item);
+  if (search == INVALID_HANDLE_VALUE) return;
+  do {
+    const std::wstring path = icons_folder + L"\\" + item.cFileName;
+    if (Lower(path) != icon_lower) DeleteFileW(path.c_str());
+  } while (FindNextFileW(search, &item));
+  FindClose(search);
+}
+
+}  // namespace
+
+void SetShortcutIcon(const std::vector<uint8_t>& ico, const std::wstring& name) {
+  const int turn = ++shortcut_icon_turn;
+  std::thread(PutShortcutIcon, ico, name, turn).detach();
 }
 
 void TakeForeground(HWND to) {
