@@ -79,5 +79,6 @@ Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{
 ; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\destinova.exe"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent
-; Auto-updates run this installer silently: reopen the app straight away.
-Filename: "{app}\destinova.exe"; Flags: nowait; Check: WizardSilent
+; Auto-updates run this installer silently: reopen the app straight away. --updated: it comes to the front (Windows
+; keeps an app the installer opens behind other windows, where the see-through glass shows grey).
+Filename: "{app}\destinova.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent

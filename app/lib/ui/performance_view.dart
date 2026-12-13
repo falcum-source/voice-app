@@ -135,14 +135,18 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     final started = recorder.recordingStarted;
     final length = started == null ? null : (recorder.recordingStopped ?? DateTime.now()).difference(started);
     return [
-      const Padding(
-        padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
         child: Text(
-          'How much Destinova uses, updated every 2 seconds. To send us a report: start recording, share your screen '
-          'or watch a stream for a minute or two, then stop. The report is sent to us by itself (encrypted) every '
-          'minute while recording and when you stop; you can also copy or save it. Recording goes on when you leave '
-          'this page.',
-          style: TextStyle(color: mutedText),
+          PerformanceRecorder.sends
+              ? 'How much Destinova uses, updated every 2 seconds. To send us a report: start recording, share your '
+                    'screen or watch a stream for a minute or two, then stop. The report is sent to us by itself '
+                    '(encrypted) every minute while recording and when you stop; you can also copy or save it. '
+                    'Recording goes on when you leave this page.'
+              : 'How much Destinova uses, updated every 2 seconds. Start recording, share your screen or watch a '
+                    'stream for a minute or two, then stop, and copy or save the report. It stays on your device. '
+                    'Recording goes on when you leave this page.',
+          style: const TextStyle(color: mutedText),
         ),
       ),
       SettingsSection('Recording', [

@@ -20,6 +20,11 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // Brings the window in front once it first shows. For a copy opened by the app itself (after an update, by the
+  // installer; or a restart), which Windows doesn't let come to the front on its own: left behind another window, the
+  // Windows acrylic glass shows as Windows' plain grey until the window is clicked.
+  void ComeForwardOnFirstShow() { come_forward_ = true; }
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -48,6 +53,9 @@ class FlutterWindow : public Win32Window {
   bool full_screen_ = false;
   LONG_PTR style_before_full_screen_ = 0;
   WINDOWPLACEMENT placement_before_full_screen_ = {sizeof(WINDOWPLACEMENT)};
+
+  // See ComeForwardOnFirstShow.
+  bool come_forward_ = false;
 
   // The see-through glass the app last asked for (see SetGlass in flutter_window.cpp).
   struct Glass {

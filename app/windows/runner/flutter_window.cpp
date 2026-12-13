@@ -570,6 +570,10 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    // Opened by the installer after an update (or by a restart): Windows keeps it behind the window in front, where
+    // the Windows acrylic glass is drawn plain grey. It comes to the front, as when opened from its shortcut.
+    if (come_forward_ && GetForegroundWindow() != GetHandle()) desktop::TakeForeground(GetHandle());
+    come_forward_ = false;
     // The glass may have been set before the window was first shown, which Windows can drop on the first start.
     ReapplyGlass();
   });
