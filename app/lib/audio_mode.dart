@@ -177,6 +177,44 @@ void watchIphoneHeadset(void Function(bool headset) changed) {
   });
 }
 
+/// iPhone: headsets (by name) that lose the sound as soon as game audio mode is set. Game audio mode leaves the
+/// headset's call profile out (that's what keeps the game loud), and some headsets (a SteelSeries Arctis on an iPad)
+/// then don't take the sound at all: it went to the speaker, which made voice a call, which brought the headset back,
+/// which made it game audio again, so sound and microphone flipped between the headset and the iPad every second or
+/// two. Such a headset stays in call mode (with its own microphone) until the app is opened again.
+final _callOnlyHeadsets = <String>{};
+String? _gameHeadset;
+DateTime? _gameSince;
+
+/// iPhone: the name of what sound plays on now.
+Future<String?> _outputName() async {
+  try {
+    final routes = await _mic.invokeMapMethod<String, Object?>('routes');
+    final outputs = routes?['outputs'];
+    if (outputs is List && outputs.isNotEmpty && outputs.first is Map) return (outputs.first as Map)['name'] as String?;
+  } catch (error) {
+    debugPrint('Sound route: $error');
+  }
+  return null;
+}
+
+/// iPhone: headphones stopped being what sound plays on, in game audio mode. If that came straight after game audio
+/// mode was set, it was game audio mode that took the sound off them: that headset is kept in call mode from now on
+/// ([_callOnlyHeadsets]).
+void iphoneGameLostHeadset() {
+  final since = _gameSince;
+  final name = _gameHeadset;
+  _gameSince = null;
+  if (since == null || name == null || name.isEmpty) return;
+  if (DateTime.now().difference(since) > const Duration(seconds: 6)) return;
+  _callOnlyHeadsets.add(name);
+  debugPrint('Game audio mode lost $name: kept in call mode');
+}
+
+/// iPhone: sound plays on a headset kept in call mode ([iphoneGameLostHeadset]).
+Future<bool> iphoneHeadsetCallOnly() async =>
+    _callOnlyHeadsets.isNotEmpty && _callOnlyHeadsets.contains(await _outputName());
+
 /// iPhone: called when the sound's route changes, with whether a device was just connected (see [watchIphoneHeadset]).
 void Function(bool newDevice)? onIphoneRoutes;
 
@@ -186,7 +224,15 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
   if (!isIOS) return;
   try {
     await sendIphoneFixes();
-    final game = gameAudio && !iphoneFix('callMode') && (iphoneFix('speakerGame') || await iphoneHeadset());
+    var game = gameAudio && !iphoneFix('callMode');
+    if (game && !iphoneFix('speakerGame')) {
+      final name = await _outputName();
+      game = await iphoneHeadset() && !_callOnlyHeadsets.contains(name);
+      if (game && !iphoneGameAudio.value) {
+        _gameHeadset = name;
+        _gameSince = DateTime.now();
+      }
+    }
     iphoneGameAudio.value = game;
     // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
     // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of

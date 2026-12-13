@@ -4638,6 +4638,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).
   appLinkRoutes(app, { androidCerts, appleTeamId, androidCertFile: webDir ? join(webDir, 'downloads', 'android-cert-sha256.txt') : null });
 
+  // ---------- Signing in with Twitch from the phone (app/lib/twitch_sign_in.dart) ----------
+  // Twitch sends the browser back here with the sign-in in the address's #fragment (or ?error=…); this page hands it to
+  // the app (iOS's sign-in sheet waits for the destinova-twitch: address). Nothing reaches the server: the fragment
+  // stays in the browser.
+  app.get('/twitch-auth', (_req, res) => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
+    .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      + '<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">'
+      + '<p>Going back to Destinova…</p><script>'
+      + 'var p=(location.hash||"").slice(1)||(location.search||"").slice(1);'
+      + 'location.replace("destinova-twitch://auth?"+p);'
+      + '</script></body>'));
+
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {
     // The site's files keep the same names between versions (main.dart.js, flutter_bootstrap.js…), so browsers

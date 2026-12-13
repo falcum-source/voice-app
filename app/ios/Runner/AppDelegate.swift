@@ -1,4 +1,5 @@
 import AVFoundation
+import AuthenticationServices
 import CryptoKit
 import Flutter
 import Metal
@@ -552,6 +553,7 @@ enum StreamOutBridge {
   private static let group = "group.com.destinovacall.app"
   private static var channel: FlutterMethodChannel?
   private static var picker: RPSystemBroadcastPickerView?
+  private static var authSession: ASWebAuthenticationSession?
 
   private static func file(_ name: String) -> URL? {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(name)
@@ -570,7 +572,7 @@ enum StreamOutBridge {
         map["armedAt"] = Date().timeIntervalSince1970
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
         // for the extension to lay over the screen.
-        for name in ["overlay", "badge"] {
+        for name in ["overlay", "badge", "alertImage"] {
           guard let target = file("stream_\(name).png") else { continue }
           try? FileManager.default.removeItem(at: target)
           if let png = map[name] as? FlutterStandardTypedData, (try? png.data.write(to: target, options: .atomic)) != nil {
@@ -589,6 +591,29 @@ enum StreamOutBridge {
         }
         showPicker(microphone: map["micButton"] as? Bool ?? false)
         result("armed")
+      case "webAuth":
+        // Signing in with Twitch (lib/twitch_sign_in.dart): iOS's sign-in sheet, closed when the page goes to an
+        // address with [scheme]. Answers that address, or nil when cancelled.
+        guard let args = call.arguments as? [String: Any], let text = args["url"] as? String, let url = URL(string: text),
+              let scheme = args["scheme"] as? String else { return result(nil) }
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callback, _ in
+          DispatchQueue.main.async {
+            authSession = nil
+            result(callback?.absoluteString)
+          }
+        }
+        session.presentationContextProvider = AuthWindow.shared
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+        if !session.start() {
+          authSession = nil
+          result(nil)
+        }
+      case "testAlert":
+        // A made-up pop-up on the stream (StreamAlerts in the extension listens for this).
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "com.destinovacall.app.streamAlertTest" as CFString), nil, nil, true)
+        result(nil)
       case "disarm":
         if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }
         result(nil)
@@ -621,5 +646,15 @@ enum StreamOutBridge {
     picker = view
     guard let button = view.subviews.compactMap({ $0 as? UIButton }).first else { return }
     button.sendActions(for: .touchUpInside)
+  }
+}
+
+/// The window iOS's sign-in sheet shows over (StreamOutBridge's "webAuth").
+final class AuthWindow: NSObject, ASWebAuthenticationPresentationContextProviding {
+  static let shared = AuthWindow()
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.first?.windows.first ?? ASPresentationAnchor()
   }
 }
