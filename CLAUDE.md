@@ -43,7 +43,8 @@
   release's app code), as the run's artifact `destinova-google-play`, signed with the same key as the site's APK (Play's
   upload key). The Play copy doesn't update itself and has no install permission (`STORE_APP`; Play forbids both).
   **Every live Android build makes it too** (a release with the Android app; not with `app_tag`): tell the user the
-  bundle is in that run's artifacts to upload in Play Console (app `com.falcum.destinova`). The run's summary shows
+  bundle is in that run's artifacts to upload in Play Console (app `com.destinovacall.app`; the user doesn't want
+  their name in it: the Android app moved off `com.falcum.destinova` in Dec 2026, `.github/android-app-id.sh`). The run's summary shows
   the 16 KB page check Play requires. Joining Play App Signing with that same key (so the Play copy and the APK update
   each other and invite links keep working): `-f 'inputs[play_key]=<text of Play Console's encryption_public_key.pem>'`
   makes artifact `destinova-play-signing-key` (kept one day) to upload there.

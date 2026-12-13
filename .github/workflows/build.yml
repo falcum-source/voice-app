@@ -431,6 +431,9 @@ jobs:
           # since are left out: their steps are skipped).
           rm -rf app .github/*.ps1
           git checkout "$APP_TAG" -- app native .github
+          # Releases from before the move to com.destinovacall.app get the new id, so they update the apps out there.
+          git checkout "$GITHUB_SHA" -- .github/android-app-id.sh
+          .github/android-app-id.sh
       - name: Version
         shell: bash
         run: |
@@ -923,6 +926,11 @@ jobs:
           echo "Building the app code of $tag"
           rm -rf app && git checkout "$tag" -- app
           echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
+      # The app id com.destinovacall.app, also for releases from before it (com.falcum.destinova).
+      - name: App id
+        shell: bash
+        working-directory: .
+        run: .github/android-app-id.sh
       # Releases from before the Play bundle update themselves on Android even with STORE_APP: switched off here. And
       # no permission to install apps (Play only allows it for app stores and file managers).
       - name: No updates from the site

@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.Manifest
 import android.app.ActivityManager

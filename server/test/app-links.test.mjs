@@ -36,7 +36,7 @@ test('assetlinks.json lists both Android apps with the signing key', async () =>
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /application\/json/);
   const body = await response.json();
-  assert.deepEqual(body.map(e => e.target.package_name), ['com.falcum.destinova', 'com.falcum.destinova.test']);
+  assert.deepEqual(body.map(e => e.target.package_name), ['com.destinovacall.app', 'com.destinovacall.app.test', 'com.falcum.destinova', 'com.falcum.destinova.test']);
   for (const entry of body) {
     assert.deepEqual(entry.relation, ['delegate_permission/common.handle_all_urls']);
     assert.equal(entry.target.namespace, 'android_app');

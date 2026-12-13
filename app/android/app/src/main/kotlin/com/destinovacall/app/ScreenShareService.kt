@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -78,7 +78,7 @@ class ScreenShareService : Service() {
     companion object {
         private const val CHANNEL = "screen_share"
         private const val NOTIFICATION_ID = 4242
-        private const val ACTION_STOP = "com.falcum.destinova.STOP_SCREEN_SHARE"
+        private const val ACTION_STOP = "com.destinovacall.app.STOP_SCREEN_SHARE"
         private var channel: MethodChannel? = null
         @Volatile private var running = false
 
