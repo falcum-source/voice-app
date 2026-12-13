@@ -435,7 +435,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
     const room = q.room.get(live.roomId);
     const group = room && q.group.get(room.group_id);
-    if (!group || !q.member.get(group.id, viewerId) || !chat.seesPlace(room, group, viewerId)) return null;
+    if (!group || !q.member.get(group.id, viewerId) || !seesRoom(room, group, viewerId)) return null;
     return { server: group.id, serverName: group.name, room: room.id, roomName: room.name,
       ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }) };
   };
@@ -898,7 +898,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
-    const roomRows = q.rooms.all(group.id).filter(room => chat.seesPlace(room, group, viewerId));
+    const roomRows = q.rooms.all(group.id).filter(room => seesRoom(room, group, viewerId));
     const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
@@ -946,7 +946,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
-      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId))
+      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
@@ -1506,7 +1506,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (roomId) {
       const room = q.room.get(roomId);
       const group = room && q.group.get(room.group_id);
-      if (!group || !q.member.get(group.id, req.user.id) || !chat.joinsRoom(room, group, req.user.id)) fail(404, 'That room was not found.');
+      if (!group || !q.member.get(group.id, req.user.id) || !inRoomAllowed(room, group, req.user.id)) fail(404, 'That room was not found.');
     } else {
       const group = q.group.get(chatId);
       if (!group || group.kind === 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
@@ -1815,7 +1815,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
     // request for all of them, and its answers are reused for two seconds).
     const roomsOf = new Map(rows.map(g => [g.id,
-      q.rooms.all(g.id).filter(room => chat.seesPlace(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
+      q.rooms.all(g.id).filter(room => seesRoom(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
     const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
     return {
       groups: rows.map(g => {
@@ -2186,8 +2186,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mustOutrank(group, req, target, 'move');
     const to = q.room.get(String(req.body?.roomId ?? ''));
     if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
-    if (!chat.seesPlace(to, group, target)) fail(403, `${nameOf(target)} can’t see ${to.name}: it’s private to some roles.`);
-    if (!chat.joinsRoom(to, group, target)) fail(403, `${nameOf(target)} can’t join ${to.name}: only some roles can.`);
+    // The moved person needn't be able to see or join it themselves: the mover's Move members is what counts (see
+    // movedInto). They still can't go in by themselves.
     const rooms = q.rooms.all(group.id);
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
@@ -2204,6 +2204,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     audit(group, req, `moved ${nameOf(target)} from ${from.name} to ${to.name}`);
     const move = { id: randomBytes(6).toString('hex'), groupId: group.id, from: from.id, roomId: to.id, roomName: to.name, by: req.user.username, at: now() };
     userLives.entry(target).move = move;
+    movedIn.set(target, { roomId: to.id, at: move.at });
     callsChanged(target);
     // Still in another of the server's rooms after the grace time (an app from before moves): taken out of it. A
     // newer move has its own check.
@@ -3497,7 +3498,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const room = q.room.get(req.params.roomId);
     if (!room) fail(404, 'That room was not found.');
     const group = memberGroup(req, room.group_id);
-    if (!chat.seesPlace(room, group, req.user.id)) fail(404, 'That room was not found.');
+    if (!seesRoom(room, group, req.user.id)) fail(404, 'That room was not found.');
     return { room, group };
   }
   // After a room, a category or someone's roles change: takes whoever can no longer see or join a room out of its voice.
@@ -3507,7 +3508,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const room of rooms) liveKit.forget(voiceRoom(room.id));
     const inRooms = await liveKit.occupants(rooms.map(room => voiceRoom(room.id)));
     await Promise.all(rooms.flatMap(room => (inRooms.get(voiceRoom(room.id)) ?? [])
-      .filter(id => !chat.joinsRoom(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
+      .filter(id => !inRoomAllowed(room, group, id)).map(id => liveKit.removeParticipant(voiceRoom(room.id), id))));
   }
   const dropUnseen = group => leaveUnseenRooms(group).catch(error => console.error('Leaving private rooms:', error?.message ?? error));
 
@@ -3561,7 +3562,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const deviceId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : undefined;
   app.post('/api/rooms/:roomId/token', auth, route(async req => {
     const { room, group } = roomFor(req);
-    if (!chat.joinsRoom(room, group, req.user.id)) fail(403, `You can’t join ${room.name}: only some roles can.`);
+    // Going to another room: a moderator's move into one you can't join yourself no longer holds.
+    if (movedIn.get(req.user.id)?.roomId !== room.id) movedIn.delete(req.user.id);
+    if (!chat.joinsRoom(room, group, req.user.id) && !movedJustNow(req.user.id, room)) fail(403, `You can’t join ${room.name}: only some roles can.`);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
@@ -3729,7 +3732,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const { room, group } = roomFor(req);
     const vr = voiceRoom(room.id);
     // In with a pass from before the room was limited to some roles: out again.
-    if (!chat.joinsRoom(room, group, req.user.id)) {
+    if (!inRoomAllowed(room, group, req.user.id)) {
       await liveKit.removeParticipant(vr, req.user.id);
       groupChanged(group.id);
       fail(403, `You can’t join ${room.name}: only some roles can.`);
@@ -3778,6 +3781,25 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const move = userLives.entry(userId).move;
     return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
   }
+  // Someone a moderator moved into a room they can't see or join themselves (it's only for some roles) may go in, see
+  // it and stay in it: user id → { roomId, at }. Going in takes a pass fetched within a minute of the move; once they
+  // have left the room (or gone to another), it's over and they can't come back by themselves.
+  const movedIn = new Map();
+  const movedInto = (userId, room) => movedIn.get(userId)?.roomId === room.id;
+  const movedJustNow = (userId, room) => movedInto(userId, room) && now() - movedIn.get(userId).at < 60e3;
+  const seesRoom = (room, group, userId) => chat.seesPlace(room, group, userId) || movedInto(userId, room);
+  const inRoomAllowed = (room, group, userId) => chat.joinsRoom(room, group, userId) || movedInto(userId, room);
+  // Once a minute: the moves whose minute to go in is over, for people no longer in that room, are forgotten.
+  if (liveKit?.occupants) setInterval(async () => {
+    const done = [...movedIn].filter(([, m]) => now() - m.at >= 60e3);
+    if (!done.length) return;
+    const names = [...new Set(done.map(([, m]) => voiceRoom(m.roomId)))];
+    const inRooms = await liveKit.occupants(names).catch(() => null);
+    if (!inRooms) return;
+    for (const [id, m] of done) {
+      if (movedIn.get(id) === m && !inRooms.get(voiceRoom(m.roomId))?.includes(id)) movedIn.delete(id);
+    }
+  }, 60e3).unref();
 
   // ---------- What apps in a voice room wait on for soundboard plays (see room-sounds.mjs) ----------
   const roomSounds = createRoomSounds({ now });

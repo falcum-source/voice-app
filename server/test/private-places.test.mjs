@@ -85,10 +85,20 @@ test('private voice rooms and categories', async () => {
     assert.equal((await detail(group, who)).rooms.find(r => r.id === lobby.id).viewRoles, null);
   }
 
-  // Nobody is moved into a room they can't see.
+  // A moderator can move someone into a room they can't see: while they're in it, they see it.
   put(lobby.id, cy.id);
   const move = await api('POST', `/api/groups/${group.id}/members/${cy.id}/move`, { token: mod.token, body: { roomId: room.id } });
-  assert.equal(move.status, 403);
+  assert.equal(move.status, 200);
+  assert.equal((await api('POST', `/api/rooms/${room.id}/token`, { token: cy.token, body: {} })).status, 200);
+  assert.equal((await detail(group, cy)).rooms.find(r => r.id === room.id).canJoin, false);
+  // Moved back out, it's hidden from them again.
+  inRoom.get('room_' + lobby.id).delete(cy.id);
+  put(room.id, cy.id);
+  assert.equal((await api('POST', `/api/groups/${group.id}/members/${cy.id}/move`, { token: mod.token, body: { roomId: lobby.id } })).status, 200);
+  inRoom.get('room_' + room.id).delete(cy.id);
+  put(lobby.id, cy.id);
+  assert.equal((await detail(group, cy)).rooms.find(r => r.id === room.id), undefined);
+  inRoom.get('room_' + lobby.id).delete(cy.id);
 
   // Taking Ben's role takes him out of the room's voice.
   await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [] } });
@@ -175,10 +185,22 @@ test('who can see a voice room and who can join it are set apart', async () => {
   assert.equal((await api('POST', `/api/rooms/${stage.id}/joined`, { token: cy.token, body: {} })).status, 403);
   assert.deepEqual(removed.at(-1), ['room_' + stage.id, cy.id]);
 
-  // Nobody is moved into a room they can't join.
+  // Someone with Move members can move anyone in, even a person who can't join it themselves: they get in and stay.
   put(lobby.id, cy.id);
   const move = await api('POST', `/api/groups/${group.id}/members/${cy.id}/move`, { token: mod.token, body: { roomId: stage.id } });
-  assert.equal(move.status, 403);
+  assert.equal(move.status, 200);
+  assert.equal(move.body.moved, true);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: cy.token, body: {} })).status, 200);
+  inRoom.get('room_' + lobby.id).delete(cy.id);
+  put(stage.id, cy.id);
+  const removals = removed.length;
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/joined`, { token: cy.token, body: {} })).status, 200);
+  await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [speakers] } });
+  assert.equal(removed.length, removals); // not taken out when roles change
+  // Going to another room ends it: they can't come back by themselves.
+  assert.equal((await api('POST', `/api/rooms/${lobby.id}/token`, { token: cy.token, body: {} })).status, 200);
+  inRoom.get('room_' + stage.id).delete(cy.id);
+  assert.equal((await api('POST', `/api/rooms/${stage.id}/token`, { token: cy.token, body: {} })).status, 403);
 
   // Losing the role takes you out; open to all who see it again lets anyone in.
   put(stage.id, ben.id);
