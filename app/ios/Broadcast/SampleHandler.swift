@@ -283,8 +283,13 @@ final class StreamOut: NSObject {
     private let height: Int
     private let fps: Int
     private let hevc: Bool
+    private let voiceClean: Bool
     private let bitrate: Int
     private let statusFile: URL
+    private let levelsFile: URL
+    private let statsFile: URL
+    private var statsLines = 0
+    private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
 
@@ -345,14 +350,19 @@ final class StreamOut: NSObject {
         self.height = height
         self.fps = fps
         self.hevc = hevc
+        voiceClean = clean && mic
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
+        levelsFile = container.appendingPathComponent("stream_levels.json")
+        statsFile = container.appendingPathComponent("stream_stats.txt")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
     }
 
     /// Whether this device has a hardware HEVC encoder for that size.
     static func encodesHEVC(width: Int, height: Int) -> Bool {
+        // Asking for the hardware encoder by name needs iOS 17.4; older ones stay on H.264.
+        guard #available(iOS 17.4, *) else { return false }
         var session: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true] as CFDictionary
         let made = VTCompressionSessionCreate(
@@ -386,14 +396,23 @@ final class StreamOut: NSObject {
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         picture.alerts?.start()
+        let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
+            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, noise removal \(voiceClean ? "on" : "off"), "
+            + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
         queue.async {
+            self.writeStats(header: header)
+            self.readLevels()
             self.write()
             self.connection.connect(self.url)
         }
         // The app takes a status older than a few seconds as "the stream is gone" (iOS can close this extension).
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 2)
-        timer.setEventHandler { [weak self] in self?.write() }
+        timer.setEventHandler { [weak self] in
+            self?.readLevels()
+            self?.write()
+            self?.writeStats()
+        }
         timer.resume()
         self.timer = timer
     }
@@ -490,6 +509,57 @@ final class StreamOut: NSObject {
         }
     }
 
+    /// The volumes the app sets (lib/stream_out.dart), also while streaming.
+    private func readLevels() {
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: levelsFile.path))?[.modificationDate] as? Date,
+              changed != levelsChanged else { return }
+        levelsChanged = changed
+        guard let data = try? Data(contentsOf: levelsFile),
+              let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        voice.setLevels(voice: (map["voice"] as? NSNumber)?.floatValue ?? 1, sound: (map["sound"] as? NSNumber)?.floatValue ?? 1)
+    }
+
+    /// How the stream ran, every two seconds, for the app's performance report (lib/performance.dart): frames, the
+    /// time to draw them, what's sent, memory (iOS closes the extension past about 50 MB) and heat. Started fresh with
+    /// each stream; at most an hour of it.
+    private func writeStats(header: String? = nil) {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        let time = clock.string(from: Date())
+        if let header = header {
+            try? "Stream started \(time): \(header)\n".write(to: statsFile, atomically: true, encoding: .utf8)
+            statsLines = 0
+            return
+        }
+        guard statsLines < 1800, let handle = try? FileHandle(forWritingTo: statsFile) else { return }
+        defer { try? handle.close() }
+        statsLines += 1
+        let s = picture.takeStats()
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "normal"
+        case .fair: heat = "warm"
+        case .serious: heat = "hot"
+        case .critical: heat = "too hot"
+        @unknown default: heat = "?"
+        }
+        let line = String(format: "%@ | %@ | in %d fps | sent %d fps | draw %.1f ms, worst %.1f | %.1f Mbit/s | memory %.0f MB | heat %@\n",
+                          time, state, s.framesIn / 2, s.framesOut / 2, s.drawAverage, s.drawWorst,
+                          Double(stream.info.currentBytesPerSecond) * 8 / 1e6, StreamOut.memoryMB(), heat)
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+    }
+
+    /// The extension's own memory, as iOS counts it against its limit.
+    static func memoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
     private func write(error: String? = nil) {
         var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
         if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
@@ -547,17 +617,98 @@ final class StreamPicture {
             .concatenating(CGAffineTransform(translationX: rect.minX, y: height - rect.maxY)))
     }
 
-    /// How much of the badge shows at [time] seconds into the stream (0 to 1): 12 seconds every five minutes, from
-    /// 30 seconds in, fading in and out over half a second.
-    private static func badgeShown(at time: Double) -> CGFloat {
-        guard time >= 30 else { return 0 }
+    /// Where the badge is in its showing at [time] seconds into the stream: nil when hidden, else the seconds since it
+    /// came in. 12 seconds every five minutes, from 30 seconds in.
+    private static func badgeTime(at time: Double) -> Double? {
+        guard time >= 30 else { return nil }
         let t = (time - 30).truncatingRemainder(dividingBy: 300)
-        guard t < 12 else { return 0 }
-        return CGFloat(min(1, t / 0.5, (12 - t) / 0.5))
+        return t < badgeLength ? t : nil
+    }
+    private static let badgeLength = 12.0
+
+    /// The badge as it looks [t] seconds into its showing: it slides in from the right and fades in (0.7 s, easing
+    /// out), a light sweeps across it once, and it slides back out and fades at the end.
+    private func badgeFrame(_ badge: CIImage, at t: Double) -> CIImage {
+        func easeOut(_ x: Double) -> Double { 1 - pow(1 - max(0, min(1, x)), 3) }
+        let enter = easeOut(t / 0.7), leave = easeOut((StreamPicture.badgeLength - t) / 0.6)
+        let shown = CGFloat(min(enter, leave))
+        let e = badge.extent
+        var image = badge.transformed(by: CGAffineTransform(translationX: (1 - shown) * e.height * 0.6, y: 0))
+        // The light: a soft white band across the card, from 0.8 s to 1.8 s, only where the card is.
+        let sweep = (t - 0.8) / 1.0
+        if sweep > 0, sweep < 1 {
+            let x = image.extent.minX + CGFloat(sweep) * (image.extent.width + e.height * 2) - e.height
+            let middle = CIFilter(name: "CISmoothLinearGradient", parameters: [
+                "inputPoint0": CIVector(x: x - e.height * 0.5, y: 0),
+                "inputPoint1": CIVector(x: x, y: 0),
+                "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 0),
+                "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0.22),
+            ])?.outputImage
+            let after = CIFilter(name: "CISmoothLinearGradient", parameters: [
+                "inputPoint0": CIVector(x: x, y: 0),
+                "inputPoint1": CIVector(x: x + e.height * 0.5, y: 0),
+                "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 0.22),
+                "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0),
+            ])?.outputImage
+            if let middle = middle, let after = after {
+                let light = middle.cropped(to: CGRect(x: x - e.height * 0.5, y: image.extent.minY, width: e.height * 0.5, height: image.extent.height))
+                    .composited(over: after.cropped(to: CGRect(x: x, y: image.extent.minY, width: e.height * 0.5, height: image.extent.height)))
+                // Only on the card itself (its own transparency), added on top.
+                let onCard = light.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: image])
+                image = onCard.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+                    .cropped(to: image.extent)
+            }
+        }
+        if shown < 1 {
+            image = image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
+            ])
+        }
+        return image
     }
 
     /// The frame to send for this frame of the screen; nil to skip it.
+    // For the performance report (StreamOut's stream_stats.txt): frames in from iOS, frames sent, and drawing time.
+    private let statsLock = NSLock()
+    private var framesIn = 0, framesOut = 0, drawTotal = 0.0, drawWorst = 0.0
+
+    /// The counts since the last call: frames in and out, and the average and worst drawing time (ms).
+    func takeStats() -> (framesIn: Int, framesOut: Int, drawAverage: Double, drawWorst: Double) {
+        statsLock.lock()
+        defer {
+            framesIn = 0
+            framesOut = 0
+            drawTotal = 0
+            drawWorst = 0
+            statsLock.unlock()
+        }
+        return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst)
+    }
+
     func draw(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        let began = CACurrentMediaTime()
+        statsLock.lock()
+        framesIn += 1
+        statsLock.unlock()
+        let made = drawFrame(sample)
+        if made != nil {
+            let ms = (CACurrentMediaTime() - began) * 1000
+            statsLock.lock()
+            framesOut += 1
+            drawTotal += ms
+            drawWorst = max(drawWorst, ms)
+            statsLock.unlock()
+        }
+        return made
+    }
+
+    // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
+    private static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
+
+    private func drawFrame(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
         var image = CIImage(cvPixelBuffer: source)
         // How the phone is held (iOS 16 and newer say it).
@@ -576,7 +727,13 @@ final class StreamPicture {
         let w = e.width * sx, h = e.height * sy
         // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
         image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+        if abs(sx - 1) < 0.01, abs(sy - 1) < 0.01 {
+            // Already the right size.
+        } else if StreamPicture.sharpScaling {
+            image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+        } else {
+            image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        }
         let scaled = image.extent
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = image.composited(over: black)
@@ -584,19 +741,8 @@ final class StreamPicture {
         let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
-        if let badge = badge {
-            let shown = StreamPicture.badgeShown(at: elapsed)
-            if shown >= 1 {
-                picture = badge.composited(over: picture)
-            } else if shown > 0 {
-                let faded = badge.applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
-                ])
-                picture = faded.composited(over: picture)
-            }
+        if let badge = badge, let t = StreamPicture.badgeTime(at: elapsed) {
+            picture = badgeFrame(badge, at: t).composited(over: picture)
         }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         var made: CVPixelBuffer?
@@ -1020,6 +1166,16 @@ final class StreamVoice {
     private var mic = [Float](repeating: 0, count: StreamVoice.ring)
     private var micWritten: UInt64 = 0
     private var micReadAt = -1.0
+    // The volumes set in the app (0 to 2; stream_levels.json, read every two seconds while streaming).
+    private var voiceGain: Float = 1
+    private var soundGain: Float = 1
+
+    func setLevels(voice: Float, sound: Float) {
+        lock.lock()
+        voiceGain = max(0, min(2, voice))
+        soundGain = max(0, min(2, sound))
+        lock.unlock()
+    }
     // Noise removal on the extension's microphone (out of voice): RNNoise on each 10 ms, collected here first.
     private var pending: [Float] = []
     #if canImport(DestinovaStreamDenoise)
@@ -1144,6 +1300,9 @@ final class StreamVoice {
         let right = got.channels.count > 1 ? got.channels[1] : left
         let frames = left.count
         var voice = [Float](repeating: 0, count: frames)
+        lock.lock()
+        let voiceGain = self.voiceGain, soundGain = self.soundGain
+        lock.unlock()
         if wanted {
             lock.lock()
             let step = StreamVoice.rate / got.rate
@@ -1169,7 +1328,7 @@ final class StreamVoice {
         }
         var mix = [Int16](repeating: 0, count: frames * 2)
         for i in 0..<frames {
-            let l = left[i] + voice[i], r = right[i] + voice[i]
+            let l = left[i] * soundGain + voice[i] * voiceGain, r = right[i] * soundGain + voice[i] * voiceGain
             mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
             mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
         }

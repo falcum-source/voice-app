@@ -109,6 +109,7 @@ class StreamOut extends ChangeNotifier {
   // Saved on the phone only.
   static const _siteKey = 'streamOut.site', _qualityKey = 'streamOut.quality', _micKey = 'streamOut.mic';
   static const _fitKey = 'streamOut.fit', _cleanKey = 'streamOut.clean';
+  static const _voiceLevelKey = 'streamOut.voiceLevel', _soundLevelKey = 'streamOut.soundLevel';
   static String _keyKey(StreamSite s) => 'streamOut.key.${s.name}';
   static const _serverKey = 'streamOut.server';
 
@@ -118,6 +119,9 @@ class StreamOut extends ChangeNotifier {
 
   /// Noise removal on your voice when you're not in a voice room (iPhone; in one, the call's clean-up is used).
   bool clean = true;
+
+  /// Volumes on the stream (iPhone), 0 to 2 (1: as it is): your voice and the phone's own sound.
+  double voiceLevel = 1, soundLevel = 1;
   final keys = <StreamSite, String>{};
   String server = '';
   bool _loaded = false;
@@ -130,6 +134,8 @@ class StreamOut extends ChangeNotifier {
     mic = prefs.getBool(_micKey) ?? true;
     fit = StreamFit.values.asNameMap()[prefs.getString(_fitKey)] ?? StreamFit.stretch;
     clean = prefs.getBool(_cleanKey) ?? true;
+    voiceLevel = prefs.getDouble(_voiceLevelKey) ?? 1;
+    soundLevel = prefs.getDouble(_soundLevelKey) ?? 1;
     for (final s in StreamSite.values) {
       keys[s] = prefs.getString(_keyKey(s)) ?? '';
     }
@@ -165,6 +171,25 @@ class StreamOut extends ChangeNotifier {
       await prefs.setString(_serverKey, server.trim());
     }
     notifyListeners();
+  }
+
+  /// Changes the volumes; [save] when the slider is let go. They apply while streaming too.
+  Future<void> setLevels({double? voice, double? sound, bool save = false}) async {
+    if (voice != null) voiceLevel = voice;
+    if (sound != null) soundLevel = sound;
+    notifyListeners();
+    if (!save) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_voiceLevelKey, voiceLevel);
+    await prefs.setDouble(_soundLevelKey, soundLevel);
+    await _sendLevels();
+  }
+
+  Future<void> _sendLevels() async {
+    if (!isIOS) return;
+    try {
+      await _channel.invokeMethod('levels', {'voice': voiceLevel, 'sound': soundLevel});
+    } catch (_) {}
   }
 
   Future<void> setClean(bool on) async {
@@ -219,6 +244,7 @@ class StreamOut extends ChangeNotifier {
     final cut = url.lastIndexOf('/');
     try {
       if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
+      await _sendLevels();
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
       final size = sizeFor(site, quality);
       final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
@@ -270,6 +296,16 @@ class StreamOut extends ChangeNotifier {
       notifyListeners();
       return 'The stream didn’t start: $e';
     }
+  }
+
+  /// The last stream's readings from the screen extension (iPhone), for the performance report.
+  String? lastStats;
+
+  Future<void> loadStats() async {
+    if (!isIOS) return;
+    try {
+      lastStats = await _channel.invokeMethod<String>('stats');
+    } catch (_) {}
   }
 
   /// A made-up alert on the stream (iPhone, while live), to see how they look.
