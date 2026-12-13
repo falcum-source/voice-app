@@ -333,6 +333,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
+  // Whether a LiveKit room is this site's: the live and test sites share one LiveKit, so its list has both sites' rooms.
+  const ourRoom = name => name.startsWith('room_') ? !!q.room.get(name.slice(5))
+    : name.startsWith('call_') ? !!q.group.get(name.slice(5)) : false;
   // Populate once at startup and replace only the changed handle after each successful write.
   // Name fonts the same way: the font each person's name shows in (only people who chose one; see NAME_FONTS).
   const displayNames = new Map();
@@ -599,7 +602,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
   const growth = createGrowth({ db, now, tickMs: growthTickMs,
     online: () => { let n = 0; for (const at of lastSeen.values()) if (now() - at <= ONLINE_MS) n++; return n; },
-    inVoice: async () => await liveKit?.inVoice?.() ?? null });
+    inVoice: async () => await liveKit?.inVoice?.(ourRoom) ?? null });
   function seen(userId) {
     growth.seen(userId);
     const was = lastSeen.get(userId);
@@ -4631,7 +4634,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
       online,
       active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
-      voice: await liveKit.inVoice?.() ?? null,
+      voice: await liveKit.inVoice?.(ourRoom) ?? null,
       // The machine itself (see machine.mjs) and whether the voice server accepts our keys.
       machine: machine?.snapshot() ?? null,
       voiceServer: await liveKit.status?.() ?? null,
