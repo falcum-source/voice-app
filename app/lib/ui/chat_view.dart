@@ -190,6 +190,7 @@ class _ChannelTitle extends StatelessWidget {
             Avatar(other.username, size: 32, status: state.statusOf(other), statusRing: surfaceColor),
             custom: custom,
             activity: other.activity,
+            activityOf: other.id,
             streaming: other.streaming != null,
             live: other.live.firstOrNull,
             person: other.username,
@@ -203,6 +204,7 @@ class _ChannelTitle extends StatelessWidget {
 
   /// [person]: in a DM, the other person's username (their name shows in the font they picked for it).
   /// [activity]: what they're playing (or the app they added) right now; shown in place of their custom status.
+  /// [activityOf]: whose it is (for the program's icon).
   /// [streaming]: they're sharing their screen right now in a call you can get into; shown before all of that
   /// ("Streaming Hollow Knight" when they're in a game, else "Streaming now").
   /// [live]: a channel they linked is live ("Live on Twitch"), shown when they aren't streaming here.
@@ -212,6 +214,7 @@ class _ChannelTitle extends StatelessWidget {
     Widget? picture, {
     CustomStatus? custom,
     Activity? activity,
+    String? activityOf,
     bool streaming = false,
     LiveStream? live,
     String? person,
@@ -245,7 +248,13 @@ class _ChannelTitle extends StatelessWidget {
                 style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
               ),
               if (ActivityLine.has(activity, streaming, live))
-                ActivityLine(activity: activity, streaming: streaming, live: live)
+                ActivityLine(
+                  activity: activity,
+                  streaming: streaming,
+                  live: live,
+                  userId: activityOf,
+                  api: AppScope.of(context).api,
+                )
               else if (custom != null)
                 CustomStatusLine(custom),
             ],
