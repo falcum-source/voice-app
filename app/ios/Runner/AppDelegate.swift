@@ -19,6 +19,36 @@ import UserNotifications
   private var snowChannel: FlutterMethodChannel?
   /// Tells Dart the app's window was closed, so it hangs up before the app quits (SceneDelegate.swift).
   static var closingChannel: FlutterMethodChannel?
+  private static var iconWaiter: NSObjectProtocol?
+
+  /// Sets the home-screen icon ([name] nil: the app's own), once the app is in front. Answers nil, or why it failed.
+  static func setAppIcon(_ name: String?, result: @escaping FlutterResult) {
+    let app = UIApplication.shared
+    guard app.supportsAlternateIcons else {
+      result("This build has no other icons")
+      return
+    }
+    if app.applicationState != .active {
+      if let waiter = iconWaiter { NotificationCenter.default.removeObserver(waiter) }
+      iconWaiter = NotificationCenter.default.addObserver(
+        forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+      ) { _ in
+        if let waiter = iconWaiter { NotificationCenter.default.removeObserver(waiter) }
+        iconWaiter = nil
+        // A moment after coming to the front, or iOS may still refuse.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { setAppIcon(name, result: result) }
+      }
+      return
+    }
+    if app.alternateIconName == name {
+      result(nil)
+      return
+    }
+    app.setAlternateIconName(name) { error in
+      if let error { NSLog("App icon: \(error.localizedDescription)") }
+      DispatchQueue.main.async { result(error?.localizedDescription) }
+    }
+  }
 
   /// A video's first frame, turned the way it's shown, at most [size] on its long side, as a JPEG.
   static func videoFrame(path: String, size: Int, done: @escaping (Data?) -> Void) {
@@ -136,16 +166,9 @@ import UserNotifications
         case "setAppIcon":
           // The home-screen icon in the appearance's colour (lib/ui/app_logo.dart): one of the AppIcon-<name> icons
           // built into the app, or nil for its own. iOS shows a note each time it changes, so only when it differs.
+          // iOS refuses while the app isn't in front (as at its start): then it's done once the app is.
           let name = (call.arguments as? [String: Any])?["name"] as? String
-          let app = UIApplication.shared
-          guard app.supportsAlternateIcons, app.alternateIconName != name else {
-            result(nil)
-            return
-          }
-          app.setAlternateIconName(name) { error in
-            if let error { NSLog("App icon: \(error.localizedDescription)") }
-            DispatchQueue.main.async { result(nil) }
-          }
+          AppDelegate.setAppIcon(name, result: result)
         default:
           result(FlutterMethodNotImplemented)
         }
