@@ -71,6 +71,11 @@ test('a profile card style shows on the card', async () => {
   // So is one put together in the Customise menu: colours, frame and effect.
   await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'mix_ff5f6d-ffc371_candy-cane_lightning' } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, 'mix_ff5f6d-ffc371_candy-cane_lightning');
+  // The purple flame combination with a custom gradient exceeds the old 48-character limit.
+  const style = 'mix_123456-abcdef_darkedge-purple_darkflamepurple';
+  assert.equal((await api('PUT', '/api/me/card-style', { token: ana.token, body: { style } })).status, 200);
+  assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, style);
+  assert.equal((await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: 'a'.repeat(65) } })).status, 400);
   await api('PUT', '/api/me/card-style', { token: ana.token, body: { style: null } });
   assert.equal((await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.cardStyle, undefined);
 });

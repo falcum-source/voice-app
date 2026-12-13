@@ -16,7 +16,7 @@ MicCleanup& Cleanup() {
 }
 }  // namespace
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
                                                                                  jint engine, jstring model_dir) {
   std::string dir;
   if (model_dir != nullptr) {
@@ -29,11 +29,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set
   Cleanup().Set(strength, engine, dir);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_reset(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_reset(JNIEnv*, jclass) {
   Cleanup().Reset();
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_MicCleanupNative_process(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_MicCleanupNative_process(JNIEnv* env, jclass,
                                                                                         jfloatArray block, jint n) {
   if (block == nullptr || n <= 0 || env->GetArrayLength(block) < n || !Cleanup().on()) return JNI_FALSE;
   float* x = static_cast<float*>(env->GetPrimitiveArrayCritical(block, nullptr));
@@ -53,7 +53,7 @@ MicChainRs* chain = nullptr;
 }
 #endif
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_chainSettings(
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_chainSettings(
     JNIEnv*, jclass, jfloat boost, jboolean eq, jfloat low, jfloat mid, jfloat high, jboolean level,
     jfloat target, jfloat maximum, jfloat gate, jboolean comp, jfloat threshold, jfloat ratio) {
 #ifdef DESTINOVA_DFN
@@ -62,14 +62,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_cha
 #endif
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_chainReset(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_chainReset(JNIEnv*, jclass) {
 #ifdef DESTINOVA_DFN
   mic_chain_rs_free(chain);
   chain = nullptr;
 #endif
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_MicCleanupNative_chainProcess(
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_MicCleanupNative_chainProcess(
     JNIEnv* env, jclass, jfloatArray block, jint n) {
 #ifdef DESTINOVA_DFN
   if (!block || n <= 0 || n > 960 || env->GetArrayLength(block) < n) return JNI_FALSE;

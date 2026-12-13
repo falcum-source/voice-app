@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.Manifest
 import android.app.ActivityManager
@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
@@ -30,6 +31,22 @@ import java.io.StringWriter
 class MainActivity : FlutterActivity() {
     // Whether you're in a voice room (set from lib/voice.dart).
     private var inVoice = false
+    private val player by lazy { ScreenPlayer(this) }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31) player.enter()
+    }
+
+    override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(active, config)
+        if (active) player.show() else player.hide()
+    }
+
+    override fun onDestroy() {
+        player.hide()
+        super.onDestroy()
+    }
 
     // The falling snow, drawn by Android over the app (SnowView.kt); null while it's off.
     private var snow: SnowView? = null
@@ -38,7 +55,7 @@ class MainActivity : FlutterActivity() {
     // background instead, like Home, so the call keeps going.
     override fun popSystemNavigator(): Boolean {
         if (!inVoice) return super.popSystemNavigator()
-        moveTaskToBack(true)
+        if (!player.enter()) moveTaskToBack(true)
         return true
     }
 
@@ -50,6 +67,9 @@ class MainActivity : FlutterActivity() {
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
+
+    /** This app's id from before Dec 2026: com.falcum.destinova (the test app's with .test). */
+    private fun oldAppId() = packageName.replace("com.destinovacall.app", "com.falcum.destinova")
 
     private fun videoFrame(path: String, size: Int): ByteArray? {
         val retriever = MediaMetadataRetriever()
@@ -76,6 +96,13 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "watch") {
+                    player.watch(call.arguments as? String)
+                    result.success(null)
+                } else result.notImplemented()
+            }
         val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")
         voice.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -190,6 +217,24 @@ class MainActivity : FlutterActivity() {
                                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
                             )
                         }
+                        result.success(null)
+                    }
+                    // The copy from before the app id changed (com.falcum.destinova, .test for the test app): it
+                    // installed this one as its update, so both are on the phone (AndroidManifest.xml's <queries>).
+                    "oldAppInstalled" -> result.success(
+                        try {
+                            packageManager.getPackageInfo(oldAppId(), 0)
+                            true
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            false
+                        }
+                    )
+                    // Its App info page, where Uninstall is (that needs no permission, unlike asking to delete it).
+                    "openOldApp" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${oldAppId()}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
                         result.success(null)
                     }
                     // Opens Android's "update this app?" screen for the downloaded APK.

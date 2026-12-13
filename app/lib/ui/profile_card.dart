@@ -815,13 +815,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                   // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers, a supporter.
                   if (p != null && p.badges.isNotEmpty) ...[
                     const SizedBox(height: 6),
+                    // Small icons only; the badge's name shows on hover (computer) or tap / long press (phone).
                     Wrap(runSpacing: 4, children: [
                       if (p.badges.contains('admin'))
-                        const _Chip('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
+                        const _BadgeIcon('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
                       if (p.badges.contains('tester'))
-                        const _Chip('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
+                        const _BadgeIcon('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
                       if (p.badges.contains('supporter'))
-                        const _Chip('Supporter', icon: Icons.favorite_rounded, color: supporterBadgeColor),
+                        const _BadgeIcon('Supporter', icon: Icons.favorite_rounded, color: supporterBadgeColor),
                     ]),
                   ],
                   // Their custom status, if they have one.
@@ -1500,6 +1501,34 @@ class _Chip extends StatelessWidget {
         ],
       ),
       style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? CardTone.accentOf(context)),
+    ),
+  );
+}
+
+/// A badge on the card as a small icon, with its name in a tooltip (hover, tap or long press).
+class _BadgeIcon extends StatelessWidget {
+  const _BadgeIcon(this.label, {required this.icon, required this.color});
+  final String label;
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 4),
+    child: Tooltip(
+      message: label,
+      triggerMode: TooltipTriggerMode.tap,
+      waitDuration: const Duration(milliseconds: 150),
+      showDuration: const Duration(seconds: 2),
+      child: Semantics(
+        label: label,
+        child: Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(7)),
+          child: Icon(icon, size: 15, color: color),
+        ),
+      ),
     ),
   );
 }

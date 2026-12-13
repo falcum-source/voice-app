@@ -1,17 +1,12 @@
-<!-- id: 2026-12-13-windows -->
+<!-- id: 2026-12-13-windows-screen-player -->
 ## Added
-- The program's own icon shows in the activity line (member list, DM title).
+- Drag the in-game overlay wherever you want.
+- Automatic screen sharing now tries AV1, then H.265, then H.264.
+- Hold mute or deafen to pick your microphone or speakers.
+- Profile badges are smaller. Tap or hover to see their names.
+- Added a Supporter badge.
+- Moderators can move people into private voice rooms.
 
 ## Fixed
-- Blank taskbar icon after a restart when the app starts with Windows.
-- Started with Windows, the app comes to the front so the glass isn't grey.
-- Message sounds play at once when you alt-tab away.
-- The search on Home grows out of the bar and stays at the top left.
-- Profile banners are always 16:9, and the Settings preview matches the card.
-- The snow card is back to its original smooth snow.
-- Profile pictures stay round everywhere. Moving emojis in the DM list only play when you point at them.
-
-## To test
-- Restarting with "Start with Windows" on: taskbar icon and glass.
-- Message sound after alt-tabbing.
-- The Home search bar.
+- Fixed the speaking indicator and reduced animation work in covered windows.
+- Screen sharing stops immediately.

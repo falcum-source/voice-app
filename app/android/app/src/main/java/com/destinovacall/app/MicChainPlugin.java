@@ -1,4 +1,4 @@
-package com.falcum.destinova;
+package com.destinovacall.app;
 
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin;
 import com.cloudwebrtc.webrtc.audio.AudioProcessingAdapter;

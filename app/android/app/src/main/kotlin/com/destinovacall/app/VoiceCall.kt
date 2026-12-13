@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
@@ -23,7 +23,7 @@ import android.telecom.TelecomManager
 /// With game audio mode on, no call is made: Android would turn other sound down for it, which that mode avoids.
 object VoiceCall {
     private const val ACCOUNT_ID = "destinova-voice"
-    private const val NAME_EXTRA = "com.falcum.destinova.ROOM_NAME"
+    private const val NAME_EXTRA = "com.destinovacall.app.ROOM_NAME"
 
     /// The call that's going, once Android has made it.
     var connection: VoiceConnection? = null

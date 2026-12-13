@@ -171,6 +171,7 @@ for keeping your password secret and for what happens on your account.</p>
 <p>Do not use Destinova to:</p>
 <ul>
 <li>harass, bully, threaten or dox anyone, or encourage violence or self-harm;</li>
+<li>share graphic violence or gore;</li>
 <li>post hate speech or attack people for who they are;</li>
 <li>share sexual content, and never any sexual content involving minors (which we report to the authorities);</li>
 <li>share anything illegal, including terrorist content, or content that infringes others' rights such as copyright;</li>

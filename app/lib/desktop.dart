@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 /// An app with a window open (windows/runner/games.cpp): [name] is the program's own name for itself ("" if it has
 /// none); [game] is true when Windows itself takes it for a game (Game Bar's list of games, or it runs full screen with
 /// DirectX in front).
+/// A custom emoji's picture in a notification (see [Desktop.showBanner]): red green blue alpha, top row first.
+typedef BannerEmoji = ({Uint8List rgba, int width, int height});
+
 typedef RunningApp = ({String path, String title, bool foreground, bool fullscreen, String name, bool game});
 
 class Desktop {
@@ -135,7 +138,8 @@ class Desktop {
   /// A notification in the app's own style at the top of the screen (windows/runner/banner.cpp), in place of the one
   /// showing: [title] who it's from, [subtitle] where ("" for a DM), [text] the message, the sender's picture
   /// ([rgba], [width] x [height]; none: a circle of [color] with the title's first letter). Clicking it gives
-  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. A call ringing for you has [answer] and
+  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. Each U+FFFC in [text] is the next of
+  /// [emojis] (custom emojis' pictures). A call ringing for you has [answer] and
   /// [decline]: its Answer and Decline buttons give those to [onClick] instead, and it stays while the call rings.
   static Future<void> showBanner({
     required String title,
@@ -149,6 +153,7 @@ class Desktop {
     int height = 0,
     String answer = '',
     String decline = '',
+    List<BannerEmoji> emojis = const [],
     required void Function(String target) onClick,
   }) async {
     if (!available) return;
@@ -166,6 +171,7 @@ class Desktop {
       'height': height,
       'answer': answer,
       'decline': decline,
+      if (emojis.isNotEmpty) 'emojis': [for (final e in emojis) {'pixels': e.rgba, 'width': e.width, 'height': e.height}],
     });
   }
 

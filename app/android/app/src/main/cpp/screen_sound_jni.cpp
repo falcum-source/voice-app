@@ -13,7 +13,7 @@ static float* Ring(JNIEnv* env, jobject ring) {
 }
 #endif
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_ScreenMixer_available(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_ScreenMixer_available(JNIEnv*, jclass) {
 #ifdef DESTINOVA_DFN
   return JNI_TRUE;
 #else
@@ -21,7 +21,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_ScreenMixer_avai
 #endif
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_ScreenMixer_pushNative(
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_ScreenMixer_pushNative(
     JNIEnv* env, jclass, jobject ring, jlong written, jshortArray input, jint n) {
 #ifdef DESTINOVA_DFN
   auto* dst = Ring(env, ring);
@@ -36,7 +36,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_ScreenMixer_push
 #endif
 }
 
-extern "C" JNIEXPORT jdouble JNICALL Java_com_falcum_destinova_ScreenMixer_mixNative(
+extern "C" JNIEXPORT jdouble JNICALL Java_com_destinovacall_app_ScreenMixer_mixNative(
     JNIEnv* env, jclass, jobject ring, jlong written, jdouble pos, jfloatArray block, jint n, jint rate) {
 #ifdef DESTINOVA_DFN
   auto* src = Ring(env, ring);
@@ -57,7 +57,7 @@ extern "C" void stereo_broadcast(const float*, const float*, uint8_t*, size_t);
 
 // Copy the two short blocks before mixing. Do not hold a critical JNI
 // array while requesting another, or recycle bytes handed to the encoder.
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_ScreenMixer_broadcastNative(
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_ScreenMixer_broadcastNative(
     JNIEnv* env, jclass, jfloatArray phone, jfloatArray voice, jbyteArray output) {
 #ifdef DESTINOVA_DFN
   constexpr int frames = 480;
