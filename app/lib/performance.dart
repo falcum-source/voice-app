@@ -13,14 +13,14 @@ import 'package:livekit_client/livekit_client.dart' as lk show LoggerLevel, logg
 
 import 'api.dart';
 import 'app_usage.dart';
-import 'audio_mode.dart' show readMicTiming;
+import 'audio_mode.dart' show isIOS, readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'graphics_cache.dart';
 import 'perf_context.dart';
 import 'start_time.dart';
 import 'stream_out.dart';
-import 'ui/theme.dart' show Appearance;
+import 'ui/theme.dart' show Appearance, isTestApp;
 import 'ui/window_active.dart' show FrameAsks, windowActive;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
@@ -233,6 +233,10 @@ class PerformanceRecorder extends ChangeNotifier {
 
   static final instance = PerformanceRecorder._();
 
+  /// Whether reports are sent to us. Not from the App Store iPhone app (only from its test app), so it collects no
+  /// diagnostics; there a report can still be copied or saved.
+  static bool get sends => !(isIOS && !isTestApp);
+
   /// Readings kept while recording: two hours' worth.
   static const maxSamples = 3600;
   static const interval = Duration(seconds: 2);
@@ -405,6 +409,7 @@ class PerformanceRecorder extends ChangeNotifier {
   /// goes after it, so the last one sent is always the newest.
   Future<void> _send({required bool done}) async {
     final api = _api, voice = _voice, id = _reportId;
+    if (!sends) return;
     if (api == null || voice == null || id == null || samples.isEmpty) return;
     if (_sending) {
       _sendAgain = true;
