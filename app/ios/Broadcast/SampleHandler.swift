@@ -443,7 +443,7 @@ final class StreamOut: NSObject {
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         switch type {
         case .video:
-            if let drawn = picture.draw(sampleBuffer) { stream.append(drawn) }
+            if let drawn = picture.draw(sampleBuffer, fps: fps) { stream.append(drawn) }
         case .audioApp:
             stream.append(voice.mixed(into: sampleBuffer) ?? sampleBuffer)
         case .audioMic:
@@ -715,13 +715,33 @@ final class StreamPicture {
         return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst)
     }
 
-    func draw(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+    // ReplayKit delivers samples serially. Pace before scaling, overlays and pixel-buffer
+    // allocation. Keep the deadline anchored across small timestamp jitter.
+    private var nextVideoTime: Double?
+    private var lastVideoTime: Double?
+
+    func draw(_ sample: CMSampleBuffer, fps: Int) -> CMSampleBuffer? {
         let began = CACurrentMediaTime()
         statsLock.lock()
         framesIn += 1
         statsLock.unlock()
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let interval = 1.0 / Double(max(1, fps))
+        var deadline = pts
+        if pts.isFinite {
+            let previous = lastVideoTime
+            lastVideoTime = pts
+            if let previous = previous, pts >= previous, let next = nextVideoTime {
+                if pts + interval * 0.15 < next { return nil }
+                if pts - next < interval * 0.5 { deadline = next }
+            }
+        } else {
+            lastVideoTime = nil
+            nextVideoTime = nil
+        }
         let made = drawFrame(sample)
         if made != nil {
+            if pts.isFinite { nextVideoTime = deadline + interval }
             let ms = (CACurrentMediaTime() - began) * 1000
             statsLock.lock()
             framesOut += 1

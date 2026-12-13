@@ -23,7 +23,6 @@ import androidx.core.app.ServiceCompat
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.rtmp.RtmpStream
-import com.pedro.library.util.BitrateAdapter
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -38,7 +37,9 @@ import io.flutter.plugin.common.MethodChannel
 class StreamService : Service(), ConnectChecker {
     private var stream: RtmpStream? = null
     private var projection: MediaProjection? = null
-    private var adapter: BitrateAdapter? = null
+    private var targetRate = 0
+    private var currentRate = 0
+    private var clearSamples = 0
     private var connected = false
     private var stopping = false
     private var where = "Twitch"
@@ -91,7 +92,9 @@ class StreamService : Service(), ConnectChecker {
         val video = s.prepareVideo(settings.width, settings.height, settings.bitrate, settings.fps, 2, 0)
         if (!video) throw IllegalStateException("This phone can't encode ${settings.height}p at ${settings.fps} fps")
         if (!s.prepareAudio(StreamSound.RATE, true, 160_000)) throw IllegalStateException("The sound encoder didn't start")
-        adapter = BitrateAdapter { bitrate -> s.setVideoBitrateOnFly(bitrate) }.apply { setMaxBitrate(settings.bitrate) }
+        targetRate = settings.bitrate
+        currentRate = targetRate
+        clearSamples = 0
         connected = false
         send(mapOf("state" to "connecting"))
         s.startStream(settings.url)
@@ -138,6 +141,7 @@ class StreamService : Service(), ConnectChecker {
     override fun onConnectionSuccess() {
         main.post {
             if (stream == null) return@post
+            clearSamples = 0
             connected = true
             goForeground("Live on $where")
             send(mapOf("state" to "live"))
@@ -168,7 +172,30 @@ class StreamService : Service(), ConnectChecker {
     override fun onNewBitrate(bitrate: Long) {
         main.post {
             val s = stream ?: return@post
-            adapter?.adaptBitrate(bitrate, s.getStreamClient().hasCongestion())
+            // Quiet scenes produce fewer bytes even on a healthy uplink. Only reduce the
+            // encoder target when the RTMP queue backs up. Avoid redundant MediaCodec writes.
+            val next = when {
+                s.getStreamClient().hasCongestion() -> {
+                    clearSamples = 0
+                    maxOf(minOf(targetRate, 500_000), currentRate * 4 / 5)
+                }
+                currentRate < targetRate && bitrate > 0 -> {
+                    clearSamples++
+                    if (clearSamples < 5) currentRate else {
+                        clearSamples = 0
+                        minOf(targetRate, currentRate + maxOf(currentRate / 5, 100_000))
+                    }
+                }
+                bitrate <= 0 -> {
+                    clearSamples = 0
+                    currentRate
+                }
+                else -> currentRate
+            }
+            if (next != currentRate) {
+                s.setVideoBitrateOnFly(next)
+                currentRate = next
+            }
             send(mapOf("state" to "live", "bitrate" to bitrate))
         }
     }
