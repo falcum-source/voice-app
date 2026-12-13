@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../desktop.dart';
 import '../api.dart';
 import '../markdown.dart';
 import '../browser_pictures.dart';
@@ -756,6 +757,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onFiles: (files) =>
           unawaited(_addFiles([for (final f in files) (name: f.name, size: f.size, read: () => f.bytes)])),
     );
+    Desktop.listenForDrops(_droppedAsAdministrator);
     _focusSoon();
     unawaited(_restoreScroll());
   }
@@ -1316,7 +1318,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   // ---------- Pictures ----------
   static const _maxAttached = 10;
-  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm)$', caseSensitive: false);
+  // MKV (OBS's recordings) is WebM's container: it goes as a video too, and the server turns it into MP4 like WebM.
+  static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm|mkv)$', caseSensitive: false);
 
   /// A picked, pasted or dropped file's bytes; refused straight away when it's bigger than anything that can be sent
   /// (so a long video isn't read into memory first).
@@ -1436,14 +1439,32 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() => dropping = false);
     if (kIsWeb) return;
     final files = details.files.whereType<DropItemFile>().toList();
+    // Folders can't be sent.
+    _addDropped(files, details.files.length - files.length);
+  }
+
+  /// Files dropped on the Windows app while it runs as administrator (see [Desktop.listenForDrops]): they go to the
+  /// newest chat on screen.
+  static void _droppedAsAdministrator(List<String> paths) {
+    final chat = _newest ?? _open.where((c) => c.mounted).lastOrNull;
+    if (chat == null || !chat.mounted || paths.isEmpty) return;
+    chat._addDropped([for (final path in paths) XFile(path)], 0);
+  }
+
+  /// Dropped files: pictures and videos go in as pictures, anything else as files, like the + button's. The window
+  /// then comes in front with the message box ready, so Enter sends them (Explorer, where they came from, kept the
+  /// keyboard).
+  void _addDropped(List<XFile> files, int skipped) {
     final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
     final others = files.where((f) => !pictures.contains(f)).toList();
-    // Folders can't be sent; everything else that isn't a picture or video goes as a file.
-    final skipped = details.files.length - files.length;
     if (pictures.isNotEmpty || skipped > 0) {
       unawaited(_addPictures([for (final file in pictures) _read(file)], skipped));
     }
     unawaited(_addFiles([for (final file in others) (name: file.name, size: null, read: () => _readFile(file))]));
+    // Not from the in-game chat's own window: the main window would cover the game.
+    final gameChat = GameChat.instance;
+    if (!gameChat.open || View.maybeOf(context)?.viewId != gameChat.viewId) unawaited(Desktop.comeForward());
+    focus.requestFocus();
   }
 
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
@@ -6895,11 +6916,11 @@ class _DropHere extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.add_photo_alternate_outlined, size: 48, color: accent),
+            Icon(Icons.upload_file_rounded, size: 48, color: accent),
             const SizedBox(height: 12),
-            const Text('Drop pictures to send', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            const Text('Drop files to send', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
-            const Text('Up to 10 at a time', style: TextStyle(color: mutedText)),
+            const Text('Pictures, videos or any file, up to 10 at a time', style: TextStyle(color: mutedText)),
           ],
         ),
       ),
