@@ -28,6 +28,10 @@ class Desktop {
   /// The in-game chat's window asked to close (Alt+F4 in it).
   static void Function()? onGameChatCloseAsked;
 
+  /// The in-game overlay was dragged to a new spot while being placed (its x and y as shares of the screen; see
+  /// overlay.h's place_x).
+  static void Function(double x, double y)? onOverlayPlaced;
+
   // What the Windows side sends: push to talk going down or up, the performance graph window closed.
   static void _listen() => _channel.setMethodCallHandler((call) async {
     if (call.method == 'pushToTalk') _onPushToTalk?.call(call.arguments == true);
@@ -37,6 +41,10 @@ class Desktop {
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
     if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
     if (call.method == 'gameChatCloseAsked') onGameChatCloseAsked?.call();
+    if (call.method == 'overlayPlaced' && call.arguments is List && (call.arguments as List).length == 2) {
+      final [x, y] = call.arguments as List;
+      if (x is num && y is num) onOverlayPlaced?.call(x.toDouble(), y.toDouble());
+    }
     if (call.method == 'filesDropped' && call.arguments is List) {
       _onFilesDropped?.call([for (final path in call.arguments as List) if (path is String) path]);
     }
@@ -230,7 +238,7 @@ class Desktop {
 
   /// What the in-game overlay shows (windows/runner/overlay.cpp, see lib/ui/game_overlay.dart): on, corner (0 top
   /// left, 1 top right, 2 bottom left, 3 bottom right), size, opacity, onlyTalking, onlyFullScreen, asWindow,
-  /// greenBackground, title and members (each name, picture, color, speaking, muted, deafened, you).
+  /// greenBackground, placeX, placeY (corner 4: your own spot), moving (being dragged into place), title and members (each name, picture, color, speaking, muted, deafened, you).
   static Future<void> updateOverlay(Map<String, Object?> args) => _call('overlayUpdate', args);
 
   /// Whether you're sharing your screen: the overlay, notifications and in-game chat are kept out of capture only

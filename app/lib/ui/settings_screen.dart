@@ -249,12 +249,21 @@ class _GameOverlaySection extends StatelessWidget {
             trailing: DropdownButton<OverlayCorner>(
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
-              value: overlay.corner,
+              // As a window, it's in a corner of its own window (which you move yourself).
+              value: overlay.asWindow && overlay.corner == OverlayCorner.custom ? OverlayCorner.topLeft : overlay.corner,
               underline: const SizedBox.shrink(),
-              items: [for (final c in OverlayCorner.values) DropdownMenuItem(value: c, child: Text(c.label))],
-              onChanged: (c) => c == null ? null : overlay.setCorner(c),
+              items: [
+                for (final c in OverlayCorner.values)
+                  if (!overlay.asWindow || c != OverlayCorner.custom) DropdownMenuItem(value: c, child: Text(c.label)),
+              ],
+              onChanged: (c) {
+                if (c == null) return;
+                unawaited(overlay.setCorner(c));
+                if (c == OverlayCorner.custom) overlay.startMoving();
+              },
             ),
           ),
+          if (!overlay.asWindow) const _OverlayPlaceTile(),
           ListTile(
             leading: const Icon(Icons.format_size_rounded),
             title: const Text('Size'),
@@ -312,6 +321,43 @@ class _GameOverlaySection extends StatelessWidget {
             ),
         ],
       ]),
+    );
+  }
+}
+
+/// Places the in-game overlay exactly where you want it: shows it on screen, over everything, to drag anywhere
+/// (GameOverlay.startMoving); Done, or leaving Settings, ends it.
+class _OverlayPlaceTile extends StatefulWidget {
+  const _OverlayPlaceTile();
+
+  @override
+  State<_OverlayPlaceTile> createState() => _OverlayPlaceTileState();
+}
+
+class _OverlayPlaceTileState extends State<_OverlayPlaceTile> {
+  @override
+  void dispose() {
+    GameOverlay.instance.stopMoving();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final overlay = GameOverlay.instance;
+    return ListenableBuilder(
+      listenable: overlay,
+      builder: (context, _) => ListTile(
+        leading: const Icon(Icons.open_with_rounded),
+        title: const Text('Place it exactly'),
+        subtitle: Text(
+          overlay.moving
+              ? 'Drag the overlay anywhere on your screen, then press Done.'
+              : 'Drag it to any spot on your screen instead of a corner.',
+        ),
+        trailing: overlay.moving
+            ? FilledButton(onPressed: overlay.stopMoving, child: const Text('Done'))
+            : OutlinedButton(onPressed: overlay.startMoving, child: const Text('Move')),
+      ),
     );
   }
 }
