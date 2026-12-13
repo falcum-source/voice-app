@@ -265,30 +265,51 @@ class _GameOverlaySection extends StatelessWidget {
               onSelectionChanged: (picked) => overlay.setSize(picked.first),
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.opacity_rounded),
-            title: const Text('Opacity'),
-            subtitle: Slider(
-              value: overlay.opacity.clamp(.3, 1),
-              min: .3,
-              label: '${(overlay.opacity * 100).round()}%',
-              divisions: 7,
-              onChanged: overlay.setOpacity,
+          if (!overlay.asWindow)
+            ListTile(
+              leading: const Icon(Icons.opacity_rounded),
+              title: const Text('Opacity'),
+              subtitle: Slider(
+                value: overlay.opacity.clamp(.3, 1),
+                min: .3,
+                label: '${(overlay.opacity * 100).round()}%',
+                divisions: 7,
+                onChanged: overlay.setOpacity,
+              ),
             ),
-          ),
           AppSwitchTile(
             value: overlay.onlyTalking,
             onChanged: overlay.setOnlyTalking,
             secondary: const Icon(Icons.record_voice_over_outlined),
             title: const Text('Only show who’s talking'),
           ),
+          if (!overlay.asWindow)
+            AppSwitchTile(
+              value: overlay.onlyFullScreen,
+              onChanged: overlay.setOnlyFullScreen,
+              secondary: const Icon(Icons.fullscreen_rounded),
+              title: const Text('Only over full screen games'),
+              subtitle: const Text('Off: over any other app too, while you’re in a call.'),
+            ),
           AppSwitchTile(
-            value: overlay.onlyFullScreen,
-            onChanged: overlay.setOnlyFullScreen,
-            secondary: const Icon(Icons.fullscreen_rounded),
-            title: const Text('Only over full screen games'),
-            subtitle: const Text('Off: over any other app too, while you’re in a call.'),
+            value: overlay.asWindow,
+            onChanged: overlay.setAsWindow,
+            secondary: const Icon(Icons.videocam_outlined),
+            title: const Text('Show as a window (for recording)'),
+            subtitle: const Text(
+              'A normal window instead of over your game, so OBS can record it with Window Capture. It stays open '
+              'through the call.',
+            ),
+            isThreeLine: true,
           ),
+          if (overlay.asWindow)
+            AppSwitchTile(
+              value: overlay.greenBackground,
+              onChanged: overlay.setGreenBackground,
+              secondary: const Icon(Icons.format_color_fill_rounded),
+              title: const Text('Green background'),
+              subtitle: const Text('Remove it in OBS with a Chroma Key filter, so only the people show.'),
+            ),
         ],
       ]),
     );

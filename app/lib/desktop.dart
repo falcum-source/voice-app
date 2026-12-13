@@ -224,8 +224,8 @@ class Desktop {
   }) => _call('perfGraphUpdate', {'readings': readings, 'hasGpu': hasGpu, 'status': status, 'detail': detail});
 
   /// What the in-game overlay shows (windows/runner/overlay.cpp, see lib/ui/game_overlay.dart): on, corner (0 top
-  /// left, 1 top right, 2 bottom left, 3 bottom right), size, opacity, onlyTalking, onlyFullScreen, title and members
-  /// (each name, picture, color, speaking, muted, deafened, you).
+  /// left, 1 top right, 2 bottom left, 3 bottom right), size, opacity, onlyTalking, onlyFullScreen, asWindow,
+  /// greenBackground, title and members (each name, picture, color, speaking, muted, deafened, you).
   static Future<void> updateOverlay(Map<String, Object?> args) => _call('overlayUpdate', args);
 
   /// Whether you're sharing your screen: the overlay, notifications and in-game chat are kept out of capture only

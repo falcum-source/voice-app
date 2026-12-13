@@ -1,6 +1,9 @@
 #include "overlay.h"
 
 #include "capture_guard.h"
+#include "resource.h"
+
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +22,7 @@ namespace overlay {
 namespace {
 
 constexpr wchar_t kClassName[] = L"DestinovaOverlay";
+constexpr wchar_t kWindowClassName[] = L"DestinovaOverlayWindow";
 constexpr UINT_PTR kTimer = 1;
 constexpr UINT kTimerMs = 500;  // how often it checks which window is in front, and stays above it
 constexpr UINT_PTR kRedrawTimer = 2;
@@ -35,6 +39,9 @@ const Gdiplus::Color kMuted(225, 0xC4, 0xC4, 0xCC);
 const Gdiplus::Color kBacking(165, 0x10, 0x10, 0x14);
 const Gdiplus::Color kBackingSpeaking(200, 0x10, 0x10, 0x14);
 const Gdiplus::Color kRed(255, 0xEF, 0x44, 0x44);
+// As a window (Settings::as_window): its background, plain dark or a green screen for OBS's chroma key.
+constexpr COLORREF kWindowDark = RGB(0x10, 0x10, 0x14);
+constexpr COLORREF kWindowGreen = RGB(0x00, 0xFF, 0x00);
 
 HWND window = nullptr;
 ULONG_PTR gdiplus_token = 0;
@@ -48,6 +55,23 @@ bool changed = true;
 HMONITOR drawn_on = nullptr;
 ULONGLONG drawn_at = 0;   // GetTickCount64 of the last redraw
 bool redraw_due = false;  // a redraw waits for [kRedrawTimer]
+
+// As a window (Settings::as_window), for recording. [window] is then a normal window, drawn from [picture] when
+// Windows asks; nothing above (staying on top, hiding behind the app or outside games) is done for it.
+bool window_mode = false;     // what [window] was made as
+bool closed_by_you = false;   // its close button: hidden until the next call
+RECT window_place = {};       // where it was, for the next call (this time the app is open)
+bool placed = false;
+HBITMAP picture = nullptr;    // the last drawing, [picture_size], at [picture_scale]
+SIZE picture_size = {};
+float picture_scale = 1;
+
+COLORREF WindowBackground() { return settings.green_background ? kWindowGreen : kWindowDark; }
+
+// As a window, the backings are solid: half see-through over a green screen they'd turn green.
+Gdiplus::Color Backing(const Gdiplus::Color& color) {
+  return window_mode ? Gdiplus::Color(255, color.GetR(), color.GetG(), color.GetB()) : color;
+}
 
 bool StartGdiplus() {
   if (gdiplus_token) return true;
@@ -177,17 +201,22 @@ void Render() {
   for (const auto& m : members) {
     if (!settings.only_talking || m.speaking) shown.push_back(&m);
   }
-  HWND front = GetForegroundWindow();
-  const bool visible = settings.on && !shown.empty() && front && front != window && !IsOurs(front) &&
-                       (!settings.only_full_screen || CoversScreen(front));
+  HWND front = window_mode ? nullptr : GetForegroundWindow();
+  // As a window: shown all through the call (empty while nobody talks, with only the people talking), so a recorder
+  // keeps it.
+  const bool visible = window_mode ? settings.on && !closed_by_you
+                                   : settings.on && !shown.empty() && front && front != window && !IsOurs(front) &&
+                                         (!settings.only_full_screen || CoversScreen(front));
   if (!visible) {
     if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
     return;
   }
 
-  HMONITOR monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+  HMONITOR monitor = MonitorFromWindow(window_mode ? window : front, MONITOR_DEFAULTTONEAREST);
   if (!changed && monitor == drawn_on && IsWindowVisible(window)) {
-    if (Covered()) SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (!window_mode && Covered()) {
+      SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     return;
   }
   // Shown already and redrawn a moment ago: this change waits for [kRedrawTimer], together with any after it.
@@ -246,8 +275,8 @@ void Render() {
   DeleteDC(scratch_dc);
   const float rows_h = static_cast<float>(rows) * row + (rows ? static_cast<float>(rows - 1) * gap : 0) +
                        (more ? gap + 22 * s : 0);
-  const int width = static_cast<int>(std::ceil(widest + 4 * s));
-  const int height = static_cast<int>(std::ceil(header_h + rows_h + 4 * s));
+  const int width = (std::max)(1, static_cast<int>(std::ceil(widest + 4 * s)));
+  const int height = (std::max)(1, static_cast<int>(std::ceil(header_h + rows_h + 4 * s)));
   const bool right = settings.corner == 1 || settings.corner == 3;
   const bool bottom = settings.corner == 2 || settings.corner == 3;
   const int margin = static_cast<int>(16 * s);
@@ -276,7 +305,12 @@ void Render() {
   {
     Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
     Gdiplus::Graphics g(&canvas);
-    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    if (window_mode) {
+      const COLORREF back = WindowBackground();
+      g.Clear(Gdiplus::Color(255, GetRValue(back), GetGValue(back), GetBValue(back)));
+    } else {
+      g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    }
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
@@ -302,7 +336,7 @@ void Render() {
       const float x = right ? left + widest - w : left;
       Gdiplus::GraphicsPath pill;
       RoundedRect(pill, x, y, w, row, row / 2);
-      Gdiplus::SolidBrush backing(m.speaking ? kBackingSpeaking : kBacking);
+      Gdiplus::SolidBrush backing(Backing(m.speaking ? kBackingSpeaking : kBacking));
       g.FillPath(&backing, &pill);
       Avatar(g, s, x + pad, y + pad, d, m);
       float tx = x + pad + d + 8 * s;
@@ -327,12 +361,29 @@ void Render() {
       const float x = right ? left + widest - w : left;
       Gdiplus::GraphicsPath pill;
       RoundedRect(pill, x, y, w, h, h / 2);
-      Gdiplus::SolidBrush backing(kBacking), ink(kMuted);
+      Gdiplus::SolidBrush backing(Backing(kBacking)), ink(kMuted);
       g.FillPath(&backing, &pill);
       Gdiplus::StringFormat centre(&line);
       centre.SetAlignment(Gdiplus::StringAlignmentCenter);
       g.DrawString(more_text.c_str(), -1, &small_font, Gdiplus::RectF(x, y, w, h), &centre, &ink);
     }
+  }
+
+  if (window_mode) {
+    // Kept for WM_PAINT, which puts it in the window's corner.
+    SelectObject(memory, old);
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen_dc);
+    if (picture) DeleteObject(picture);
+    picture = bitmap;
+    picture_size = {width, height};
+    picture_scale = s;
+    InvalidateRect(window, nullptr, FALSE);
+    if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
+    changed = false;
+    drawn_on = monitor;
+    drawn_at = GetTickCount64();
+    return;
   }
 
   SIZE size = {width, height};
@@ -352,6 +403,86 @@ void Render() {
   changed = false;
   drawn_on = monitor;
   drawn_at = GetTickCount64();
+}
+
+// As a window: the background, and the last drawing in the corner the settings say.
+void Paint(HWND hwnd) {
+  PAINTSTRUCT ps;
+  HDC screen = BeginPaint(hwnd, &ps);
+  RECT client;
+  GetClientRect(hwnd, &client);
+  const int w = (std::max)(1L, client.right), h = (std::max)(1L, client.bottom);
+  HDC memory = CreateCompatibleDC(screen);
+  HBITMAP bitmap = CreateCompatibleBitmap(screen, w, h);
+  HGDIOBJ old = SelectObject(memory, bitmap);
+  HBRUSH back = CreateSolidBrush(WindowBackground());
+  RECT all = {0, 0, w, h};
+  FillRect(memory, &all, back);
+  DeleteObject(back);
+  if (picture) {
+    const int margin = static_cast<int>(10 * picture_scale);
+    const bool right = settings.corner == 1 || settings.corner == 3;
+    const bool bottom = settings.corner == 2 || settings.corner == 3;
+    const int x = right ? w - margin - picture_size.cx : margin;
+    const int y = bottom ? h - margin - picture_size.cy : margin;
+    HDC source = CreateCompatibleDC(screen);
+    HGDIOBJ was = SelectObject(source, picture);
+    BitBlt(memory, x, y, picture_size.cx, picture_size.cy, source, 0, 0, SRCCOPY);
+    SelectObject(source, was);
+    DeleteDC(source);
+  }
+  BitBlt(screen, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+  SelectObject(memory, old);
+  DeleteObject(bitmap);
+  DeleteDC(memory);
+  EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_PAINT:
+      Paint(hwnd);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_SIZE:
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    case WM_TIMER:
+      if (wparam == kRedrawTimer) {
+        KillTimer(hwnd, kRedrawTimer);
+        redraw_due = false;
+        Render();
+      }
+      return 0;
+    case WM_DPICHANGED: {
+      const RECT* suggested = reinterpret_cast<RECT*>(lparam);
+      SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                   suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      changed = true;
+      Render();
+      return 0;
+    }
+    case WM_CLOSE:
+      // Hidden till the next call (turning it off is in Settings).
+      closed_by_you = true;
+      ShowWindow(hwnd, SW_HIDE);
+      return 0;
+    case WM_DESTROY: {
+      KillTimer(hwnd, kRedrawTimer);
+      redraw_due = false;
+      WINDOWPLACEMENT where = {sizeof(where)};
+      if (GetWindowPlacement(hwnd, &where)) {
+        window_place = where.rcNormalPosition;
+        placed = true;
+      }
+      if (picture) DeleteObject(picture);
+      picture = nullptr;
+      if (window == hwnd) window = nullptr;
+      return 0;
+    }
+  }
+  return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -378,8 +509,49 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
   return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+// As a window (Settings::as_window): on the taskbar, moved and sized like any other, for recorders to capture.
+void CreateAsWindow() {
+  static bool registered = false;
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  if (!registered) {
+    WNDCLASSEXW type = {};
+    type.cbSize = sizeof(type);
+    type.lpfnWndProc = WindowProc;
+    type.hInstance = instance;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+    type.hIconSm = type.hIcon;
+    type.lpszClassName = kWindowClassName;
+    if (!RegisterClassExW(&type)) return;
+    registered = true;
+  }
+  int x = CW_USEDEFAULT, y = CW_USEDEFAULT, width = 0, height = 0;
+  if (placed) {
+    x = window_place.left;
+    y = window_place.top;
+    width = window_place.right - window_place.left;
+    height = window_place.bottom - window_place.top;
+  } else {
+    const UINT dpi = DpiOf(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    width = MulDiv(300, dpi, 96);
+    height = MulDiv(360, dpi, 96);
+  }
+  window_mode = true;
+  window = CreateWindowExW(0, kWindowClassName, L"Destinova voice overlay", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX, x,
+                           y, width, height, nullptr, nullptr, instance, nullptr);
+  if (!window) return;
+  BOOL dark = TRUE;
+  DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+  // Not kept out of capture, even while you share your screen: it's there to be recorded.
+}
+
 void Create() {
   if (window || !StartGdiplus()) return;
+  if (settings.as_window) {
+    CreateAsWindow();
+    return;
+  }
+  window_mode = false;
   static bool registered = false;
   HINSTANCE instance = GetModuleHandleW(nullptr);
   if (!registered) {
@@ -433,6 +605,12 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   room_title = title;
   members = list;
   changed = true;
+  // Switched between the overlay and a window: the other kind is made.
+  if (window && window_mode != settings.as_window) {
+    DestroyWindow(window);
+    window = nullptr;
+  }
+  if (!settings.on) closed_by_you = false;
   if (settings.on) Create();
   if (!settings.on && window) {
     DestroyWindow(window);
