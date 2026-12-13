@@ -51,6 +51,13 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _signIn() async {
+    final problem = await alerts.signInWithStreamlabs();
+    if (!mounted) return;
+    tokenField.text = alerts.token;
+    if (problem != null) showMessage(context, problem);
+  }
+
   Future<void> _pickPicture() async {
     final XFile? file;
     try {
@@ -103,6 +110,38 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (alerts.token.isNotEmpty)
+                  Row(
+                    children: [
+                      const Icon(Icons.check_circle_rounded, color: Color(0xFF80F5D2), size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(child: Text('Connected to Streamlabs')),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () {
+                                tokenField.clear();
+                                alerts.save(token: '');
+                              },
+                        child: const Text('Disconnect'),
+                      ),
+                    ],
+                  )
+                else
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF80F5D2),
+                      foregroundColor: const Color(0xFF09161D),
+                    ),
+                    onPressed: busy ? null : _signIn,
+                    icon: const Icon(Icons.login_rounded),
+                    label: const Text('Sign in with Streamlabs'),
+                  ),
+                const SizedBox(height: 12),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('Or paste your socket token', style: TextStyle(color: mutedText, fontSize: 13)),
+                  children: [
                 TextField(
                   controller: tokenField,
                   enabled: !busy,
@@ -121,6 +160,8 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
                     ),
                   ),
                   onChanged: (v) => alerts.save(token: v),
+                ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(

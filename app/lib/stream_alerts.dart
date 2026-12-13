@@ -8,8 +8,11 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'state.dart' show builtInServer;
 
 /// One kind of alert: its key (as the extension names Streamlabs' events), where it comes from, and its text.
 class AlertKind {
@@ -46,6 +49,47 @@ class StreamAlerts extends ChangeNotifier {
   String position = 'top';
   bool hasPicture = false;
   bool _loaded = false;
+
+  /// Destinova's Streamlabs app; the code it sends back is swapped for the socket token by the server
+  /// (server/app.mjs, /streamlabs-auth), which holds the app's secret.
+  static const streamlabsClientId = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
+
+  /// Signs in with Streamlabs and keeps the socket token. Null when it worked (or was cancelled), else what to say.
+  Future<String?> signInWithStreamlabs() async {
+    final random = math.Random.secure();
+    final state = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final url = Uri.https('streamlabs.com', '/api/v2.0/authorize', {
+      'client_id': streamlabsClientId,
+      'redirect_uri': '${builtInServer.replaceAll(RegExp(r'/+$'), '')}/streamlabs-auth',
+      'response_type': 'code',
+      'scope': 'socket.token',
+      'state': state,
+    });
+    final String? back;
+    try {
+      back = await const MethodChannel('destinova/stream')
+          .invokeMethod<String>('webAuth', {'url': '$url', 'scheme': 'destinova-streamlabs'});
+    } catch (e) {
+      return 'Streamlabs’ sign-in didn’t open: $e';
+    }
+    if (back == null) return null;
+    final answer = Uri.parse(back).queryParameters;
+    if (answer['state'] != state) return 'Streamlabs’ sign-in didn’t go through.';
+    switch (answer['error']) {
+      case null:
+        break;
+      case 'access_denied':
+        return null;
+      case 'not_set_up':
+        return 'Signing in with Streamlabs isn’t set up on this server yet. Paste your socket token instead.';
+      default:
+        return 'Streamlabs’ sign-in didn’t go through (${answer['error']}). Try again, or paste your socket token.';
+    }
+    final token = answer['socket_token'] ?? '';
+    if (token.isEmpty) return 'Streamlabs didn’t send a token.';
+    await save(token: token);
+    return null;
+  }
 
   Future<File> pictureFile() async => File('${(await getApplicationSupportDirectory()).path}/stream_alert.png');
 

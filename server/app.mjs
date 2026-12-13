@@ -110,7 +110,10 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
 // before then counts as one of the app's testers.
 export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {} }) {
+// Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
+const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
+
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -4649,6 +4652,51 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       + 'var p=(location.hash||"").slice(1)||(location.search||"").slice(1);'
       + 'location.replace("destinova-twitch://auth?"+p);'
       + '</script></body>'));
+
+  // ---------- Signing in with Streamlabs from the phone (app/lib/stream_alerts.dart) ----------
+  // Streamlabs sends the browser back here with a one-time code; the server swaps it for the account's socket token
+  // with the Streamlabs app's secret (STREAMLABS_CLIENT_SECRET, never in the apps) and hands that to the app the same
+  // way as Twitch's (destinova-streamlabs:). Nothing is kept.
+  app.get('/streamlabs-auth', async (req, res) => {
+    const back = params => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
+      .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        + '<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">'
+        + '<p>Going back to Destinova…</p><script>location.replace('
+        + JSON.stringify(`destinova-streamlabs://auth?${new URLSearchParams(params)}`).replace(/</g, '\\u003c')
+        + ');</script></body>');
+    const state = String(req.query.state ?? '').slice(0, 100);
+    if (req.query.error) return back({ error: String(req.query.error).slice(0, 100), state });
+    if (!streamlabs?.secret) return back({ error: 'not_set_up', state });
+    const code = String(req.query.code ?? '');
+    if (!code || code.length > 2000) return back({ error: 'no_code', state });
+    try {
+      const get = streamlabs.fetch ?? fetch;
+      const tokenAnswer = await get('https://streamlabs.com/api/v2.0/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          client_id: streamlabs.clientId ?? STREAMLABS_CLIENT_ID,
+          client_secret: streamlabs.secret,
+          // Always https on the sites (behind Hostinger's proxy the request itself may look like http).
+          redirect_uri: `${/^(localhost|127\.)/.test(req.get('host') ?? '') ? req.protocol : 'https'}://${req.get('host')}/streamlabs-auth`,
+          code,
+        }),
+        signal: AbortSignal.timeout(15e3),
+      });
+      const access = (await tokenAnswer.json().catch(() => ({})))?.access_token;
+      if (!tokenAnswer.ok || !access) return back({ error: 'token', state });
+      const socketAnswer = await get('https://streamlabs.com/api/v2.0/socket/token', {
+        headers: { authorization: `Bearer ${access}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(15e3),
+      });
+      const socket = (await socketAnswer.json().catch(() => ({})))?.socket_token;
+      if (!socketAnswer.ok || !socket) return back({ error: 'socket', state });
+      return back({ socket_token: socket, state });
+    } catch {
+      return back({ error: 'unreachable', state });
+    }
+  });
 
   // ---------- The browser version ----------
   if (webDir && existsSync(webDir)) {

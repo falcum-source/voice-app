@@ -87,6 +87,10 @@ const app = createApp({
   liveChannels: createLiveChannels({ twitchClientId: env.TWITCH_CLIENT_ID?.trim() || null, twitchClientSecret: env.TWITCH_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
+  // Signing in with Streamlabs on the phone (the app's alerts): the secret of Destinova's Streamlabs app.
+  streamlabs: env.STREAMLABS_CLIENT_SECRET?.trim()
+    ? { clientId: env.STREAMLABS_CLIENT_ID?.trim() || undefined, secret: env.STREAMLABS_CLIENT_SECRET.trim() }
+    : null,
   // Videos sent in chats (see media.mjs), made smaller with ffmpeg unless COMPRESS_VIDEOS=0.
   mediaDir: join(dataDir, 'media'),
   compressVideos: env.COMPRESS_VIDEOS !== '0',
