@@ -14,6 +14,7 @@ class FreezeWatch {
   static Timer? _timer;
   static DateTime _drawn = DateTime.now();
   static bool _asked = false;
+  static int _ticks = 0;
 
   static void start() {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows || _timer != null) return;
@@ -27,14 +28,15 @@ class FreezeWatch {
     final shown = state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
     int? drawnAgo;
     if (shown) {
-      // Nothing is drawn while nothing changes, so a frame is asked for each second; counted from the first one.
+      // Nothing is drawn while nothing changes, so a frame is asked for every 3 seconds (well within the 8 a freeze
+      // takes; each one costs a whole redraw); counted from the first one.
       if (_asked) {
         drawnAgo = DateTime.now().difference(_drawn).inMilliseconds;
       } else {
         _drawn = DateTime.now();
       }
       _asked = true;
-      SchedulerBinding.instance.scheduleFrame();
+      if (_ticks++ % 3 == 0) SchedulerBinding.instance.scheduleFrame();
     } else {
       _asked = false;
     }
