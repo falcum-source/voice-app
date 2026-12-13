@@ -61,6 +61,10 @@ else
 end
 
 post_install do |installer|
+  if ENV['TEST_APP'] != 'false'
+    patch = File.join(__dir__, 'BroadcastSupport', 'patch.py')
+    system('python3', patch, installer.sandbox.pod_dir('HaishinKit').to_s) or raise 'HaishinKit broadcast patch failed'
+  end
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
     # permission_handler leaves out every permission it isn't told to include, and then answers "denied" without

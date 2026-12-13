@@ -42,7 +42,6 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
-    this.streak = 0,
   });
   final String id;
   final String username;
@@ -77,7 +76,6 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -96,11 +94,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
   );
-
-  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
-  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -136,7 +130,6 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
-    streak: (json['streak'] as num?)?.toInt() ?? 0,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -153,7 +146,6 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
-    if (streak > 0) 'streak': streak,
   };
 }
 
@@ -4172,9 +4164,13 @@ class DmChat {
     this.lastFromName,
     this.lastMine = false,
     this.inCall = const [],
+    this.streak = 0,
   });
   final String id;
   final bool isGroup;
+
+  /// A DM's streak: days in a row you both talked in it, from 3 on; 0 when it isn't shown. Only the two of you see it.
+  final int streak;
 
   /// Who's in this conversation's call right now.
   final List<User> inCall;
@@ -4216,6 +4212,7 @@ class DmChat {
     lastFromName: lastFromName,
     lastMine: lastMine,
     inCall: inCall,
+    streak: streak,
   );
 
   factory DmChat.fromJson(Map<String, dynamic> json) {
@@ -4236,6 +4233,7 @@ class DmChat {
       lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
+      streak: (json['streak'] as num?)?.toInt() ?? 0,
     );
   }
 }

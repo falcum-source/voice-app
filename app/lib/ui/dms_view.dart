@@ -17,6 +17,7 @@ import 'inbox_view.dart';
 import 'message_search.dart' show showMessageSearch, SearchShortcut;
 import 'theme.dart';
 import 'swipe_back.dart';
+import 'role_name.dart' show StreakFlame;
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
@@ -406,6 +407,8 @@ class DmTile extends StatelessWidget {
                               ),
                             ),
                           ),
+                          // Your streak with them: days in a row you've both talked here (from 3).
+                          if (dm.streak > 0) ...[const SizedBox(width: 4), StreakFlame(dm.streak, size: 15)],
                           if (dm.isGroup ? null : dm.other(me) case final other?)
                             if (state.customStatusOf(other) case final custom?) ...[
                               const SizedBox(width: 6),
