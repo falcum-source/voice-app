@@ -1,6 +1,8 @@
 #include "flutter_window.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
@@ -97,6 +99,26 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
 }
 
 const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+
+// The files in a WM_DROPFILES drop, as UTF-8 paths (no length limit). The drop is let go of here.
+flutter::EncodableList DroppedPaths(HDROP drop) {
+  flutter::EncodableList paths;
+  const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+  for (UINT i = 0; i < count; ++i) {
+    const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+    if (length == 0) continue;
+    std::wstring wide(length + 1, L'\0');
+    DragQueryFileW(drop, i, wide.data(), length + 1);
+    wide.resize(length);
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0) continue;
+    std::string path(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), path.data(), size, nullptr, nullptr);
+    paths.push_back(flutter::EncodableValue(path));
+  }
+  DragFinish(drop);
+  return paths;
+}
 
 }  // namespace
 
@@ -196,6 +218,10 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(view));
         } else if (method == "fullScreen") {
           SetFullScreen(BoolArgument(args, "on"));
+          result->Success();
+        } else if (method == "comeForward") {
+          // Files were just dropped from Explorer: the window comes in front, so Enter sends them here.
+          if (GetForegroundWindow() != GetHandle()) desktop::TakeForeground(GetHandle());
           result->Success();
         } else if (method == "flash") {
           desktop::Flash(GetHandle());
@@ -298,6 +324,7 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("systemCpu"), flutter::EncodableValue(usage.system_cpu_percent)},
               {flutter::EncodableValue("cores"), flutter::EncodableValue(usage.cores)},
               {flutter::EncodableValue("memoryMb"), flutter::EncodableValue(usage.memory_mb)},
+              {flutter::EncodableValue("privateRamMb"), flutter::EncodableValue(usage.private_ram_mb)},
               {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
@@ -535,12 +562,44 @@ bool FlutterWindow::OnCreate() {
     ReapplyGlass();
   });
 
+  AcceptDropsAsAdministrator();
+
   // Flutter can complete the first frame before the "show window" callback is
   // registered. The following call ensures a frame is pending to ensure the
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
   return true;
+}
+
+void FlutterWindow::AcceptDropsAsAdministrator() {
+  if (!admin::Elevated()) return;
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  // desktop_drop's drop target (OLE) can't be reached from Explorer now: taken off, so Windows falls back to
+  // WM_DROPFILES, let through from normal apps. Only on Flutter's view, which fills the window (the main window's own
+  // styles are left alone, for the see-through glass); its drops are heard in ViewDropped.
+  RevokeDragDrop(view);
+  ChangeWindowMessageFilterEx(view, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+  ChangeWindowMessageFilterEx(view, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+  ChangeWindowMessageFilterEx(view, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
+  DragAcceptFiles(view, TRUE);
+  SetWindowSubclass(view, ViewDropped, 1, reinterpret_cast<DWORD_PTR>(this));
+}
+
+LRESULT CALLBACK FlutterWindow::ViewDropped(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
+                                            DWORD_PTR self) {
+  if (message == WM_DROPFILES) {
+    reinterpret_cast<FlutterWindow*>(self)->FilesDropped(reinterpret_cast<HDROP>(wparam));
+    return 0;
+  }
+  if (message == WM_NCDESTROY) RemoveWindowSubclass(window, ViewDropped, 1);
+  return DefSubclassProc(window, message, wparam, lparam);
+}
+
+void FlutterWindow::FilesDropped(HDROP drop) {
+  auto paths = DroppedPaths(drop);
+  if (paths.empty() || !desktop_channel_) return;
+  desktop_channel_->InvokeMethod("filesDropped", std::make_unique<flutter::EncodableValue>(std::move(paths)));
 }
 
 void FlutterWindow::ReapplyGlass() {

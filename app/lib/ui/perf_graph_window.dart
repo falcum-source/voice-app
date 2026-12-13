@@ -97,7 +97,7 @@ class PerfGraphWindow {
     if (parts.isEmpty) {
       return u == null
           ? 'This device doesn’t tell how much the app uses.'
-          : 'Not sharing or watching a stream. Memory ${u.memoryMb?.round() ?? '?'} MB.';
+          : 'Not sharing or watching a stream. ${u.memoryLabel}.';
     }
     return parts.join(' · ');
   }

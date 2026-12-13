@@ -29,11 +29,13 @@ class Pictures {
   void forget() {
     _loaded.clear();
     _sizes.clear();
+    _bytes = 0;
     _gifs.clear();
   }
 
   /// The picture files kept now (not decoded), in bytes; for the performance report.
-  int get keptBytes => _sizes.values.fold(0, (a, b) => a + b);
+  int get keptBytes => _bytes;
+  int _bytes = 0;
 
   /// Link cards' pictures kept now (ui/link_card.dart keeps them; counted here for the performance report).
   static int linkPictureBytes = 0;
@@ -54,8 +56,7 @@ class Pictures {
             if (identical(_loaded[id], picture)) _loaded.remove(id);
           } else if (identical(_loaded[id], picture)) {
             if (pictureType(bytes) == 'image/gif') _gifs.add(id);
-            _sizes[id] = bytes.length;
-            _trim();
+            _recordSize(id, bytes.length);
           }
         }),
       );
@@ -68,19 +69,27 @@ class Pictures {
   void put(String id, Uint8List bytes) {
     _loaded.remove(id);
     _loaded[id] = keepSettled(Future.value(bytes));
-    if (pictureType(bytes) == 'image/gif') _gifs.add(id);
-    _sizes[id] = bytes.length;
+    if (pictureType(bytes) == 'image/gif') {
+      _gifs.add(id);
+    } else {
+      _gifs.remove(id);
+    }
+    _recordSize(id, bytes.length);
+  }
+
+  void _recordSize(String id, int size) {
+    _bytes += size - (_sizes[id] ?? 0);
+    _sizes[id] = size;
     _trim();
   }
 
   /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
   void _trim() {
-    var total = _sizes.values.fold(0, (a, b) => a + b);
-    while (_loaded.length > 1 && (_loaded.length > _keep || total > _keepBytes)) {
+    while (_loaded.length > 1 && (_loaded.length > _keep || _bytes > _keepBytes)) {
       final oldest = _loaded.keys.first;
       _loaded.remove(oldest);
       _gifs.remove(oldest);
-      total -= _sizes.remove(oldest) ?? 0;
+      _bytes -= _sizes.remove(oldest) ?? 0;
     }
   }
 }

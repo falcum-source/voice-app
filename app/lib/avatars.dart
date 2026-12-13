@@ -89,7 +89,7 @@ class Avatars {
       // Offline or a server error: keep what's shown and try again later.
     } finally {
       _loading.remove(key);
-      _fetchedAt[key] = DateTime.now();
+      if (current()) _fetchedAt[key] = DateTime.now();
     }
   }
 
@@ -118,6 +118,16 @@ class Avatars {
     _versions.remove(key);
     _used(key).value = bytes;
     _fetchedAt[key] = DateTime.now();
+  }
+
+  /// Keep live notifiers intact when the OS asks for memory.
+  void forgetUnused() {
+    _pictures.removeWhere((key, picture) {
+      if (picture.shown) return false;
+      picture.value = null;
+      _forget(key);
+      return true;
+    });
   }
 
   /// Forgets every picture, when signing out or changing server.

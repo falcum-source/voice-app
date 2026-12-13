@@ -1294,4 +1294,23 @@ void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<st
   tray::SetIcon(Pick(small_size, sizes, pixels));
 }
 
+void TakeForeground(HWND to) {
+  HWND front = GetForegroundWindow();
+  const DWORD own = GetCurrentThreadId();
+  const DWORD theirs = front ? GetWindowThreadProcessId(front, nullptr) : 0;
+  const bool joined = theirs && theirs != own && AttachThreadInput(theirs, own, TRUE);
+  BringWindowToTop(to);
+  SetForegroundWindow(to);
+  if (joined) AttachThreadInput(theirs, own, FALSE);
+  if (GetForegroundWindow() != to) {
+    // Still refused: a tap of Alt counts as input of ours.
+    INPUT alt[2] = {};
+    alt[0].type = alt[1].type = INPUT_KEYBOARD;
+    alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
+    alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, alt, sizeof(INPUT));
+    SetForegroundWindow(to);
+  }
+}
+
 }  // namespace desktop

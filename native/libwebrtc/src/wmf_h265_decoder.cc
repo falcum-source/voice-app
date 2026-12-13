@@ -288,6 +288,7 @@ HRESULT WmfH265Decoder::SetUpGpu() {
 
 HRESULT WmfH265Decoder::Start(bool use_gpu) {
   Stop();
+  if (wmf_failed_) return StartFfmpeg();
   HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (SUCCEEDED(com)) com_initialized_ = true;  // left on for this thread: it may be another thread that stops us
   HRESULT hr = MFStartup(MF_VERSION);
@@ -361,7 +362,8 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
     RTC_LOG(LS_ERROR) << Name() << " setup failed: " << HrStr(hr) << (gpu_ ? " (graphics card)" : "");
     bool was_gpu = gpu_;
     Stop();
-    return was_gpu && !h264_ ? Start(false) : hr;
+    if (h264_) return hr;
+    return was_gpu ? Start(false) : StartFfmpeg();
   }
 
   decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -586,24 +588,26 @@ HRESULT WmfH265Decoder::Drain() {
     HRESULT set = SetOutputType();
     return FAILED(set) ? set : S_FALSE;  // try again with the new picture size
   }
-  if (SUCCEEDED(hr) && output.pSample) DeliverPicture(output.pSample);
+  if (SUCCEEDED(hr) && output.pSample && !DeliverPicture(output.pSample) && !h264_) {
+    hr = E_FAIL;
+  }
   if (made) made->Release();
   return hr;
 }
 
-void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
-  frames_without_picture_ = 0;
+bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
+  if (h264_) frames_without_picture_ = 0;
   // The frame this picture came from.
   LONGLONG time = 0;
   sample->GetSampleTime(&time);
   while (!pending_.empty() && pending_.front().sample_time < time) pending_.pop_front();
-  if (pending_.empty()) return;
+  if (pending_.empty()) return false;
   Pending from = pending_.front();
   if (from.sample_time == time) pending_.pop_front();
-  if (!callback_ || visible_width_ == 0 || visible_height_ == 0) return;
+  if (!callback_ || visible_width_ == 0 || visible_height_ == 0) return false;
 
   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-  if (FAILED(sample->GetBufferByIndex(0, &buffer))) return;
+  if (FAILED(sample->GetBufferByIndex(0, &buffer))) return false;
 
   const uint8_t* y = nullptr;
   const uint8_t* uv = nullptr;
@@ -617,10 +621,11 @@ void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
     // On the graphics card: copied to a texture the processor can read.
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     UINT index = 0;
-    if (FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index))) return;
+    if (FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index))) return false;
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
-    if (desc.Format != DXGI_FORMAT_NV12) return;
+    if (desc.Format != DXGI_FORMAT_NV12) return false;
+    if (!device_) return false;
     if (!context_) device_->GetImmediateContext(&context_);
     D3D11_TEXTURE2D_DESC have = {};
     if (staging_) staging_->GetDesc(&have);
@@ -635,32 +640,32 @@ void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
       want.SampleDesc.Count = 1;
       want.Usage = D3D11_USAGE_STAGING;
       want.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      if (FAILED(device_->CreateTexture2D(&want, nullptr, &staging_))) return;
+      if (FAILED(device_->CreateTexture2D(&want, nullptr, &staging_))) return false;
     }
     context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, texture.Get(), index, nullptr);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
+    if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
     y = static_cast<const uint8_t*>(mapped.pData);
     pitch = static_cast<LONG>(mapped.RowPitch);
     rows = desc.Height;
     unlock = [this] { context_->Unmap(staging_.Get(), 0); };
   } else if (SUCCEEDED(buffer.As(&buffer2d))) {
     BYTE* scan0 = nullptr;
-    if (FAILED(buffer2d->Lock2D(&scan0, &pitch))) return;
+    if (FAILED(buffer2d->Lock2D(&scan0, &pitch))) return false;
     if (pitch < 0) {  // bottom-up: never for NV12, but not read wrongly if it is
       buffer2d->Unlock2D();
-      return;
+      return false;
     }
     y = scan0;
     unlock = [buffer2d] { buffer2d->Unlock2D(); };
   } else {
     BYTE* data = nullptr;
     DWORD length = 0;
-    if (FAILED(buffer->Lock(&data, nullptr, &length))) return;
+    if (FAILED(buffer->Lock(&data, nullptr, &length))) return false;
     pitch = default_stride_ > 0 ? default_stride_ : static_cast<LONG>(coded_width_);
     if (length < static_cast<DWORD>(pitch) * rows * 3 / 2) {
       buffer->Unlock();
-      return;
+      return false;
     }
     y = data;
     unlock = [buffer] { buffer->Unlock(); };
@@ -680,6 +685,9 @@ void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
                          .set_ntp_time_ms(from.ntp_time_ms)
                          .build();
   callback_->Decoded(frame);
+  frames_without_picture_ = 0;
+  errors_ = 0;
+  return true;
 }
 
 int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
@@ -694,7 +702,13 @@ int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
     Stop();
     return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
-  if (gpu_ && errors_ >= kMaxGpuErrors) {
+  // A transform can accept every input but never deliver a usable picture.
+  // Change only the local decoder. WebRTC requests a fresh HEVC key frame.
+  if (!h264_ && !software_ && (errors_ >= kMaxGpuErrors || hr == E_FAIL) && LoadFfmpeg().ok) {
+    RTC_LOG(LS_WARNING) << Name() << ": retrying H.265 with FFmpeg";
+    wmf_failed_ = true;
+    Stop();
+  } else if (gpu_ && (errors_ >= kMaxGpuErrors || hr == E_FAIL)) {
     RTC_LOG(LS_WARNING) << Name() << ": decoding on the processor from now on";
     gpu_failed_ = true;
     Stop();
@@ -742,7 +756,8 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
     frames_without_picture_ = 0;
     return Fail(E_FAIL, "making pictures");
   }
-  errors_ = 0;
+  // HEVC errors clear only after a picture reaches WebRTC.
+  if (h264_) errors_ = 0;
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -753,6 +768,7 @@ int32_t WmfH265Decoder::RegisterDecodeCompleteCallback(DecodedImageCallback* cal
 
 int32_t WmfH265Decoder::Release() {
   Stop();
+  wmf_failed_ = false;
   need_key_frame_ = true;
   errors_ = 0;
   return WEBRTC_VIDEO_CODEC_OK;

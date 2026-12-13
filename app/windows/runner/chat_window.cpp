@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 #include "capture_guard.h"
+#include "desktop.h"
 #include <flutter_windows.h>
 
 #include <algorithm>
@@ -50,27 +51,6 @@ UINT MonitorDpi(HMONITOR monitor) {
   UINT x = 96, y = 96;
   if (get_dpi && SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && x > 0) return x;
   return 96;
-}
-
-// Brings [to] in front of the game with the keyboard. Windows only lets the app in front (or the one that had the
-// last input) do that, and the shortcut's key went to the game: joining the game's input for a moment lets it.
-void TakeForeground(HWND to) {
-  HWND front = GetForegroundWindow();
-  const DWORD own = GetCurrentThreadId();
-  const DWORD theirs = front ? GetWindowThreadProcessId(front, nullptr) : 0;
-  const bool joined = theirs && theirs != own && AttachThreadInput(theirs, own, TRUE);
-  BringWindowToTop(to);
-  SetForegroundWindow(to);
-  if (joined) AttachThreadInput(theirs, own, FALSE);
-  if (GetForegroundWindow() != to) {
-    // Still refused: a tap of Alt counts as input of ours.
-    INPUT alt[2] = {};
-    alt[0].type = alt[1].type = INPUT_KEYBOARD;
-    alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
-    alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(2, alt, sizeof(INPUT));
-    SetForegroundWindow(to);
-  }
 }
 
 void FitContent() {
@@ -197,7 +177,7 @@ void Reveal() {
   if (!window) return;
   BOOL uncloak = FALSE;
   DwmSetWindowAttribute(window, 13 /* DWMWA_CLOAK */, &uncloak, sizeof(uncloak));
-  TakeForeground(window);
+  desktop::TakeForeground(window);
 }
 
 void HandBack() {
@@ -229,7 +209,7 @@ void Close() {
   view_id = -1;
   DestroyWindow(old);
   // And again if one of the app's windows (the main window, as the view went) took the front meanwhile.
-  if (handed_back && IsWindow(game) && GetForegroundWindow() != game && OursInFront()) TakeForeground(game);
+  if (handed_back && IsWindow(game) && GetForegroundWindow() != game && OursInFront()) desktop::TakeForeground(game);
   handed_back = false;
   game = nullptr;
 }

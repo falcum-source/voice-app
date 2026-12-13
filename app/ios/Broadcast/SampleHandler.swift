@@ -28,6 +28,8 @@ private enum Constants {
 class SampleHandler: RPBroadcastSampleHandler {
 
     private var clientConnection: SocketConnection?
+    private let connectQueue = DispatchQueue(label: "broadcast.connectTimer")
+    private var connectTimer: DispatchSourceTimer?
     private var uploader: SampleUploader?
     private var appSound: AppSound?
     // Set while this broadcast is a stream to Twitch or YouTube instead of a screen shared in a call.
@@ -68,6 +70,9 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastFinished() {
+        cancelConnectionAttempts()
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                Unmanaged.passUnretained(self).toOpaque())
         if let out = streamOut {
             out.stop()
             return
@@ -102,6 +107,7 @@ private extension SampleHandler {
     }
 
     func stop(_ error: Error?) {
+        cancelConnectionAttempts()
         if let out = streamOut {
             // The app's Stop button while streaming to Twitch or YouTube.
             out.stop()
@@ -129,17 +135,28 @@ private extension SampleHandler {
             DarwinNotification.broadcastRequestStop.rawValue as CFString, nil, .deliverImmediately)
     }
 
-    func openConnection() {
-        let queue = DispatchQueue(label: "broadcast.connectTimer")
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(500))
-        timer.setEventHandler { [weak self] in
-            guard self?.clientConnection?.open() == true else {
-                return
-            }
-            timer.cancel()
+    // A cancelled share can finish before the app creates its socket. Keep retries owned
+    // by this broadcast and serialize cancellation with open so no late attempt reopens it.
+    func cancelConnectionAttempts() {
+        connectQueue.sync {
+            connectTimer?.cancel()
+            connectTimer = nil
         }
-        timer.resume()
+    }
+
+    func openConnection() {
+        guard clientConnection != nil else { return }
+        connectQueue.sync {
+            let timer = DispatchSource.makeTimerSource(queue: connectQueue)
+            connectTimer = timer
+            timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(500))
+            timer.setEventHandler { [weak self] in
+                guard let self, self.connectTimer != nil, self.clientConnection?.open() == true else { return }
+                self.connectTimer?.cancel()
+                self.connectTimer = nil
+            }
+            timer.resume()
+        }
     }
 }
 

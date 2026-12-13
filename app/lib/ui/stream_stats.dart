@@ -8,7 +8,10 @@ import 'dart:async';
 import 'package:livekit_client/livekit_client.dart' show RemoteVideoTrack, VideoTrack;
 import 'package:material_ui/material_ui.dart';
 
+import '../audio_mode.dart' show isIOS;
+import '../visible_timer.dart';
 import '../voice.dart';
+import 'window_active.dart' show windowActive;
 
 /// Whether stream stats are shown over the streams you watch.
 final streamStatsShown = ValueNotifier<bool>(false);
@@ -43,6 +46,7 @@ class _Box extends StatefulWidget {
 
 class _BoxState extends State<_Box> {
   Timer? _timer;
+  VisibleTimer? _visible;
   Map<String, Object?>? _before;
   List<String> _lines = const ['Reading…'];
   bool _reading = false;
@@ -51,12 +55,27 @@ class _BoxState extends State<_Box> {
   @override
   void initState() {
     super.initState();
+    if (isIOS) {
+      _visible = VisibleTimer(windowActive, const Duration(seconds: 1), () => unawaited(_read()),
+          initialVisibility: false, onPause: () => _before = null);
+      return;
+    }
     unawaited(_read());
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_read()));
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_visible == null) return;
+    final shown = TickerMode.valuesOf(context).enabled;
+    _visible!.shown = shown;
+    if (shown && windowActive.value && _before == null) unawaited(_read());
+  }
+
+  @override
   void dispose() {
+    _visible?.dispose();
     _timer?.cancel();
     super.dispose();
   }

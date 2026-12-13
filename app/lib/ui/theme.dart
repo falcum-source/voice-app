@@ -1535,8 +1535,10 @@ class Avatar extends StatelessWidget {
                           return ValueListenableBuilder(
                             valueListenable: Appearance.picturesAlwaysMove,
                             builder: (context, always, _) {
-                              if (always) return WhileActive(child: show(sized(picture)));
-                              if (GifsPlay.of(context)) return show(sized(picture));
+                              // Isolate each animated picture so its next frame doesn't repaint the whole row.
+                              if (always || GifsPlay.of(context)) {
+                                return WhileActive(child: RepaintBoundary(child: show(sized(picture))));
+                              }
                               // Forget the playing GIF, so next time it plays from the start rather than where it
                               // stopped.
                               sized(picture).evict();

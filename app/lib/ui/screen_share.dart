@@ -184,6 +184,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   String? _selected; // a source id or a camera id, depending on [_kind]
   final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
   Timer? _refresh;
+  int _sourceRequest = 0;
 
   @override
   void initState() {
@@ -219,7 +220,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       unawaited(_checkWindow());
     }
     unawaited(() async {
-      if (await VoiceController.canShareIn('av1') && mounted) setState(() => _canBetter = true);
+      final codec = VoiceController.testingH265 ? 'h265' : 'av1';
+      if (await VoiceController.canShareIn(codec) && mounted) setState(() => _canBetter = true);
     }());
   }
 
@@ -237,10 +239,14 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   // The previews update every few seconds while the list is open.
   Future<void> _loadSources() async {
     _refresh?.cancel();
+    final request = ++_sourceRequest;
+    final type = _sourceType;
     try {
       await VoiceLibrary.load();
-      final list = await desktopCapturer.getSources(types: [_sourceType]);
-      if (!mounted) return;
+      if (!mounted || request != _sourceRequest) return;
+      final list = await desktopCapturer.getSources(types: [type]);
+      // A late answer from the previous tab must not install a second periodic timer.
+      if (!mounted || request != _sourceRequest) return;
       setState(() {
         _sources
           ..clear()
@@ -273,7 +279,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       _selected = null;
     });
     if (kind == _ShareKind.camera) {
+      _sourceRequest++;
       _refresh?.cancel();
+      _sources.clear();
       unawaited(_loadCameras());
     } else if (!kIsWeb) {
       unawaited(_loadSources());
@@ -396,13 +404,15 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             if (_canBetter) ...[
               const SizedBox(height: 10),
-              const Text(
-                'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
-                'H.264 otherwise. It follows who watches while you’re live.',
-                style: TextStyle(color: mutedText, fontSize: 12),
+              Text(
+                VoiceController.testingH265
+                    ? 'H.265 trial. Check the stream statistics for H.265 on both computers.'
+                    : 'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
+                      'H.264 otherwise. It follows who watches while you’re live.',
+                style: const TextStyle(color: mutedText, fontSize: 12),
               ),
               for (final failed in VoiceController.codecTrouble.entries)
-                if (failed.key == 'av1')
+                if (failed.key == (VoiceController.testingH265 ? 'h265' : 'av1'))
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(

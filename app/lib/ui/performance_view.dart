@@ -229,8 +229,13 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           if (u.memoryMb != null)
             ListTile(
               leading: const Icon(Icons.developer_board_rounded),
-              title: Text('Memory: ${u.memoryMb!.round()} MB'),
-              subtitle: u.gpuMemoryMb == null ? null : Text('Graphics memory: ${u.gpuMemoryMb!.round()} MB'),
+              title: Text(u.memoryLabel),
+              subtitle: u.privateRamMb == null && u.gpuMemoryMb == null
+                  ? null
+                  : Text([
+                      if (u.privateRamMb != null) 'Private committed memory: ${u.memoryMb!.round()} MB',
+                      if (u.gpuMemoryMb != null) 'Graphics memory: ${u.gpuMemoryMb!.round()} MB',
+                    ].join(' · ')),
             ),
         ],
       ]),

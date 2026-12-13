@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../device_heat.dart';
 import 'cursors.dart';
 import 'theme.dart' show Appearance;
 
@@ -139,6 +140,7 @@ class SlowClock extends ChangeNotifier {
     if (_users++ == 0) {
       windowActive.addListener(_sync);
       if (effect) {
+        DeviceHeat.state.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -152,6 +154,7 @@ class SlowClock extends ChangeNotifier {
     if (--_users == 0) {
       windowActive.removeListener(_sync);
       if (effect) {
+        DeviceHeat.state.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
@@ -170,7 +173,7 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final run = _users > 0 && moving;
+    final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
     if (run && _timer == null) {
       _watch.start();
       _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
@@ -361,7 +364,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
-    _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    // Keep delivering hover events, but don't unlock the monitor's full refresh rate behind a game.
+    if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
+      _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    }
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }

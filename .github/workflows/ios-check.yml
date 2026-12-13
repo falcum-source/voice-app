@@ -47,6 +47,25 @@ jobs:
       - name: Use CocoaPods for the add-ons
         run: flutter config --no-enable-swift-package-manager
       - name: Compile (no signing)
-        run: flutter build ios --release --no-codesign
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/ios-compile.log"
+          if ! flutter build ios --release --no-codesign 2>&1 | tee "$log"; then
+            # Flutter wraps Xcode errors, so GitHub's built-in problem matcher misses them.
+            awk '
+              /Failed to build iOS app/ { failed = 1; next }
+              failed && NF && ++lines <= 12 { context = context $0 "\n" }
+              tolower($0) ~ /error:|\(xcode\):|fatal error|could not build|^\[!\]/ {
+                if (++count <= 8) issues = issues $0 "\n"
+              }
+              END {
+                message = count ? issues : context
+                if (!length(message)) exit
+                gsub(/%/, "%25", message); gsub(/\r/, "", message); gsub(/\n/, "%0A", message)
+                print "::error title=iPhone compile::" substr(message, 1, 3000)
+              }' "$log"
+            exit 1
+          fi
       - name: App size
         run: du -sh build/ios/iphoneos/Runner.app && du -sh build/ios/iphoneos/Runner.app/Runner

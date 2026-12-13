@@ -8,6 +8,9 @@
 
 #include <memory>
 
+#include <windows.h>
+#include <shellapi.h>
+
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -25,6 +28,14 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // Run as administrator, Windows keeps Explorer's drag and drop (the OLE kind desktop_drop uses) from reaching the
+  // window. The older WM_DROPFILES still can once allowed: dropped files then go to the app this way ("filesDropped"
+  // on the desktop channel, see lib/desktop.dart).
+  void AcceptDropsAsAdministrator();
+  static LRESULT CALLBACK ViewDropped(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+                                      DWORD_PTR self);
+  void FilesDropped(HDROP drop);
+
   // Puts the see-through glass the app last asked for back on the window (Windows sometimes drops it).
   void ReapplyGlass();
 

@@ -21,6 +21,7 @@ class AppUsage {
     this.systemCpu,
     required this.cores,
     this.memoryMb,
+    this.privateRamMb,
     this.gpuMemoryMb,
     this.gpu = const [],
     this.heat,
@@ -38,9 +39,16 @@ class AppUsage {
   /// Logical processors.
   final int cores;
 
-  /// The app's own memory, and its memory on graphics cards.
+  /// Private commit on Windows, platform memory counter elsewhere.
   final double? memoryMb;
   final double? gpuMemoryMb;
+
+  /// Private working set on Windows. The separate memoryMb counter includes paged-out memory.
+  final double? privateRamMb;
+
+  String get memoryLabel => privateRamMb == null
+      ? 'Memory: ${memoryMb?.round() ?? '?'} MB'
+      : 'Private RAM: ${privateRamMb!.toStringAsFixed(1)} MB';
 
   final List<GpuUse> gpu;
 
