@@ -445,7 +445,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                     ? 'H.265 trial library: your screen goes out in H.265. Check the stream statistics for H.265 on '
                           'both computers.'
                     : 'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
-                          'H.264 otherwise. It follows who watches while you’re live.',
+                          '${isTestApp ? 'else H.265 the same way, ' : ''}H.264 otherwise. It follows who watches while '
+                          'you’re live.',
                 style: const TextStyle(color: mutedText, fontSize: 12),
               ),
               for (final failed in VoiceController.codecTrouble.entries)

@@ -1,26 +1,19 @@
-<!-- id: 2026-12-12-morning -->
+<!-- id: 2026-12-13-release -->
 ## Added
-- Reactions: you can add several to one message.
-- Talking streaks: a flame with the days in a row next to the names of people who talk daily.
-- Profile cards show your time in calls together and how many messages you've sent each other.
-- New frames to go with the newer card effects; saved looks keep the card style and can switch by themselves.
-- Links-only channels: every message there needs a link.
-- Custom cursors (Settings, Appearance), some of them moving.
-- The logo and the tab icon follow your appearance colour.
-- Microphone and each person's volume go up to 500%.
-- Sound visualisers on the Features page.
+- Search bar next to the @ button on Home.
+- Settings: "Keep profile pictures moving" keeps them animated all the time.
+- Profile cards can be pure white with dark text.
+- A support page with the contact email and common questions.
 
 ## Fixed
-- Go live: the bitrate is set for you (1080p 12 Mbit/s, 1440p 16).
-- A reconnect no longer starts the 5-minute alone timer while others are in the room.
-- Role icons show next to role names.
-- Smaller fixes: the purple orb effect no longer lags, the accent colour changes the frosted glow with a seasonal theme, rounder selection in chat, and a held message shows when it was sent.
+- The @ suggestions stay right above the typing row when pictures are attached.
+- Custom emojis show as pictures in DM previews and pinned messages.
+- Cropped GIFs keep their colours. The picture check no longer flags anime and drawings, and a banner it wrongly took down comes back.
 
 ## Removed
-- The bitrate choice in Go live.
+- The count on the @ button.
 
 ## To test
-- Several reactions on one message.
-- Talking streaks and time together on profile cards.
-- Links-only channels.
-- Custom cursors.
+- The search bar on Home.
+- The white profile card.
+- Keep profile pictures moving.

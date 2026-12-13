@@ -129,7 +129,11 @@ enum StreamView {
 /// The codec a tester shares their screen in (test Windows apps only; see VoiceController.testCodec). Everyone else
 /// gets [auto]: the app chooses.
 enum ScreenCodec {
-  auto('Automatic', 'The app chooses: AV1 when your graphics card makes it and everyone watching plays it, else H.264'),
+  auto(
+    'Automatic',
+    'The app chooses: AV1 when your graphics card makes it and everyone watching plays it, else H.265 the same way, '
+        'else H.264',
+  ),
   av1('AV1', 'Made on the graphics card (RTX 40, RX 7000, Arc or newer)'),
   h265('H.265', 'Made on the graphics card; stays H.265 when it fails, so the test shows it'),
   h264('H.264', 'Plays everywhere');
@@ -2199,17 +2203,20 @@ class VoiceController extends ChangeNotifier {
   /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first: the best one this
   /// computer's graphics card makes, the voice server takes and everyone watching plays, and H.264 otherwise. Only one
   /// stream ever goes out: while someone watches who can't play it, the screen is shared in a codec they all play
-  /// instead (see [_checkScreenCodec]). H.265 only for testers (the H.265 trial library, or picked in Go live).
+  /// instead (see [_checkScreenCodec]). H.265 only for testers (the H.265 trial library, or picked in Go live); a test
+  /// app's Automatic falls back to H.265 before H.264 when someone watching can't play AV1 (the iPhone, which plays
+  /// H.265 on its video hardware and AV1 only on the processor).
   static List<String> get _autoCodecs => switch (_testApp ? testCodec : ScreenCodec.auto) {
     ScreenCodec.av1 => const ['av1'],
     ScreenCodec.h265 => const ['h265'],
     ScreenCodec.h264 => const [],
-    ScreenCodec.auto => testingH265 ? const ['h265'] : const ['av1'],
+    ScreenCodec.auto => testingH265 ? const ['h265'] : (_testApp ? const ['av1', 'h265'] : const ['av1']),
   };
 
   /// A tester's H.265 share that fails stays H.265 (kept for the stream statistics and report) instead of switching
   /// to another codec, so the test shows the failure.
-  static bool get _holdH265 => _testApp && _autoCodecs.contains('h265');
+  /// Not when H.265 is only Automatic's fallback after AV1: that one falls back to H.264 as usual.
+  static bool get _holdH265 => _testApp && _autoCodecs.firstOrNull == 'h265';
 
   /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
   /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and

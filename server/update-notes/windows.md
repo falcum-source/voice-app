@@ -1,28 +1,25 @@
-<!-- id: 2026-12-12-morning -->
+<!-- id: 2026-12-13-release -->
 ## Added
-- Reactions: you can add several to one message.
-- Talking streaks: a flame with the days in a row next to the names of people who talk daily.
-- Profile cards show your time in calls together and how many messages you've sent each other.
-- New frames to go with the newer card effects; saved looks keep the card style and can switch by themselves.
-- Links-only channels: every message there needs a link.
-- Custom cursors (Settings, Appearance), some of them moving.
-- The app icon in the taskbar and tray follows your appearance colour.
-- Microphone and each person's volume go up to 500%.
+- Search bar next to the @ button on Home.
+- Settings: "Keep profile pictures moving" keeps them animated all the time.
+- Profile cards can be pure white with dark text.
+- In-game overlay: "Show as a window" so OBS can record it.
+- Drop any file on the app, also when it runs as administrator.
+- The app icon (taskbar, Start menu, desktop) follows your appearance colour, frosted glass and see-through window, and is sharper.
 
 ## Fixed
-- Screen sharing: a hard limit keeps the stream at its bitrate, also when the picture changes a lot. The bitrate is set for you (1080p 12 Mbit/s, 1440p 16).
-- The overlay and notifications no longer stop NVIDIA ShadowPlay from recording; they're kept out of capture only while you share.
-- Google Play Games no longer shows your Play Games name as the game.
-- A reconnect no longer starts the 5-minute alone timer while others are in the room.
-- Role icons show next to role names.
-- Smaller fixes: the purple orb effect no longer lags, the accent colour changes the frosted glow with a seasonal theme, rounder selection in chat, and a held message shows when it was sent.
+- Opens sooner and uses less memory, mostly while minimised or behind a game. The overlay costs the game less.
+- After an update the app comes to the front, so the glass isn't left grey.
+- The @ suggestions stay right above the typing row when pictures are attached.
+- Custom emojis show as pictures in DM previews and pinned messages.
+- Cropped GIFs keep their colours. The picture check no longer flags anime and drawings, and a banner it wrongly took down comes back.
 
 ## Removed
-- The bitrate choice in Go live.
+- The count on the @ button.
 
 ## To test
-- Screen sharing quality and bitrate in games.
-- ShadowPlay recording while Destinova runs.
-- Several reactions on one message.
-- Talking streaks and time together on profile cards.
-- Custom cursors.
+- The overlay as a window in OBS.
+- Dropping files on the app.
+- The app icon with your colour and glass.
+- The white profile card.
+- Memory use while gaming.
