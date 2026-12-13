@@ -623,6 +623,9 @@ class Alerts extends ChangeNotifier {
     if (kIsWeb) WidgetsBinding.instance.addPostFrameCallback((_) => _updateCount(force: true));
   }
 
+  /// Whether the app is in front right now, without asking the system (the website asks the browser).
+  bool _lookingNow() => kIsWeb ? pageInFront() : _inFront;
+
   Future<bool> _appInFront() async {
     if (kIsWeb) return pageInFront();
     if (Desktop.available) return await Desktop.focused() ?? _inFront;
@@ -642,11 +645,15 @@ class Alerts extends ChangeNotifier {
     String? conversation,
   }) async {
     if (quiet() || (!sound && !notify)) return;
-    final inFront = await _appInFront();
+    // Whether you're looking at the app is taken from what the app already knows (as the open chat does to mark
+    // messages read), so the sound plays at once. Asking Windows first waited behind the window's own work while you
+    // alt-tabbed away, and the message's sound came late; it also sometimes disagreed with the chat, which then
+    // stayed unread without a sound.
+    final looking = _lookingNow();
     // A new message in the chat you're looking at needs no telling.
-    if (dmId != null && inFront && openDm() == dmId) return;
+    if (dmId != null && looking && openDm() == dmId) return;
     // In the background on an iPhone with push: the push from the server tells you instead.
-    if (!inFront && pushActive()) return;
+    if (!looking && pushActive()) return;
     if (sound) {
       if (ping) {
         Sounds.instance.pinged();
@@ -654,7 +661,7 @@ class Alerts extends ChangeNotifier {
         Sounds.instance.message();
       }
     }
-    if (inFront) return;
+    if (looking && await _appInFront()) return;
     unawaited(Desktop.flash());
     if (!notify || !notificationsOn) return;
     if (ownBanners) {

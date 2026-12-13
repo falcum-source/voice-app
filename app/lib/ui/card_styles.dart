@@ -1263,38 +1263,21 @@ class _Frame extends CustomPainter {
     );
   }
 
-  /// Flakes falling, drawn like doodles: little six-armed stars with a wobble, moved frame by frame like hand-drawn
-  /// animation. They come round again where they started, so the loop doesn't jump.
+  /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump. Soft
+  /// round dots moved smoothly on every tick (the original snow: the hand-drawn, stepped flakes looked laggy).
   void _snow(Canvas canvas, Size size) {
     final scale = (size.width / 360).clamp(.35, 1.4).toDouble();
-    final count = (size.width * size.height / 3200).clamp(8, 70).round();
+    final count = (size.width * size.height / 2600).clamp(10, 90).round();
     final random = Random(7);
-    final t = _stepped;
+    final paint = Paint();
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
       final speed = 1 + random.nextInt(2); // times down the card per loop
-      final r = (2.2 + random.nextDouble() * 2.6) * scale;
-      final y = ((y0 + t * speed) % 1) * (size.height + 10) - 5;
-      final x = x0 * size.width + sin((t * speed + phase) * 2 * pi) * 6 * scale;
-      final wobble = Random(_frame * 131 + i);
-      final turn = phase * pi + (wobble.nextDouble() - .5) * .5;
-      final flake = Path();
-      for (var arm = 0; arm < 3; arm++) {
-        final angle = turn + arm * pi / 3;
-        final d = Offset(cos(angle), sin(angle)) * r * (.85 + wobble.nextDouble() * .3);
-        flake
-          ..moveTo(x - d.dx, y - d.dy)
-          ..lineTo(x + d.dx, y + d.dy);
-      }
-      canvas.drawPath(flake, _inkLine(2.6 * scale, .5));
-      canvas.drawPath(
-        flake,
-        Paint()
-          ..color = Colors.white.withValues(alpha: .9)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.3 * scale
-          ..strokeCap = StrokeCap.round,
-      );
+      final r = (1 + random.nextDouble() * 1.8) * scale;
+      final y = ((y0 + time * speed) % 1) * (size.height + 10) - 5;
+      final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 6 * scale;
+      paint.color = Colors.white.withValues(alpha: .35 + .35 * (r / (2.8 * scale)));
+      canvas.drawCircle(Offset(x, y), r, paint);
     }
   }
 
