@@ -1939,7 +1939,13 @@ class _ProfileState extends State<_Profile> {
             // A live preview of your profile card: the banner, your picture on it, your name and bio as you type it.
             const Text('PREVIEW', style: _label),
             const SizedBox(height: 8),
-            _preview(name, user?.id ?? '', picture != null),
+            // As wide as the card itself is on a computer (380 at most), so it looks like the one friends see.
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: _preview(name, user?.id ?? '', picture != null),
+              ),
+            ),
             const SizedBox(height: 4),
             Text(
               picture == null
