@@ -416,6 +416,27 @@ int _scoreOf(String query, Iterable<String> names) {
   return best;
 }
 
+enum _Content {
+  image('Images'),
+  link('Links'),
+  video('Videos'),
+  file('Files'),
+  voice('Voice');
+
+  const _Content(this.label);
+  final String label;
+
+  static final _link = RegExp(r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]', caseSensitive: false);
+
+  bool matches(ChatMessage m) => switch (this) {
+    image => [m, ...m.more].any((part) => part.hasPicture && !part.hasVideo),
+    video => m.hasVideo || m.more.any((part) => part.hasVideo),
+    link => _link.hasMatch(m.text),
+    file => m.hasFile,
+    voice => m.hasVoice,
+  };
+}
+
 class _Search extends StatefulWidget {
   const _Search({required this.state, required this.chat, required this.outer, this.from});
   final AppState state;
@@ -442,6 +463,8 @@ class _SearchState extends State<_Search> {
   // Message search.
   final _matches = MessageMatches();
   bool wholeServer = false;
+  _Content? content;
+  bool get _inDm => chat != null && !chat!.isServer;
   User? from;
   DateTime? since;
   DateTime? before;
@@ -473,6 +496,7 @@ class _SearchState extends State<_Search> {
 
   /// The sign typed in front ("@", "#" or "*"), if any.
   String? get _sign {
+    if (scope == _Scope.messages) return null;
     final text = words.text.trimLeft();
     return text.isNotEmpty && _signs.containsKey(text[0]) ? text[0] : null;
   }
@@ -487,12 +511,13 @@ class _SearchState extends State<_Search> {
   _Scope get _scope => _signs[_sign] ?? scope;
 
   List<_Scope> get _scopes => [
+    if (_inDm) _Scope.messages,
     _Scope.all,
     _Scope.people,
     if (state.dms.any((d) => d.isGroup)) _Scope.chats,
     if (state.group != null) _Scope.channels,
     if (state.groups.isNotEmpty) _Scope.servers,
-    if (chat != null) _Scope.messages,
+    if (chat != null && !_inDm) _Scope.messages,
     _Scope.settings,
   ];
 
@@ -531,6 +556,7 @@ class _SearchState extends State<_Search> {
   @override
   void initState() {
     super.initState();
+    if (_inDm && widget.from == null) scope = _Scope.messages;
     _leave; // starts listening
   }
 
@@ -556,27 +582,26 @@ class _SearchState extends State<_Search> {
   }
 
   void _changed() {
-    setState(() => selected = 0);
     _searchSoon();
   }
 
   // Messages are looked up a moment after typing stops, not at every letter.
-  void _searchSoon() {
+  void _searchSoon({bool immediate = false}) {
     _typing?.cancel();
-    _ticket++; // Drop replies even during the debounce interval.
-    more = false;
-    final wanted = chat != null && (_scope == _Scope.all || _scope == _Scope.messages) && !_at;
-    if (!wanted || (_query.length < 2 && from == null)) {
-      if (hits != null || loading) {
-        setState(() {
-          hits = null;
-          loading = false;
-          error = null;
-        });
-      }
-      return;
+    _ticket++;
+    setState(() {
+      selected = 0;
+      hits = null;
+      more = false;
+      error = null;
+      loading = _ready;
+    });
+    if (!_ready) return;
+    if (immediate) {
+      unawaited(_search());
+    } else {
+      _typing = Timer(const Duration(milliseconds: 280), _search);
     }
-    _typing = Timer(const Duration(milliseconds: 280), _search);
   }
 
   // ---- What's found ----
@@ -722,9 +747,7 @@ class _SearchState extends State<_Search> {
       for (final hit in scope == _Scope.messages ? list : list.take(4))
         _Item(
           scope: _Scope.messages,
-          title: hit.message.text.isNotEmpty
-              ? hit.message.text
-              : (hit.message.hasVideo ? '🎬 Video' : (hit.message.hasPicture ? '📷 Photo' : '')),
+          title: hit.message.text.isNotEmpty ? hit.message.text : hit.message.attachmentPreview,
           subtitle: [
             shownName(hit.message.username),
             _when(hit.message.at),
@@ -812,7 +835,11 @@ class _SearchState extends State<_Search> {
 
   // ---- Messages ----
 
-  bool get _ready => _query.isNotEmpty || from != null;
+  bool get _ready =>
+      chat != null &&
+      (_scope == _Scope.messages
+          ? _query.isNotEmpty || from != null || content != null
+          : _scope == _Scope.all && _query.length >= 2);
 
   Future<void> _search({bool next = false}) async {
     final chat = this.chat;
@@ -834,6 +861,7 @@ class _SearchState extends State<_Search> {
         groupId: wholeServer ? state.group?.id : null,
         words: text,
         from: from?.id,
+        has: content?.name,
         after: since,
         before: before,
         beforeSeq: next ? _matches.beforeSeq : null,
@@ -865,6 +893,7 @@ class _SearchState extends State<_Search> {
         if (m.seq > 0 &&
             !m.deleted &&
             m.kind == null &&
+            (content == null || content!.matches(m)) &&
             (from == null || m.userId == from!.id) &&
             (since == null || !m.at.isBefore(since!)) &&
             (before == null || m.at.isBefore(before!)) &&
@@ -907,7 +936,7 @@ class _SearchState extends State<_Search> {
     );
     if (picked == null) return;
     setState(() => from = picked);
-    unawaited(_search());
+    _searchSoon(immediate: true);
   }
 
   Future<void> _pickDay({required bool isSince}) async {
@@ -922,7 +951,7 @@ class _SearchState extends State<_Search> {
     // The start of that day here: "since" counts it in, "before" stops just before it.
     final day = DateTime(picked.year, picked.month, picked.day);
     setState(() => isSince ? since = day : before = day);
-    if (_ready) unawaited(_search());
+    _searchSoon(immediate: true);
   }
 
   // ---- Keys ----
@@ -1088,6 +1117,8 @@ class _SearchState extends State<_Search> {
                       filled: false,
                       hintText: chat == null
                           ? (wide ? 'Search people, chats, servers and settings' : 'Search')
+                          : _scope == _Scope.messages && _inDm
+                          ? 'Search this chat'
                           : wide
                           ? 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}, people and more'
                           : 'Search ${chat!.isServer ? '#' : ''}${chat!.channelName}',
@@ -1121,11 +1152,17 @@ class _SearchState extends State<_Search> {
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: _Pill(
-                label: s.label,
+                label: s == _Scope.messages && _inDm ? 'This chat' : s.label,
                 on: _scope == s,
                 onTap: () {
                   if (_at && s != _signs[_sign]) words.text = words.text.trimLeft().substring(1).trimLeft();
                   setState(() {
+                    if (s != _Scope.messages) {
+                      content = null;
+                      from = null;
+                      since = before = null;
+                      wholeServer = false;
+                    }
                     scope = s;
                     selected = 0;
                   });
@@ -1189,7 +1226,7 @@ class _SearchState extends State<_Search> {
         Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            _query.length < 2 && _scope == _Scope.messages ? 'Type to search messages.' : 'Nothing found.',
+            !_ready && _scope == _Scope.messages ? 'Type a word or choose a filter.' : 'Nothing found.',
             style: TextStyle(color: faint),
           ),
         ),
@@ -1199,7 +1236,7 @@ class _SearchState extends State<_Search> {
     final sign = _sign;
     final tip = sign != null
         ? 'Only ${_signs[sign]!.label.toLowerCase()}. Delete the $sign to search everything.'
-        : words.text.trim().isEmpty && wide
+        : words.text.trim().isEmpty && wide && !showMessages
         ? 'Tip: start with @ to find people, # for channels, * for servers.'
         : null;
 
@@ -1351,7 +1388,7 @@ class _SearchState extends State<_Search> {
   Widget _filters() {
     final chat = this.chat!;
     void again() {
-      if (_ready) unawaited(_search());
+      _searchSoon(immediate: true);
     }
 
     return Padding(
@@ -1360,6 +1397,16 @@ class _SearchState extends State<_Search> {
         spacing: 6,
         runSpacing: 6,
         children: [
+          if (!chat.isServer)
+            for (final type in _Content.values)
+              _Pill(
+                label: type.label,
+                on: content == type,
+                onTap: () {
+                  setState(() => content = content == type ? null : type);
+                  again();
+                },
+              ),
           if (chat.isServer && state.group != null) ...[
             _Pill(
               label: 'This channel',

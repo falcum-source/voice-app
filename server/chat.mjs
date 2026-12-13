@@ -919,16 +919,34 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const ms = /^\d+$/.test(String(value)) ? Number(value) : Date.parse(String(value));
     return Number.isFinite(ms) ? ms : fail(400, `That ${name} date isn’t valid.`);
   }
+  // Keep link recognition consistent with the chat renderer in markdown.dart.
+  db.function('message_has_link', { deterministic: true }, text =>
+    Number(/https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]]/i.test(text)));
   function search(req, group, channels) {
     const words = String(req.query.q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 10).map(w => w.slice(0, 100));
     const from = String(req.query.from ?? '').trim().replace(/^@/, '').slice(0, 64);
     const after = searchTime(req.query.after, 'after');
     const before = searchTime(req.query.before, 'before');
-    if (!words.length && !from) fail(400, 'Type some words to search for, or whose messages.');
+    const has = String(req.query.has ?? '');
+    if (has && !['image', 'video', 'file', 'voice', 'link'].includes(has)) fail(400, 'Unknown message filter.');
+    if (!words.length && !from && !has) fail(400, 'Type some words to search for, or whose messages.');
     const beforeSeq = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
     const ids = JSON.stringify(channels.map(c => c.id));
     const params = [ids, beforeSeq, req.user.id, req.user.id];
     let where = '';
+    if (has === 'link') {
+      where += ' AND message_has_link(m.text)';
+    } else if (has === 'file' || has === 'voice') {
+      where += ' AND EXISTS (SELECT 1 FROM pictures p WHERE p.id = m.picture_id AND p.kind = ?)';
+      params.push(has);
+    } else if (has) {
+      // Mixed albums qualify for both filters. Match before pagination, once per message.
+      where += ` AND m.picture_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pictures p WHERE p.kind IS NULL AND p.video = ?
+          AND p.id IN (SELECT m.picture_id UNION ALL SELECT value FROM json_each(m.more_pictures))
+      )`;
+      params.push(has === 'video' ? 1 : 0);
+    }
     for (const word of words) {
       where += " AND m.text LIKE ? ESCAPE '\\'";
       params.push(likeWord(word));

@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/message_search.dart';
@@ -53,7 +54,116 @@ Future<void> _frames(WidgetTester tester, [int n = 6]) async {
   }
 }
 
+class _SearchApi extends Api {
+  _SearchApi() : super('http://localhost:1');
+  final pages = <int?, SearchPage>{};
+  final requests = <(String?, String?, String)>[];
+
+  @override
+  Future<SearchPage> searchMessages({
+    String? channelId,
+    String? groupId,
+    String words = '',
+    String? from,
+    String? has,
+    DateTime? after,
+    DateTime? before,
+    int? beforeSeq,
+  }) async {
+    requests.add((channelId, has, words));
+    return pages[beforeSeq] ?? SearchPage([], encrypted: true);
+  }
+}
+
+class _Dm extends Fake implements ChannelChat {
+  @override
+  final _SearchApi api = _SearchApi();
+  @override
+  bool get isServer => false;
+  @override
+  String get channelId => 'dm';
+  @override
+  String get channelName => 'Smith';
+  @override
+  String get chatId => 'conversation';
+  @override
+  List<ChatMessage> messages = [];
+}
+
 void main() {
+  testWidgets('DM filters work without words and narrow loaded encrypted messages', (tester) async {
+    final (state, context) = await _app(tester);
+    final chat = _Dm();
+    ChatMessage message(int seq, String text, {ChatPicture? picture}) => ChatMessage(
+      id: '$seq',
+      seq: seq,
+      userId: 'a',
+      username: 'Smith#0001',
+      mine: false,
+      text: text,
+      at: DateTime.now(),
+      picture: picture,
+    );
+    chat.messages = [
+      message(1, 'Summer lake', picture: ChatPicture('p', 10, 10)),
+      message(2, 'Winter lake', picture: ChatPicture('q', 10, 10)),
+      message(3, 'Summer https://example.org'),
+    ];
+    unawaited(showMessageSearch(context, state, chat));
+    await _frames(tester);
+    await tester.tap(find.text('Images'));
+    await _frames(tester);
+    expect(chat.api.requests.single, ('dm', 'image', ''));
+    expect(find.text('Summer lake'), findsOneWidget);
+    expect(find.text('Winter lake'), findsOneWidget);
+    expect(find.text('Summer https://example.org'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'summer');
+    await _frames(tester);
+    expect(find.text('Winter lake'), findsNothing);
+    expect(find.text('Summer lake'), findsOneWidget);
+    await tester.tap(find.text('Links'));
+    await _frames(tester);
+    expect(chat.api.requests.last, ('dm', 'link', 'summer'));
+    expect(find.text('Summer https://example.org'), findsOneWidget);
+    expect(find.text('Summer lake'), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await _frames(tester);
+    await tester.tap(find.text('Links'));
+    await _frames(tester);
+    expect(find.text('Summer https://example.org'), findsNothing);
+  });
+
+  testWidgets('older results page from the server cursor even with older local hits', (tester) async {
+    final (state, context) = await _app(tester);
+    final chat = _Dm();
+    SearchHit hit(int seq) => SearchHit(
+      ChatMessage(
+        id: '$seq',
+        seq: seq,
+        userId: 'a',
+        username: 'Smith#0001',
+        mine: false,
+        text: 'https://example.org/$seq',
+        at: DateTime.now(),
+      ),
+      channelId: chat.channelId,
+      channelName: chat.channelName,
+    );
+    chat.messages = [hit(1).message, hit(2).message];
+    chat.api.pages[null] = SearchPage([hit(4)], more: true, encrypted: true);
+    chat.api.pages[4] = SearchPage([hit(3), hit(2)]);
+    unawaited(showMessageSearch(context, state, chat));
+    await _frames(tester);
+    await tester.tap(find.text('Links'));
+    await _frames(tester);
+    await tester.tap(find.text('Show older results'));
+    await _frames(tester);
+    for (final seq in [4, 3, 2, 1]) {
+      expect(find.text('https://example.org/$seq'), findsOneWidget);
+    }
+    expect(find.text('Show older results'), findsNothing);
+  });
+
   testWidgets('a mouse click on a result opens it', (tester) async {
     final (state, context) = await _app(tester);
     unawaited(showMessageSearch(context, state, null));
