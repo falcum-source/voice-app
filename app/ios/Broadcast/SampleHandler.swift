@@ -14,6 +14,10 @@ import Darwin
 #if canImport(HaishinKit)
 import HaishinKit
 #endif
+// RNNoise for the extension's own microphone on a stream (native/stream_denoise.h; test builds only, like HaishinKit).
+#if canImport(DestinovaStreamDenoise)
+import DestinovaStreamDenoise
+#endif
 import ReplayKit
 import OSLog
 import VideoToolbox
@@ -318,12 +322,13 @@ final class StreamOut: NSObject {
             url: url, name: name, place: map["where"] as? String ?? "the stream",
             width: width, height: height, fps: number("fps", 30),
             bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
+            clean: (map["clean"] as? NSNumber)?.boolValue ?? true,
             picture: StreamPicture(width: width, height: height, fit: map["fit"] as? String ?? "stretch",
                                    overlay: layer("overlay"), badge: layer("badge")),
             container: container)
     }
 
-    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool,
+    private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool,
                  picture: StreamPicture, container: URL) {
         self.picture = picture
         self.url = url
@@ -334,7 +339,7 @@ final class StreamOut: NSObject {
         self.fps = fps
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
-        voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic)
+        voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
     }
 
@@ -342,17 +347,20 @@ final class StreamOut: NSObject {
         var video = VideoCodecSettings(
             videoSize: CGSize(width: width, height: height),
             bitRate: bitrate,
-            profileLevel: kVTProfileLevel_H264_Main_AutoLevel as String,
+            // High: a sharper picture for the same bitrate than Main (every phone that runs the app can encode it).
+            profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
             scalingMode: .letterbox,
             bitRateMode: .average,
             maxKeyFrameIntervalDuration: 2)
         if fps <= 30 { video.frameInterval = VideoCodecSettings.frameInterval30 }
+        // A constant bitrate (iOS 16 and newer), as OBS sends: with an average one the encoder sent far less than asked
+        // (2 Mbit/s for 1080p) on calm pictures, so YouTube warned and every movement turned blocky.
+        if #available(iOS 16.0, *) { video.bitRateMode = .constant }
         stream.videoSettings = video
         var audio = stream.audioSettings
         audio.bitRate = 128_000
         stream.audioSettings = audio
-        // Sends less on slow internet, and back up to the chosen quality when it can.
-        stream.bitrateStrategy = IOStreamVideoAdaptiveBitRateStrategy(mamimumVideoBitrate: bitrate)
+        // The bitrate stays as chosen, as in OBS: lowering it whenever the connection hiccuped made the picture blocky.
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         queue.async {
@@ -540,9 +548,11 @@ final class StreamPicture {
         default: break // "stretch": the whole screen fills the picture
         }
         let w = e.width * sx, h = e.height * sy
-        image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
-            .concatenating(CGAffineTransform(scaleX: sx, y: sy))
-            .concatenating(CGAffineTransform(translationX: (size.width - w) / 2, y: (size.height - h) / 2)))
+        // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
+        image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+        let scaled = image.extent
+        image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = image.composited(over: black)
         if let overlay = overlay { picture = overlay.composited(over: picture) }
         if let badge = badge, case let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds, now.isFinite {
@@ -597,10 +607,22 @@ final class StreamVoice {
     private var mic = [Float](repeating: 0, count: StreamVoice.ring)
     private var micWritten: UInt64 = 0
     private var micReadAt = -1.0
+    // Noise removal on the extension's microphone (out of voice): RNNoise on each 10 ms, collected here first.
+    private var pending: [Float] = []
+    #if canImport(DestinovaStreamDenoise)
+    private var denoise: OpaquePointer?
+    #endif
 
-    init(path: String, wanted: Bool) {
+    /// [clean]: noise removal on the extension's own microphone (the call's is already cleaned).
+    init(path: String, wanted: Bool, clean: Bool) {
         self.wanted = wanted
         guard wanted else { return }
+        #if canImport(DestinovaStreamDenoise)
+        if clean {
+            denoise = stream_denoise_create(2)
+            pending.reserveCapacity(480)
+        }
+        #endif
         let size = MemoryLayout<UInt64>.size + StreamVoice.ring * MemoryLayout<Float>.size
         let fd = open(path, O_RDWR | O_CREAT, 0o644)
         guard fd >= 0 else { return }
@@ -615,6 +637,28 @@ final class StreamVoice {
 
     deinit {
         if let map = map { munmap(map, MemoryLayout<UInt64>.size + StreamVoice.ring * MemoryLayout<Float>.size) }
+        #if canImport(DestinovaStreamDenoise)
+        if let denoise = denoise { stream_denoise_free(denoise) }
+        #endif
+    }
+
+    /// One 48 kHz sample of the extension's microphone into the ring, through the noise removal when it's on.
+    private func putMic(_ sample: Float) {
+        #if canImport(DestinovaStreamDenoise)
+        if let denoise = denoise {
+            pending.append(sample)
+            guard pending.count >= 480 else { return }
+            pending.withUnsafeMutableBufferPointer { stream_denoise_process(denoise, $0.baseAddress, 480) }
+            for cleaned in pending {
+                mic[Int(micWritten % UInt64(StreamVoice.ring))] = cleaned
+                micWritten += 1
+            }
+            pending.removeAll(keepingCapacity: true)
+            return
+        }
+        #endif
+        mic[Int(micWritten % UInt64(StreamVoice.ring))] = sample
+        micWritten += 1
     }
 
     /// Sound as 16-bit values held as floats, one array per channel (at most two).
@@ -675,8 +719,7 @@ final class StreamVoice {
         let count = Double(first.count)
         while t < count {
             let i = Int(t)
-            mic[Int(micWritten % UInt64(StreamVoice.ring))] = (first[i] + second[i]) * 0.5
-            micWritten += 1
+            putMic((first[i] + second[i]) * 0.5)
             t += step
         }
     }

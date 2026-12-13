@@ -149,6 +149,17 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   : 'In a voice room it’s your call microphone: muted there, muted on the stream too.',
             ),
           ),
+          if (isIOS)
+            AppSwitchTile(
+              value: out.clean,
+              onChanged: busy || !out.mic ? null : out.setClean,
+              secondary: const Icon(Icons.graphic_eq_rounded),
+              title: const Text('Noise removal'),
+              subtitle: const Text(
+                'Takes out background noise, typing and tapping from your voice. In a voice room your call’s own '
+                'noise removal is used.',
+              ),
+            ),
         ]),
         SettingsSection('Where to', [
           Padding(
@@ -223,7 +234,10 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               enabled: !busy,
               leading: Icon(out.quality == q ? Icons.radio_button_checked : Icons.radio_button_unchecked),
               title: Text(q.label),
-              subtitle: Text('Up to ${(q.bitrate / 1e6).toStringAsFixed(1)} Mbit/s (less on slow internet)'),
+              subtitle: Text(
+                '${(StreamOut.bitrateFor(site, q) / 1e6).toStringAsFixed(0)} Mbit/s'
+                '${q.height > 1080 ? (site == StreamSite.twitch ? ' · Twitch shows at most 1080p' : ' · sharpest on YouTube') : ''}',
+              ),
               onTap: () => out.save(quality: q),
             ),
         ]),
