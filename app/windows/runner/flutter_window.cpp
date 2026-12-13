@@ -672,7 +672,52 @@ void FlutterWindow::OnDestroy() {
 namespace {
 // The timer that hands unused memory back to Windows while the window is away (see MessageHandler).
 constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
+// The timer that checks, while another window is in use, whether this one can still be seen (see MessageHandler).
+constexpr UINT_PTR kCoveredTimer = 0x44434F;
+bool window_covered = false;
+
+// The window's visible bounds: without the invisible resize borders Windows 10 and 11 add around a window.
+RECT VisibleBounds(HWND window) {
+  RECT r{};
+  if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(window, &r);
+  return r;
+}
+
+// Whether other windows hide all of [window]'s part of the screens. Only windows that are surely solid count: one
+// that may be see-through (layered or click-through, e.g. overlays) or that Windows keeps hidden (cloaked, e.g. on
+// another virtual desktop) doesn't, so the answer is "covered" only when nothing of the window can show.
+bool FullyCovered(HWND window) {
+  RECT mine = VisibleBounds(window);
+  const RECT screens{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                     GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                     GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+  if (!IntersectRect(&mine, &mine, &screens)) return false;
+  HRGN left = CreateRectRgnIndirect(&mine);
+  if (!left) return false;
+  bool covered = false;
+  for (HWND above = GetWindow(window, GW_HWNDPREV); above && !covered; above = GetWindow(above, GW_HWNDPREV)) {
+    if (!IsWindowVisible(above) || IsIconic(above)) continue;
+    if (GetWindowLongPtr(above, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) continue;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+    const RECT r = VisibleBounds(above);
+    HRGN cover = CreateRectRgnIndirect(&r);
+    if (!cover) continue;
+    covered = CombineRgn(left, left, cover, RGN_DIFF) == NULLREGION;
+    DeleteObject(cover);
+  }
+  DeleteObject(left);
+  return covered;
+}
 }  // namespace
+
+void FlutterWindow::SetCovered(bool covered) {
+  if (covered == window_covered) return;
+  window_covered = covered;
+  if (desktop_channel_) {
+    desktop_channel_->InvokeMethod("windowCovered", std::make_unique<flutter::EncodableValue>(covered));
+  }
+}
 
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
@@ -701,6 +746,26 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     } else {
       KillTimer(hwnd, kTrimMemoryTimer);
     }
+  }
+  // Behind another window, it's checked every second whether any of it still shows: pictures that keep moving behind
+  // other windows ("Keep profile pictures moving") stop while it's fully covered, e.g. by a game. Back in front (or
+  // minimised: Flutter stops them then anyway), it counts as seen again.
+  if (message == WM_ACTIVATE) {
+    if (LOWORD(wparam) == WA_INACTIVE) {
+      SetTimer(hwnd, kCoveredTimer, 1000, nullptr);
+    } else {
+      KillTimer(hwnd, kCoveredTimer);
+      SetCovered(false);
+    }
+  }
+  if (message == WM_TIMER && wparam == kCoveredTimer) {
+    if (GetForegroundWindow() == hwnd) {
+      KillTimer(hwnd, kCoveredTimer);
+      SetCovered(false);
+    } else {
+      SetCovered(IsWindowVisible(hwnd) && !IsIconic(hwnd) && FullyCovered(hwnd));
+    }
+    return 0;
   }
   if (message == WM_TIMER && wparam == kTrimMemoryTimer) {
     if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetForegroundWindow() != hwnd) {

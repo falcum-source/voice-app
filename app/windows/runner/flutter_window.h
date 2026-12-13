@@ -43,6 +43,8 @@ class FlutterWindow : public Win32Window {
 
   // Puts the see-through glass the app last asked for back on the window (Windows sometimes drops it).
   void ReapplyGlass();
+  // Tells the app whether the window is fully covered by other windows ("windowCovered"), when that changes.
+  void SetCovered(bool covered);
 
   // True full screen while watching a stream or camera big (lib/ui/screen_share.dart): the window covers the whole
   // monitor, taskbar included, without its frame; off puts the window back where and how it was. The glass is put

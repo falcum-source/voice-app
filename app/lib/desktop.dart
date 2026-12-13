@@ -25,6 +25,14 @@ class Desktop {
   static void Function(String target)? _onBannerClicked;
   static void Function(List<String> paths)? _onFilesDropped;
 
+  /// True while other windows hide all of the app's window (checked while another window is in use).
+  static final covered = ValueNotifier<bool>(false);
+
+  /// Starts hearing [covered].
+  static void watchCovered() {
+    if (available) _listen();
+  }
+
   /// The in-game chat's window asked to close (Alt+F4 in it).
   static void Function()? onGameChatCloseAsked;
 
@@ -37,6 +45,7 @@ class Desktop {
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
     if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
     if (call.method == 'gameChatCloseAsked') onGameChatCloseAsked?.call();
+    if (call.method == 'windowCovered') covered.value = call.arguments == true;
     if (call.method == 'filesDropped' && call.arguments is List) {
       _onFilesDropped?.call([for (final path in call.arguments as List) if (path is String) path]);
     }

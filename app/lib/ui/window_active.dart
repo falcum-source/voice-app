@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../desktop.dart';
 import '../device_heat.dart';
 import 'cursors.dart';
 import 'theme.dart' show Appearance;
@@ -17,19 +18,32 @@ import 'theme.dart' show Appearance;
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
 final windowActive = ValueNotifier<bool>(true);
 
-/// True while the app can be seen, even behind another window that has the keyboard; false minimized or hidden (on a
-/// phone: in the background).
+/// True while the app can be seen, even behind another window that has the keyboard; false minimized, hidden or (the
+/// Windows app) fully covered by other windows (on a phone: in the background).
 final windowShown = ValueNotifier<bool>(true);
 
 AppLifecycleListener? _listener;
+AppLifecycleState? _state;
 
 void _lifecycle(AppLifecycleState state) {
+  _state = state;
   windowActive.value = state == AppLifecycleState.resumed;
-  windowShown.value = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+  _syncShown();
+}
+
+void _syncShown() {
+  final state = _state;
+  windowShown.value =
+      (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
+      !Desktop.covered.value;
 }
 
 /// Keeps [windowActive] and [windowShown] up to date. Called once when the app starts.
 void watchWindowActive() {
+  if (_listener == null) {
+    Desktop.watchCovered();
+    Desktop.covered.addListener(_syncShown);
+  }
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null) _lifecycle(now);
