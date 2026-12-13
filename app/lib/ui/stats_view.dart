@@ -1,5 +1,5 @@
-// For Destinova's admins: how many people signed up, are online, in voice and active, and growth charts over time
-// (growth_view.dart). Refreshes itself every 15 seconds while open.
+// For Destinova's admins: how many people signed up, are online, in voice and active, the sign-ups of the last 30
+// days, and growth charts over time (growth_view.dart). Refreshes itself every 15 seconds while open.
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -86,6 +86,11 @@ class _StatsScreenState extends State<StatsScreen> {
             ('Servers', s['servers'], Icons.dns_rounded, accent),
             ('Group chats', s['groupChats'], Icons.groups_rounded, accent),
             ('DMs', s['dms'], Icons.person_rounded, accent),
+          ]),
+          SettingsSection('Sign-ups, last 30 days', [
+            _SignupChart([
+              for (final d in s['signupsPerDay'] as List) (d['day'] as String, (d['count'] as num).toInt()),
+            ]),
           ]),
           const GrowthSection(),
           SettingsSection('Newest accounts', [
@@ -330,4 +335,56 @@ class _Tiles extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// A bar per day; hover or hold a bar for its date and count.
+class _SignupChart extends StatelessWidget {
+  const _SignupChart(this.days);
+  final List<(String, int)> days;
+
+  @override
+  Widget build(BuildContext context) {
+    final most = days.fold(0, (a, d) => d.$2 > a ? d.$2 : a);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      child: Column(
+        children: [
+          SizedBox(
+            height: 120,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (final (day, count) in days)
+                  Expanded(
+                    child: Tooltip(
+                      message: '$day: $count',
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                        child: Container(
+                          height: most == 0 ? 2 : 2 + 118 * count / most,
+                          decoration: BoxDecoration(
+                            color: count == 0 ? mutedText.withValues(alpha: .25) : accent,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Text(days.first.$1.substring(5), style: const TextStyle(color: mutedText, fontSize: 11)),
+              const Spacer(),
+              Text('most in a day: $most', style: const TextStyle(color: mutedText, fontSize: 11)),
+              const Spacer(),
+              Text('today', style: const TextStyle(color: mutedText, fontSize: 11)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
