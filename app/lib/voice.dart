@@ -614,7 +614,11 @@ class VoiceController extends ChangeNotifier {
     _headsetTimer?.cancel();
     _headsetTimer = Timer(const Duration(milliseconds: 800), () async {
       if ((_room == null && !connecting) || !_gameAudioAsked) return;
-      if (await iphoneHeadset() == iphoneGameAudio.value) return;
+      final headset = await iphoneHeadset();
+      if (headset == iphoneGameAudio.value) return;
+      // A headset that game audio mode can't play on stays a call (audio_mode.dart, iphoneGameLostHeadset).
+      if (headset && await iphoneHeadsetCallOnly()) return;
+      if (!headset) iphoneGameLostHeadset();
       await applyAudioMode(gameAudio: true);
       // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
       await PhoneAudio.instance.modeChanged();
