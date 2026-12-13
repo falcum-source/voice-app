@@ -1653,9 +1653,6 @@ class _Playing extends StatefulWidget {
   final String userId;
   final Api api;
 
-  // Others' icons, by their id (they don't change for an id).
-  static final icons = <String, Future<Uint8List?>>{};
-
   @override
   State<_Playing> createState() => _PlayingState();
 }
@@ -1684,12 +1681,7 @@ class _PlayingState extends State<_Playing> {
   );
 
   // Someone else's program icon, from the server (yours comes with your activity).
-  Future<Uint8List?>? get _icon {
-    final id = widget.activity.iconId;
-    if (id == null) return null;
-    if (_Playing.icons.length > 100) _Playing.icons.clear();
-    return _Playing.icons[id] ??= widget.api.activityIcon(widget.userId, id).catchError((Object _) => null);
-  }
+  Future<Uint8List?>? get _icon => activityIconOf(widget.api, widget.userId, widget.activity);
 
   @override
   Widget build(BuildContext context) {

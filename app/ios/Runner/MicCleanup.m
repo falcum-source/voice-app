@@ -1139,7 +1139,10 @@ static int dfnFilter(void *ctx, float *frame) {
   mic_denoise_set(&_denoise, 0);
   mic_denoise_set(&_denoise, MIN(strength, 1));
   _dfnUse.wanted = dfnModelFor(_usedEngine);
-  mic_denoise_set_filter(&_denoise, _dfnUse.wanted >= 0 ? dfnFilter : NULL, &_dfnUse, _usedEngine == 2);
+  // Standard (engine 2) runs RNNoise on the sound after DeepFilterNet. Not in call mode: Apple's call processing has
+  // already taken the noise out there, and a third noise removal on top of two made voices sound robotic (since
+  // 2026-12-10, when every iPhone got Standard). RNNoise then only listens (for the gate), as it did before.
+  mic_denoise_set_filter(&_denoise, _dfnUse.wanted >= 0 ? dfnFilter : NULL, &_dfnUse, _usedEngine == 2 && !_wasCall);
   _dfnAtten = -1;
   // The voice engine's samples are 16-bit values held as floats.
   _openLevel = 32768 * powf(10, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);

@@ -1,5 +1,6 @@
 // Custom statuses: the short line (an emoji and a few words, "🎮 Playing Valorant") people set to show under their name
 // on their profile card, in member, friend and DM lists, and in their own bar at the bottom left.
+import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -36,10 +37,15 @@ class CustomStatusLine extends StatelessWidget {
 /// the game they're in, else "Streaming now"), "Live on Twitch" ([live]: a channel they linked is live), "Playing
 /// Hollow Knight" ([activity]: a game), or an app they added by its own text. Nothing when they're doing none of it.
 class ActivityLine extends StatelessWidget {
-  const ActivityLine({super.key, this.activity, this.streaming = false, this.live});
+  const ActivityLine({super.key, this.activity, this.streaming = false, this.live, this.userId, this.api});
   final Activity? activity;
   final bool streaming;
   final LiveStream? live;
+
+  /// Whose activity it is and the server to ask, for the program's own icon (as on their profile card). Without
+  /// them, or while it loads, a plain one shows.
+  final String? userId;
+  final Api? api;
 
   /// Whether there's anything to show for these.
   static bool has(Activity? activity, bool streaming, LiveStream? live) =>
@@ -50,18 +56,37 @@ class ActivityLine extends StatelessWidget {
     final activity = this.activity;
     if (!has(activity, streaming, live)) return const SizedBox.shrink();
     final onAir = streaming || live != null;
+    final plain = Icon(
+      onAir
+          ? Icons.live_tv_rounded
+          : activity!.kind == 'using'
+          ? Icons.apps_rounded
+          : Icons.sports_esports_rounded,
+      size: 14,
+      color: onAir ? danger : mutedText,
+    );
+    Widget picture(Uint8List png) => ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: Image.memory(png, width: 14, height: 14, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+    );
+    final loading = onAir || api == null || userId == null ? null : activityIconOf(api!, userId!, activity!);
+    final Widget icon;
+    if (onAir) {
+      icon = plain;
+    } else if (activity!.icon case final mine?) {
+      icon = picture(mine);
+    } else if (loading != null) {
+      icon = FutureBuilder<Uint8List?>(
+        future: loading,
+        builder: (context, got) => got.data == null ? plain : picture(got.data!),
+      );
+    } else {
+      icon = plain;
+    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(
-          onAir
-              ? Icons.live_tv_rounded
-              : activity!.kind == 'using'
-              ? Icons.apps_rounded
-              : Icons.sports_esports_rounded,
-          size: 14,
-          color: onAir ? danger : mutedText,
-        ),
+        icon,
         const SizedBox(width: 4),
         Flexible(
           child: Text(
@@ -82,6 +107,18 @@ class ActivityLine extends StatelessWidget {
       ],
     );
   }
+}
+
+// Others' program icons, by their id (they don't change for an id), shared by the profile card and the small lines.
+final _activityIcons = <String, Future<Uint8List?>>{};
+
+/// The program icon of someone else's [activity] from the server (null when it has none; the future gives null when
+/// it can't be had). Kept, so each icon is only fetched once.
+Future<Uint8List?>? activityIconOf(Api api, String userId, Activity activity) {
+  final id = activity.iconId;
+  if (id == null) return null;
+  if (_activityIcons.length > 100 && !_activityIcons.containsKey(id)) _activityIcons.clear();
+  return _activityIcons[id] ??= api.activityIcon(userId, id).catchError((Object _) => null);
 }
 
 /// When a custom status clears itself: the choices, and how long each is from now (null: never).
