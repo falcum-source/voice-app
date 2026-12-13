@@ -48,6 +48,8 @@ if ENV['TEST_APP'] != 'false'
     use_frameworks!
 
     pod 'HaishinKit', '1.9.9'
+    # RNNoise for the extension's own microphone on a stream (native/stream_denoise.h).
+    pod 'DestinovaStreamDenoise', :path => '../native'
   end
 else
   # A Pods folder kept from a test build: its settings for the extension mustn't reach a live build.

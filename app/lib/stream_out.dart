@@ -32,12 +32,16 @@ enum StreamSite {
   final String server;
 }
 
-/// How the stream is sent: size, frames per second and the most it sends (it sends less on slow internet).
+/// How the stream is sent: size, frames per second and its bitrate. The bitrate stays the same all the time (as OBS
+/// does), high enough that fast games don't turn blocky. 1440p is sent even from a smaller screen: YouTube gives a
+/// 1440p stream a better encoding, so it looks sharper than a 1080p one even when watched at 1080p.
 enum StreamQuality {
-  p720('720p, 30 fps', 1280, 720, 30, 3500000),
-  p720fps60('720p, 60 fps', 1280, 720, 60, 4500000),
-  p1080('1080p, 30 fps', 1920, 1080, 30, 6000000),
-  p1080fps60('1080p, 60 fps', 1920, 1080, 60, 8000000);
+  p720('720p, 30 fps', 1280, 720, 30, 4500000),
+  p720fps60('720p, 60 fps', 1280, 720, 60, 6000000),
+  p1080('1080p, 30 fps', 1920, 1080, 30, 8000000),
+  p1080fps60('1080p, 60 fps', 1920, 1080, 60, 12000000),
+  p1440('1440p, 30 fps', 2560, 1440, 30, 16000000),
+  p1440fps60('1440p, 60 fps', 2560, 1440, 60, 24000000);
 
   const StreamQuality(this.label, this.width, this.height, this.fps, this.bitrate);
   final String label;
@@ -53,6 +57,9 @@ enum StreamFit {
   const StreamFit(this.label);
   final String label;
 }
+
+/// Twitch drops streams sent faster than this.
+const twitchMaxBitrate = 8000000;
 
 class StreamOut extends ChangeNotifier {
   StreamOut._() {
@@ -99,13 +106,16 @@ class StreamOut extends ChangeNotifier {
 
   // Saved on the phone only.
   static const _siteKey = 'streamOut.site', _qualityKey = 'streamOut.quality', _micKey = 'streamOut.mic';
-  static const _fitKey = 'streamOut.fit';
+  static const _fitKey = 'streamOut.fit', _cleanKey = 'streamOut.clean';
   static String _keyKey(StreamSite s) => 'streamOut.key.${s.name}';
   static const _serverKey = 'streamOut.server';
 
   StreamQuality quality = StreamQuality.p720;
   StreamFit fit = StreamFit.stretch;
   bool mic = true;
+
+  /// Noise removal on your voice when you're not in a voice room (iPhone; in one, the call's clean-up is used).
+  bool clean = true;
   final keys = <StreamSite, String>{};
   String server = '';
   bool _loaded = false;
@@ -117,6 +127,7 @@ class StreamOut extends ChangeNotifier {
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
     mic = prefs.getBool(_micKey) ?? true;
     fit = StreamFit.values.asNameMap()[prefs.getString(_fitKey)] ?? StreamFit.stretch;
+    clean = prefs.getBool(_cleanKey) ?? true;
     for (final s in StreamSite.values) {
       keys[s] = prefs.getString(_keyKey(s)) ?? '';
     }
@@ -154,6 +165,12 @@ class StreamOut extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setClean(bool on) async {
+    clean = on;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool(_cleanKey, on);
+  }
+
   /// Your voice on the stream (while streaming too).
   Future<void> setMic(bool on) async {
     mic = on;
@@ -163,6 +180,10 @@ class StreamOut extends ChangeNotifier {
       if (isAndroid) await _channel.invokeMethod('mic', on);
     } catch (_) {}
   }
+
+  /// The bitrate sent to [site]: the quality's, at most Twitch's limit there.
+  static int bitrateFor(StreamSite site, StreamQuality q) =>
+      site == StreamSite.twitch && q.bitrate > twitchMaxBitrate ? twitchMaxBitrate : q.bitrate;
 
   /// The full address the stream goes to, or null when something is missing.
   String? get address {
@@ -204,9 +225,10 @@ class StreamOut extends ChangeNotifier {
         'width': quality.width,
         'height': quality.height,
         'fps': quality.fps,
-        'bitrate': quality.bitrate,
+        'bitrate': bitrateFor(site, quality),
         'mic': mic,
         if (isIOS) 'fit': fit.name,
+        if (isIOS) 'clean': clean,
         if (layer != null) 'overlay': layer.png,
         if (layer != null) 'overlayRect': layer.rect,
         if (badge != null) 'badge': badge.png,
