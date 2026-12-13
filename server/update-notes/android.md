@@ -1,19 +1,15 @@
-<!-- id: 2026-12-13-release -->
+<!-- id: 2026-12-13-android-screen-player -->
 ## Added
-- Search bar next to the @ button on Home.
-- Settings: "Keep profile pictures moving" keeps them animated all the time.
-- Profile cards can be pure white with dark text.
+- Keep watching a screen share in picture-in-picture when you switch apps.
+- The new app can help you remove the old copy.
+- Home search opens from the search bar.
+- Hold mute or deafen to pick your microphone or speakers.
+- Profile badges are smaller. Tap or hover to see their names.
+- Added a Supporter badge.
+- Moderators can move people into private voice rooms.
 
 ## Fixed
-- Uses less battery and memory in the background.
-- The @ suggestions stay right above the typing row when pictures are attached.
-- Custom emojis show as pictures in DM previews and pinned messages.
-- Cropped GIFs keep their colours. The picture check no longer flags anime and drawings, and a banner it wrongly took down comes back.
-
-## Removed
-- The count on the @ button.
-
-## To test
-- The search bar on Home.
-- The white profile card.
-- Keep profile pictures moving.
+- The chosen microphone stays selected.
+- Fixed profile banner sizing and round avatars.
+- Reduced background work in the DM list.
+- Screen sharing stops immediately.

@@ -1,13 +1,12 @@
-<!-- id: 2026-12-13-iphone -->
+<!-- id: 2026-12-13-ios-screen-player -->
 ## Added
-- The Home search now opens right out of the search bar.
+- Keep watching a screen share in picture-in-picture when you switch apps.
+- Hold mute or deafen to pick your microphone or speakers.
+- Profile badges are smaller. Tap or hover to see their names.
+- Added a Supporter badge.
+- Moderators can move people into private voice rooms.
 
 ## Fixed
-- The microphone you pick stays picked, and the mic list shows which one is recording.
-- Sharing your screen with sound no longer picks up the call's own voices.
-- The home screen icon now changes reliably to match your colour.
-- The DM list uses less memory and battery. Moving emojis in its previews no longer play all the time.
-
-## To test
-- Picking a microphone in a call.
-- Sharing your screen with sound in a call.
+- Clearer calls on speaker and louder calls on Bluetooth headsets.
+- The iPad keyboard no longer covers chat while watching a stream.
+- Screen sharing stops immediately.
