@@ -1539,7 +1539,7 @@ class VoiceController extends ChangeNotifier {
   Timer? _playCheck;
   final _playStuck = <String, ({int packets, int times})>{};
   final _playNothing = <String, int>{};
-  final _playFine = <String>{};
+  final _playChecked = <String>{};
 
   /// A watched H.265 or AV1 screen that arrives but never shows a frame (a WebRTC library or graphics driver whose
   /// decoder doesn't work): after 6 seconds of that, this app tells the room it doesn't play that codec, and the
@@ -1552,13 +1552,13 @@ class VoiceController extends ChangeNotifier {
     _playCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
       if (reading) return;
       final watched = _watchedInBetter();
-      final todo = watched.where((p) => !_playFine.contains(p.sid)).toList();
+      final todo = watched.where((p) => !_playChecked.contains(p.sid)).toList();
       if (todo.isEmpty) {
         timer.cancel();
         if (_playCheck == timer) _playCheck = null;
         _playStuck.clear();
         _playNothing.clear();
-        if (watched.isEmpty) _playFine.clear();
+        if (watched.isEmpty) _playChecked.clear();
         return;
       }
       reading = true;
@@ -1568,7 +1568,7 @@ class VoiceController extends ChangeNotifier {
           final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
           num n(String key) => v?[key] is num ? v![key] as num : num.tryParse('${v?[key]}') ?? 0;
           if (n('framesDecoded') > 0) {
-            _playFine.add(pub.sid);
+            _playChecked.add(pub.sid);
             _playStuck.remove(pub.sid);
             _playNothing.remove(pub.sid);
             continue;
@@ -1583,6 +1583,15 @@ class VoiceController extends ChangeNotifier {
           _playStuck[pub.sid] = (packets: packets, times: times);
           if (times >= 3 && packets > 100 || nothing >= 4) {
             final codec = pub.mimeType.toLowerCase().substring(6);
+            // Keep the trial on HEVC so an H.264 republish cannot mask a failed test.
+            if (codec == 'h265' && testingH265) {
+              playTrouble = 'H.265 trial had no picture after $packets packets '
+                  '(${v?['decoderImplementation'] ?? 'no decoder'}). Staying on H.265.';
+              debugPrint('Watching: $playTrouble');
+              _playChecked.add(pub.sid);
+              notifyListeners();
+              continue;
+            }
             _wontPlay.add(codec);
             playTrouble = nothing >= 4
                 ? '${_codecName(codec)} never arrived here (the voice server sends it only to an app that takes '
@@ -2107,14 +2116,17 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The bitrate a screen shared at [quality] goes out at, before the call's limit (kbit/s).
-  int kbpsFor(ScreenQuality quality) => screenKbps ?? quality.kbps;
+  int kbpsFor(ScreenQuality quality) {
+    final rate = screenKbps ?? quality.kbps;
+    return testingH265 ? min(rate, 40000) : rate; // HEVC Main tier, level 5.1
+  }
 
-  /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first. Nobody chooses: the
-  /// app takes the best one this computer's graphics card makes, the voice server takes and everyone watching plays,
-  /// and H.264 otherwise. Only one stream ever goes out: while someone watches who can't play it, the screen is
-  /// shared in a codec they all play instead (see [_checkScreenCodec]). H.265 is left out until it works again
-  /// (add 'h265' after 'av1' to bring it back).
-  static const _autoCodecs = ['av1'];
+  // The H.265 trial must exercise HEVC even on PCs with AV1 hardware.
+  static bool get testingH265 => WebRtcLibrary.trials.any(
+    (t) => t.id == WebRtcLibrary.inUse && t.name.startsWith('webrtc-win-h265-playback'),
+  );
+
+  static List<String> get _autoCodecs => testingH265 ? const ['h265'] : const ['av1'];
 
   /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
   /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and
@@ -2356,6 +2368,12 @@ class VoiceController extends ChangeNotifier {
         }
         if (!timer.isActive) return; // shared anew or stopped while this was read
         timer.cancel();
+        if (codec == 'h265' && testingH265) {
+          codecTrouble[codec] = trouble;
+          debugPrint('H.265 trial failed: $trouble. Keeping the publication for diagnostics.');
+          notifyListeners();
+          return;
+        }
         debugPrint('Screen: ${_codecName(codec)} isn’t working ($trouble); sharing in another codec instead');
         _codecFailed.add(codec);
         codecTrouble[codec] = trouble;
@@ -3703,7 +3721,7 @@ class VoiceController extends ChangeNotifier {
     _playCheck = null;
     _playStuck.clear();
     _playNothing.clear();
-    _playFine.clear();
+    _playChecked.clear();
     watchingOwnScreen = false;
     _live = null;
     _liveCheck?.cancel();

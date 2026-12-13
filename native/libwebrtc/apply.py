@@ -64,6 +64,20 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
 # frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
 # made the picture blocky.
 h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
+# Level 4.0 permits 66,846,720 luma samples/s. Even 1080p60 needs
+# 124,416,000. Let the MFT choose the level from size, rate and bitrate.
+replace_once(h265_encoder,
+             '  output_type_->SetUINT32(MF_MT_MPEG2_LEVEL, 120);   // Level 4.0\n',
+             '')
+# Main tier level 5.1 covers 1440p60 and up to 40 Mbps.
+replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
+             '{"level-id", "120"}})};  // Level 4.0',
+             '{"level-id", "153"}})};  // Level 5.1')
+# Never prepend parameter sets from a previous encoder configuration.
+replace_once(h265_encoder,
+             '  is_async_ = false;\n  pending_input_requests_ = 0;\n  frame_timing_.clear();\n  last_timing_ = FrameTiming();\n',
+             '  is_async_ = false;\n  pending_input_requests_ = 0;\n  frame_timing_.clear();\n  last_timing_ = FrameTiming();\n'
+             '  vps_.clear();\n  sps_.clear();\n  pps_.clear();\n')
 replace_once(h265_encoder,
              'HRESULT WmfH265Encoder::ConfigureOutputType() {\n'
              '  HRESULT hr = MFCreateMediaType(&output_type_);\n',
@@ -81,7 +95,7 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
-             '      var.ulVal = 60 * 60;  // key frames only when WebRTC asks: they are big\n'
+             '      var.ulVal = 2 * frame_rate_;  // recovery if the driver ignores an IDR request\n'
              '      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
