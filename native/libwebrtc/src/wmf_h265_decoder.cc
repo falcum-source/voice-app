@@ -48,6 +48,9 @@ constexpr int kMaxFramesWithoutPicture = 90;
 constexpr int kMaxGpuErrors = 3;
 // Pictures taken out per frame at most (one is usual).
 constexpr int kMaxDrains = 16;
+// Media Foundation's AV1 ("AV01"), written out: older Windows SDKs don't name it.
+const GUID kMfVideoFormatAv1 = {0x31305641, 0x0000, 0x0010,
+                                {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 
 // The first synchronous decoder that takes H.265 (Microsoft's, from the HEVC Video Extensions; hardware decoders are
 // asynchronous and need a different way of driving, so they are left out). Activated and with its input type set.
@@ -86,6 +89,11 @@ HRESULT FindDecoder(const GUID& subtype, Microsoft::WRL::ComPtr<IMFTransform>* o
                       SUCCEEDED(type->SetUINT32(MF_MT_INTERLACE_MODE,
                                                 MFVideoInterlace_Progressive)) &&
                       SUCCEEDED(transform->SetInputType(0, type.Get(), 0));
+    if (!takes_hevc && !async && type && IsEqualGUID(subtype, kMfVideoFormatAv1)) {
+      // AV1: a decoder that wants the picture's size with its input type (the real one follows with the stream).
+      takes_hevc = SUCCEEDED(MFSetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, 1920, 1080)) &&
+                   SUCCEEDED(transform->SetInputType(0, type.Get(), 0));
+    }
     LPWSTR name = nullptr;
     UINT32 name_len = 0;
     activate[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &name_len);
@@ -204,10 +212,28 @@ bool ForceFfmpeg() {
 
 }  // namespace
 
-WmfH265Decoder::WmfH265Decoder(bool h264) : h264_(h264) {}
+WmfH265Decoder::WmfH265Decoder(bool h264, bool av1) : h264_(h264 || av1), av1_(av1) {}
 
 const GUID& WmfH265Decoder::Subtype() const {
-  return h264_ ? MFVideoFormat_H264 : MFVideoFormat_HEVC;
+  return av1_ ? kMfVideoFormatAv1 : h264_ ? MFVideoFormat_H264 : MFVideoFormat_HEVC;
+}
+
+bool WmfH265Decoder::IsAv1Supported() {
+  static std::once_flag once;
+  static bool supported = false;
+  std::call_once(once, [] {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+      Microsoft::WRL::ComPtr<IMFTransform> decoder;
+      supported = SUCCEEDED(FindDecoder(kMfVideoFormatAv1, &decoder));
+      decoder.Reset();
+      MFShutdown();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    RTC_LOG(LS_INFO) << "Windows AV1 decoder (AV1 Video Extension) "
+                     << (supported ? "found" : "not found");
+  });
+  return supported;
 }
 
 bool WmfH265Decoder::IsH264Supported() {
@@ -288,13 +314,17 @@ HRESULT WmfH265Decoder::SetUpGpu() {
 
 HRESULT WmfH265Decoder::Start(bool use_gpu) {
   Stop();
-  if (wmf_failed_) return StartFfmpeg();
+  // Windows' decoder didn't work on this computer: FFmpeg's from now on.
+  if (!h264_ && windows_failed_) return StartFfmpeg();
   HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (SUCCEEDED(com)) com_initialized_ = true;  // left on for this thread: it may be another thread that stops us
   HRESULT hr = MFStartup(MF_VERSION);
   if (FAILED(hr)) {
     RTC_LOG(LS_ERROR) << "MFStartup failed: " << HrStr(hr);
-    return hr;
+    if (h264_) return hr;
+    windows_failed_ = true;
+    windows_trouble_ = "MFStartup " + HrStr(hr);
+    return StartFfmpeg();
   }
   mf_started_ = true;
 
@@ -302,7 +332,9 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
   if (FAILED(hr)) {
     Stop();
     // H.264: WebRTC's own decoder takes over (see GetDecoderInfo's caller, the fallback wrapper).
-    return h264_ ? hr : StartFfmpeg();
+    if (h264_) return hr;
+    if (!ForceFfmpeg()) windows_trouble_ = "none found " + HrStr(hr);
+    return StartFfmpeg();
   }
 
   Microsoft::WRL::ComPtr<IMFAttributes> attributes;
@@ -336,13 +368,17 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
     hr = SetUpGpu();
     if (SUCCEEDED(hr)) {
       gpu_ = true;
+      gpu_trouble_.clear();
     } else {
       RTC_LOG(LS_WARNING) << Name() << ": no graphics card (" << HrStr(hr) << ")";
+      gpu_trouble_ = "setup " + HrStr(hr);
       decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
       device_manager_.Reset();
       device_.Reset();
     }
   }
+
+  if (use_gpu && !d3d11_aware) gpu_trouble_ = "the decoder takes none";
 
   // H.264 only on the graphics card: on the processor, WebRTC's own decoder does as well (the fallback wrapper).
   if (h264_ && !gpu_) {
@@ -350,20 +386,37 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
     return E_FAIL;
   }
 
-  // The input type again (FindDecoder set it, but the graphics card can change what the decoder takes).
-  Microsoft::WRL::ComPtr<IMFMediaType> input;
-  hr = MFCreateMediaType(&input);
-  if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-  if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_SUBTYPE, Subtype());
-  if (SUCCEEDED(hr)) hr = input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-  if (SUCCEEDED(hr)) hr = decoder_->SetInputType(input_stream_id_, input.Get(), 0);
-  if (SUCCEEDED(hr)) hr = SetOutputType();
+  // The input type again (FindDecoder set it, but the graphics card can change what the decoder takes). H.265 with
+  // the picture's size, as the key frame gives it: the decoder may offer no output type without one.
+  // AV1 with it when the key frame came with one (without, the decoder reads it from the stream).
+  const UINT32 width = av1_ ? hint_width_ : h264_ ? 0u : (hint_width_ > 0 ? hint_width_ : 1920u);
+  const UINT32 height = av1_ ? hint_height_ : h264_ ? 0u : (hint_height_ > 0 ? hint_height_ : 1080u);
+  hr = SetInputType(width, height);
+  // AV1 without a size from the key frame, and a decoder that wants one all the same (as FindDecoder tried it).
+  if (FAILED(hr) && av1_ && (width == 0 || height == 0)) hr = SetInputType(1920, 1080);
+  if (SUCCEEDED(hr)) {
+    HRESULT out = SetOutputType();
+    output_set_ = SUCCEEDED(out);
+    if (h264_ && !av1_) {
+      hr = out;
+    } else if (!output_set_) {
+      // Not offered before the decoder has seen the stream: set with the first picture (see Drain).
+      RTC_LOG(LS_WARNING) << Name() << ": no output type yet (" << HrStr(out) << ")";
+    }
+  }
   if (FAILED(hr)) {
     RTC_LOG(LS_ERROR) << Name() << " setup failed: " << HrStr(hr) << (gpu_ ? " (graphics card)" : "");
     bool was_gpu = gpu_;
     Stop();
     if (h264_) return hr;
-    return was_gpu ? Start(false) : StartFfmpeg();
+    if (was_gpu) {
+      gpu_failed_ = true;
+      gpu_trouble_ = "input type " + HrStr(hr);
+      return Start(false);
+    }
+    windows_failed_ = true;
+    windows_trouble_ = "input type " + HrStr(hr);
+    return StartFfmpeg();
   }
 
   decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -376,12 +429,32 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
   return S_OK;
 }
 
+HRESULT WmfH265Decoder::SetInputType(UINT32 width, UINT32 height) {
+  HRESULT hr = E_FAIL;
+  // With the picture's size first, then without (as FindDecoder set it).
+  for (int attempt = width > 0 && height > 0 ? 0 : 1; attempt < 2; attempt++) {
+    Microsoft::WRL::ComPtr<IMFMediaType> input;
+    hr = MFCreateMediaType(&input);
+    if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) hr = input->SetGUID(MF_MT_SUBTYPE, Subtype());
+    if (SUCCEEDED(hr)) hr = input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    if (SUCCEEDED(hr) && attempt == 0) {
+      hr = MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, width, height);
+    }
+    if (SUCCEEDED(hr)) hr = decoder_->SetInputType(input_stream_id_, input.Get(), 0);
+    if (SUCCEEDED(hr)) return hr;
+  }
+  return hr;
+}
+
 HRESULT WmfH265Decoder::StartFfmpeg() {
   const Ffmpeg& ff = LoadFfmpeg();
   if (!ff.ok) {
     RTC_LOG(LS_ERROR) << "No H.265 decoder at all";
+    ffmpeg_trouble_ = "not next to the app";
     return MF_E_TOPO_CODEC_NOT_FOUND;
   }
+  ffmpeg_trouble_ = "could not be opened";
   const void* codec = ff.find_decoder_by_name("hevc");
   ff_context_ = ff.alloc_context3(codec);
   if (!ff_context_) return E_OUTOFMEMORY;
@@ -399,6 +472,7 @@ HRESULT WmfH265Decoder::StartFfmpeg() {
     Stop();
     return E_OUTOFMEMORY;
   }
+  ffmpeg_trouble_.clear();
   software_ = true;
   started_ = true;
   need_key_frame_ = true;
@@ -434,7 +508,9 @@ int32_t WmfH265Decoder::DecodeFfmpeg(const EncodedImage& input_image) {
       from = pending_.front();
       pending_.pop_front();
     }
-    if (have && callback_ && frame->format == 0 && frame->width > 0 && frame->height > 0) {
+    // 0: yuv420p, 12: yuvj420p (the same layout, full range).
+    if (have && callback_ && (frame->format == 0 || frame->format == 12) && frame->width > 0 &&
+        frame->height > 0) {
       scoped_refptr<I420Buffer> i420 = I420Buffer::Create(frame->width, frame->height);
       libyuv::I420Copy(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1],
                        frame->data[2], frame->linesize[2], i420->MutableDataY(), i420->StrideY(),
@@ -454,6 +530,7 @@ int32_t WmfH265Decoder::DecodeFfmpeg(const EncodedImage& input_image) {
     return Fail(E_FAIL, "FFmpeg making pictures");
   }
   errors_ = 0;
+  last_failure_.clear();
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -483,6 +560,7 @@ void WmfH265Decoder::Stop() {
   }
   started_ = false;
   gpu_ = false;
+  output_set_ = false;
   pending_.clear();
   coded_width_ = coded_height_ = visible_width_ = visible_height_ = 0;
 }
@@ -562,6 +640,7 @@ HRESULT WmfH265Decoder::Feed(const uint8_t* data, size_t size, int64_t sample_ti
 }
 
 HRESULT WmfH265Decoder::Drain() {
+  if (!output_set_) output_set_ = SUCCEEDED(SetOutputType());
   MFT_OUTPUT_DATA_BUFFER output = {};
   output.dwStreamID = output_stream_id_;
   Microsoft::WRL::ComPtr<IMFSample> own;
@@ -586,28 +665,30 @@ HRESULT WmfH265Decoder::Drain() {
   if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
     if (made) made->Release();
     HRESULT set = SetOutputType();
+    output_set_ = SUCCEEDED(set);
     return FAILED(set) ? set : S_FALSE;  // try again with the new picture size
   }
-  if (SUCCEEDED(hr) && output.pSample && !DeliverPicture(output.pSample) && !h264_) {
-    hr = E_FAIL;
-  }
+  if (SUCCEEDED(hr) && output.pSample) DeliverPicture(output.pSample);
   if (made) made->Release();
   return hr;
 }
 
-bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
-  if (h264_) frames_without_picture_ = 0;
+void WmfH265Decoder::DeliverPicture(IMFSample* sample) {
+  frames_without_picture_ = 0;
   // The frame this picture came from.
   LONGLONG time = 0;
   sample->GetSampleTime(&time);
-  while (!pending_.empty() && pending_.front().sample_time < time) pending_.pop_front();
-  if (pending_.empty()) return false;
-  Pending from = pending_.front();
-  if (from.sample_time == time) pending_.pop_front();
-  if (!callback_ || visible_width_ == 0 || visible_height_ == 0) return false;
+  if (pending_.empty()) return;
+  // By its time; a decoder that doesn't hand the times on gives them out in the order they went in.
+  auto match = std::find_if(pending_.begin(), pending_.end(),
+                            [time](const Pending& p) { return p.sample_time == time; });
+  if (match == pending_.end()) match = pending_.begin();
+  Pending from = *match;
+  pending_.erase(pending_.begin(), match + 1);
+  if (!callback_ || visible_width_ == 0 || visible_height_ == 0) return;
 
   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-  if (FAILED(sample->GetBufferByIndex(0, &buffer))) return false;
+  if (FAILED(sample->GetBufferByIndex(0, &buffer))) return;
 
   const uint8_t* y = nullptr;
   const uint8_t* uv = nullptr;
@@ -621,11 +702,10 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
     // On the graphics card: copied to a texture the processor can read.
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     UINT index = 0;
-    if (FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index))) return false;
+    if (FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index))) return;
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
-    if (desc.Format != DXGI_FORMAT_NV12) return false;
-    if (!device_) return false;
+    if (desc.Format != DXGI_FORMAT_NV12) return;
     if (!context_) device_->GetImmediateContext(&context_);
     D3D11_TEXTURE2D_DESC have = {};
     if (staging_) staging_->GetDesc(&have);
@@ -640,32 +720,32 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
       want.SampleDesc.Count = 1;
       want.Usage = D3D11_USAGE_STAGING;
       want.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      if (FAILED(device_->CreateTexture2D(&want, nullptr, &staging_))) return false;
+      if (FAILED(device_->CreateTexture2D(&want, nullptr, &staging_))) return;
     }
     context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, texture.Get(), index, nullptr);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;
     y = static_cast<const uint8_t*>(mapped.pData);
     pitch = static_cast<LONG>(mapped.RowPitch);
     rows = desc.Height;
     unlock = [this] { context_->Unmap(staging_.Get(), 0); };
   } else if (SUCCEEDED(buffer.As(&buffer2d))) {
     BYTE* scan0 = nullptr;
-    if (FAILED(buffer2d->Lock2D(&scan0, &pitch))) return false;
+    if (FAILED(buffer2d->Lock2D(&scan0, &pitch))) return;
     if (pitch < 0) {  // bottom-up: never for NV12, but not read wrongly if it is
       buffer2d->Unlock2D();
-      return false;
+      return;
     }
     y = scan0;
     unlock = [buffer2d] { buffer2d->Unlock2D(); };
   } else {
     BYTE* data = nullptr;
     DWORD length = 0;
-    if (FAILED(buffer->Lock(&data, nullptr, &length))) return false;
+    if (FAILED(buffer->Lock(&data, nullptr, &length))) return;
     pitch = default_stride_ > 0 ? default_stride_ : static_cast<LONG>(coded_width_);
     if (length < static_cast<DWORD>(pitch) * rows * 3 / 2) {
       buffer->Unlock();
-      return false;
+      return;
     }
     y = data;
     unlock = [buffer] { buffer->Unlock(); };
@@ -685,9 +765,6 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
                          .set_ntp_time_ms(from.ntp_time_ms)
                          .build();
   callback_->Decoded(frame);
-  frames_without_picture_ = 0;
-  errors_ = 0;
-  return true;
 }
 
 int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
@@ -696,21 +773,26 @@ int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
   errors_++;
   need_key_frame_ = true;
   pending_.clear();
+  last_failure_ = std::string(where) + " " + HrStr(hr);
   if (h264_ && (errors_ >= kMaxGpuErrors || hr == E_FAIL)) {
     // WebRTC's own H.264 decoder takes over for this stream.
     RTC_LOG(LS_WARNING) << Name() << ": handing over to WebRTC's decoder";
     Stop();
     return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
-  // A transform can accept every input but never deliver a usable picture.
-  // Change only the local decoder. WebRTC requests a fresh HEVC key frame.
-  if (!h264_ && !software_ && (errors_ >= kMaxGpuErrors || hr == E_FAIL) && LoadFfmpeg().ok) {
-    RTC_LOG(LS_WARNING) << Name() << ": retrying H.265 with FFmpeg";
-    wmf_failed_ = true;
-    Stop();
-  } else if (gpu_ && (errors_ >= kMaxGpuErrors || hr == E_FAIL)) {
+  if (gpu_ && errors_ >= kMaxGpuErrors) {
     RTC_LOG(LS_WARNING) << Name() << ": decoding on the processor from now on";
     gpu_failed_ = true;
+    gpu_trouble_ = last_failure_;
+    last_failure_.clear();
+    errors_ = 0;
+    Stop();
+  } else if (!h264_ && !software_ && decoder_ && errors_ >= kMaxGpuErrors) {
+    RTC_LOG(LS_WARNING) << Name() << ": FFmpeg's decoder from now on";
+    windows_failed_ = true;
+    windows_trouble_ = last_failure_;
+    last_failure_.clear();
+    errors_ = 0;
     Stop();
   } else if (decoder_) {
     decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -727,11 +809,16 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
   if (input_image.data() == nullptr || input_image.size() == 0) {
     return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
   }
+  bool key = input_image._frameType == VideoFrameType::kVideoFrameKey;
+  if (key && input_image._encodedWidth > 0 && input_image._encodedHeight > 0) {
+    hint_width_ = input_image._encodedWidth;
+    hint_height_ = input_image._encodedHeight;
+  }
+  // H.265 and AV1 start with a key frame, which says how large the picture is.
+  if ((!h264_ || av1_) && !started_ && !key) return WEBRTC_VIDEO_CODEC_ERROR;
   if (!started_ && FAILED(Start(!gpu_failed_))) {
     return h264_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE : WEBRTC_VIDEO_CODEC_ERROR;
   }
-
-  bool key = input_image._frameType == VideoFrameType::kVideoFrameKey;
   if (need_key_frame_ && !key) return WEBRTC_VIDEO_CODEC_ERROR;  // nothing to decode it from: asks for a key frame
 
   int64_t time = next_sample_time_;
@@ -756,8 +843,10 @@ int32_t WmfH265Decoder::Decode(const EncodedImage& input_image, bool missing_fra
     frames_without_picture_ = 0;
     return Fail(E_FAIL, "making pictures");
   }
-  // HEVC errors clear only after a picture reaches WebRTC.
-  if (h264_) errors_ = 0;
+  if (frames_without_picture_ == 0) {
+    errors_ = 0;
+    last_failure_.clear();
+  }
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -768,22 +857,40 @@ int32_t WmfH265Decoder::RegisterDecodeCompleteCallback(DecodedImageCallback* cal
 
 int32_t WmfH265Decoder::Release() {
   Stop();
-  wmf_failed_ = false;
   need_key_frame_ = true;
   errors_ = 0;
+  last_failure_.clear();
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
 const char* WmfH265Decoder::Name() const {
-  return h264_ ? "H.264 decoder" : "H.265 decoder";
+  return av1_ ? "AV1 decoder" : h264_ ? "H.264 decoder" : "H.265 decoder";
 }
 
 // The names the app shows ("Playing on your graphics card / processor", voice.dart's onGraphicsCard): WMF_… on the
 // graphics card; FFmpeg_… and MF_… (Microsoft's decoder on the processor) not.
+// For H.265, what went wrong on the way follows in brackets (the stream stats and the performance report show the
+// name), e.g. "FFmpeg_H265 (Windows' decoder: input type 0x80070057)".
 const char* WmfH265Decoder::ImplementationName() const {
-  if (software_) return "FFmpeg_H265";
+  if (av1_) return "WMF_AV1";
   if (h264_) return "WMF_H264";
-  return started_ && !gpu_ ? "MF_H265_processor" : "WMF_H265";
+  std::string why;
+  auto add = [&why](const char* what, const std::string& trouble) {
+    if (trouble.empty()) return;
+    if (!why.empty()) why += "; ";
+    why += what;
+    why += trouble;
+  };
+  add("graphics card: ", gpu_trouble_);
+  add("Windows' decoder: ", windows_trouble_);
+  add("FFmpeg's: ", ffmpeg_trouble_);
+  add("failing: ", last_failure_);
+  name_ = software_                ? "FFmpeg_H265"
+          : started_ && !gpu_      ? "MF_H265_processor"
+          : started_ || why.empty() ? "WMF_H265"
+                                    : "H265 decoder not running";
+  if (!why.empty()) name_ += " (" + why + ")";
+  return name_.c_str();
 }
 
 VideoDecoder::DecoderInfo WmfH265Decoder::GetDecoderInfo() const {
