@@ -1258,7 +1258,7 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
-    b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    b.writeln('In-call screen sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
       final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';
       b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on$until: ${failed.value}');
@@ -1487,8 +1487,8 @@ class PerformanceRecorder extends ChangeNotifier {
     // The last stream to Twitch or YouTube from the phone (the screen extension's own readings, every 2 s).
     if (StreamOut.instance.lastStats case final stats? when stats.trim().isNotEmpty) {
       b.writeln();
-      b.writeln('Last stream from the phone (the screen extension: frames in from iOS and sent, time to draw each, '
-          'what was sent, its memory; iOS closes it past about 50 MB)');
+      b.writeln('Last external broadcast from iOS (separate from in-call sharing). RTMP fps counts frames packaged '
+          'for upload. Socket throughput does not measure viewer playback.');
       final lines = stats.trim().split('\n');
       // Long streams: the start, then every few readings.
       final every = (lines.length / 150).ceil().clamp(1, 1000);

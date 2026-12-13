@@ -271,6 +271,45 @@ final class AppSound {
 }
 
 #if canImport(HaishinKit)
+// Keep the ReplayKit clock shared with audio. Smooth small capture jitter, but never
+// fill a stall with repeated frames or let the video clock drift away from the source.
+struct BroadcastCadence {
+    private var input: Double?
+    private var output: Double?
+    private var worstGap = 0.0
+    private var gaps = 0, invalid = 0, skipped = 0
+    var drawFailures = 0
+
+    mutating func accept(_ time: Double, fps: Int) -> Double? {
+        guard fps > 0, time.isFinite, time >= 0 else { invalid += 1; return nil }
+        let period = 1.0 / Double(fps)
+        if let previous = input {
+            guard time > previous else { invalid += 1; return nil }
+            let delta = time - previous
+            worstGap = max(worstGap, delta)
+            if delta > 1.5 * period { gaps += 1 }
+        }
+        input = time
+        if let previous = output {
+            let ideal = previous + period
+            if time < ideal - period * 0.45 { skipped += 1; return nil }
+            if abs(time - ideal) <= period * 0.45 {
+                // Follow clock skew slowly (e.g. 59.94 Hz), without copying every wobble.
+                output = ideal + (time - ideal) * 0.1
+                return output
+            }
+        }
+        output = time
+        return time
+    }
+
+    mutating func report() -> String {
+        defer { worstGap = 0; gaps = 0; invalid = 0; skipped = 0; drawFailures = 0 }
+        return String(format: "input gaps %d, max %.1f ms, invalid/repeated timestamps %d, rate skips %d, draw failures %d",
+                      gaps, worstGap * 1000, invalid, skipped, drawFailures)
+    }
+}
+
 /// Streaming the screen to Twitch, YouTube or another RTMP server, straight from this extension with HaishinKit
 /// (lib/stream_out.dart). The app "arms" it just before it opens the Start Broadcast sheet: it writes where to stream
 /// to into `stream_out.json` in the shared app group; a broadcast started within two minutes of that is a stream,
@@ -293,6 +332,8 @@ final class StreamOut: NSObject {
     private let levelsFile: URL
     private let statsFile: URL
     private var statsLines = 0
+    private var statsTime = CACurrentMediaTime()
+    private var uploaded: Int64 = 0
     private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
@@ -391,7 +432,9 @@ final class StreamOut: NSObject {
             scalingMode: .letterbox,
             bitRateMode: .average,
             maxKeyFrameIntervalDuration: 2)
-        if fps <= 30 { video.frameInterval = VideoCodecSettings.frameInterval30 }
+        // Gate frames before drawing. HaishinKit's interval filter compares against the
+        // last asynchronous encoder callback and can discard evenly spaced input.
+        video.broadcastFPS = fps
         // A constant bitrate (iOS 16 and newer), as OBS sends: with an average one the encoder sent far less than asked
         // (2 Mbit/s for 1080p) on calm pictures, so YouTube warned and every movement turned blocky.
         if #available(iOS 16.0, *) { video.bitRateMode = .constant }
@@ -408,7 +451,7 @@ final class StreamOut: NSObject {
         picture.alerts?.start()
         picture.cameras.forEach { $0.start() }
         let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
-            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, noise removal \(voiceClean ? "on" : "off"), "
+            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, microphone noise removal \(voiceClean ? "on" : "off"), "
             + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
         queue.async {
             self.writeStats(header: header)
@@ -443,7 +486,7 @@ final class StreamOut: NSObject {
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         switch type {
         case .video:
-            if let drawn = picture.draw(sampleBuffer) { stream.append(drawn) }
+            if let drawn = picture.draw(sampleBuffer, fps: fps) { stream.append(drawn) }
         case .audioApp:
             stream.append(voice.mixed(into: sampleBuffer) ?? sampleBuffer)
         case .audioMic:
@@ -532,7 +575,7 @@ final class StreamOut: NSObject {
     }
 
     /// How the stream ran, every two seconds, for the app's performance report (lib/performance.dart): frames, the
-    /// time to draw them, what's sent, memory (iOS closes the extension past about 50 MB) and heat. Started fresh with
+    /// time to draw them, encoder and socket activity, memory and heat. Started fresh with
     /// each stream; at most an hour of it.
     private func writeStats(header: String? = nil) {
         let clock = DateFormatter()
@@ -541,12 +584,21 @@ final class StreamOut: NSObject {
         if let header = header {
             try? "Stream started \(time): \(header)\n".write(to: statsFile, atomically: true, encoding: .utf8)
             statsLines = 0
+            statsTime = CACurrentMediaTime()
+            uploaded = connection.totalBytesOut
             return
         }
         guard statsLines < 1800, let handle = try? FileHandle(forWritingTo: statsFile) else { return }
         defer { try? handle.close() }
         statsLines += 1
+        let now = CACurrentMediaTime()
+        let seconds = max(now - statsTime, 0.001)
+        statsTime = now
+        let bytes = connection.totalBytesOut
+        let upload = Double(max(0, bytes - uploaded)) * 8 / seconds / 1e6
+        uploaded = bytes
         let s = picture.takeStats()
+        let encoder = BroadcastMeter.shared.report(seconds: seconds)
         let heat: String
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: heat = "normal"
@@ -555,12 +607,14 @@ final class StreamOut: NSObject {
         case .critical: heat = "too hot"
         @unknown default: heat = "?"
         }
-        let line = String(format: "%@ | %@ | in %d fps | sent %d fps | draw %.1f ms, worst %.1f | %.1f Mbit/s | memory %.0f MB | heat %@\n",
-                          time, state, s.framesIn / 2, s.framesOut / 2, s.drawAverage, s.drawWorst,
-                          Double(stream.info.currentBytesPerSecond) * 8 / 1e6, StreamOut.memoryMB(), heat)
+        let line = String(format: "%@ | %@ | in %.1f fps | drawn %.1f fps | %@ | draw %.1f ms, worst %.1f | RTMP %.1f Mbit/s, socket %.1f Mbit/s, queued %.0f KB | memory %.0f MB | heat %@",
+                          time, state, Double(s.framesIn) / seconds, Double(s.framesOut) / seconds, encoder,
+                          s.drawAverage, s.drawWorst, Double(stream.info.currentBytesPerSecond) * 8 / 1e6,
+                          upload, Double(connection.broadcastQueueBytes) / 1024, StreamOut.memoryMB(), heat)
+            + " | " + s.cadence + "\n"
         var cameraText = ""
         for (i, camera) in picture.cameras.enumerated() {
-            cameraText += " | camera\(picture.cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report())"
+            cameraText += " | camera\(picture.cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report(seconds: seconds))"
         }
         let full = cameraText.isEmpty ? line : String(line.dropLast()) + cameraText + "\n"
         handle.seekToEndOfFile()
@@ -591,7 +645,7 @@ final class StreamOut: NSObject {
 /// stream's size (16:9) as chosen in the app (stretched, cropped or with black bars), with the overlay the app drew
 /// (its pictures and text, stream_overlay.png in the app group) on top, and "Powered by Destinova" (stream_badge.png)
 /// for 12 seconds every five minutes, from 30 seconds in. Drawn on the graphics chip with Core Image,
-/// into the 4:2:0 frames the encoder takes, so it stays small in memory (iOS closes this extension past about 50 MB).
+/// into the 4:2:0 frames the encoder takes, to limit the extension’s memory usage.
 final class StreamPicture {
     private let size: CGSize
     private let fit: String
@@ -698,12 +752,13 @@ final class StreamPicture {
     }
 
     /// The frame to send for this frame of the screen; nil to skip it.
-    // For the performance report (StreamOut's stream_stats.txt): frames in from iOS, frames sent, and drawing time.
+    // ReplayKit serializes sample callbacks. The reporting timer reads counters under statsLock.
+    private var cadence = BroadcastCadence()
     private let statsLock = NSLock()
     private var framesIn = 0, framesOut = 0, drawTotal = 0.0, drawWorst = 0.0
 
     /// The counts since the last call: frames in and out, and the average and worst drawing time (ms).
-    func takeStats() -> (framesIn: Int, framesOut: Int, drawAverage: Double, drawWorst: Double) {
+    func takeStats() -> (framesIn: Int, framesOut: Int, drawAverage: Double, drawWorst: Double, cadence: String) {
         statsLock.lock()
         defer {
             framesIn = 0
@@ -712,16 +767,22 @@ final class StreamPicture {
             drawWorst = 0
             statsLock.unlock()
         }
-        return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst)
+        return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst, cadence.report())
     }
 
-    func draw(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+    func draw(_ sample: CMSampleBuffer, fps: Int) -> CMSampleBuffer? {
         let began = CACurrentMediaTime()
         statsLock.lock()
         framesIn += 1
+        let timestamp = cadence.accept(CMSampleBufferGetPresentationTimeStamp(sample).seconds, fps: fps)
         statsLock.unlock()
-        let made = drawFrame(sample)
-        if made != nil {
+        guard let timestamp = timestamp else { return nil }
+        let made = drawFrame(sample, timestamp: timestamp, fps: fps)
+        if made == nil {
+            statsLock.lock()
+            cadence.drawFailures += 1
+            statsLock.unlock()
+        } else {
             let ms = (CACurrentMediaTime() - began) * 1000
             statsLock.lock()
             framesOut += 1
@@ -735,7 +796,7 @@ final class StreamPicture {
     // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
     static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
 
-    private func drawFrame(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+    private func drawFrame(_ sample: CMSampleBuffer, timestamp: Double, fps: Int) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
         var image = CIImage(cvPixelBuffer: source)
         // How the phone is held (iOS 16 and newer say it).
@@ -783,8 +844,9 @@ final class StreamPicture {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: out, formatDescriptionOut: &format)
         }
         guard let format = format else { return nil }
-        var timing = CMSampleTimingInfo()
-        guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return nil }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                                        presentationTimeStamp: CMTime(seconds: timestamp, preferredTimescale: 60000),
+                                        decodeTimeStamp: .invalid)
         var result: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: out, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result)
@@ -1227,7 +1289,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     }
 
     /// For the stream's stats: what the camera is doing, and the frames it sent since the last time.
-    func report() -> String {
+    func report(seconds: Double) -> String {
         frameLock.lock()
         let n = frames
         frames = 0
@@ -1235,7 +1297,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         frameLock.unlock()
         var text = queue.sync { status }
         if n > 0 {
-            text = "playing \(n / 2) fps"
+            text = String(format: "playing %.1f fps", Double(n) / seconds)
             if let size = size { text += " \(Int(size.width))x\(Int(size.height))" }
         }
         return text
