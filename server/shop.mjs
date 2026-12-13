@@ -76,7 +76,7 @@ export function styleAllowed(style, allowed) {
 }
 
 export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false,
-  isReviewer = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT }) {
+  isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -113,8 +113,10 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
   };
 
   /** Whether the shop shows for this person at all. */
-  // The app review accounts see it too (Apple reviews the in-app purchases), held to it like a new account.
-  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user) || isReviewer(user));
+  // The app review accounts see it too when `review` is on (SHOP_REVIEW=1: Apple reviews the in-app purchases), held to
+  // it like a new account. Off while the purchases aren't in App Store Connect, so the review is without the shop.
+  const reviewing = user => review && isReviewer(user);
+  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user) || reviewing(user));
 
   /**
    * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
@@ -126,7 +128,7 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
     // Testers (everyone from before Destinova went public) keep everything, unless an admin looks as someone new.
     const tester = !preview && isTester(user);
-    if (!tester && !preview && !everyone && !isReviewer(user)) return null;
+    if (!tester && !preview && !everyone && !reviewing(user)) return null;
     const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
     const owned = new Set();
     const claimed = new Set();
