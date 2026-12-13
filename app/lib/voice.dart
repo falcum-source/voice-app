@@ -1289,6 +1289,11 @@ class VoiceController extends ChangeNotifier {
   final _energy = <String, (num, num)>{};
   bool _measuring = false;
   int _levelTick = 0;
+  // Windows: your own ring follows the sound you send, read 20 times a second straight from the app's sound chain
+  // (micLoudAgo), instead of WebRTC's stats 4 times a second, which made it light up late. Live while that works.
+  Timer? _ownLevelTimer;
+  bool _ownLevelLive = false;
+  bool _readingOwn = false;
   static const _loudEnough = 0.012; // average loudness (0–1) that counts as talking; background hiss is far below
   static const _hold = Duration(milliseconds: 450); // stays lit between words
 
@@ -3730,6 +3735,8 @@ class VoiceController extends ChangeNotifier {
       // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
       // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
       _levelTimer?.cancel();
+      _ownLevelTimer?.cancel();
+      _ownLevelLive = false;
       _lossTimer?.cancel();
       _startLevelTimer();
       _lossTimer = Timer.periodic(
@@ -3831,6 +3838,9 @@ class VoiceController extends ChangeNotifier {
     _quietApi = null;
     _levelTimer?.cancel();
     _levelTimer = null;
+    _ownLevelTimer?.cancel();
+    _ownLevelTimer = null;
+    _ownLevelLive = false;
     _phoneLevels?.dispose();
     _phoneLevels = null;
     _lossTimer?.cancel();
@@ -4040,19 +4050,22 @@ class VoiceController extends ChangeNotifier {
       // person several times a second made the app (and with it the PC) lag in calls.
       // Only the connections that matter now: yours out while your mic is on, everyone else's while someone has one.
       final mineOn = local != null && mine != null && sending;
+      // Windows: your own loudness comes straight from the sound instead (_readOwnLevel).
+      final ownNative = mineOn && _ownLevelLive;
+      final mineStats = mineOn && !ownNative;
       final othersOn = room.remoteParticipants.values.any((p) => _remoteMic(p) != null);
-      if (!mineOn && !othersOn) {
-        if (_talking.isNotEmpty) {
+      if (!mineStats && !othersOn) {
+        if (!ownNative && _talking.isNotEmpty) {
           _talking = {};
           speakers.ping();
         }
         return;
       }
       // Your mic off: the next read once it's on again only sets where your totals start.
-      if (!mineOn && local != null) _energy.remove(local.identity);
-      final reports = await _allStats(room, outgoing: mineOn, incoming: othersOn);
+      if (!mineStats && local != null) _energy.remove(local.identity);
+      final reports = await _allStats(room, outgoing: mineStats, incoming: othersOn);
       if (stale()) return;
-      if (mineOn) {
+      if (mineStats) {
         final id = mine.mediaStreamTrack.id;
         final source = _report(reports, 'media-source', id);
         if (source != null) {
@@ -4134,6 +4147,35 @@ class VoiceController extends ChangeNotifier {
       });
     } else {
       _levelTimer = Timer.periodic(interval, (_) => read());
+    }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      _ownLevelTimer?.cancel();
+      _ownLevelTimer = Timer.periodic(const Duration(milliseconds: 50), (_) => unawaited(_readOwnLevel()));
+    }
+  }
+
+  /// Windows: whether you're talking, from the sound you send (see [_ownLevelTimer]).
+  Future<void> _readOwnLevel() async {
+    final room = _room;
+    final local = room?.localParticipant;
+    if (room == null || local == null || _readingOwn) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused) return;
+    _readingOwn = true;
+    try {
+      final ago = sending ? await micLoudAgo() : null;
+      if (_room != room) return;
+      _ownLevelLive = ago != null;
+      if (ago == null) return;
+      final id = local.identity;
+      final on = ago >= 0 && ago < _hold.inMilliseconds;
+      if (on) _lastLoud[id] = DateTime.now().subtract(Duration(milliseconds: ago));
+      if (on != _talking.contains(id)) {
+        _talking = on ? {..._talking, id} : ({..._talking}..remove(id));
+        speakers.ping();
+      }
+    } finally {
+      _readingOwn = false;
     }
   }
 
