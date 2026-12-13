@@ -469,7 +469,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (context, i) {
                   final m = list[i];
-                  final words = m.text.isNotEmpty ? plainMarkdown(m.text) : m.attachmentPreview;
+                  final words = m.text.isNotEmpty ? plainMarkdown(m.text, keepEmojis: true) : m.attachmentPreview;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     onTap: () => unawaited(_open(m)),
@@ -479,7 +479,11 @@ class _PinsDialogState extends State<_PinsDialog> {
                       ' · ${m.at.day}/${m.at.month}/${m.at.year}',
                       style: const TextStyle(fontSize: 13, color: mutedText),
                     ),
-                    subtitle: Text(words, maxLines: 4, overflow: TextOverflow.ellipsis),
+                    subtitle: Text.rich(
+                      TextSpan(children: withCustomEmojis(words, widget.chat.isServer ? widget.state.group : null, 18, savable: false)),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     trailing: _canUnpin
                         ? IconButton(tooltip: 'Unpin', icon: const Icon(Icons.close, size: 18), onPressed: () => _unpin(m))
                         : null,

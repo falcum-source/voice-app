@@ -165,8 +165,15 @@ class EmojiGlyph extends StatelessWidget {
 }
 
 /// [text] with its custom emojis (<:name:id>, and [group]'s own as :name:) as their pictures, [size] high, which can
-/// be saved by holding or right-clicking them; [plain] makes the spans of the words between them.
-List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {InlineSpan Function(String words)? plain}) {
+/// be saved by holding or right-clicking them (unless [savable] is false, e.g. in a list tile with its own menu);
+/// [plain] makes the spans of the words between them.
+List<InlineSpan> withCustomEmojis(
+  String text,
+  Group? group,
+  double size, {
+  InlineSpan Function(String words)? plain,
+  bool savable = true,
+}) {
   final words = plain ?? (String w) => TextSpan(text: w);
   if ((group == null || group.emojis.isEmpty) && !text.contains('<:')) return [words(text)];
   final spans = <InlineSpan>[];
@@ -180,7 +187,7 @@ List<InlineSpan> withCustomEmojis(String text, Group? group, double size, {Inlin
         alignment: PlaceholderAlignment.middle,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 1),
-          child: CustomEmojiImage(emoji, size: size, savable: true),
+          child: CustomEmojiImage(emoji, size: size, savable: savable),
         ),
       ),
     );

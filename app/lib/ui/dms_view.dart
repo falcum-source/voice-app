@@ -8,6 +8,7 @@ import '../api.dart';
 import '../markdown.dart';
 import '../state.dart';
 import 'chat_view.dart';
+import 'custom_emoji.dart' show withCustomEmojis;
 import 'custom_status.dart';
 import 'font_choices.dart' show nameStyleOf;
 import 'dialogs.dart';
@@ -353,7 +354,7 @@ class DmTile extends StatelessWidget {
         : '';
     final words = dm.lastText == null
         ? (dm.isGroup ? '${dm.members.length} people' : 'Say hi!')
-        : plainMarkdown(dm.lastText!);
+        : plainMarkdown(dm.lastText!, keepEmojis: true);
     // A picture, video, file or voice message without words ("📷 Photo"): its sign is drawn as an icon, as an emoji
     // sits lower than the words beside it.
     final sign = dm.lastText == null
@@ -421,7 +422,13 @@ class DmTile extends StatelessWidget {
                                     child: Icon(sign.value, size: 13, color: previewColor),
                                   ),
                                 ),
-                              TextSpan(text: sign == null ? words : words.substring(sign.key.length + 1)),
+                              // Custom emojis as their pictures.
+                              ...withCustomEmojis(
+                                sign == null ? words : words.substring(sign.key.length + 1),
+                                null,
+                                15,
+                                savable: false,
+                              ),
                             ],
                           ),
                           maxLines: 1,
