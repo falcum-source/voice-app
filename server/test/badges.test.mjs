@@ -15,7 +15,8 @@ const call = async (method, path, token, body) => {
   return { status: response.status, body: await response.json().catch(() => null) };
 };
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, adminEmails: ['boss@example.com'] }).listen(0);
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, adminEmails: ['boss@example.com'],
+    testersBefore: 0 }).listen(0); // as after Destinova goes public: only marked testers
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -57,9 +58,9 @@ test('admins and testers can show a badge on their profile card', async () => {
   assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.testers.length, 0);
 });
 
-test('everyone from before Destinova went public is a tester, until an admin takes it off', async () => {
+test('until Destinova goes public every account is a tester, until an admin takes it off', async () => {
   const early = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    adminEmails: ['boss@example.com'], testersBefore: Date.now() + 3600e3 }).listen(0);
+    adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => early.once('listening', resolve));
   const at = base;
   base = `http://127.0.0.1:${early.address().port}`;

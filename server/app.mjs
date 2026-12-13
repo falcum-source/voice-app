@@ -106,9 +106,11 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
   };
 }
 
-// When Destinova went public (the Microsoft Store, 9 December 2026, midnight in Belgium): everyone with an account from
-// before then counts as one of the app's testers.
-export const EARLY_TESTERS_BEFORE = Date.parse('2026-12-09T00:00:00+01:00');
+// When Destinova goes public on the App Store: everyone with an account from before then counts as one of the app's
+// testers (and can show the Tester badge). Null until then, so every new account is a tester too. At launch, set it
+// to that moment, e.g. Date.parse('2027-02-01T00:00:00+01:00') (or TESTERS_BEFORE in the server's env, see server.mjs).
+export const PUBLIC_LAUNCH = null;
+export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
