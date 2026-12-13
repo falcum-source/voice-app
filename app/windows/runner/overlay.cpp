@@ -580,10 +580,10 @@ void SetPicture(const std::string& key, int width, int height, const std::vector
   if (key.empty() || width <= 0 || height <= 0 || rgba.size() < static_cast<size_t>(width) * height * 4) return;
   if (!StartGdiplus()) return;
   if (pictures.size() >= kMostPictures && pictures.find(key) == pictures.end()) pictures.clear();
-  auto picture = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppARGB);
+  auto made = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppARGB);
   Gdiplus::BitmapData data;
   Gdiplus::Rect all(0, 0, width, height);
-  if (picture->LockBits(&all, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &data) != Gdiplus::Ok) return;
+  if (made->LockBits(&all, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &data) != Gdiplus::Ok) return;
   for (int y = 0; y < height; y++) {
     auto* out = static_cast<uint8_t*>(data.Scan0) + static_cast<ptrdiff_t>(y) * data.Stride;
     const uint8_t* in = rgba.data() + static_cast<size_t>(y) * width * 4;
@@ -594,8 +594,8 @@ void SetPicture(const std::string& key, int width, int height, const std::vector
       out[3] = in[3];
     }
   }
-  picture->UnlockBits(&data);
-  pictures[key] = std::move(picture);
+  made->UnlockBits(&data);
+  pictures[key] = std::move(made);
   changed = true;
   Render();
 }

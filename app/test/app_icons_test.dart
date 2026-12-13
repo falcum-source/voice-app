@@ -15,11 +15,20 @@ import 'package:material_ui/material_ui.dart';
 const _catalog = 'ios/Runner/Assets.xcassets';
 
 void main() {
-  final alternates = [for (final icon in iosAppIcons.skip(1)) 'AppIcon-${icon.$1}'];
+  final alternates = [
+    for (final icon in iosAppIcons.skip(1)) 'AppIcon-${icon.$1}',
+    for (final icon in iosAppIcons) 'AppIcon-${icon.$1}-Frosted',
+  ];
 
   test('the first icon is the app\'s own (lime)', () {
     expect(iosAppIcons.first.$2, defaultAccent);
     expect(nearestAppIcon(defaultAccent), iosAppIcons.first.$1);
+  });
+
+  test('frosted has its own icons, lime included', () {
+    expect(iosAppIconName(defaultAccent, frosted: false), isNull);
+    expect(iosAppIconName(defaultAccent, frosted: true), 'AppIcon-Lime-Frosted');
+    expect(iosAppIconName(const Color(0xFF8AA8FF), frosted: false), 'AppIcon-Blue');
   });
 
   test('a colour gets the nearest icon', () {
@@ -32,18 +41,23 @@ void main() {
 
   test('every icon is in the app and named in the Xcode project', () async {
     if (Platform.environment['MAKE_APP_ICONS'] == '1') {
-      for (final (name, colour) in iosAppIcons.skip(1)) {
-        final ink = colour.computeLuminance() > .35 ? Color.lerp(Colors.black, colour, .14)! : Colors.white;
-        final image = await appLogoImage(1024, accent: colour, ink: ink, corner: 0);
-        final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        final folder = Directory('$_catalog/AppIcon-$name.appiconset')..createSync(recursive: true);
-        File('${folder.path}/icon.png').writeAsBytesSync(png!.buffer.asUint8List());
-        File('${folder.path}/Contents.json').writeAsStringSync('${const JsonEncoder.withIndent('  ').convert({
-          'images': [
-            {'filename': 'icon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'},
-          ],
-          'info': {'author': 'xcode', 'version': 1},
-        })}\n');
+      for (final (_, colour) in iosAppIcons) {
+        for (final frosted in [false, true]) {
+          final file = iosAppIconName(colour, frosted: frosted);
+          if (file == null) continue; // the app's own icon
+          final ink = colour.computeLuminance() > .35 ? Color.lerp(Colors.black, colour, .14)! : Colors.white;
+          final look = frosted ? LogoLook.frosted : LogoLook.solid;
+          final image = await appLogoImage(1024, accent: colour, ink: ink, corner: 0, look: look, opaque: true);
+          final png = await image.toByteData(format: ui.ImageByteFormat.png);
+          final folder = Directory('$_catalog/$file.appiconset')..createSync(recursive: true);
+          File('${folder.path}/icon.png').writeAsBytesSync(png!.buffer.asUint8List());
+          File('${folder.path}/Contents.json').writeAsStringSync('${const JsonEncoder.withIndent('  ').convert({
+            'images': [
+              {'filename': 'icon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'},
+            ],
+            'info': {'author': 'xcode', 'version': 1},
+          })}\n');
+        }
       }
     }
     final project = File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
