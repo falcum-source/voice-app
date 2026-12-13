@@ -123,3 +123,21 @@ edit("RTMP/RTMPNWSocket", """for i in 0..<chunks.count - 1 {
             for part in chunks { packet.append(part) }
             doOutput(data: packet)
         }""")
+
+# Standalone capture uses the same VideoToolbox session and no network session.
+# Only the video codec is needed. The recorder takes mixed PCM from ReplayKit.
+edit("RTMP/RTMPStream", "private weak var connection: RTMPConnection?", """private weak var connection: RTMPConnection?
+    public private(set) var localCapture = false
+    public func startLocalCapture() {
+        localCapture = true
+        mixer.videoIO.startRunning()
+    }
+    public func stopLocalCapture() {
+        mixer.videoIO.stopRunning()
+    }""")
+edit("RTMP/RTMPMuxer", "func append(_ sampleBuffer: CMSampleBuffer) {",
+     """func append(_ sampleBuffer: CMSampleBuffer) {
+        if stream?.localCapture == true {
+            BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: !sampleBuffer.isNotSync)
+            return
+        }""")

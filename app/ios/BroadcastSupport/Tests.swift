@@ -124,3 +124,45 @@ meter.setVideoTap(nil)
 meter.copyVideo(sample, keyframe: false)
 precondition(copies == 1)
 print("Video comparison tap passed")
+
+// Exercise the actual on-disk retention primitive. A saved replay and a full
+// recording must both outlive deletion of the rolling buffer.
+func testReplay() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: dir) }
+    for duration in [0, 15, 30, 60, 120, 180, 300, 600] {
+        var window = ReplayWindow(duration: Double(duration))
+        var previous = 0.0
+        for n in 1...400 {
+            let time = previous + (n.isMultiple(of: 3) ? 1.75 : 2)
+            let file = dir.appendingPathComponent("part-\(duration)-\(n)")
+            if duration == 15 { try Data([UInt8(n % 256)]).write(to: file) }
+            if duration == 15 && n == 1 {
+                try fm.linkItem(at: file, to: dir.appendingPathComponent("full"))
+            }
+            for expired in window.add(.init(file: file, start: previous, end: time)) {
+                if duration == 15 { try fm.removeItem(at: expired) }
+            }
+            if duration == 15 && n == 6 {
+                for part in window.parts {
+                    try fm.linkItem(at: part.file, to: dir.appendingPathComponent("saved-" + part.file.lastPathComponent))
+                }
+            }
+            precondition(window.seconds == min(duration, Int(time)))
+            if duration == 0 { precondition(window.parts.isEmpty) }
+            else {
+                precondition(window.parts.first!.end > time - Double(duration))
+                precondition(window.parts.first!.start <= max(0, time - Double(duration)))
+            }
+            previous = time
+        }
+    }
+    let full = try Data(contentsOf: dir.appendingPathComponent("full"))
+    let saved = try Data(contentsOf: dir.appendingPathComponent("saved-part-15-1"))
+    precondition(full == saved && saved == Data([1]))
+    precondition(!fm.fileExists(atPath: dir.appendingPathComponent("part-15-1").path))
+}
+try testReplay()
+print("Replay durations, keyframe boundaries, disk eviction and simultaneous saves passed")

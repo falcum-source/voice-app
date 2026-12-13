@@ -422,19 +422,24 @@ private final class ComparisonClip {
 
     func begin() {
         done.enter()
-        BroadcastMeter.shared.setVideoTap { [weak self] sample, keyframe in
-            guard let self else { return }
-            guard self.slots.wait(timeout: .now()) == .success else {
-                BroadcastMeter.shared.setVideoTap(nil)
-                self.queue.async { self.finish("Storage was too slow") }
-                return
-            }
-            self.queue.async {
-                defer { self.slots.signal() }
-                self.append(sample, keyframe: keyframe)
-            }
+    }
+
+    func enqueue(_ sample: CMSampleBuffer, keyframe: Bool) {
+        lock.lock()
+        let enabled = accepting
+        lock.unlock()
+        guard enabled else { return }
+        guard slots.wait(timeout: .now()) == .success else {
+            queue.async { self.finish("Storage was too slow") }
+            return
+        }
+        queue.async {
+            defer { self.slots.signal() }
+            self.append(sample, keyframe: keyframe)
         }
     }
+
+    private var accepting = true
 
     private func append(_ sample: CMSampleBuffer, keyframe: Bool) {
         guard !finishing else { return }
@@ -473,7 +478,9 @@ private final class ComparisonClip {
     private func finish(_ reason: String? = nil) {
         guard !finishing else { return }
         finishing = true
-        BroadcastMeter.shared.setVideoTap(nil)
+        lock.lock()
+        accepting = false
+        lock.unlock()
         guard let writer, writer.status == .writing else {
             try? FileManager.default.removeItem(at: partial)
             note(reason ?? "No comparison clip was saved")
@@ -494,7 +501,6 @@ private final class ComparisonClip {
     }
 
     func stop() {
-        BroadcastMeter.shared.setVideoTap(nil)
         queue.async { self.finish() }
         // iOS may terminate the extension immediately after broadcastFinished returns.
         if done.wait(timeout: .now() + 1.5) == .timedOut { note("Finishing the comparison clip") }
@@ -531,6 +537,8 @@ final class StreamOut: NSObject {
     private let voice: StreamVoice
     private let picture: StreamPicture
     private let clip: ComparisonClip?
+    private let replay: ReplayBuffer?
+    private let local: Bool
 
     private let connection = RTMPConnection()
     private lazy var stream = RTMPStream(connection: connection)
@@ -552,9 +560,12 @@ final class StreamOut: NSObject {
         try? FileManager.default.removeItem(at: file)
         guard let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let at = (map["armedAt"] as? NSNumber)?.doubleValue,
-              abs(Date().timeIntervalSince1970 - at) < 120,
-              let url = map["url"] as? String, !url.isEmpty,
-              let name = map["name"] as? String else { return nil }
+              abs(Date().timeIntervalSince1970 - at) < 120 else { return nil }
+        let local = map["localOnly"] as? Bool == true
+        let url = local ? "" : (map["url"] as? String ?? "")
+        let name = local ? "" : (map["name"] as? String ?? "")
+        let replay = ReplayBuffer(container: container, config: map)
+        guard local ? replay != nil : (!url.isEmpty && !name.isEmpty) else { return nil }
         func number(_ key: String, _ fallback: Int) -> Int { (map[key] as? NSNumber)?.intValue ?? fallback }
         let width = number("width", 1280), height = number("height", 720)
         // The pictures the app drew (the layout; "Powered by Destinova"), and where they go: [x, y, width, height] from
@@ -581,11 +592,13 @@ final class StreamOut: NSObject {
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
                                        StreamCamera(config: $0, streamHeight: CGFloat(height))
                                    }),
-            recordClip: map["recordClip"] as? Bool == true, container: container)
+            replay: replay, local: local, recordClip: map["recordClip"] as? Bool == true, container: container)
     }
 
     private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool, hevc: Bool,
-                 picture: StreamPicture, recordClip: Bool, container: URL) {
+                 picture: StreamPicture, replay: ReplayBuffer?, local: Bool, recordClip: Bool, container: URL) {
+        self.replay = replay
+        self.local = local
         clip = recordClip ? ComparisonClip(container: container) : nil
         self.picture = picture
         self.url = url
@@ -646,6 +659,13 @@ final class StreamOut: NSObject {
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         clip?.begin()
+        replay?.begin()
+        if replay != nil || clip != nil {
+            BroadcastMeter.shared.setVideoTap { [weak self] sample, keyframe in
+                self?.replay?.append(sample, video: true, key: keyframe)
+                self?.clip?.enqueue(sample, keyframe: keyframe)
+            }
+        }
         picture.prepareBadge()
         picture.alerts?.start()
         picture.cameras.forEach { $0.start() }
@@ -655,8 +675,13 @@ final class StreamOut: NSObject {
         queue.async {
             self.writeStats(header: header)
             self.readLevels()
+            if self.local {
+                self.stream.startLocalCapture()
+                self.state = "local"
+            } else {
+                self.connection.connect(self.url)
+            }
             self.write()
-            self.connection.connect(self.url)
         }
         // The app takes a status older than a few seconds as "the stream is gone" (iOS can close this extension).
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -676,6 +701,8 @@ final class StreamOut: NSObject {
             guard !stopped else { return }
             stopped = true
             state = "off"
+            BroadcastMeter.shared.setVideoTap(nil)
+            replay?.stop()
             clip?.stop()
             write()
             close()
@@ -688,7 +715,9 @@ final class StreamOut: NSObject {
         case .video:
             if let drawn = picture.draw(sampleBuffer, fps: fps) { stream.append(drawn) }
         case .audioApp:
-            stream.append(voice.mixed(into: sampleBuffer) ?? sampleBuffer)
+            let mixed = voice.mixed(into: sampleBuffer) ?? sampleBuffer
+            replay?.append(mixed, video: false)
+            if !local { stream.append(mixed) }
         case .audioMic:
             voice.microphone(sampleBuffer)
         @unknown default:
@@ -703,8 +732,8 @@ final class StreamOut: NSObject {
         timer = nil
         connection.removeEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.removeEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
-        stream.close()
-        connection.close()
+        if local { stream.stopLocalCapture() }
+        else { stream.close(); connection.close() }
     }
 
     @objc private func onStatus(_ notification: Notification) {
@@ -742,13 +771,15 @@ final class StreamOut: NSObject {
     /// The connection dropped: tries again a few times once it has been live; a stream that never got through (a
     /// wrong key or address) ends at once.
     private func lost() {
-        guard !stopped, !waitingToRetry else { return }
+        guard !local, !stopped, !waitingToRetry else { return }
         if !everLive || retries >= 8 {
             let message = everLive
                 ? "The connection to \(place) was lost."
                 : "\(place) didn't accept the stream. Check the stream key."
             stopped = true
             state = "off"
+            BroadcastMeter.shared.setVideoTap(nil)
+            replay?.stop()
             clip?.stop()
             write(error: message)
             close()
@@ -818,7 +849,7 @@ final class StreamOut: NSObject {
         case .critical: heat = "too hot"
         @unknown default: heat = "?"
         }
-        let incident = state != "live" || queued >= Int64(bitrate) / 8 || s.drawWorst > 2000 / Double(fps)
+        let incident = (!local && state != "live") || queued >= Int64(bitrate) / 8 || s.drawWorst > 2000 / Double(fps)
             || s.issue || encoder.issue || heat == "hot" || heat == "too hot"
         let line = String(format: "%@ | %@ | in %.1f fps | drawn %.1f fps | %@ | draw %.1f ms, worst %.1f | RTMP %.1f Mbit/s, socket %.1f Mbit/s, queued %.0f KB | memory %.0f MB | heat %@",
                           time, state, Double(s.framesIn) / seconds, Double(s.framesOut) / seconds, encoder.text,
@@ -858,6 +889,7 @@ final class StreamOut: NSObject {
         var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
         if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
         if let clip { map["clip"] = clip.status }
+        if let replay { map["replay"] = replay.status() }
         if let error = error { map["error"] = error }
         if let data = try? JSONSerialization.data(withJSONObject: map) {
             try? data.write(to: statusFile, options: .atomic)

@@ -34,13 +34,17 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   void initState() {
     super.initState();
     unawaited(out.load().then((_) => _fill()));
+    if (isIOS) unawaited(out.refreshExport());
     unawaited(twitch.load());
     out.addListener(_changed);
     twitch.addListener(_changed);
     // The time live, every second.
     clock = VisibleTimer(windowShown, const Duration(seconds: 1), () {
-      if (out.state == 'live' && mounted) setState(() {});
-    }, refreshOnResume: true)..shown = out.state == 'live';
+      if (isIOS && (out.replayEnabled || out.fullRecording || out.exportStatus == 'Saving video…')) {
+        unawaited(out.refreshExport());
+      }
+      if (out.on && mounted) setState(() {});
+    }, refreshOnResume: true)..shown = isIOS || out.state == 'live';
   }
 
   void _fill() {
@@ -51,7 +55,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   }
 
   void _changed() {
-    clock.shown = out.state == 'live';
+    clock.shown = isIOS || out.state == 'live';
     if (mounted) setState(() {});
   }
 
@@ -71,7 +75,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       showMessage(context, 'Stop sharing your screen in the call first: the screen is recorded for one at a time.');
       return;
     }
-    await out.save(key: keyField.text, server: serverField.text);
+    if (!out.localOnly) await out.save(key: keyField.text, server: serverField.text);
     final problem = await out.start(inVoice: voice.connected);
     if (problem != null && mounted) showMessage(context, problem);
   }
@@ -121,6 +125,96 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     return '$time$rate';
   }
 
+  Widget _replays(bool busy) {
+    final active = out.state == 'local' || out.state == 'live';
+    final duration = out.replaySeconds;
+    final bitrate = out.localOnly ? 24000000 : StreamOut.bitrateFor(out.site, out.quality);
+    final megabytes = ((bitrate + 128000) * duration / 8000000).ceil();
+    final enabled = out.replayEnabled || out.fullRecording;
+    return SettingsSection('Capture', [
+      Padding(
+        padding: const EdgeInsets.all(14),
+        child: SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Stream')),
+            ButtonSegment(value: true, label: Text('Replay only')),
+          ],
+          selected: {out.localOnly},
+          onSelectionChanged: busy ? null : (values) => setState(() {
+            out.localOnly = values.first;
+            if (out.localOnly) out.replayEnabled = true;
+            out.replayStatus = null;
+          }),
+        ),
+      ),
+      if (out.localOnly)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16),
+          child: Text('Local capture · 1440p60 · 24 Mbit/s. No stream key or upload. Your layout and connected cameras are included.'),
+        ),
+      AppSwitchTile(
+        title: const Text('Replay buffer'),
+        subtitle: Text(out.replayEnabled ? 'About $megabytes MB of temporary storage' : 'Keep recent gameplay until you save or stop.'),
+        value: out.replayEnabled,
+        onChanged: busy ? null : (value) => setState(() => out.replayEnabled = value),
+      ),
+      if (out.replayEnabled && !busy)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(spacing: 8, children: [
+            for (final n in StreamOut.lengths)
+              ChoiceChip(
+                label: Text(n < 60 ? '$n s' : '${n ~/ 60} min'),
+                selected: n == duration,
+                onSelected: (_) => out.replayLength(n),
+              ),
+          ]),
+        ),
+      AppSwitchTile(
+        title: const Text('Record the full session'),
+        subtitle: Text('Save when capture ends · about ${((bitrate + 128000) * 60 / 8000000).ceil()} MB/min'),
+        value: out.fullRecording,
+        onChanged: busy ? null : (value) => setState(() => out.fullRecording = value),
+      ),
+      if (enabled)
+        AppSwitchTile(
+          title: const Text('Save to Photos'),
+          subtitle: Text(out.savePhotos ? 'Falls back to Files if Photos is unavailable.' : 'Files → On My iPad → Destinova'),
+          value: out.savePhotos,
+          onChanged: busy ? null : (value) async {
+            final allowed = !value || await out.allowPhotos();
+            if (!mounted) return;
+            setState(() => out.savePhotos = value && allowed);
+            if (!allowed) showMessage(context, 'Photos access is off. Videos will be saved in Files.');
+          },
+        ),
+      if (out.replayEnabled && busy)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: FilledButton.icon(
+            onPressed: !active || out.replayFailed ? null : () async {
+              final requested = await out.saveReplay();
+              if (context.mounted) showMessage(context, requested ? 'Saving replay…' : 'Replay buffer is not ready yet.');
+            },
+            icon: const Icon(Icons.replay_rounded),
+            label: Text('Save Replay · ${out.buffered} / $duration s'),
+          ),
+        ),
+      if (enabled || out.exportStatus?.isNotEmpty == true)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (out.replayStatus case final message?)
+              Text(message, style: TextStyle(color: out.replayFailed ? Colors.redAccent : mutedText)),
+            if (out.exportStatus?.isNotEmpty == true) Text(out.exportStatus!),
+            if (out.replayEnabled)
+              const Text('Add Save Replay to Control Center on iOS 18 or later, or use the Live Activity. Unsaved footage clears when you stop.'),
+            if (enabled) const Text('Return to Destinova to finish saving.'),
+          ]),
+        ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final busy = out.on;
@@ -128,14 +222,15 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     final status = switch (out.state) {
       'starting' => isIOS ? 'Tap Start Broadcast…' : 'Waiting for Android…',
       'connecting' => 'Connecting to ${site.label}…',
+      'local' => 'Local capture · ${_live()}',
       'live' => 'Live on ${site.label} · ${_live()}',
       'reconnecting' => 'Connection lost, reconnecting…',
       _ => null,
     };
     return SettingsPage(
-      title: 'Stream to Twitch or YouTube',
+      title: isIOS ? 'Streaming & replays' : 'Stream to Twitch or YouTube',
       builder: () => [
-        // The layout first: what the stream looks like (iPhone).
+        if (isIOS) _replays(busy),
         if (isIOS)
           SettingsSection('Layout', [
             const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
@@ -145,7 +240,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                 child: Text('Changes show from your next stream.', style: TextStyle(color: mutedText, fontSize: 12)),
               ),
           ]),
-        SettingsSection('Go live', [
+        SettingsSection(out.localOnly ? 'Local capture' : 'Go live', [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -175,11 +270,15 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   style: busy ? FilledButton.styleFrom(backgroundColor: Colors.redAccent) : null,
                   onPressed: out.state == 'starting' && !isIOS ? null : busy ? out.stop : _go,
                   icon: Icon(busy ? Icons.stop_rounded : Icons.sensors_rounded),
-                  label: Text(out.state == 'starting' ? 'Cancel' : busy ? 'Stop streaming' : 'Go live on ${site.label}'),
+                  label: Text(out.state == 'starting' ? 'Cancel'
+                      : out.localOnly ? (busy ? 'Stop capture' : 'Start local capture')
+                      : busy ? 'Stop streaming' : 'Go live on ${site.label}'),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  isIOS
+                  out.localOnly
+                      ? 'Tap Start Broadcast in the iOS sheet. This records your screen locally, including anything visible until you stop.'
+                      : isIOS
                       ? 'Streams your whole screen and its sound, straight from your iPhone. Tap Start Broadcast in '
                             'the sheet, then open your game; stop it here or from the red bar at the top.'
                       : 'Streams your whole screen and its sound, straight from your phone. Open your game once '
@@ -218,7 +317,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               ),
             ),
         ]),
-        SettingsSection('Where to', [
+        if (!out.localOnly) SettingsSection('Where to', [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -311,7 +410,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
             ),
           ),
         ]),
-        SettingsSection('Quality', [
+        if (!out.localOnly) SettingsSection('Quality', [
           for (final q in StreamQuality.values)
             ListTile(
               enabled: !busy,
@@ -326,14 +425,14 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ]),
         if (isIOS)
           SettingsSection('Picture', [
-            if (site == StreamSite.youtube && out.quality == StreamQuality.p1440fps60)
+            if (out.localOnly || (site == StreamSite.youtube && out.quality == StreamQuality.p1440fps60))
               AppSwitchTile(
                 value: out.motionFilter,
                 onChanged: busy ? null : (value) => setState(() => out.motionFilter = value),
                 title: const Text('Reduce blocking in fast motion'),
                 subtitle: const Text('Lightly smooth moving screen detail at 24 Mbit/s. Camera and overlays stay sharp.'),
               ),
-            AppSwitchTile(
+            if (!out.localOnly) AppSwitchTile(
               value: out.recordClip || (busy && out.clipStatus == 'Recording the comparison clip'),
               onChanged: busy ? null : (value) => setState(() {
                 out.recordClip = value;
