@@ -80,7 +80,7 @@ class WmfH265Decoder : public VideoDecoder {
   HRESULT Feed(const uint8_t* data, size_t size, int64_t sample_time, bool key);
   // Takes out one decoded picture and hands it on. MF_E_TRANSFORM_NEED_MORE_INPUT when there is none.
   HRESULT Drain();
-  void DeliverPicture(IMFSample* sample);
+  bool DeliverPicture(IMFSample* sample);
   // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on,
   // and after a few there (H.265), FFmpeg's decoder.
   int32_t Fail(HRESULT hr, const char* where);
