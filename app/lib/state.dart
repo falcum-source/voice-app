@@ -23,6 +23,7 @@ import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
 import 'push.dart';
+import 'profile_cards.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
@@ -106,6 +107,7 @@ class AppState extends ChangeNotifier {
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
+      ..onProfile = profileCards.syncLook
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites
       ..serverFolders = (() => serverLayout.toJson())
@@ -218,7 +220,7 @@ class AppState extends ChangeNotifier {
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.channelsWidth = prefs.getDouble('channelsWidth');
-    unawaited(prefs.remove('dmCallHeight')); // was kept between calls before; now each call starts at the standard size
+    if (prefs.containsKey('dmCallHeight')) unawaited(prefs.remove('dmCallHeight'));
     state.voice.inputId = prefs.getString('micDevice');
     state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
@@ -392,6 +394,7 @@ class AppState extends ChangeNotifier {
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
   bool admin = false;
+  late final profileCards = ProfileCards(api, () => (user?.id, admin));
 
   /// The shop as it stands for you (see shop_view.dart); null when it doesn't show for you, which is everyone but
   /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
@@ -853,6 +856,7 @@ class AppState extends ChangeNotifier {
   /// and banner ([banner]) become yours again. Gives your profile as it is now.
   Future<ProfileLook> useProfileSave(String id, {Uint8List? avatar, Uint8List? banner}) async {
     final look = await api.useProfileSave(id);
+    profileCards.myLook = look;
     Avatars.instance.put(user!.username, avatar);
     if (look.banner case final version? when banner != null) Banners.instance.put(user!.id, version, banner);
     notifyListeners();
@@ -970,6 +974,7 @@ class AppState extends ChangeNotifier {
     if (api.token != session) return;
     settingsSync.stop();
     push.signedOut();
+    profileCards.clear();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
@@ -1810,6 +1815,7 @@ class AppState extends ChangeNotifier {
     } else {
       await api.unblock(id);
     }
+    profileCards.invalidate();
     await loadBlocked();
     await loadFriends();
   }
@@ -1912,6 +1918,7 @@ class AppState extends ChangeNotifier {
   Future<String> addFriend(String username) async {
     final (fresh, message) = await api.addFriend(username);
     friends = fresh;
+    profileCards.invalidate();
     notifyListeners();
     return message;
   }
@@ -1920,17 +1927,20 @@ class AppState extends ChangeNotifier {
   Future<String> addByFriendLink(String code) async {
     final (fresh, message) = await api.addByFriendLink(code);
     friends = fresh;
+    profileCards.invalidate();
     notifyListeners();
     return message;
   }
 
   Future<void> acceptFriend(String id) async {
     friends = await api.acceptFriend(id);
+    profileCards.invalidate();
     notifyListeners();
   }
 
   Future<void> removeFriend(String id) async {
     friends = await api.removeFriend(id);
+    profileCards.invalidate();
     notifyListeners();
   }
 

@@ -749,11 +749,46 @@ class StyledCard extends StatefulWidget {
   State<StyledCard> createState() => _StyledCardState();
 }
 
+// All cards with the same drawing rate share one subscription. Skip ticks
+// between drawings before they reach AnimatedBuilder.
+class _DrawingClock extends ChangeNotifier {
+  _DrawingClock(this.source, this.steps);
+  final SlowClock source;
+  final int steps;
+  int _last = -1;
+
+  void _tick() {
+    final frame = (source.value * steps).floor();
+    if (frame == _last) return;
+    _last = frame;
+    notifyListeners();
+  }
+
+  @override
+  void addListener(VoidCallback listener) {
+    if (!hasListeners) {
+      _last = (source.value * steps).floor();
+      source.addListener(_tick);
+    }
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    final watching = hasListeners;
+    super.removeListener(listener);
+    if (watching && !hasListeners) source.removeListener(_tick);
+  }
+}
+
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
   // The loop (turning frame, snow, lights): a slow clock, not one frame per screen refresh (240 a second on gaming
   // monitors, each redrawing the blur behind the card). One clock for every card, so the style picker's thirty-odd
   // samples move on the same ticks instead of each asking for its own frames.
   static final _turn = SlowClock(const Duration(seconds: 6), effect: true);
+
+  static final _clocks = <int, _DrawingClock>{};
+  static Listenable _clock(int? steps) => steps == null ? _turn : (_clocks[steps] ??= _DrawingClock(_turn, steps));
 
   /// Whether any of the card is inside the list it's in (always true outside one). A card scrolled out of sight
   /// doesn't follow the clock, so it isn't redrawn 30 times a second for nobody.
@@ -763,7 +798,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 
   /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
   /// die) or what [_seed] picks (the reels, the suit, the number).
-  late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
+  AnimationController? _roll;
 
   /// Where an effect behind the card's text is drawn: [CardEffectOver] draws its part of it again over the banner.
   final _behindKey = GlobalKey();
@@ -814,27 +849,32 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     if (onScreen == _onScreen) return;
     setState(() => _onScreen = onScreen);
     // The opening (a roll, a spin) waits too, and plays on from where it was once the card comes back into sight.
+    final roll = _roll;
+    if (roll == null) return;
     if (!onScreen) {
-      _roll.stop();
-    } else if (widget.style.decor.opening != null && _roll.value < 1) {
-      _roll.forward();
+      roll.stop();
+    } else if (widget.style.decor.opening != null && roll.value < 1) {
+      roll.forward();
     }
   }
 
   void _open() {
     final opening = widget.style.decor.opening;
+    _roll?.stop();
     if (opening == null) return;
     final random = Random();
     _face = random.nextInt(6) + 1;
     _seed = random.nextInt(1 << 30);
-    _roll.duration = opening;
-    _roll.forward(from: 0);
+    final roll = _roll ??= AnimationController(vsync: this);
+    roll.duration = opening;
+    roll.reset();
+    if (_onScreen) roll.forward();
   }
 
   @override
   void dispose() {
     _scroll?.removeListener(_queueCheck);
-    _roll.dispose();
+    _roll?.dispose();
     super.dispose();
   }
 
@@ -873,7 +913,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           ? RepaintBoundary(
               key: _behindKey,
               child: AnimatedBuilder(
-                animation: Listenable.merge([if (_onScreen) whileShown(context, _turn)]),
+                animation: Listenable.merge([if (_onScreen) whileShown(context, _clock(decor.steps))]),
                 builder: (context, child) => CustomPaint(
                   painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: decor, time: decor.timeAt(_turn.value)),
                   child: child,
@@ -904,11 +944,23 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     if (frame == null && decor == CardDecor.none) return body;
     // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
     // one of them moves (an effect behind the text draws itself, above).
-    final moving = (style.turning && frame != null) || (decor != CardDecor.none && !behind);
+    final turning = style.turning && frame != null;
+    // Dice and cards only play an opening. Slots pulse only on a win.
+    final looping = !behind && switch (decor) {
+      CardDecor.none || CardDecor.dice || CardDecor.cards => false,
+      CardDecor.slots => _Frame._won(_Frame._reels(_seed)),
+      _ => true,
+    };
+    final moving = turning || looping;
+    // A rotating frame and an independent effect may need different rates.
+    final steps = turning && looping ? null : (turning ? style.edge.steps : decor.steps);
     // Its own layer: a moving card redraws only itself, not the whole page around it.
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: Listenable.merge([if (moving && _onScreen) whileShown(context, _turn), _roll]),
+        animation: Listenable.merge([
+          if (moving && _onScreen) whileShown(context, _clock(steps)),
+          if (decor.opening != null) _roll,
+        ]),
         builder: (context, child) => CustomPaint(
           foregroundPainter: _Frame(
             frame,
@@ -917,8 +969,8 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             edge: style.edge,
             radius: widget.radius,
             decor: behind ? CardDecor.none : decor,
-            time: behind ? 0 : decor.timeAt(_turn.value),
-            roll: _roll.value,
+            time: looping ? decor.timeAt(_turn.value) : 0,
+            roll: _roll?.value ?? 1,
             face: _face,
             seed: _seed,
           ),
@@ -2536,16 +2588,22 @@ class _Frame extends CustomPainter {
     Color(0xFF2EAE5A),
   ];
 
+  static List<int> _reels(int seed) {
+    final random = Random(seed);
+    final jackpot = random.nextInt(4) == 0;
+    return [for (var i = 0; i < 3; i++) jackpot ? 0 : random.nextInt(_slotSymbols.length)];
+  }
+
+  static bool _won(List<int> reels) => reels[0] == reels[1] && reels[1] == reels[2];
+
   /// A little slot machine in the top right corner: its three reels spin when the card opens and stop one by one.
   /// Now and then it's three sevens (or any three alike), and the machine glows.
   void _slots(Canvas canvas, Size size) {
     final scale = _scale(size);
     final rw = 16 * scale, rh = 22 * scale, gap = 3 * scale, pad = 4 * scale;
     final box = Rect.fromLTWH(size.width - (rw * 3 + gap * 2 + pad * 2) - 8 * scale, 8 * scale, rw * 3 + gap * 2 + pad * 2, rh + pad * 2);
-    final random = Random(seed);
-    final jackpot = random.nextInt(4) == 0;
-    final finals = [for (var i = 0; i < 3; i++) jackpot ? 0 : random.nextInt(_slotSymbols.length)];
-    final won = finals[0] == finals[1] && finals[1] == finals[2];
+    final finals = _reels(seed);
+    final won = _won(finals);
     if (won && roll >= 1) {
       final pulse = .5 + .5 * sin(time * 6 * 2 * pi);
       canvas.drawRRect(
@@ -3555,6 +3613,7 @@ class _Frame extends CustomPainter {
 
   @override
   bool shouldRepaint(_Frame old) =>
+      old.radius != radius ||
       old.turn != turn ||
       old.time != time ||
       old.roll != roll ||

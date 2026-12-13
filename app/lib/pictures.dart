@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import 'core/core.dart';
 import 'api.dart';
 import 'ui/settled.dart';
 
@@ -42,6 +43,9 @@ class Pictures {
 
   /// Whether the picture [id], once loaded, is a GIF.
   bool isGif(String id) => _gifs.contains(id);
+
+  /// Includes in-flight loads that a preview can join without new network work.
+  bool has(String id) => _loaded.containsKey(id);
 
   Future<Uint8List?> load(Api api, ChatPicture sent) {
     final id = sent.id;
@@ -85,8 +89,20 @@ class Pictures {
 
   /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
   void _trim() {
-    while (_loaded.length > 1 && (_loaded.length > _keep || _bytes > _keepBytes)) {
-      final oldest = _loaded.keys.first;
+    if (_loaded.length <= 1 || (_loaded.length <= _keep && _bytes <= _keepBytes)) return;
+    _evict(_keep, _keepBytes, _loaded.keys.last);
+  }
+
+  /// Retain a small warm cache after a long mobile background stay.
+  /// Widgets own their displayed bytes. Pending downloads can still finish.
+  void trimBackground() => _evict(20, 4 << 20, null);
+
+  void _evict(int count, int limit, String? newest) {
+    final remove = evictionKeys(_loaded, _bytes, count, limit, (id, _) {
+      if (id == newest) return -1;
+      return _sizes[id] ?? (newest == null ? -1 : 0);
+    });
+    for (final oldest in remove) {
       _loaded.remove(oldest);
       _gifs.remove(oldest);
       _bytes -= _sizes.remove(oldest) ?? 0;
@@ -97,9 +113,16 @@ class Pictures {
 /// A picture's width and height from its header (PNG, GIF, JPEG, WebP), turned the way a JPEG says it's shown; null
 /// when it can't tell. Read at once, without decoding it, so a picture can take its place before it's drawn.
 (int, int)? pictureSizeOf(Uint8List bytes) {
+  // Fixed-size formats only need a handful of reads. JPEG segments are
+  // variable length, so try a small prefix before walking long metadata.
+  final type = pictureType(bytes);
+  if (type == 'image/jpeg') {
+    final header = CoreOp.picture.bytes(Uint8List.sublistView(bytes, 0, min(bytes.length, 4096)));
+    if (header != null && (header[1] != 0 || bytes.length <= 4096)) return _sized(header[1], header[2]);
+  }
   final data = ByteData.sublistView(bytes);
   final n = bytes.length;
-  switch (pictureType(bytes)) {
+  switch (type) {
     case 'image/png':
       return n < 24 ? null : _sized(data.getUint32(16), data.getUint32(20));
     case 'image/gif':
@@ -161,12 +184,18 @@ int? _exifOrientation(ByteData data, int start, int end) {
 
 /// What kind of picture [bytes] are, from their first bytes (null if not a PNG, JPEG, WebP or GIF).
 String? pictureType(Uint8List bytes) {
-  bool starts(List<int> sig, [int at = 0]) =>
-      bytes.length >= at + sig.length && [for (var i = 0; i < sig.length; i++) bytes[at + i] == sig[i]].every((b) => b);
-  if (starts('GIF8'.codeUnits)) return 'image/gif';
-  if (starts([0x89, 0x50, 0x4e, 0x47])) return 'image/png';
-  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
-  if (starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8)) return 'image/webp';
+  if (bytes.length < 3) return null;
+  if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) return 'image/jpeg';
+  if (bytes.length < 4) return null;
+  final header = ByteData.sublistView(bytes);
+  switch (header.getUint32(0)) {
+    case 0x47494638: // GIF8
+      return 'image/gif';
+    case 0x89504e47:
+      return 'image/png';
+    case 0x52494646: // RIFF ... WEBP
+      if (bytes.length >= 12 && header.getUint32(8) == 0x57454250) return 'image/webp';
+  }
   return null;
 }
 

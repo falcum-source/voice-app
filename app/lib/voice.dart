@@ -34,6 +34,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'audio_mode.dart';
+import 'core/core.dart';
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'headphones.dart';
@@ -1376,12 +1377,7 @@ class VoiceController extends ChangeNotifier {
   int? get connectionLevel {
     final ms = ping;
     final byPing = ms == null ? null : (ms < 120 ? 3 : ms < 250 ? 2 : ms < 500 ? 1 : 0);
-    int? byLoss;
-    for (final loss in [_sendLoss, _receiveLoss]) {
-      if (loss == null) continue;
-      final level = loss <= 0.03 ? 3 : loss <= 0.08 ? 2 : 1; // the sound recovers small losses; "lost" is only for no ping
-      if (byLoss == null || level < byLoss) byLoss = level;
-    }
+    final byLoss = _lossLevel;
     if (byPing == null && byLoss == null) {
       return switch (_room?.localParticipant?.connectionQuality) {
         ConnectionQuality.excellent => 3,
@@ -1401,8 +1397,7 @@ class VoiceController extends ChangeNotifier {
   Timer? _quietTimer;
   Api? _quietApi;
   ({num sent, num sentLost, Map<String, (num, num)> received})? _lossTotals;
-  double? _sendLoss; // share of your sound lost on its way to the voice server, lately; null while you're quiet
-  double? _receiveLoss; // the same for the others' sound on its way to you (whoever comes through best)
+  int? _lossLevel;
   static const _lossEvery = Duration(seconds: 5);
   static const _lossEnough = 50; // packets in a stretch needed to judge it (silence sends very few)
 
@@ -1431,19 +1426,30 @@ class VoiceController extends ChangeNotifier {
     final before = _lossTotals;
     _lossTotals = (sent: sent, sentLost: sentLost, received: received);
     if (before == null) return;
-    double? share(num got, num lost) =>
-        got < 0 || lost < 0 || got + lost < _lossEnough ? null : lost / (got + lost);
     final sentNow = sent - before.sent, lostNow = sentLost - before.sentLost;
-    _sendLoss = share(sentNow - lostNow, lostNow);
-    double? best;
+    final deltas = <(num, num)>[];
     for (final MapEntry(:key, :value) in received.entries) {
       final was = before.received[key];
-      if (was == null) continue;
-      final loss = share(value.$1 - was.$1, value.$2 - was.$2);
-      // One person's own bad connection shows as their sound arriving broken; yours breaks everyone's.
+      if (was != null) deltas.add((value.$1 - was.$1, value.$2 - was.$2));
+    }
+    final result = CoreOp.loss.numbers([
+      _lossEnough, sentNow, lostNow,
+      for (final (got, lost) in deltas) ...[got, lost],
+    ]);
+    if (result != null) {
+      _lossLevel = result.firstOrNull;
+      return;
+    }
+    double? share(num got, num lost) =>
+        got < 0 || lost < 0 || got + lost < _lossEnough ? null : lost / (got + lost);
+    final send = share(sentNow - lostNow, lostNow);
+    double? best;
+    for (final (got, lost) in deltas) {
+      final loss = share(got, lost);
       if (loss != null && (best == null || loss < best)) best = loss;
     }
-    _receiveLoss = best;
+    final worst = send == null ? best : best == null ? send : max(send, best);
+    _lossLevel = worst == null ? null : worst <= 0.03 ? 3 : worst <= 0.08 ? 2 : 1;
   }
 
   // The microphone's sound stopped going out with the app still showing it on: sometimes, after someone else left and
@@ -2134,6 +2140,13 @@ class VoiceController extends ChangeNotifier {
   bool _screenSoundOn = false;
   Future<void> _screenSoundChange = Future.value();
 
+  void _syncScreenSpeaker() {
+    final room = _room;
+    if (isIOS && _screenSoundOn && room != null) {
+      unawaited(setScreenSpeaker(room.remoteParticipants.values.any((p) => p.isSpeaking)));
+    }
+  }
+
   /// Starts or stops the phone's screen sound with the shared screen, one change at a time.
   void _syncScreenSound() {
     if (!isPhone) return;
@@ -2144,6 +2157,7 @@ class VoiceController extends ChangeNotifier {
       if (sharing) {
         _screenSoundOn = await setScreenSound(true);
         if (!_screenSoundOn) return;
+        _syncScreenSpeaker();
       } else {
         _screenSoundOn = false;
         await setScreenSound(false);
@@ -2516,9 +2530,7 @@ class VoiceController extends ChangeNotifier {
   final _healthBytes = <String, ({num bytes, num at})>{};
 
   void _judgeStream(List<VideoSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
-    VideoSenderStats? best;
-    double? bestKbps;
-    var measured = false;
+    final samples = <(VideoSenderStats, double)>[];
     for (final s in stats) {
       final key = s.rid ?? '';
       final bytes = s.bytesSent;
@@ -2529,16 +2541,23 @@ class VoiceController extends ChangeNotifier {
       final at = s.timestamp > 1e14 ? s.timestamp / 1000 : s.timestamp;
       _healthBytes[key] = (bytes: bytes, at: at);
       if (before == null || at <= before.at) continue;
-      measured = true;
       final kbps = (bytes - before.bytes) * 8 / (at - before.at);
-      if (bestKbps == null || kbps > bestKbps) {
-        bestKbps = kbps.toDouble();
-        best = s;
-      }
+      samples.add((s, kbps.toDouble()));
     }
-    if (!measured) return;
+    if (samples.isEmpty) return;
+    final decision = CoreOp.stream.numbers([
+      targetFps,
+      for (final (s, kbps) in samples) ...[
+        kbps, s.framesPerSecond ?? double.nan,
+        switch (s.qualityLimitationReason) {'cpu' => 2, 'bandwidth' => 1, _ => 0},
+      ],
+    ]);
+    final (best, bestKbps) = decision == null
+        ? samples.reduce((a, b) => b.$2 > a.$2 ? b : a)
+        : samples[decision.first];
+    final measuredLevel = decision == null ? null : StreamLevel.values[decision.last];
     final StreamHealth health;
-    if (best == null || (bestKbps ?? 0) < 30) {
+    if (measuredLevel == StreamLevel.waiting || (measuredLevel == null && bestKbps < 30)) {
       health = StreamHealth(level: StreamLevel.waiting, targetFps: targetFps);
     } else {
       final fps = best.framesPerSecond?.toDouble();
@@ -2547,12 +2566,12 @@ class VoiceController extends ChangeNotifier {
         'cpu' => 'computer',
         _ => null,
       };
-      final level = heldBack == 'computer' || (fps != null && fps < targetFps * .7)
+      final level = measuredLevel ?? (heldBack == 'computer' || (fps != null && fps < targetFps * .7)
           ? StreamLevel.poor
           : heldBack == 'upload' || (fps != null && fps < targetFps * .9)
           ? StreamLevel.fair
-          : StreamLevel.good;
-      final encoding = encodings.where((e) => e.rid == best!.rid).firstOrNull ?? encodings.lastOrNull;
+          : StreamLevel.good);
+      final encoding = encodings.where((e) => e.rid == best.rid).firstOrNull ?? encodings.lastOrNull;
       health = StreamHealth(
         level: level,
         fps: fps,
@@ -3092,7 +3111,8 @@ class VoiceController extends ChangeNotifier {
       } else {
         (track, sound) = await _captureScreen(
           ScreenShareCaptureOptions(sourceId: sourceId, maxFrameRate: q.fps.toDouble(), params: q.params),
-          withSound: shareScreenSound,
+          // iOS sends ReplayKit audio through the cleaned microphone mix only.
+          withSound: shareScreenSound && !isIOS,
         );
       }
       try {
@@ -3601,6 +3621,7 @@ class VoiceController extends ChangeNotifier {
         })
         ..on<ParticipantDisconnectedEvent>((e) {
           if (_room != room) return;
+          _syncScreenSpeaker();
           _peerStates.remove(e.participant.identity);
           _energy.remove(e.participant.identity);
           _lastLoud.remove(e.participant.identity);
@@ -3614,7 +3635,10 @@ class VoiceController extends ChangeNotifier {
         ..on<ParticipantConnectionQualityUpdatedEvent>((e) {
           if (e.participant is LocalParticipant) notifyListeners();
         })
-        ..on<ActiveSpeakersChangedEvent>((_) => speakers.ping())
+        ..on<ActiveSpeakersChangedEvent>((_) {
+          speakers.ping();
+          if (_room == room) _syncScreenSpeaker();
+        })
         ..on<TrackMutedEvent>((_) => notifyListeners())
         ..on<TrackStreamStateUpdatedEvent>((e) {
           if (e.streamState == StreamState.paused) {
@@ -3832,8 +3856,7 @@ class VoiceController extends ChangeNotifier {
     _lossTimer?.cancel();
     _lossTimer = null;
     _lossTotals = null;
-    _sendLoss = null;
-    _receiveLoss = null;
+    _lossLevel = null;
     _mediaPing = null;
     _talking = {};
     _micStopped = false;
@@ -4008,7 +4031,7 @@ class VoiceController extends ChangeNotifier {
     final room = _room;
     if (room == null || _measuring) return;
     final timer = _phoneLevels;
-    bool stale() => _room != room || (isIOS && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
+    bool stale() => _room != room || (isPhone && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
     if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
@@ -4124,7 +4147,7 @@ class VoiceController extends ChangeNotifier {
     final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 250);
     final interval = Duration(milliseconds: every);
     void read() => unawaited(_measureLevels());
-    if (isIOS) {
+    if (isPhone) {
       _phoneLevels?.dispose();
       _phoneLevels = VisibleTimer(windowActive, interval, read, initialVisibility: _callViews > 0, onPause: () {
         _energy.clear();

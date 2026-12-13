@@ -1,13 +1,14 @@
 // For Destinova's admins: how many people signed up, are online, in voice and active, the sign-ups of the last 30
 // days, and growth charts over time (growth_view.dart). Refreshes itself every 15 seconds while open.
-import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../visible_timer.dart';
 import 'growth_view.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 class StatsScreen extends StatefulWidget {
   const StatsScreen({super.key});
@@ -19,19 +20,21 @@ class StatsScreen extends StatefulWidget {
 class _StatsScreenState extends State<StatsScreen> {
   Map<String, dynamic>? stats;
   Object? error;
-  Timer? timer;
+  late final VisibleTimer timer;
 
   @override
   void initState() {
     super.initState();
     // After the first frame: _load looks up AppScope, which can't be done during initState.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-    timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
+    timer = VisibleTimer(windowShown, const Duration(seconds: 15), _load, refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    timer.dispose();
     super.dispose();
   }
 

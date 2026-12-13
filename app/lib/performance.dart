@@ -1099,9 +1099,15 @@ class PerformanceRecorder extends ChangeNotifier {
   ].join(', ');
 
   static ({double avg, double top})? _stats(Iterable<double?> values) {
-    final got = [for (final v in values) ?v];
-    if (got.isEmpty) return null;
-    return (avg: got.reduce((a, b) => a + b) / got.length, top: got.reduce(max));
+    var sum = 0.0, top = double.negativeInfinity;
+    var count = 0;
+    for (final value in values) {
+      if (value == null) continue;
+      sum += value;
+      top = max(top, value);
+      count++;
+    }
+    return count == 0 ? null : (avg: sum / count, top: top);
   }
 
   static String _avgTop(({double avg, double top})? s) =>
@@ -1199,8 +1205,11 @@ class PerformanceRecorder extends ChangeNotifier {
       (by[placeOf(c)] ??= []).add(s);
     }
     if (by.isEmpty) return;
-    double cost(List<PerfSample> some) => some.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0));
-    final places = by.entries.toList()..sort((a, b) => cost(b.value).compareTo(cost(a.value)));
+    // Compute once per place, outside the sort comparator.
+    final costs = {
+      for (final e in by.entries) e.key: e.value.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0)),
+    };
+    final places = by.entries.toList()..sort((a, b) => costs[b.key]!.compareTo(costs[a.key]!));
     b.writeln('Where the time went (in front only; busiest first)');
     for (final e in places.take(20)) {
       final some = e.value;

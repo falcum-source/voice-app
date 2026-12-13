@@ -44,6 +44,9 @@ test('the profile card says your messages in the DM and time in calls together',
     await call('POST', `/api/channels/${dm.channelId}/messages`, who.token, { text });
   }
   assert.deepEqual((await card()).dmMessages, { mine: 1, theirs: 2 });
+  db.prepare('UPDATE messages SET deleted = 1 WHERE channel_id = ? AND user_id = ?').run(dm.channelId, ben.user.id);
+  assert.deepEqual((await card()).dmMessages, { mine: 1, theirs: 0 });
+  assert.deepEqual((await call('GET', `/api/users/${ana.user.id}`, ben.token)).dmMessages, { mine: 0, theirs: 1 });
   const [a, b] = [ana.user.id, ben.user.id].sort();
   db.prepare('INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)').run(a, b, 2.5 * 3600e3);
   assert.equal((await card()).callTimeTogether, 2.5 * 3600e3);

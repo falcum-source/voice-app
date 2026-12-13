@@ -64,8 +64,8 @@ void noteChatScrolled() {
 
 /// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
 /// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
-/// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
-/// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
+/// [stillWhileScrolling] also pause in the list's offscreen cache. Flutter
+/// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
   const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
   final Widget child;
@@ -76,24 +76,60 @@ class WhileActive extends StatefulWidget {
 }
 
 class _WhileActiveState extends State<WhileActive> {
-  bool _fresh = true;
-  Timer? _settle;
+  ScrollPosition? _position;
+  bool _visible = true;
+  bool _queued = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.stillWhileScrolling) {
-      _settle = Timer(const Duration(milliseconds: 400), () {
-        if (!mounted) return;
-        _fresh = false;
-        if (chatScrolling.value) setState(() {});
-      });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _watchViewport();
+  }
+
+  @override
+  void didUpdateWidget(WhileActive old) {
+    super.didUpdateWidget(old);
+    if (widget.stillWhileScrolling || old.stillWhileScrolling) _watchViewport();
+  }
+
+  void _watchViewport() {
+    final position = widget.stillWhileScrolling ? Scrollable.maybeOf(context)?.position : null;
+    if (_position != position) {
+      _position?.removeListener(_checkSoon);
+      chatScrolling.removeListener(_checkSoon);
+      _position = position;
+      _visible = true;
+      if (position != null) {
+        position.addListener(_checkSoon);
+        chatScrolling.addListener(_checkSoon);
+      }
     }
+    _checkSoon();
+  }
+
+  // Check geometry once after layout, never on every frame of a chat fling.
+  void _checkSoon() {
+    if (_position == null || _queued || chatScrolling.value) return;
+    _queued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      if (!mounted || _position == null || chatScrolling.value) return;
+      final view = Scrollable.maybeOf(context)?.context.findRenderObject();
+      final box = context.findRenderObject();
+      if (view is! RenderBox || box is! RenderBox || !view.attached || !box.attached ||
+          !view.hasSize || !box.hasSize) {
+        return;
+      }
+      final rect = MatrixUtils.transformRect(box.getTransformTo(view), Offset.zero & box.size);
+      final visible = rect.overlaps(Offset.zero & view.size);
+      if (visible != _visible) setState(() => _visible = visible);
+    });
   }
 
   @override
   void dispose() {
-    _settle?.cancel();
+    _position?.removeListener(_checkSoon);
+    if (_position != null) chatScrolling.removeListener(_checkSoon);
     super.dispose();
   }
 
@@ -108,7 +144,7 @@ class _WhileActiveState extends State<WhileActive> {
     builder: (context, child) => TickerMode(
       enabled:
           (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
-          (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+          (!widget.stillWhileScrolling || (_visible && !chatScrolling.value)),
       child: child!,
     ),
     child: widget.child,

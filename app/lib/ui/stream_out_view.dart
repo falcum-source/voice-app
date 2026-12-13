@@ -8,10 +8,12 @@ import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
 import '../twitch_sign_in.dart';
+import '../visible_timer.dart';
 import 'stream_alerts_view.dart';
 import 'stream_overlay_editor.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 class StreamOutScreen extends StatefulWidget {
   const StreamOutScreen({super.key});
@@ -26,7 +28,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   final keyField = TextEditingController();
   final serverField = TextEditingController();
   bool showKey = false;
-  Timer? clock;
+  late final VisibleTimer clock;
 
   @override
   void initState() {
@@ -36,9 +38,9 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     out.addListener(_changed);
     twitch.addListener(_changed);
     // The time live, every second.
-    clock = Timer.periodic(const Duration(seconds: 1), (_) {
+    clock = VisibleTimer(windowShown, const Duration(seconds: 1), () {
       if (out.state == 'live' && mounted) setState(() {});
-    });
+    }, refreshOnResume: true)..shown = out.state == 'live';
   }
 
   void _fill() {
@@ -49,6 +51,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   }
 
   void _changed() {
+    clock.shown = out.state == 'live';
     if (mounted) setState(() {});
   }
 
@@ -56,7 +59,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   void dispose() {
     out.removeListener(_changed);
     twitch.removeListener(_changed);
-    clock?.cancel();
+    clock.dispose();
     keyField.dispose();
     serverField.dispose();
     super.dispose();

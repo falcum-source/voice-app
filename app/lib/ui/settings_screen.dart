@@ -1708,6 +1708,8 @@ class _ProfileState extends State<_Profile> {
 
   /// Your bio and banner as the server has them; null while loading.
   ProfileLook? look;
+  late final AppState _owner;
+  String? _session;
   String? loadError;
   final bio = TextEditingController();
   bool _started = false;
@@ -1733,6 +1735,8 @@ class _ProfileState extends State<_Profile> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
+    _owner = AppScope.of(context);
+    _session = _owner.api.token;
     bio.addListener(() => setState(() {}));
     _load();
   }
@@ -1743,12 +1747,17 @@ class _ProfileState extends State<_Profile> {
     super.dispose();
   }
 
+  void _remember(ProfileLook saved) {
+    if (_owner.api.token == _session) _owner.profileCards.myLook = saved;
+  }
+
   Future<void> _load() async {
     final state = AppScope.of(context);
     setState(() => loadError = null);
     try {
       final (loaded, _) = await state.api.myProfileAndSettings();
       if (!mounted) return;
+      _remember(loaded);
       setState(() => look = loaded);
       _savedColor = loaded.bannerColor;
       bio.text = loaded.bio;
@@ -1836,6 +1845,7 @@ class _ProfileState extends State<_Profile> {
     try {
       final (bytes, type) = await prepareBanner(chosen, area: area);
       final now = await state.api.setBanner(bytes, type);
+      _remember(now);
       if (now.banner case final version?) Banners.instance.put(state.user!.id, version, bytes);
       if (mounted) {
         setState(() => look = _withBanner(now.banner));
@@ -1852,7 +1862,7 @@ class _ProfileState extends State<_Profile> {
     final state = AppScope.of(context);
     setState(() => bannerBusy = true);
     try {
-      await state.api.removeBanner();
+      _remember(await state.api.removeBanner());
       if (mounted) setState(() => look = _withBanner(null));
     } catch (e) {
       if (mounted) showError(context, e);
@@ -1878,6 +1888,7 @@ class _ProfileState extends State<_Profile> {
       await _inTurn(() async {
         if (tap != _colorTaps) return; // tapped again since: that tap saves its colour
         final saved = await api.setProfile(bio: (look ?? before).bio, bannerColor: value);
+        _remember(saved);
         _savedColor = saved.bannerColor;
         if (mounted && tap == _colorTaps) {
           setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
@@ -1910,6 +1921,7 @@ class _ProfileState extends State<_Profile> {
     setState(() => look = styled(before, value));
     try {
       final saved = await _inTurn(() => api.setCardStyle(value));
+      _remember(saved);
       if (mounted && look?.cardStyle == value) setState(() => look = styled(look!, saved.cardStyle));
     } catch (e) {
       if (mounted) {
@@ -1928,6 +1940,7 @@ class _ProfileState extends State<_Profile> {
     setState(() => badges = (available: before.available, shown: shown));
     try {
       final saved = await _inTurn(() => api.setBadges(shown));
+      if (look != null) _remember(look!);
       if (mounted) setState(() => badges = saved);
     } catch (e) {
       if (mounted) {
@@ -1947,6 +1960,7 @@ class _ProfileState extends State<_Profile> {
       final saved = await _inTurn(() async {
         // The colour as last tapped (a colour save waiting behind this one sends the same).
         final saved = await api.setProfile(bio: text, bannerColor: (look ?? before).bannerColor);
+        _remember(saved);
         _savedColor = saved.bannerColor;
         if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: look?.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
         return saved;

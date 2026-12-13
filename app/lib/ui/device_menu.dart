@@ -28,11 +28,7 @@ class DeviceMenu extends StatefulWidget {
     child: InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: toggle,
-      child: const SizedBox(
-        width: 16,
-        height: 32,
-        child: Icon(Icons.expand_more, size: 16, color: mutedText),
-      ),
+      child: const SizedBox(width: 16, height: 32, child: Icon(Icons.expand_more, size: 16, color: mutedText)),
     ),
   );
 
@@ -82,55 +78,60 @@ class _DeviceMenuState extends State<DeviceMenu> {
         shadowColor: const WidgetStatePropertyAll(Colors.black54),
         padding: const WidgetStatePropertyAll(EdgeInsets.zero),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: const BorderSide(color: lineColor)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: const BorderSide(color: lineColor),
+          ),
         ),
       ),
       menuChildren: [
-        _FrostedMenu(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-              child: Text(
-                input ? 'Microphone' : 'Speakers or headphones',
-                style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+        PanelEntrance(
+          child: _FrostedMenu(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+                child: Text(
+                  input ? 'Microphone' : 'Speakers or headphones',
+                  style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
               ),
-            ),
-            FutureBuilder(
-              future: devices,
-              builder: (context, list) {
-                if (!list.hasData && !list.hasError) {
-                  return const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                  );
-                }
-                final found = list.data ?? const <MediaDevice>[];
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    option(null, 'System default'),
-                    for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
-                    if (found.isEmpty && !input)
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
-                        child: Text(
-                          'This browser can’t choose where sound plays.',
-                          style: TextStyle(color: mutedText, fontSize: 12),
+              FutureBuilder(
+                future: devices,
+                builder: (context, list) {
+                  if (!list.hasData && !list.hasError) {
+                    return const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                    );
+                  }
+                  final found = list.data ?? const <MediaDevice>[];
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      option(null, 'System default'),
+                      for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                      if (found.isEmpty && !input)
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
+                          child: Text(
+                            'This browser can’t choose where sound plays.',
+                            style: TextStyle(color: mutedText, fontSize: 12),
+                          ),
                         ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            const Divider(height: 8),
-            MenuItemButton(
-              leadingIcon: const Icon(Icons.settings_outlined, size: 18),
-              onPressed: () =>
-                  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-              child: const Text('Voice settings'),
-            ),
-          ],
+                    ],
+                  );
+                },
+              ),
+              const Divider(height: 8),
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.settings_outlined, size: 18),
+                onPressed: () =>
+                    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+                child: const Text('Voice settings'),
+              ),
+            ],
+          ),
         ),
       ],
       builder: (context, controller, _) =>
@@ -149,6 +150,7 @@ class _FrostedMenu extends StatelessWidget {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(10),
     child: BackdropFilter(
+      enabled: Appearance.instance.glassy,
       filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
       child: ColoredBox(
         color: const Color(0xFF1E2026).withValues(alpha: Appearance.instance.glassy ? .78 : 1),

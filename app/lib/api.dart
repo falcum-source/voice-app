@@ -1496,6 +1496,7 @@ const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 class ChatMessage {
   ChatMessage({
     required this.id,
+    this.sendTag,
     required this.seq,
     required this.userId,
     required this.username,
@@ -1549,6 +1550,12 @@ class ChatMessage {
   /// message; null for a normal message.
   final String? kind;
   final String id;
+
+  final String? sendTag;
+
+  // Only local matches may select a widget key. Actions always use the server id.
+  String? localId;
+  String get rowId => localId ?? id;
 
   /// The order it was sent in; 0 while it's still sending.
   final int seq;
@@ -1639,6 +1646,7 @@ class ChatMessage {
   }
 
   factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
+    sendTag: json['sendTag'] as String?,
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
     userId: json['userId'] as String,
@@ -1845,10 +1853,11 @@ const maxVideoBytes = 250 * 1024 * 1024;
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
-  if (String.fromCharCodes(bytes.sublist(4, 8)) == 'ftyp') {
-    return String.fromCharCodes(bytes.sublist(8, 12)) == 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  final header = ByteData.sublistView(bytes);
+  if (header.getUint32(4) == 0x66747970) { // ftyp
+    return header.getUint32(8) == 0x71742020 ? 'video/quicktime' : 'video/mp4';
   }
-  if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
+  if (header.getUint32(0) == 0x1a45dfa3) return 'video/webm';
   return null;
 }
 
@@ -3352,6 +3361,7 @@ class Api {
   Future<ChatMessage> sendMessage(
     String channelId,
     String text, {
+    String? sendTag,
     String? replyTo,
     String? pictureId,
     List<String> morePictureIds = const [],
@@ -3361,6 +3371,7 @@ class Api {
   }) async {
     final lock = await _lockFor(channelId);
     final json = await _send('POST', '/api/channels/$channelId/messages', {
+      'sendTag': ?sendTag,
       if (lock == null)
         'text': text
       else ...{

@@ -19,6 +19,8 @@
 // to the next (the voice engine's automatic gain is off, and the boost comes after this), and what's left between words
 // after the noise removal is quiet anyway.
 //
+// With DESTINOVA_DFN, dfn/src/cleanup.rs processes the blocks. The inline
+// implementation below is the fallback when the library is missing.
 // C++17, one channel of 16-bit values held as floats (as the voice engine's), 10 ms blocks at any rate up to 96 kHz.
 // Set and Reset from any thread; Process on the audio thread only.
 #pragma once
@@ -35,23 +37,29 @@
 #include <thread>
 #include <vector>
 
+#ifdef DESTINOVA_DFN
+#include "mic_cleanup_rs.h"
+#else
+// The 32-bit Android build and local builds without the Rust library.
 #include "mic_declick.h"
 #include "mic_denoise.h"
-#ifdef DESTINOVA_DFN
-#include "dfn/dfn.h"
 #endif
 
 class MicCleanup {
  public:
   MicCleanup() : shared_(std::make_shared<Shared>()) {
+#ifndef DESTINOVA_DFN
     mic_denoise_init(&denoise_);
     std::memset(&declick_, 0, sizeof(declick_));
+#endif
   }
   MicCleanup(const MicCleanup&) = delete;
   MicCleanup& operator=(const MicCleanup&) = delete;
   ~MicCleanup() {
+#ifndef DESTINOVA_DFN
     mic_denoise_free(&denoise_);
-#ifdef DESTINOVA_DFN
+#else
+    mic_cleanup_free(cleanup_);
     FreeBox(dfn_box_);
     FreeBox(shared_->ready.exchange(nullptr));
 #endif
@@ -95,37 +103,30 @@ class MicCleanup {
     }
     if (x == nullptr || n <= 0 || n > kMaxBlock) return false;
     const int rate = n * 100;
-    if (reset_.exchange(false) || !was_on_ || rate != rate_) SetUpForRate(rate);
+    const bool reset = reset_.exchange(false) || !was_on_ || rate != rate_;
     was_on_ = true;
-    if (strength != used_strength_ || engine_.load() != used_engine_) SetUpForStrength(strength);
-    TakeDfn();
+    const int engine = engine_.load();
+    const bool changed = strength != used_strength_ || engine != used_engine_;
+    used_engine_ = engine;
 #ifdef DESTINOVA_DFN
-    running_.store(dfn_box_ != nullptr && dfn_box_->model == dfn_wanted_ ? (used_engine_ == 2 ? 3 : 2) : 1);
+    rate_ = rate;
+    used_strength_ = strength;
+    dfn_wanted_ = ModelFor(engine);
+    if (reset || changed) dfn_atten_ = -1;
+    TakeDfn();
+    Dfn* model = dfn_box_ ? dfn_box_->dfn : nullptr;
+    running_.store(model ? (engine == 2 ? 3 : 2) : 1);
+    mic_cleanup_process(cleanup_, x, n, strength, reset, changed, model, engine == 2, 0, 0);
 #else
+    if (reset) SetUpForRate(rate);
+    if (changed || reset) SetUpForStrength(strength);
     running_.store(1);
-#endif
 
     const bool strong = used_strength_ >= 3;
     // 1. The low cut.
     for (int i = 0; i < n; i++) x[i] = Run(low_cut_, low_cut_state_, x[i]);
     // 1b. Strong: the declicker.
     if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
-#ifdef DESTINOVA_DFN
-    // 1c. Too quiet for the gate: while it's closed and the voice's range of what goes into the noise removal stays
-    // well under the level that opens it (6 dB, for [kQuietBlocks] blocks in a row), DeepFilterNet only listens
-    // (DfnFilter): whatever it gave couldn't be heard. A louder block is cleaned in full straight away.
-    if (dfn_box_ != nullptr && !open_) {
-      double in_voice = 0;
-      for (int i = 0; i < n; i++) {
-        const float v = Run(voice_high_, in_high_state_, Run(voice_low_, in_low_state_, x[i]));
-        in_voice += static_cast<double>(v) * v;
-      }
-      const bool quiet = std::sqrt(static_cast<float>(in_voice / n)) < open_level_ * kQuietShare;
-      quiet_blocks_ = quiet ? quiet_blocks_ + 1 : 0;
-    } else {
-      quiet_blocks_ = 0;
-    }
-#endif
     // 2. The noise removal.
     const bool denoised = mic_denoise_process(&denoise_, x, n) != 0;
     if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
@@ -167,16 +168,17 @@ class MicCleanup {
     }
     gain_ = gain;
     write_ = (write_ + n) % size;
+#endif
     return true;
   }
 
  private:
+  static constexpr int kMaxBlock = 960;
+#ifndef DESTINOVA_DFN
   enum {
-    kMaxBlock = 960,  // 10 ms at up to 96 kHz
     kDelayBlocks = 2, // held back 20 ms
     kNeedBlocks = 3,  // 30 ms of voice in a row opens the gate
     kHoldBlocks = 30, // closes 300 ms after the voice stops
-    kQuietBlocks = 10, // 100 ms too quiet for the gate (closed) before DeepFilterNet only listens
   };
   // The voice's range, in dB below a full-scale 16-bit signal (see the top).
   static constexpr float kOpenDb = -54, kCloseDb = -62;
@@ -184,7 +186,6 @@ class MicCleanup {
   // How sure RNNoise must be that a block is voice before the gate opens, for each strength (light: not asked).
   static constexpr float kVoiceChance[4] = {0, 0, 0.3f, 0.5f};
   static constexpr float kVoiceShare = 0.4f; // of the sound's energy that must be in the voice's range to open
-  static constexpr float kQuietShare = 0.5f; // under the gate's opening level by 6 dB counts as quiet (1c)
 
   struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
@@ -228,11 +229,6 @@ class MicCleanup {
     low_cut_state_ = BiquadState();
     voice_low_state_ = BiquadState();
     voice_high_state_ = BiquadState();
-#ifdef DESTINOVA_DFN
-    in_low_state_ = BiquadState();
-    in_high_state_ = BiquadState();
-    quiet_blocks_ = 0;
-#endif
     std::memset(ring_, 0, sizeof(ring_));
     write_ = 0;
     above_ = 0;
@@ -243,30 +239,24 @@ class MicCleanup {
     release_ = 1 - std::exp(-1 / (0.06f * rate));
     voice_left_ = 0;
     used_strength_ = 0;
-    SetUpForStrength(strength_.load());
   }
 
   // RNNoise (fresh, once: the 2025 model did worse run twice) and the gate's levels for a strength.
   void SetUpForStrength(int strength) {
     if (strength >= 3 && (used_strength_ < 3 || declick_.rate != rate_)) mic_declick_init(&declick_, rate_);
     used_strength_ = strength;
-    used_engine_ = engine_.load();
     mic_denoise_set(&denoise_, 0);
     mic_denoise_set(&denoise_, std::min(strength, 1));
-#ifdef DESTINOVA_DFN
-    dfn_wanted_ = ModelFor(used_engine_);
-    mic_denoise_set_filter(&denoise_, dfn_wanted_ >= 0 ? DfnFilter : nullptr, this, used_engine_ == 2);
-    dfn_atten_ = -1;
-#endif
     open_level_ = 32768 * std::pow(10.0f, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
     close_level_ = 32768 * std::pow(10.0f, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
   }
+
+#endif
 
 #ifdef DESTINOVA_DFN
   struct Box {
     Dfn* dfn;
     int model;
-    bool quiet = false; // told dfn_set_quiet
   };
   struct Shared {
     std::atomic<Box*> ready{nullptr}; // made, waiting for the audio thread to take it
@@ -361,35 +351,10 @@ class MicCleanup {
     }
   }
 
-  // DeepFilterNet on one 48 kHz frame, for mic_denoise.h. 0: not ready (or it failed), and RNNoise cleans instead.
-  static int DfnFilter(void* ctx, float* frame) {
-    MicCleanup* self = static_cast<MicCleanup*>(ctx);
-    Box* box = self->dfn_box_;
-    if (box == nullptr || box->model != self->dfn_wanted_) return 0;
-    const bool quiet = self->quiet_blocks_ > kQuietBlocks;
-    if (quiet != box->quiet) {
-      dfn_set_quiet(box->dfn, quiet ? 1 : 0);
-      box->quiet = quiet;
-    }
-    if (quiet) {
-      // Only listening: it keeps up with the sound, but RNNoise cleans the frame (0), so what decides whether the gate
-      // opens keeps hearing the room as before, not a silence that made it slow to notice the next word.
-      for (int i = 0; i < 480; i++) self->listen_[i] = frame[i] * (1.0f / 32768);
-      dfn_process(box->dfn, self->listen_, self->listen_);
-      return 0;
-    }
-    for (int i = 0; i < 480; i++) frame[i] *= 1.0f / 32768;
-    const float snr = dfn_process(box->dfn, frame, frame);
-    for (int i = 0; i < 480; i++) frame[i] *= 32768;
-    return snr == snr; // NaN: it failed (the frame is as it was)
-  }
-
+  MicCleanupRs* cleanup_ = mic_cleanup_new(0);
   Box* dfn_box_ = nullptr; // in use (on the audio thread)
   int dfn_wanted_ = -1;    // the model the engine wants (-1: none)
   float dfn_atten_ = -1;   // how far it was last told it may turn noise down, in dB
-  BiquadState in_low_state_, in_high_state_; // the voice's range of what goes into the noise removal (1c)
-  int quiet_blocks_ = 0;                      // blocks in a row too quiet to open the gate
-  float listen_[480];                         // a quiet frame for DeepFilterNet to listen to
 #else
   static std::atomic<FileReader>& Reader() {
     static std::atomic<FileReader> reader{nullptr};
@@ -411,6 +376,7 @@ class MicCleanup {
   int used_strength_ = 0;
   int used_engine_ = 0;
   int rate_ = 0;
+#ifndef DESTINOVA_DFN
   MicDenoise denoise_;
   MicDeclick declick_;
   Biquad low_cut_, voice_low_, voice_high_;
@@ -421,4 +387,5 @@ class MicCleanup {
   bool open_ = false;
   float gain_ = 0, attack_ = 0, release_ = 0, open_level_ = 0, close_level_ = 0;
   int voice_left_ = 0;
+#endif
 };

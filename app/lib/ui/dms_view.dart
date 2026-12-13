@@ -668,6 +668,7 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
   final other = dm.other(me);
   final pinned = state.isDmPinned(dm);
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -710,6 +711,7 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
 Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) async {
   final me = state.user?.id;
   final choice = await showModalBottomSheet<Object>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     isScrollControlled: true,
     builder: (context) => SafeArea(

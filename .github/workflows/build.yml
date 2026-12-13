@@ -151,12 +151,30 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: server/package-lock.json }
+      - name: Verify the Rust modules and audio fallbacks
+        env:
+          RUSTUP_TOOLCHAIN: 1.90.0
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+          bash ../server/core/build.sh
+          bash native/build-worklet.sh
+          bash native/build-core.sh
+          git diff --exit-code -- ../server/core.wasm web/noise/audio.wasm web/app-core.wasm
+          node native/test/worklet.cjs
+          bash native/test/cleanup_rs.sh
+          bash native/test/run_rs.sh
+          bash native/test/screen_mixer.sh
+          bash native/test/run_echo.sh --mix
       - run: npm ci && npm test
         working-directory: server
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
       - run: flutter analyze
+      - name: Test the app core on native and web
+        run: bash native/test/core.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.90.0
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
@@ -239,7 +257,7 @@ jobs:
           cp model/nsfw_mobilenet_v2.onnx ../../out/picture-check/model/
       - name: Put the server next to the browser version
         run: |
-          cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/
+          cp server/package.json server/package-lock.json server/*.mjs server/core.wasm server/.env.example out/
           # Apple's root certificate, which in-app purchases are checked against (server/apple-store.mjs).
           cp server/*.pem out/
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.

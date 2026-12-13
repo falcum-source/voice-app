@@ -6,6 +6,7 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
+import 'core/core.dart';
 import 'api.dart';
 
 class _Followed {
@@ -77,14 +78,23 @@ class LiveWatch {
         final marks = await api.live(want, client);
         if (run != _run) return;
         failures = 0;
-        final changed = [
-          for (final key in want.keys)
-            if (marks[key] != want[key]) key,
-        ];
-        // Nothing changed in 25 seconds: everything is fetched again anyway (away on a phone: only the calls).
-        final quiet = away() ? want.keys.where((k) => k == 'calls') : want.keys;
-        for (final key in changed.isEmpty ? quiet : changed) {
-          _followed[key]?.mark = null;
+        // A quiet long poll refreshes everything, or just calls in the background.
+        final keys = want.keys.toList();
+        final background = away();
+        final refresh = CoreOp.refresh.numbers([
+          background ? 1 : 0,
+          for (final key in keys) marks[key] != want[key] ? 1 : (key == 'calls' ? 2 : 0),
+        ]);
+        if (refresh != null) {
+          for (final i in refresh) {
+            _followed[keys[i]]?.mark = null;
+          }
+        } else {
+          final changed = keys.where((key) => marks[key] != want[key]).toList();
+          final quiet = background ? keys.where((k) => k == 'calls') : keys;
+          for (final key in changed.isEmpty ? quiet : changed) {
+            _followed[key]?.mark = null;
+          }
         }
       } on ApiException {
         if (run != _run) return;

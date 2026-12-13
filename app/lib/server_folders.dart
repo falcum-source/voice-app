@@ -5,6 +5,7 @@
 import 'dart:math';
 
 import 'api.dart' show GroupSummary;
+import 'core/core.dart';
 
 class ServerFolder {
   ServerFolder({required this.id, this.name = '', this.color, this.picture, this.open = false, List<String>? servers})
@@ -110,9 +111,58 @@ class ServerLayout {
 
   ServerFolder? folder(String id) => items.whereType<ServerFolder>().where((f) => f.id == id).firstOrNull;
 
+  // Rust works on positions. Names, pictures and references to live model
+  // objects never leave Dart. A zero ID marks a server that was left.
+  List<RailEntry>? _layout(List<GroupSummary> groups, [String? dragged, RailDrop? drop]) {
+    if (!coreAvailable) return null;
+    final ids = {for (final (i, g) in groups.indexed) g.id: i + 1};
+    if (ids.length != groups.length) return null;
+    final data = <num>[groups.length, 0, 0, 0];
+    for (final (i, item) in items.indexed) {
+      if (item is String) {
+        data.add(ids[item] ?? 0);
+      } else if (item is ServerFolder) {
+        final key = folderKey(item.id);
+        if (ids.containsKey(key)) return null;
+        ids[key] = -i - 1;
+        data.addAll([-i - 1, item.servers.length, for (final id in item.servers) ids[id] ?? 0]);
+      }
+    }
+    if (drop != null) {
+      data[1] = switch (drop) {
+        DropOnto() => 1,
+        DropBeside(:final after) => after ? 3 : 2,
+      };
+      data[2] = ids[dragged] ?? 0;
+      data[3] =
+          ids[switch (drop) {
+            DropBeside(:final anchor) => anchor,
+            DropOnto(:final target) => target,
+          }] ??
+          0;
+    }
+    final result = CoreOp.folders.numbers(data);
+    if (result == null) return null;
+    final out = <RailEntry>[];
+    var i = 0;
+    while (i < result.length) {
+      final key = result[i++].toSigned(32);
+      if (key > 0) {
+        out.add(RailEntry(null, [groups[key - 1]]));
+      } else {
+        final folder = key == -2147483648 ? ServerFolder(id: ServerFolder.newId()) : items[-key - 1] as ServerFolder;
+        final count = result[i++];
+        out.add(RailEntry(folder, [for (var j = 0; j < count; j++) groups[result[i++] - 1]]));
+      }
+    }
+    return out;
+  }
+
   /// The list as it shows: servers not placed yet (just joined) at the top, newest first ([groups] comes oldest
   /// first, in the order you joined), then your servers in your order and folders with at least one of them.
   List<RailEntry> arrange(List<GroupSummary> groups) {
+    final arranged = _layout(groups);
+    if (arranged != null) return arranged;
     final byId = {for (final g in groups) g.id: g};
     final placed = <String>{
       for (final item in items)
@@ -141,6 +191,14 @@ class ServerLayout {
   /// The list with [dragged] (a server's id, or `folder:<id>`) moved to [drop]: a new layout (this one is left as it
   /// is), holding only servers in [groups]. Null if nothing changes.
   ServerLayout? moved(List<GroupSummary> groups, String dragged, RailDrop drop) {
+    final moved = _layout(groups, dragged, drop);
+    if (moved != null) {
+      if (moved.isEmpty) return null;
+      return ServerLayout([
+        for (final e in moved)
+          if (e.folder case final f?) _withServers(f, e.servers.map((g) => g.id)) else e.server.id,
+      ]);
+    }
     // Worked on a tidy copy: only the servers that show, folders that have some.
     final top = <Object>[
       for (final e in arrange(groups))

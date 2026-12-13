@@ -252,6 +252,7 @@ class _OnePicture extends StatelessWidget {
         child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
       );
       final picked = await showMenu<String>(
+        popUpAnimationStyle: popupMotion(context),
         context: context,
         position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
         items: [

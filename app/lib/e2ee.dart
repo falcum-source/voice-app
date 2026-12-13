@@ -374,7 +374,7 @@ class E2ee extends ChangeNotifier {
       return compute(_sealInBackground, (secret, aad, bytes));
     }
     final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
-    return Uint8List.fromList(box.concatenation());
+    return box.concatenation();
   }
 
   /// Pictures, videos and files are scrambled and opened in the background, not where the screen is drawn: in the
@@ -424,19 +424,20 @@ class E2ee extends ChangeNotifier {
   static Future<Uint8List> _sealInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, bytes) = job;
     final box = await AesGcm.with256bits().encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
-    return Uint8List.fromList(box.concatenation());
+    return box.concatenation();
   }
 
   static Future<Uint8List?> _openInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, box) = job;
     try {
-      return Uint8List.fromList(
-        await AesGcm.with256bits().decrypt(
-          SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16),
-          secretKey: SecretKey(secret),
-          aad: aad,
-        ),
+      // This worker owns the encrypted input, so nonce, payload and tag
+      // can safely view it for the duration of authenticated decryption.
+      final opened = await AesGcm.with256bits().decrypt(
+        SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16, copy: false),
+        secretKey: SecretKey(secret),
+        aad: aad,
       );
+      return opened is Uint8List ? opened : Uint8List.fromList(opened);
     } catch (_) {
       return null;
     }
@@ -472,7 +473,8 @@ class E2ee extends ChangeNotifier {
   /// An encrypted picture's bytes as downloaded, opened (null when they can't be).
   Future<Uint8List?> openPicture(String chatId, int version, Uint8List bytes) async {
     final opened = await _decrypt(chatId, version, bytes);
-    return opened == null ? null : Uint8List.fromList(opened);
+    if (opened == null) return null;
+    return opened is Uint8List ? opened : Uint8List.fromList(opened);
   }
 
   /// The conversation a channel belongs to, when it's a DM or group chat (learned from its pages and the DM list).

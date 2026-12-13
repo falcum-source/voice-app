@@ -6,6 +6,7 @@
 // (and who joined voice) is noted in stats_active, kept only ACTIVE_KEEP_DAYS: long enough to count the people of the
 // last week and month. Those counts are kept per day as plain numbers (stats_days), about a year like the samples.
 // Sign-ups, accounts and messages come from the tables themselves, so their charts go back to the start.
+import { growthSamples } from './core.mjs';
 import { dayKey, dayBefore } from './streaks.mjs';
 
 const KEEP_DAYS = 400;
@@ -67,7 +68,7 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
   const q = {
     addSample: db.prepare(`INSERT OR REPLACE INTO stats_samples (at, minutes, online_avg, online_peak, voice_avg, voice_peak, rooms_peak)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
-    samples: db.prepare('SELECT * FROM stats_samples WHERE at > ? AND at <= ? ORDER BY at'),
+    samples: db.prepare('SELECT at, minutes, online_avg, online_peak, voice_avg, voice_peak, rooms_peak FROM stats_samples WHERE at > ? AND at <= ? ORDER BY at'),
     firstSample: db.prepare('SELECT MIN(at) AS at FROM stats_samples'),
     markActive: db.prepare('INSERT OR IGNORE INTO stats_active (day, user_id) VALUES (?, ?)'),
     markVoice: db.prepare(`INSERT INTO stats_active (day, user_id, voice) VALUES (?, ?, 1)
@@ -85,6 +86,9 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     pruneDays: db.prepare('DELETE FROM stats_days WHERE day < ?'),
     pruneActive: db.prepare('DELETE FROM stats_active WHERE day < ?'),
   };
+  // Older Node 22 releases only return objects. Arrays avoid creating seven
+  // named properties per sample on servers with a full year of history.
+  q.samples.setReturnArrays?.(true);
   const count = (stmt, ...args) => stmt.get(...args).n;
 
   // Who has been marked today already, so each person costs one write a day (and one more if they join voice).
@@ -155,22 +159,6 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
 
   const round = (n, places = 1) => Math.round(n * 10 ** places) / 10 ** places;
 
-  /// Online, voice and voice hours over these samples.
-  function fromSamples(rows) {
-    if (!rows.length) return { onlineAvg: null, onlinePeak: null, voiceAvg: null, voicePeak: null, roomsPeak: null, voiceHours: null };
-    const minutes = rows.reduce((a, r) => a + r.minutes, 0);
-    const voiceRows = rows.filter(r => r.voice_avg != null);
-    const voiceMinutes = voiceRows.reduce((a, r) => a + r.minutes, 0);
-    return {
-      onlineAvg: round(rows.reduce((a, r) => a + r.online_avg * r.minutes, 0) / minutes),
-      onlinePeak: Math.max(...rows.map(r => r.online_peak)),
-      voiceAvg: voiceRows.length ? round(voiceRows.reduce((a, r) => a + r.voice_avg * r.minutes, 0) / voiceMinutes) : null,
-      voicePeak: voiceRows.length ? Math.max(...voiceRows.map(r => r.voice_peak ?? 0)) : null,
-      roomsPeak: voiceRows.length ? Math.max(...voiceRows.map(r => r.rooms_peak ?? 0)) : null,
-      voiceHours: voiceRows.length ? round(voiceRows.reduce((a, r) => a + r.voice_avg * r.minutes, 0) / 60) : null,
-    };
-  }
-
   /// Active people over these days: on an average day, and in the week and month up to the last of them.
   function fromDays(dayList, byDay) {
     const rows = (dayList ?? []).map(d => byDay.get(d)).filter(Boolean);
@@ -195,15 +183,16 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     const days = lastDays(dayKey(t), n);
     const daysBefore = lastDays(dayBefore(days[0]), n);
     const byDay = new Map(q.days.all(daysBefore[0], days.at(-1)).map(r => [r.day, r]));
-    const samples = q.samples.all(from - 1, t);
+    const samples = growthSamples(q.samples.all(from, t), buckets, true);
+    const current = samples.pop();
     let accounts = count(q.accountsBefore, from);
-    const points = buckets.map(b => {
+    const points = buckets.map((b, i) => {
       const signups = count(q.signups, b.from, b.to);
       accounts += signups;
       return {
         from: b.from,
         to: b.to,
-        ...fromSamples(samples.filter(s => s.at > b.from && s.at <= b.to)),
+        ...samples[i],
         ...fromDays(b.days, byDay),
         signups,
         accounts,
@@ -212,20 +201,21 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     });
     // The whole stretch and the one before it. Active people go by whole Belgian days (today is one).
     const length = t - from;
-    const totals = (start, end, dayList) => ({
-      ...fromSamples(q.samples.all(start, end)),
+    const totals = (start, end, dayList, sampleTotals) => ({
+      ...sampleTotals,
       ...fromDays(dayList, byDay),
       signups: count(q.signups, start, end),
       messages: count(q.messages, start, end),
       accounts: count(q.accountsBefore, end),
     });
+    const previous = growthSamples(q.samples.all(from - length, from), [{ from: from - length, to: from }])[0];
     return {
       range,
       label: RANGES[range].label,
       recordedSince: q.firstSample.get().at ?? null,
       activeSince: q.firstDay.get().day ?? null,
       points,
-      summary: { now: totals(from, t, days), before: totals(from - length, from, daysBefore) },
+      summary: { now: totals(from, t, days, current), before: totals(from - length, from, daysBefore, previous) },
     };
   }
 

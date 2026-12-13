@@ -152,7 +152,12 @@ export function openDatabase(dataDir) {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
+    -- Role pings start with @, but survive edits that remove the role name.
+    CREATE INDEX IF NOT EXISTS messages_by_mention ON messages(channel_id, seq)
+      WHERE deleted = 0 AND (instr(text, '@') > 0 OR reply_to IS NOT NULL OR edited_at IS NOT NULL);
     CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel_id, seq);
+    -- Profile cards count visible DM messages without reading their bodies.
+    CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(channel_id, user_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id);
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);

@@ -26,14 +26,9 @@ import java.util.Map;
  */
 final class ScreenSound {
   private static final String TAG = "ScreenSound";
-  private static final int RATE = 48000;
-  /** Shared screen sound is turned down a little under the voice. */
-  private static final float GAIN = 0.6f;
-
+  private static final int RATE = ScreenMixer.RATE;
   private final Object lock = new Object();
-  private final float[] ring = new float[RATE]; // 1 s, mono, 16-bit values held as floats (as the voice engine's)
-  private long written;
-  private double readAt;
+  private ScreenMixer mixer;
   private AudioRecord record;
   private Thread thread;
   private volatile boolean running;
@@ -75,8 +70,8 @@ final class ScreenSound {
       }
       made.startRecording();
       synchronized (lock) {
-        written = 0;
-        readAt = 0;
+        if (mixer == null) mixer = new ScreenMixer(ScreenMixer.supported());
+        mixer.reset();
       }
       record = made;
       running = true;
@@ -112,8 +107,7 @@ final class ScreenSound {
       r.release();
     }
     synchronized (lock) {
-      written = 0;
-      readAt = 0;
+      if (mixer != null) mixer.reset();
     }
   }
 
@@ -128,10 +122,7 @@ final class ScreenSound {
         continue;
       }
       synchronized (lock) {
-        for (int i = 0; i + 1 < n; i += 2) {
-          ring[(int) (written % ring.length)] = (buffer[i] + buffer[i + 1]) * 0.5f;
-          written++;
-        }
+        mixer.push(buffer, n);
       }
     }
   }
@@ -140,19 +131,7 @@ final class ScreenSound {
   void mixInto(float[] block, int frames, int rate) {
     if (!running) return;
     synchronized (lock) {
-      // Kept about 50 ms behind what's recorded: enough to never run dry, little enough not to lag the picture.
-      if (readAt > written || written - readAt > RATE / 5) readAt = Math.max(0, written - RATE / 20);
-      final double step = (double) RATE / rate;
-      for (int i = 0; i < frames; i++) {
-        final long at = (long) readAt;
-        if (at + 1 >= written) break; // nothing more yet: the rest stays as it is
-        final float f = (float) (readAt - at);
-        final float a = ring[(int) (at % ring.length)];
-        final float b = ring[(int) ((at + 1) % ring.length)];
-        final float v = block[i] + (a + (b - a) * f) * GAIN;
-        block[i] = Math.max(-32768f, Math.min(32767f, v));
-        readAt += step;
-      }
+      mixer.mixInto(block, frames, rate);
     }
   }
 

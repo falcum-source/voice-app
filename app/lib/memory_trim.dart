@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart';
 
 import 'avatars.dart';
 import 'banners.dart';
+import 'chat.dart';
 import 'pictures.dart';
 import 'voice_messages.dart';
 import 'ui/link_card.dart';
@@ -33,7 +34,10 @@ class MemoryTrim with WidgetsBindingObserver {
     _away?.cancel();
     _away = null;
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      _away = Timer(const Duration(seconds: 20), () => PaintingBinding.instance.imageCache.clear());
+      _away = Timer(const Duration(seconds: 20), () {
+        PaintingBinding.instance.imageCache.clear();
+        Pictures.instance.trimBackground();
+      });
     }
   }
 
@@ -41,6 +45,7 @@ class MemoryTrim with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     // Flutter's own binding empties the decoded pictures already; the files the app keeps go too.
     PaintingBinding.instance.imageCache.clear();
+    ChatCache.trimMemory();
     Avatars.instance.forgetUnused();
     Banners.instance.forgetPictures();
     VoicePlayer.instance.forgetDownloads();

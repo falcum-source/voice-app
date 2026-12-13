@@ -6,6 +6,8 @@ import 'dart:ui' show Rect;
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
+import 'core/gif.dart';
+
 /// [bytes] cropped to [area] (fractions of the picture's width and height, as the framing dialog gives it) and made
 /// at most [width] x [height] (never bigger than the part kept), every frame: a GIF. Done away from the screen's
 /// thread where the platform allows, as a long GIF takes a moment.
@@ -24,11 +26,9 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
     final scale = min(1.0, min(width / cw, height / ch));
     final (sw, sh) = (max(1, (cw * scale).round()), max(1, (ch * scale).round()));
     final sized = <img.Image>[];
+    final crop = GifCrop(x, y, cw, ch, sw, sh);
     frames.each((canvas, duration) {
-      final cropped = img.copyCrop(canvas, x: x, y: y, width: cw, height: ch);
-      final frame = scale >= 1
-          ? cropped
-          : img.copyResize(cropped, width: sw, height: sh, interpolation: img.Interpolation.average);
+      final frame = crop.resize(canvas);
       sized.add(frame..frameDuration = duration);
     });
     return _encodeShared(sized);
@@ -96,6 +96,7 @@ class _GifFrames {
   void each(void Function(img.Image canvas, int duration) use) {
     var canvas = img.Image(width: width, height: height, numChannels: 4); // clear: see-through
     img.Image? before; // the picture before the last frame, for a frame that puts it back (disposal 3)
+    final compositor = GifCompositor();
     img.GifImageDesc? last;
     for (var i = 0; i < gif.numFrames(); i++) {
       final frame = gif.decodeFrame(i);
@@ -107,17 +108,19 @@ class _GifFrames {
         canvas = before;
       }
       before = desc.disposal == 3 ? canvas.clone() : null;
-      final palette = frame.palette!;
-      final indices = frame.toUint8List();
-      for (var y = 0; y < frame.height; y++) {
-        final cy = y + desc.y;
-        if (cy >= height) break;
-        for (var x = 0; x < frame.width; x++) {
-          final cx = x + desc.x;
-          if (cx >= width) break;
-          final c = indices[y * frame.width + x];
-          if (c >= palette.numColors || palette.getAlpha(c) == 0) continue;
-          canvas.setPixelRgba(cx, cy, palette.getRed(c), palette.getGreen(c), palette.getBlue(c), 255);
+      if (!compositor.draw(canvas, frame, desc.x, desc.y)) {
+        final palette = frame.palette!;
+        final indices = frame.toUint8List();
+        for (var y = 0; y < frame.height; y++) {
+          final cy = y + desc.y;
+          if (cy >= height) break;
+          for (var x = 0; x < frame.width; x++) {
+            final cx = x + desc.x;
+            if (cx >= width) break;
+            final c = indices[y * frame.width + x];
+            if (c >= palette.numColors || palette.getAlpha(c) == 0) continue;
+            canvas.setPixelRgba(cx, cy, palette.getRed(c), palette.getGreen(c), palette.getBlue(c), 255);
+          }
         }
       }
       use(canvas, desc.duration * 10);
@@ -126,10 +129,12 @@ class _GifFrames {
   }
 
   static void _clear(img.Image canvas, img.GifImageDesc frame) {
+    final end = min(frame.x + frame.width, canvas.width);
+    if (frame.x >= end) return;
+    final pixels = canvas.toUint8List();
     for (var y = frame.y; y < min(frame.y + frame.height, canvas.height); y++) {
-      for (var x = frame.x; x < min(frame.x + frame.width, canvas.width); x++) {
-        canvas.setPixelRgba(x, y, 0, 0, 0, 0);
-      }
+      final row = y * canvas.rowStride;
+      pixels.fillRange(row + frame.x * 4, row + end * 4, 0);
     }
   }
 }
@@ -138,30 +143,18 @@ class _GifFrames {
 /// colours stay right and don't flicker from frame to frame. The last colour is see-through.
 Uint8List _encodeShared(List<img.Image> frames) {
   final (w, h) = (frames.first.width, frames.first.height);
-  final step = max(1, (frames.length / 16).ceil());
-  final picked = [for (var i = 0; i < frames.length; i += step) frames[i]];
-  final sample = img.Image(width: w, height: h * picked.length, numChannels: 3);
-  for (var k = 0; k < picked.length; k++) {
-    for (final p in picked[k]) {
-      sample.setPixelRgb(p.x, k * h + p.y, p.r, p.g, p.b);
-    }
-  }
-  final quantizer = img.NeuralQuantizer(sample, numberOfColors: 255);
+  final quantizer = img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
   final palette = img.PaletteUint8(256, 4);
   for (var i = 0; i < 255; i++) {
     final n = min(i, quantizer.palette.numColors - 1);
     palette.setRgba(i, quantizer.palette.getRed(n), quantizer.palette.getGreen(n), quantizer.palette.getBlue(n), 255);
   }
   palette.setRgba(255, 0, 0, 0, 0);
+  final mapper = GifMapper(palette, quantizer);
   final encoder = img.GifEncoder();
   for (final frame in frames) {
     final out = img.Image(width: w, height: h, numChannels: 1, palette: palette);
-    final indices = out.toUint8List();
-    for (final p in frame) {
-      indices[p.y * w + p.x] = p.a < 128
-          ? 255
-          : quantizer.getColorIndexRgb(p.r.toInt(), p.g.toInt(), p.b.toInt());
-    }
+    mapper.map(frame, out.toUint8List());
     // In hundredths of a second; one with none (or almost none) shows as browsers show it, at 10 frames a second.
     final duration = frame.frameDuration ~/ 10;
     encoder.addFrame(out, duration: duration < 2 ? 10 : duration);

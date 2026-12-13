@@ -173,7 +173,9 @@ class StreamSound(private val context: Context, private val projection: MediaPro
     /// Every 10 ms by the clock: the phone's sound and your voice, handed to the stream's sound encoder.
     private fun mixLoop() {
         val frames = RATE / 100
-        val mix = FloatArray(frames * 2)
+        val playback = FloatArray(frames * 2)
+        val mic = FloatArray(frames)
+        val rust = ScreenMixer.supported()
         var next = System.nanoTime()
         while (running) {
             next += 10_000_000L
@@ -187,15 +189,12 @@ class StreamSound(private val context: Context, private val projection: MediaPro
             } else if (wait < -200_000_000L) {
                 next = System.nanoTime() // far behind (the phone was busy): start again from now
             }
-            mix.fill(0f)
-            phone.addTo(mix, frames)
-            if (micOn) voice.addTo(mix, frames) else voice.clear()
-            val bytes = ByteArray(frames * 4)
-            for (i in mix.indices) {
-                val v = mix[i].coerceIn(-32768f, 32767f).toInt()
-                bytes[i * 2] = v.toByte()
-                bytes[i * 2 + 1] = (v shr 8).toByte()
+            phone.readInto(playback)
+            if (micOn) voice.readInto(mic) else {
+                voice.clear()
+                mic.fill(0f)
             }
+            val bytes = ScreenMixer.broadcast(playback, mic, rust)
             getMicrophoneData?.inputPCMData(Frame(bytes, 0, bytes.size, TimeUtils.getCurrentTimeMicro()))
         }
     }
@@ -237,23 +236,22 @@ class StreamSound(private val context: Context, private val projection: MediaPro
             }
         }
 
-        /// Adds the next [frames] to [out] (stereo, interleaved); what isn't there yet stays silent.
+        /// One interleaved block in the source channel count, padded on underrun.
         @Synchronized
-        fun addTo(out: FloatArray, frames: Int) {
-            if (written == 0L) return
-            if (readAt < 0 || written - readAt > RATE / 5) readAt = maxOf(0L, written - RATE / 25)
-            for (i in 0 until frames) {
-                if (readAt >= written) break
-                val at = ((readAt % RATE) * channels).toInt()
-                if (channels == 2) {
-                    out[i * 2] += data[at]
-                    out[i * 2 + 1] += data[at + 1]
-                } else {
-                    out[i * 2] += data[at]
-                    out[i * 2 + 1] += data[at]
-                }
-                readAt++
+        fun readInto(out: FloatArray) {
+            if (written == 0L) {
+                out.fill(0f)
+                return
             }
+            if (readAt < 0 || written - readAt > RATE / 5) readAt = maxOf(0L, written - RATE / 25)
+            val frames = minOf(out.size / channels, (written - readAt).toInt())
+            val start = (readAt % RATE).toInt() * channels
+            val samples = frames * channels
+            val first = minOf(samples, data.size - start)
+            data.copyInto(out, 0, start, start + first)
+            if (first < samples) data.copyInto(out, first, 0, samples - first)
+            if (samples < out.size) out.fill(0f, samples)
+            readAt += frames
         }
     }
 

@@ -11,6 +11,7 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -26,7 +27,12 @@ class Banners {
   final _loading = <String, Future<Uint8List?>>{};
   Api? _api;
 
-  void forgetPictures() => _pictures.clear();
+  int _bytes = 0;
+
+  void forgetPictures() {
+    _pictures.clear();
+    _bytes = 0;
+  }
 
   static String _key(String userId, String version) => '$userId@$version';
 
@@ -36,7 +42,7 @@ class Banners {
     final api = Avatars.instance.api;
     if (!identical(api, _api)) {
       _api = api;
-      _pictures.clear();
+      forgetPictures();
       _loading.clear();
     }
     return api;
@@ -102,11 +108,11 @@ class Banners {
   }
 
   void _put(String key, Uint8List bytes) {
-    _pictures.remove(key);
+    _bytes += bytes.length - (_pictures.remove(key)?.length ?? 0);
     _pictures[key] = bytes;
-    var total = _pictures.values.fold(0, (a, b) => a + b.length);
-    while (_pictures.length > 1 && (_pictures.length > _keep || total > _keepBytes)) {
-      total -= _pictures.remove(_pictures.keys.first)!.length;
+    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes, (id, data) => id == key ? -1 : data.length);
+    for (final oldest in remove) {
+      _bytes -= _pictures.remove(oldest)!.length;
     }
   }
 }
