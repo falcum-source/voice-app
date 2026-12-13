@@ -23,15 +23,15 @@ async function api(method, path, { token, body } = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-test('privacy policy and terms pages', async () => {
-  for (const path of ['/privacy', '/terms']) {
+test('privacy policy, terms and support pages', async () => {
+  for (const path of ['/privacy', '/terms', '/support']) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /text\/html/);
     const html = await response.text();
-    assert.match(html, /Test Operator/);
+    if (path !== '/support') assert.match(html, /Test Operator/);
     assert.match(html, /privacy@example\.com/);
-    assert.match(html, /enterprise number BE 0123\.456\.789/);
+    if (path !== '/support') assert.match(html, /enterprise number BE 0123\.456\.789/);
     assert.doesNotMatch(html, /not set yet/);
   }
 });

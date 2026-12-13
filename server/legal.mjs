@@ -1,4 +1,4 @@
-// The privacy policy (/privacy) and terms of use (/terms): plain pages anyone can open, without the app, as app stores
+// The privacy policy (/privacy), terms of use (/terms) and support page (/support): plain pages anyone can open, without the app, as app stores
 // and the law (GDPR, and the EU Digital Services Act for platforms where people share content) ask for.
 //
 // Who runs the service goes in the .env file, and none of it has to be personal:
@@ -216,12 +216,32 @@ country where we are established applies, without taking away the protection tha
 country where you live gives you. EU consumers can also use the courts of their own country.</p>
 `);
 
-  return { privacy, terms };
+  // The App Store asks for a support page with a way to reach us (its Support URL).
+  const support = page('Support', `
+<h1>Support</h1>
+<p>Need help with Destinova, found a bug, or have an idea? Here is how to reach us.</p>
+
+<h2>Contact</h2>
+<p>Write to ${mail}. We usually answer within a few days, in English.</p>
+
+<h2>Common questions</h2>
+<ul>
+<li><b>My game goes quiet when I join a call.</b> Check that game audio mode is on in Settings → Voice &amp; audio on your
+phone (it is on by default). Headphones are recommended, so your friends don't hear your game.</li>
+<li><b>I forgot my password.</b> Tap "Forgot password?" on the sign-in screen and we email you a code.</li>
+<li><b>Someone is bothering me.</b> Open their profile card to block or report them, or hold a message to report it.
+Server owners can remove and ban members.</li>
+<li><b>I want to delete my account.</b> Settings → Your account → Delete account. Settings → Privacy &amp; safety →
+Download your data gives you a copy of everything first.</li>
+</ul>
+`);
+
+  return { privacy, terms, support };
 }
 
 export function legalRoutes(app, details) {
   const pages = legalPages(details);
-  for (const path of ['privacy', 'terms']) {
+  for (const path of ['privacy', 'terms', 'support']) {
     app.get(`/${path}`, (_req, res) => res.type('html').set('cache-control', 'no-cache').send(pages[path]));
   }
 }
