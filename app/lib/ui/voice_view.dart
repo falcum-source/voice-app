@@ -13,6 +13,7 @@ import '../voice.dart' show StreamHealth, StreamLevel, VoiceController, VoiceMem
 import 'camera.dart';
 import 'phone_audio_sheet.dart';
 import 'chat_view.dart' show ChatScreen;
+import 'device_menu.dart';
 import 'dialogs.dart';
 import 'performance_view.dart';
 import 'soundboard_bar.dart';
@@ -415,22 +416,30 @@ class CallControls extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     mainAxisAlignment: MainAxisAlignment.center,
     children: [
-      _RoundButton(
-        icon: voice.micLive ? Icons.mic : Icons.mic_off,
-        label: voice.serverMuted
-            ? 'Muted by a moderator'
-            : voice.micLive
-            ? 'Mute'
-            : 'Unmute',
-        active: !(voice.micLive),
-        onTap: voice.toggleMic,
+      DeviceMenu(
+        input: true,
+        builder: (context, toggle) => _RoundButton(
+          icon: voice.micLive ? Icons.mic : Icons.mic_off,
+          label: voice.serverMuted
+              ? 'Muted by a moderator'
+              : voice.micLive
+              ? 'Mute'
+              : 'Unmute',
+          active: !(voice.micLive),
+          onTap: voice.toggleMic,
+          onHold: toggle,
+        ),
       ),
       gap,
-      _RoundButton(
-        icon: voice.deafened ? Icons.headset_off : Icons.headset,
-        label: voice.deafened ? 'Undeafen' : 'Deafen',
-        active: voice.deafened,
-        onTap: voice.toggleDeafen,
+      DeviceMenu(
+        input: false,
+        builder: (context, toggle) => _RoundButton(
+          icon: voice.deafened ? Icons.headset_off : Icons.headset,
+          label: voice.deafened ? 'Undeafen' : 'Deafen',
+          active: voice.deafened,
+          onTap: voice.toggleDeafen,
+          onHold: toggle,
+        ),
       ),
       // Phones: speaker, earpiece, headphones or Bluetooth, and the microphone.
       if (isPhone) ...[
@@ -524,11 +533,14 @@ class _RoundButton extends StatelessWidget {
     this.active = false,
     this.color,
     this.small = false,
+    this.onHold,
   });
   final bool small;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  /// Holding it, or right-clicking it (mute and deafen: choose the microphone or the speakers).
+  final VoidCallback? onHold;
   final bool active;
   final Color? color;
 
@@ -542,6 +554,8 @@ class _RoundButton extends StatelessWidget {
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onTap,
+          onLongPress: onHold,
+          onSecondaryTap: onHold,
           child: Padding(
             padding: EdgeInsets.all(small ? 11 : 16),
             child: Icon(
@@ -1289,24 +1303,32 @@ class DmCallPanel extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              _RoundButton(
-                                small: true,
-                                icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                                label: voice.serverMuted
-                                    ? 'Muted by a moderator'
-                                    : voice.micLive
-                                    ? 'Mute'
-                                    : 'Unmute',
-                                active: !(voice.micLive),
-                                onTap: voice.toggleMic,
+                              DeviceMenu(
+                                input: true,
+                                builder: (context, toggle) => _RoundButton(
+                                  small: true,
+                                  icon: voice.micLive ? Icons.mic : Icons.mic_off,
+                                  label: voice.serverMuted
+                                      ? 'Muted by a moderator'
+                                      : voice.micLive
+                                      ? 'Mute'
+                                      : 'Unmute',
+                                  active: !(voice.micLive),
+                                  onTap: voice.toggleMic,
+                                  onHold: toggle,
+                                ),
                               ),
                               const SizedBox(width: 12),
-                              _RoundButton(
-                                small: true,
-                                icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                                label: voice.deafened ? 'Undeafen' : 'Deafen',
-                                active: voice.deafened,
-                                onTap: voice.toggleDeafen,
+                              DeviceMenu(
+                                input: false,
+                                builder: (context, toggle) => _RoundButton(
+                                  small: true,
+                                  icon: voice.deafened ? Icons.headset_off : Icons.headset,
+                                  label: voice.deafened ? 'Undeafen' : 'Deafen',
+                                  active: voice.deafened,
+                                  onTap: voice.toggleDeafen,
+                                  onHold: toggle,
+                                ),
                               ),
                               if (isPhone) ...[const SizedBox(width: 12), const _AudioRouteButton(small: true)],
                               if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],

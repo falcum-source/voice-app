@@ -18,16 +18,18 @@ IconData phoneAudioIcon(PhoneAudioKind? kind) => switch (kind) {
 };
 
 /// Phones: choose where sound plays and which microphone is used (see phone_audio.dart). From the call's controls and
-/// from Settings → Voice & audio.
-Future<void> showPhoneAudioSheet(BuildContext context) => showModalBottomSheet<void>(
+/// from Settings → Voice & audio. [microphone] true shows only the microphones (holding mute), false only where sound
+/// plays (holding deafen); null both.
+Future<void> showPhoneAudioSheet(BuildContext context, {bool? microphone}) => showModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
   showDragHandle: true,
-  builder: (context) => const _PhoneAudioSheet(),
+  builder: (context) => _PhoneAudioSheet(microphone: microphone),
 );
 
 class _PhoneAudioSheet extends StatefulWidget {
-  const _PhoneAudioSheet();
+  const _PhoneAudioSheet({this.microphone});
+  final bool? microphone;
 
   @override
   State<_PhoneAudioSheet> createState() => _PhoneAudioSheetState();
@@ -111,6 +113,8 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
     final outputListed = output != null && c.outputs.any((d) => d.id == output.id);
     final input = audio.input;
     final inputListed = input != null && c.inputs.any((d) => d.id == input.id);
+    final showOutput = widget.microphone != true;
+    final showInput = widget.microphone != false;
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.only(bottom: 12),
@@ -118,54 +122,58 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _heading('SOUND PLAYS ON'),
-            if (c.now != null) _note('Now: ${c.now!.name}'),
-            if (c.outputNote != null) _note(c.outputNote!),
-            if (c.canChooseOutput) ...[
+            if (showOutput) ...[
+              _heading('SOUND PLAYS ON'),
+              if (c.now != null) _note('Now: ${c.now!.name}'),
+              if (c.outputNote != null) _note(c.outputNote!),
+              if (c.canChooseOutput) ...[
+                _option(
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'Automatic',
+                  subtitle: 'Headphones or Bluetooth when connected, otherwise the speaker',
+                  picked: !outputListed,
+                  onTap: () => _do(() => audio.setOutput(null)),
+                ),
+                for (final d in c.outputs)
+                  _option(
+                    icon: phoneAudioIcon(d.kind),
+                    title: d.name,
+                    picked: outputListed && output.id == d.id,
+                    onTap: () => _do(() => audio.setOutput(d)),
+                  ),
+              ],
+              if (c.systemPicker)
+                ListTile(
+                  leading: const Icon(Icons.airplay_rounded),
+                  title: const Text('Other devices…'),
+                  subtitle: const Text('AirPlay, Bluetooth and the iPhone itself, in Apple’s list'),
+                  onTap: () async {
+                    final opened = await audio.showSystemPicker();
+                    if (!opened && context.mounted) showMessage(context, 'Apple’s device list couldn’t be opened here.');
+                  },
+                ),
+            ],
+            if (showOutput && showInput) const Divider(height: 20),
+            if (showInput) ...[
+              _heading('MICROPHONE'),
+              if (c.inputNow != null) _note('Now: ${c.inputNow!.name}'),
+              if (c.inputNote != null) _note(c.inputNote!),
               _option(
                 icon: Icons.auto_awesome_rounded,
                 title: 'Automatic',
-                subtitle: 'Headphones or Bluetooth when connected, otherwise the speaker',
-                picked: !outputListed,
-                onTap: () => _do(() => audio.setOutput(null)),
+                subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
+                picked: !inputListed,
+                onTap: () => _do(() => audio.setInput(null)),
               ),
-              for (final d in c.outputs)
+              for (final d in c.inputs)
                 _option(
                   icon: phoneAudioIcon(d.kind),
                   title: d.name,
-                  picked: outputListed && output.id == d.id,
-                  onTap: () => _do(() => audio.setOutput(d)),
+                  picked: inputListed && input.id == d.id,
+                  onTap: () => _do(() => audio.setInput(d)),
                 ),
+              if (c.inputs.isEmpty) _note('No other microphones right now.'),
             ],
-            if (c.systemPicker)
-              ListTile(
-                leading: const Icon(Icons.airplay_rounded),
-                title: const Text('Other devices…'),
-                subtitle: const Text('AirPlay, Bluetooth and the iPhone itself, in Apple’s list'),
-                onTap: () async {
-                  final opened = await audio.showSystemPicker();
-                  if (!opened && context.mounted) showMessage(context, 'Apple’s device list couldn’t be opened here.');
-                },
-              ),
-            const Divider(height: 20),
-            _heading('MICROPHONE'),
-            if (c.inputNow != null) _note('Now: ${c.inputNow!.name}'),
-            if (c.inputNote != null) _note(c.inputNote!),
-            _option(
-              icon: Icons.auto_awesome_rounded,
-              title: 'Automatic',
-              subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
-              picked: !inputListed,
-              onTap: () => _do(() => audio.setInput(null)),
-            ),
-            for (final d in c.inputs)
-              _option(
-                icon: phoneAudioIcon(d.kind),
-                title: d.name,
-                picked: inputListed && input.id == d.id,
-                onTap: () => _do(() => audio.setInput(d)),
-              ),
-            if (c.inputs.isEmpty) _note('No other microphones right now.'),
           ],
         ),
       ),
