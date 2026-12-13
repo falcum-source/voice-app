@@ -2378,7 +2378,7 @@ class Api {
     );
   }
 
-  /// The badges you can show on your profile card ('admin', 'tester') and the ones you show.
+  /// The badges you can show on your profile card ('admin', 'tester', 'supporter') and the ones you show.
   Future<({List<String> available, List<String> shown})> myBadges() async =>
       _badgesFrom((await _send('GET', '/api/me'))['badges']);
   Future<({List<String> available, List<String> shown})> setBadges(List<String> shown) async =>
@@ -3154,6 +3154,8 @@ class Api {
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
   Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
   Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
+  Future<Map<String, dynamic>> addSupporter(String name) => _send('POST', '/api/admin/supporters', {'name': name});
+  Future<Map<String, dynamic>> removeSupporter(String userId) => _send('DELETE', '/api/admin/supporters/$userId');
 
   // ---------- Text channels ----------
   Future<void> addChannel(String groupId, String name, {String kind = 'text', String? categoryId}) => _send(
@@ -3956,7 +3958,8 @@ class Profile {
   /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
   final List<AppSeen>? apps;
 
-  /// The badges they chose to show: 'admin' (one of Destinova's admins) and 'tester' (one of the app's testers).
+  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'tester' (one of the app's testers) and
+  /// 'supporter' (given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 

@@ -1,8 +1,8 @@
 // For Destinova's admins: who the admins are. The owners (set on the server) add people as admins and remove them;
 // an admin sees the statistics, moderation and crash reports like an owner, but can't make or remove admins.
 // Below them, the app's testers (everyone from before it went public, and whoever an admin adds): any admin adds or
-// removes them. Admins and testers can show a badge on their profile
-// card (Settings → Profile → Badges).
+// removes them. Then the supporters, whom any admin gives the Supporter badge. Admins, testers and supporters can
+// show a badge on their profile card (Settings → Profile → Badges).
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -71,6 +71,30 @@ class _AdminsScreenState extends State<AdminsScreen> {
     }
   }
 
+  Future<void> _addSupporter() async {
+    final name = await askText(context, title: 'Give the Supporter badge', label: 'Their name (like name#1234)', action: 'Give');
+    if (name == null || !mounted) return;
+    try {
+      final json = await _api.addSupporter(name);
+      if (mounted) setState(() => data = json);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _removeSupporter(Map<String, dynamic> person) async {
+    final name = person['username'] as String;
+    if (!await confirm(context, title: 'Take the badge from $name?', message: '$name won’t be a supporter anymore.', action: 'Remove')) {
+      return;
+    }
+    try {
+      final json = await _api.removeSupporter(person['id'] as String);
+      if (mounted) setState(() => data = json);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _remove(Map<String, dynamic> person) async {
     final name = person['username'] as String;
     if (!await confirm(context, title: 'Remove $name?', message: '$name won’t be an admin anymore.', action: 'Remove')) return;
@@ -88,6 +112,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
     final canManage = d?['canManage'] == true;
     final admins = [for (final a in (d?['admins'] as List?) ?? const []) a as Map<String, dynamic>];
     final testers = [for (final t in (d?['testers'] as List?) ?? const []) t as Map<String, dynamic>];
+    final supporters = [for (final s in (d?['supporters'] as List?) ?? const []) s as Map<String, dynamic>];
     return Scaffold(
       appBar: AppBar(title: const Text('Admins')),
       floatingActionButton: canManage
@@ -161,6 +186,34 @@ class _AdminsScreenState extends State<AdminsScreen> {
                       title: const Text('Add tester'),
                       onTap: _addTester,
                     ),
+                  // From servers with the Supporter badge.
+                  if (d.containsKey('supporters')) ...[
+                    const Divider(height: 32),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        'Supporters: people who support Destinova. Any admin can give or take the Supporter badge; '
+                        'it shows on their profile card straight away, and they can hide it in Settings → Profile.',
+                        style: TextStyle(color: mutedText),
+                      ),
+                    ),
+                    for (final s in supporters)
+                      ListTile(
+                        leading: const Icon(Icons.favorite_outline_rounded),
+                        title: Text(s['username'] as String),
+                        subtitle: const Text('Supporter', style: TextStyle(color: mutedText)),
+                        trailing: IconButton(
+                          tooltip: 'Remove',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => _removeSupporter(s),
+                        ),
+                      ),
+                    ListTile(
+                      leading: const Icon(Icons.add),
+                      title: const Text('Give Supporter badge'),
+                      onTap: _addSupporter,
+                    ),
+                  ],
                 ],
               ),
             ),
