@@ -1281,7 +1281,8 @@ HICON Pick(int want, const std::vector<int>& sizes, const std::vector<std::vecto
 void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<std::vector<uint8_t>>& pixels) {
   if (!window) return;
   const UINT dpi = WindowDpi(window);
-  const int big_size = MulDiv(GetSystemMetrics(SM_CXICON), dpi, 96);
+  // The taskbar draws the big icon at 24 points: one drawn at that size stays sharp (a 32 one shrunk to it blurs).
+  const int big_size = MulDiv(24, dpi, 96);
   const int small_size = MulDiv(GetSystemMetrics(SM_CXSMICON), dpi, 96);
   HICON new_big = Pick(big_size, sizes, pixels);
   HICON new_small = Pick(small_size, sizes, pixels);

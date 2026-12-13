@@ -49,7 +49,7 @@ void paintAppLogo(
       Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(1024, 1024), [light, accent, deep], [0, .45, 1]),
     );
   } else {
-    _paintGlass(canvas, square, accent: accent, look: look, clearness: clearness, opaque: opaque);
+    _paintGlass(canvas, square, accent: accent, look: look, clearness: clearness, opaque: opaque, pixels: size);
     ink = accent; // the D and its waves in the accent on the dark glass
   }
   // The D: a straight back with rounded corners and a half circle around (410, 512).
@@ -97,6 +97,7 @@ void _paintGlass(
   required LogoLook look,
   required double clearness,
   required bool opaque,
+  required double pixels,
 }) {
   final frosted = look == LogoLook.frosted;
   const all = Rect.fromLTWH(0, 0, 1024, 1024);
@@ -131,7 +132,8 @@ void _paintGlass(
   canvas.restore();
   // The edge (left out on the iPhone, where iOS draws its own).
   if (!opaque) {
-    const width = 1024 / 48;
+    // At least a whole pixel, so a small icon's edge stays crisp rather than a blur.
+    final width = math.max(1024 / 48, 1024 / pixels);
     canvas.drawRRect(
       square.deflate(width / 2),
       Paint()
@@ -260,9 +262,9 @@ class AppIconSync {
   static bool _started = false;
 
   // Sizes Windows picks from for its small and big icons at any display scale.
-  static const _windowsSizes = [16, 20, 24, 32, 40, 48, 64, 96, 256];
+  static const _windowsSizes = [16, 20, 24, 30, 32, 36, 40, 42, 48, 60, 64, 72, 96, 256];
   // Sizes in the shortcuts' .ico file (Explorer's list, icon and tile views and the taskbar at any display scale).
-  static const _shortcutSizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+  static const _shortcutSizes = [16, 20, 24, 30, 32, 36, 40, 42, 48, 60, 64, 72, 96, 128, 256];
 
   static bool get _iphone => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
