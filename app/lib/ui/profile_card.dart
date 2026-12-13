@@ -28,7 +28,7 @@ import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
-import 'role_name.dart' show RoleName, StreakFlame;
+import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
@@ -719,7 +719,6 @@ class _ProfileCardState extends State<_ProfileCard> {
     final look = p?.look ?? (isMe ? state.profileCards.myLook : null);
     final style = cardStyleOf(look?.cardStyle);
     final banner = ProfileBanner.colorOf(person.username, look);
-    final streak = p?.user.streak ?? (person.streak > 0 ? person.streak : state.streakOf(person.id));
     _boxColor = style.box(banner);
     _light = style.light(banner);
     final content = Material(
@@ -790,8 +789,6 @@ class _ProfileCardState extends State<_ProfileCard> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      // Their talking streak (3 days or more in a row), gone after a day without talking.
-                      if (streak > 0) ...[StreakFlame(streak, size: 22), const SizedBox(width: 8)],
                       if (isMe) const _Chip('You'),
                       if (p == null ? state.friends.has(person.id) : p.friend == 'friends') const _Chip('Friend', icon: Icons.check),
                       if (p?.blocked ?? state.isBlocked(person.id)) const _Chip('Blocked', color: danger),

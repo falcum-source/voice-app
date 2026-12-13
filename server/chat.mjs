@@ -1156,6 +1156,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       setTyping(channel.id, req.user, false);
       bump(channel.id);
       onRead(group, req.user.id, req.tokenHash); // writing here is having read it
+      onTalk(req.user.id, group); // in a DM: a day of its streak, once both wrote
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
@@ -1167,7 +1168,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         onPing(pinged);
         if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
-      onTalk(req.user.id); // a day of their talking streak
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };

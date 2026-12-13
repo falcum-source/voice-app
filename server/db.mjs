@@ -572,6 +572,16 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // DM streaks (see streaks.mjs): days in a row both people in the DM talked there, up to `last` ('YYYY-MM-DD',
+  // Belgian time); `waiting` already did on `waiting_day` while the other hadn't yet. (The users' streak_ columns
+  // above are from before, when streaks were each person's own; no longer used.)
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_streaks (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    days INTEGER NOT NULL DEFAULT 0,
+    last TEXT,
+    waiting TEXT,
+    waiting_day TEXT
+  )`);
   // How long two people have been in a call together (see together.mjs), user_a < user_b; in milliseconds.
   db.exec(`CREATE TABLE IF NOT EXISTS call_time (
     user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

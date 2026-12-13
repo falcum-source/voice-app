@@ -183,7 +183,8 @@ class _ChannelTitle extends StatelessWidget {
         listenable: state,
         builder: (context, _) {
           final me = state.user?.id ?? '';
-          final other = state.dmWith(chat.channelId)?.other(me);
+          final dm = state.dmWith(chat.channelId);
+          final other = dm?.other(me);
           if (other == null) return _row(context, null);
           final custom = state.customStatusOf(other);
           return _row(
@@ -195,6 +196,7 @@ class _ChannelTitle extends StatelessWidget {
             streaming: other.streaming != null,
             live: other.live.firstOrNull,
             person: other.username,
+            streak: dm?.streak ?? 0,
             onTap: () => personMenu(context, state, other),
           );
         },
@@ -219,6 +221,7 @@ class _ChannelTitle extends StatelessWidget {
     bool streaming = false,
     LiveStream? live,
     String? person,
+    int streak = 0,
     VoidCallback? onTap,
   }) {
     final who = Row(
@@ -242,11 +245,20 @@ class _ChannelTitle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                chat.channelName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      chat.channelName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
+                    ),
+                  ),
+                  // Your streak with them (from 3 days in a row), only here and in the DM list.
+                  if (streak > 0) ...[const SizedBox(width: 6), StreakFlame(streak, size: 18)],
+                ],
               ),
               if (ActivityLine.has(activity, streaming, live))
                 ActivityLine(
