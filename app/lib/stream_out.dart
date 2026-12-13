@@ -59,8 +59,8 @@ enum StreamFit {
   final String label;
 }
 
-/// Twitch drops streams sent faster than this.
-const twitchMaxBitrate = 8000000;
+/// Twitch's usual limit: every quality goes to Twitch as 1080p at most, at 6 Mbit/s (what Twitch recommends).
+const twitchBitrate = 6000000;
 
 class StreamOut extends ChangeNotifier {
   StreamOut._() {
@@ -184,7 +184,11 @@ class StreamOut extends ChangeNotifier {
 
   /// The bitrate sent to [site]: the quality's, at most Twitch's limit there.
   static int bitrateFor(StreamSite site, StreamQuality q) =>
-      site == StreamSite.twitch && q.bitrate > twitchMaxBitrate ? twitchMaxBitrate : q.bitrate;
+      site == StreamSite.twitch && q.bitrate > twitchBitrate ? twitchBitrate : q.bitrate;
+
+  /// The picture's size sent to [site]: the quality's, at most 1080p on Twitch.
+  static ({int width, int height}) sizeFor(StreamSite site, StreamQuality q) =>
+      site == StreamSite.twitch && q.height > 1080 ? (width: 1920, height: 1080) : (width: q.width, height: q.height);
 
   /// The full address the stream goes to, or null when something is missing.
   String? get address {
@@ -215,8 +219,9 @@ class StreamOut extends ChangeNotifier {
     try {
       if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
-      final layer = isIOS ? await StreamOverlay.instance.render(quality.width, quality.height) : null;
-      final badge = isIOS ? await StreamOverlay.renderBadge(quality.width, quality.height) : null;
+      final size = sizeFor(site, quality);
+      final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
+      final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
       final alerts = isIOS ? await StreamAlerts.instance.forStream() : null;
       final alertImage = alerts != null ? await StreamAlerts.instance.pictureBytes() : null;
       final answer = await _channel.invokeMethod<String>('start', {
@@ -225,8 +230,8 @@ class StreamOut extends ChangeNotifier {
         // Out of voice your voice comes from the sheet's own microphone button.
         if (isIOS) 'micButton': mic && !inVoice,
         'where': site.label,
-        'width': quality.width,
-        'height': quality.height,
+        'width': size.width,
+        'height': size.height,
         'fps': quality.fps,
         'bitrate': bitrateFor(site, quality),
         'mic': mic,

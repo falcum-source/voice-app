@@ -237,7 +237,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               title: Text(q.label),
               subtitle: Text(
                 '${(StreamOut.bitrateFor(site, q) / 1e6).toStringAsFixed(0)} Mbit/s'
-                '${q.height > 1080 ? (site == StreamSite.twitch ? ' · Twitch shows at most 1080p' : ' · sharpest on YouTube') : ''}',
+                '${q.height > 1080 ? (site == StreamSite.twitch ? ' · sent to Twitch as 1080p' : ' · sharpest on YouTube') : ''}',
               ),
               onTap: () => out.save(quality: q),
             ),
