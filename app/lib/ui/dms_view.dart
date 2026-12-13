@@ -434,6 +434,8 @@ class DmTile extends StatelessWidget {
                                 null,
                                 15,
                                 savable: false,
+                                // Moving ones play while you point at the conversation, like the profile pictures.
+                                onlyMovesWhenPlaying: true,
                               ),
                             ],
                           ),

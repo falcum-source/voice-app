@@ -3685,12 +3685,21 @@ class Api {
   Future<(List<DmChat>, List<DmChat>, String)> dms() async {
     final json = await _send('GET', '/api/dms');
     final raw = jsonEncode(json);
-    return (
+    // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
+    // conversation's last message again.
+    final last = _lastDms;
+    if (last != null && last.$3 == raw) return last;
+    final made = (
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
     );
+    // One that couldn't be opened yet (its key comes later) is opened again next time.
+    _lastDms = [...made.$1, ...made.$2].any((d) => d.lastText == unreadableText) ? null : made;
+    return made;
   }
+
+  (List<DmChat>, List<DmChat>, String)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>
