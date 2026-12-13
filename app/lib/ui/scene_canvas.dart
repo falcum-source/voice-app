@@ -60,7 +60,9 @@ class _SceneCanvasState extends State<SceneCanvas> {
     for (final item in order) {
       final r = _bounds(item);
       if (Rect.fromCenter(center: r.center, width: math.max(48.0, r.width), height: math.max(48.0, r.height))
-          .contains(point)) return item;
+          .contains(point)) {
+        return item;
+      }
     }
     return null;
   }
@@ -145,7 +147,7 @@ class _SceneCanvasState extends State<SceneCanvas> {
                     position: DecorationPosition.foreground,
                     decoration: BoxDecoration(
                       border: Border.all(
-                        color: item == selected && !item.isBox ? const Color(0xFF40C4FF) : const Color(0),
+                        color: item == selected && !item.isBox ? const Color(0xFF40C4FF) : const Color(0x00000000),
                         width: 2,
                       ),
                     ),
