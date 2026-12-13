@@ -16,13 +16,22 @@ import 'theme.dart' show Appearance;
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
 final windowActive = ValueNotifier<bool>(true);
 
+/// True while the app can be seen, even behind another window that has the keyboard; false minimized or hidden (on a
+/// phone: in the background).
+final windowShown = ValueNotifier<bool>(true);
+
 AppLifecycleListener? _listener;
 
-/// Keeps [windowActive] up to date. Called once when the app starts.
+void _lifecycle(AppLifecycleState state) {
+  windowActive.value = state == AppLifecycleState.resumed;
+  windowShown.value = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+}
+
+/// Keeps [windowActive] and [windowShown] up to date. Called once when the app starts.
 void watchWindowActive() {
-  _listener ??= AppLifecycleListener(onStateChange: (state) => windowActive.value = state == AppLifecycleState.resumed);
+  _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
-  if (now != null) windowActive.value = now == AppLifecycleState.resumed;
+  if (now != null) _lifecycle(now);
 }
 
 /// True while a chat's messages are scrolling, and for a moment after ([noteChatScrolled]).
@@ -38,7 +47,8 @@ void noteChatScrolled() {
   _chatScrollQuiet = Timer(const Duration(milliseconds: 250), () => chatScrolling.value = false);
 }
 
-/// Animations and GIFs inside [child] only move while the app is the window you're using; with
+/// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
+/// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
 /// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
 /// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
 class WhileActive extends StatefulWidget {
@@ -74,9 +84,16 @@ class _WhileActiveState extends State<WhileActive> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.stillWhileScrolling ? Listenable.merge([windowActive, chatScrolling]) : windowActive,
+    listenable: Listenable.merge([
+      windowActive,
+      windowShown,
+      Appearance.picturesMoveBehind,
+      if (widget.stillWhileScrolling) chatScrolling,
+    ]),
     builder: (context, child) => TickerMode(
-      enabled: windowActive.value && (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+      enabled:
+          (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
+          (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
       child: child!,
     ),
     child: widget.child,

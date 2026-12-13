@@ -15,6 +15,7 @@ import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
+import 'window_active.dart' show WhileActive;
 
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
 /// title bar.
@@ -170,6 +171,19 @@ class Appearance extends ChangeNotifier {
   // Effects (snow, moving profile cards, sliding role names) only move while the app is the window you're using (on
   // a phone: open), and stop as soon as you switch away. Kept per device, not on the account.
   bool effectsOnlyInFront = true;
+  // Moving pictures (GIF profile pictures) play all the time rather than only while you point at them, and with
+  // [effectsOnlyInFront] off, they, banners, server icons and role pictures keep moving behind other windows too.
+  // Kept per device, not on the account: it costs more processor (and battery on a phone).
+  bool alwaysAnimate = false;
+
+  /// [alwaysAnimate] and [animateBehind], for what shows moving pictures to follow without rebuilding on every other
+  /// appearance change.
+  static final picturesAlwaysMove = ValueNotifier<bool>(false);
+  static final picturesMoveBehind = ValueNotifier<bool>(false);
+  void _syncMoving() {
+    picturesAlwaysMove.value = alwaysAnimate;
+    picturesMoveBehind.value = animateBehind;
+  }
   // How messages that @mention you or reply to you stand out (see [highlightPresets]), and the custom one's colours.
   String highlight = 'classic';
   int highlightFrom = 0xFF5F6D;
@@ -287,6 +301,8 @@ class Appearance extends ChangeNotifier {
     snowQuality = _knownQuality(prefs.getString('appearance.snowQuality'));
     snowPauseSharing = prefs.getBool('appearance.snowPauseSharing') ?? true;
     effectsOnlyInFront = prefs.getBool('appearance.effectsOnlyInFront') ?? true;
+    alwaysAnimate = prefs.getBool('appearance.alwaysAnimate') ?? false;
+    _syncMoving();
     highlight = _knownHighlight(prefs.getString('appearance.highlight'));
     highlightFrom = (prefs.getInt('appearance.highlightFrom') ?? highlightFrom) & 0xFFFFFF;
     highlightTo = (prefs.getInt('appearance.highlightTo') ?? highlightTo) & 0xFFFFFF;
@@ -437,8 +453,20 @@ class Appearance extends ChangeNotifier {
   void setEffectsOnlyInFront(bool on) {
     effectsOnlyInFront = on;
     unawaited(_prefs?.setBool('appearance.effectsOnlyInFront', on));
+    _syncMoving();
     _changed(byUser: false); // kept on this device only
   }
+
+  void setAlwaysAnimate(bool on) {
+    alwaysAnimate = on;
+    unawaited(_prefs?.setBool('appearance.alwaysAnimate', on));
+    _syncMoving();
+    _changed(byUser: false); // kept on this device only
+  }
+
+  /// Whether pictures that move should keep moving now that the app isn't the window you're using: only with
+  /// [alwaysAnimate] on and [effectsOnlyInFront] off.
+  bool get animateBehind => alwaysAnimate && !effectsOnlyInFront;
 
   void setTextScale(double scale) {
     textScale = scale.clamp(minTextScale, maxTextScale);
@@ -509,11 +537,13 @@ class Appearance extends ChangeNotifier {
     snowQuality = 'medium';
     snowPauseSharing = true;
     effectsOnlyInFront = true;
+    alwaysAnimate = false;
+    _syncMoving();
     highlight = 'classic';
     highlightFrom = 0xFF5F6D;
     highlightTo = 0xFFC371;
     if (byUser) appFont = 'inter'; // (kept on signing out: it's this device's, not the account's)
-    for (final key in [if (byUser) 'appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    for (final key in [if (byUser) 'appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed(byUser: byUser);
@@ -1498,16 +1528,26 @@ class Avatar extends StatelessWidget {
                               errorBuilder: (_, _, _) => initials,
                             ),
                           );
-                          // A moving picture (GIF) only moves while [GifsPlay] says so; otherwise its first frame shows.
-                          if (!isGif(picture) || GifsPlay.of(context)) return show(sized(picture));
-                          // Forget the playing GIF, so next time it plays from the start rather than where it stopped.
-                          sized(picture).evict();
-                          final still = stillReady(picture);
-                          if (still != null) return show(sized(still));
-                          return FutureBuilder(
-                            future: stillOf(picture),
-                            builder: (context, s) =>
-                                s.hasData ? show(sized(s.data!)) : CircleAvatar(backgroundColor: color),
+                          if (!isGif(picture)) return show(sized(picture));
+                          // A moving picture (GIF) only moves while [GifsPlay] says so, or always with "Keep profile
+                          // pictures moving" on (then, like banners, only while the app is in use: [WhileActive]);
+                          // otherwise its first frame shows.
+                          return ValueListenableBuilder(
+                            valueListenable: Appearance.picturesAlwaysMove,
+                            builder: (context, always, _) {
+                              if (always) return WhileActive(child: show(sized(picture)));
+                              if (GifsPlay.of(context)) return show(sized(picture));
+                              // Forget the playing GIF, so next time it plays from the start rather than where it
+                              // stopped.
+                              sized(picture).evict();
+                              final still = stillReady(picture);
+                              if (still != null) return show(sized(still));
+                              return FutureBuilder(
+                                future: stillOf(picture),
+                                builder: (context, s) =>
+                                    s.hasData ? show(sized(s.data!)) : CircleAvatar(backgroundColor: color),
+                              );
+                            },
                           );
                         },
                       ),
