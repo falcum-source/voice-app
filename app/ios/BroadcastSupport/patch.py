@@ -34,11 +34,32 @@ edit("Codec/VTSessionMode", "status = session.prepareToEncodeFrames()", """if #a
             }
             status = session.prepareToEncodeFrames()""")
 
+# Upgrade cached pods too. Do not add a second counter when running pod install again.
+queue = "public var broadcastQueueBytes: Int64 { socket?.queueBytesOut.value ?? 0 }"
 edit("RTMP/RTMPConnection", "public var totalBytesOut: Int64 {",
-     """public var broadcastQueueBytes: Int64 { socket?.queueBytesOut.value ?? 0 }
-    public var totalBytesOut: Int64 {""")
-edit("RTMP/RTMPMuxer", "stream.frameCount += 1",
-     "stream.frameCount += 1\n            BroadcastMeter.shared.mux(keyframe: keyframe, time: decodeTimeStamp.seconds, bytes: data.count)")
+     queue + "\n    public var totalBytesOut: Int64 {")
+edit("RTMP/RTMPConnection", queue,
+     """public func disconnectStalledBroadcast(threshold: Int64) {
+        (socket as? RTMPNWSocket)?.recoverBroadcast(threshold: threshold)
+    }
+    """ + queue)
+edit("RTMP/RTMPNWSocket", "func close(isDisconnected: Bool) {",
+     """func recoverBroadcast(threshold: Int64) {
+        networkQueue.async { [weak self] in
+            guard let self, self.connected, self.queueBytesOut.value >= threshold else { return }
+            self.close(isDisconnected: true)
+        }
+    }
+
+    func close(isDisconnected: Bool) {""")
+mux = "BroadcastMeter.shared.mux(keyframe: keyframe, time: decodeTimeStamp.seconds"
+previous = next((line.strip() for line in (sources / "RTMP/RTMPMuxer.swift").read_text().splitlines()
+                 if line.strip().startswith(mux)), None)
+hook = mux + ", bytes: data.count, pts: sampleBuffer.presentationTimeStamp.seconds)"
+if previous:
+    edit("RTMP/RTMPMuxer", previous, hook)
+else:
+    edit("RTMP/RTMPMuxer", "stream.frameCount += 1", "stream.frameCount += 1\n            " + hook)
 edit("Codec/VideoCodec", "_ = session?.encodeFrame(",
      """guard let encoder = session else { return }
         let meter = BroadcastMeter.shared
@@ -75,3 +96,8 @@ edit("RTMP/RTMPTimestamp", """let compositionTime = (sampleBuffer.presentationTi
      """let delta = sampleBuffer.presentationTimeStamp.seconds - sampleBuffer.decodeTimeStamp.seconds
         guard delta.isFinite else { return 0 }
         return Int32(max(-8388608.0, min(8388607.0, (delta * 1000).rounded())))""")
+
+# Compare the actual media clocks at the muxer, after audio resampling and encoding.
+edit("RTMP/RTMPMuxer", "let timedelta = try audioTimestamp.update(when)",
+     """let timedelta = try audioTimestamp.update(when)
+            if when.isHostTimeValid { BroadcastMeter.shared.audio(when.seconds) }""")

@@ -10,7 +10,7 @@ python3 patch.py "$work"
 swiftc -frontend -parse ../Broadcast/SampleHandler.swift "$work"/Sources/Codec/*.swift "$work"/Sources/RTMP/*.swift
 {
   echo 'import Foundation'
-  sed -n '/^struct BroadcastCadence {/,/^}/p' ../Broadcast/SampleHandler.swift
+  sed -n '/^struct BroadcastCadence {/,/^}/p; /^struct BroadcastBacklog {/,/^}/p; /^struct ScreenMotion {/,/^}/p; /^func compactBroadcast(/,/^}/p' ../Broadcast/SampleHandler.swift
   cat Meter.swift
   echo 'struct Stamp { var seconds: Double; var isValid = true }'
   echo 'struct CMSampleBuffer { let presentationTimeStamp, decodeTimeStamp: Stamp }'

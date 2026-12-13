@@ -1490,10 +1490,14 @@ class PerformanceRecorder extends ChangeNotifier {
       b.writeln('Last external broadcast from iOS (separate from in-call sharing). RTMP fps counts frames packaged '
           'for upload. Socket throughput does not measure viewer playback.');
       final lines = stats.trim().split('\n');
-      // Long streams: the start, then every few readings.
+      // Preserve connection failures and stutters even between regular samples.
       final every = (lines.length / 150).ceil().clamp(1, 1000);
+      final incidents = [for (var i = 1; i < lines.length; i++) if (lines[i].contains(' | incident')) i];
+      final stride = max(1, (incidents.length / 120).ceil());
+      final keep = {0, 1, lines.length - 1, for (var i = 0; i < incidents.length; i += stride) incidents[i]};
+      if (incidents.isNotEmpty) keep.add(incidents.last);
       for (var i = 0; i < lines.length; i++) {
-        if (i == 0 || i % every == 0 || i == lines.length - 1) b.writeln('  ${lines[i]}');
+        if (keep.contains(i) || i % every == 0) b.writeln('  ${lines[i]}');
       }
     }
     return b.toString();
