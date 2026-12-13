@@ -1,0 +1,84 @@
+// Run the fallback and Rust pipelines side by side with the same RNNoise.
+// Also exercise the iPhone's separate call mode and touch attenuation.
+#include "mic_cleanup.h"
+#include "mic_cleanup_rs.h"
+#include <cassert>
+#include <cstdio>
+
+int main() {
+  MicCleanup fallback;
+  MicCleanupRs* rust = mic_cleanup_new(0);
+  float a[960], b[960];
+  int heard = 0;
+  for (int n : {80, 160, 320, 441, 480, 960}) {
+    for (int block = 0; block < 240; ++block) {
+      int strength = block < 80 ? 1 : block < 160 ? 2 : 3;
+      bool reset = block == 0 || block == 195;
+      if (reset) fallback.Reset();
+      fallback.Set(strength, 1, "");
+      for (int i = 0; i < n; ++i) {
+        float t = (block * n + i) / (100.f * n);
+        float y = block % 80 < 40 ? 8000 * std::sin(1900 * t) : 0;
+        a[i] = b[i] = block % 20 == 5 && i == 17 ? 31000 : y;
+      }
+      assert(fallback.Process(a, n));
+      mic_cleanup_process(rust, b, n, strength, reset, 0, nullptr, 0, 0, 0);
+      for (int i = 0; i < n; ++i) {
+        if (a[i] != b[i]) {
+          std::fprintf(stderr, "%d Hz block %d sample %d: %g != %g\n", n * 100, block, i, a[i], b[i]);
+          return 1;
+        }
+        heard += a[i] != 0;
+      }
+    }
+  }
+  assert(heard > 0);
+  mic_cleanup_free(rust);
+
+  rust = mic_cleanup_new(1);
+  MicDeclick clicks;
+  mic_declick_init(&clicks, 48000);
+  MicDenoise noise;
+  mic_denoise_init(&noise);
+  mic_denoise_set(&noise, 1);
+  int voice = 0;
+  float gain = 1;
+  for (int block = 0; block < 180; ++block) {
+    bool touch = block >= 20 && block < 90;
+    for (int i = 0; i < 480; ++i) {
+      a[i] = b[i] = block % 25 == 0 && i == 40 ? 30000 : 100 * std::sin(i * 0.1);
+    }
+    mic_declick_process(&clicks, a, 480, voice > 0, touch);
+    mic_denoise_process(&noise, a, 480);
+    voice = noise.vad > 0.5f ? 20 : std::max(0, voice - 1);
+    float target = touch && !voice ? 0.05f : 1;
+    for (int i = 0; i < 480; ++i) {
+      gain += (target - gain) * (1 - std::exp(-1 / ((target < gain ? 0.003f : 0.06f) * 48000)));
+      a[i] *= gain;
+    }
+    if (std::abs(gain - 1) < 0.001f) gain = 1;
+    mic_cleanup_process(rust, b, 480, 3, block == 0, 0, nullptr, 0, 1, touch);
+    for (int i = 0; i < 480; ++i) assert(a[i] == b[i]);
+  }
+  assert(clicks.clicks > 0);
+  mic_denoise_free(&noise);
+  mic_cleanup_free(rust);
+  // Holding back volume chimes must preserve stereo separation and
+  // discard stale audio when re-enabled or switching routes.
+  auto* fixes = phone_fixes_new();
+  for (int n : {160, 441, 480, 960}) {
+    for (int k = 0; k < 15; ++k) {
+      std::fill_n(a, n, 100.f);
+      std::fill_n(b, n, -75.f);
+      if (k == 7) phone_fixes_process(fixes, nullptr, nullptr, 0, 0, 0, 0, 0);
+      phone_fixes_process(fixes, a, b, n, k == 13, 0, 1, 0);
+      const bool delayed = k < 5 || (k >= 7 && k < 12) || k >= 13;
+      for (int i = 0; i < n; ++i) {
+        assert(a[i] == (delayed ? 0.f : 100.f));
+        assert(b[i] == (delayed ? 0.f : -75.f));
+      }
+    }
+  }
+  phone_fixes_free(fixes);
+  std::puts("Rust cleanup matches the fallback and iPhone call mode");
+}

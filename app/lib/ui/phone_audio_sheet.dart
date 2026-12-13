@@ -21,6 +21,7 @@ IconData phoneAudioIcon(PhoneAudioKind? kind) => switch (kind) {
 /// from Settings → Voice & audio. [microphone] true shows only the microphones (holding mute), false only where sound
 /// plays (holding deafen); null both.
 Future<void> showPhoneAudioSheet(BuildContext context, {bool? microphone}) => showModalBottomSheet<void>(
+  sheetAnimationStyle: sheetMotion(context),
   context: context,
   isScrollControlled: true,
   showDragHandle: true,

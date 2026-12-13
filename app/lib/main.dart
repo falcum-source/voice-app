@@ -64,8 +64,13 @@ Future<void> main(List<String> args) async {
   MemoryTrim.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
-  if (kIsWeb) await BrowserContextMenu.disableContextMenu();
-  await setUpWindow();
+  // Start the shared preferences read during platform setup. Appearance still
+  // applies window effects only after the native window is ready.
+  await Future.wait<void>([
+    if (kIsWeb) BrowserContextMenu.disableContextMenu(),
+    setUpWindow(),
+    SharedPreferences.getInstance().then<void>((_) {}),
+  ]);
   await Appearance.instance.load();
   // The Windows app's window and tray icon, and the website's tab icon, in the appearance's colours (app_logo.dart).
   AppIconSync.start();
@@ -105,8 +110,8 @@ Future<AppState> prepare() async {
   DoubleTapReply.init(state.prefs);
   VoiceLibrary.gameAudio = state.gameAudio;
   Future<void> engine() async {
-    await Sounds.instance.init(); // before the audio engine, whose settings must win
-    await state.roomSounds.init(); // the same
+    // Independent players. Both must finish before WebRTC sets the audio mode.
+    await Future.wait([Sounds.instance.init(), state.roomSounds.init()]);
     // The Windows app starts it with the voice library, when voice is first needed (voice_library.dart).
     if (VoiceLibrary.loaded) await startAudioEngine(gameAudio: state.gameAudio);
   }

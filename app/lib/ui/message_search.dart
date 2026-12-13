@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
 import '../chat.dart';
 import '../e2ee.dart';
+import '../message_matches.dart';
 import '../state.dart';
 import '../voice.dart' show ToggleKey;
 import 'chat_view.dart' show ChatScreen;
@@ -43,30 +44,16 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
       barrierDismissible: true,
       barrierLabel: 'Close search',
       barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
-      transitionDuration: Duration(milliseconds: from == null ? 320 : 360),
+      transitionDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: from == null ? 220 : 260),
       pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context, from: from),
       // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
       // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
       // From the bar: the panel's own growth is in [_Grow]; here it only fades in, quickly.
       transitionBuilder: (context, animation, _, child) {
-        if (from != null) {
-          return FadeTransition(
-            opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .35, curve: Curves.easeOut)),
-            child: child,
-          );
-        }
-        final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
-        final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
+        if (from == null) return surfaceMotion(animation, child, rise: -12, alignment: Alignment.topCenter);
         return FadeTransition(
-          opacity: fade,
-          child: SlideTransition(
-            position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
-            child: ScaleTransition(
-              scale: Tween(begin: .97, end: 1.0).animate(curved),
-              alignment: Alignment.topCenter,
-              child: child,
-            ),
-          ),
+          opacity: animation.drive(CurveTween(curve: const Interval(0, .5, curve: Curves.easeOut))),
+          child: child,
         );
       },
     );
@@ -453,6 +440,7 @@ class _SearchState extends State<_Search> {
   int selected = 0;
 
   // Message search.
+  final _matches = MessageMatches();
   bool wholeServer = false;
   User? from;
   DateTime? since;
@@ -575,9 +563,10 @@ class _SearchState extends State<_Search> {
   // Messages are looked up a moment after typing stops, not at every letter.
   void _searchSoon() {
     _typing?.cancel();
+    _ticket++; // Drop replies even during the debounce interval.
+    more = false;
     final wanted = chat != null && (_scope == _Scope.all || _scope == _Scope.messages) && !_at;
     if (!wanted || (_query.length < 2 && from == null)) {
-      _ticket++;
       if (hits != null || loading) {
         setState(() {
           hits = null;
@@ -828,6 +817,7 @@ class _SearchState extends State<_Search> {
   Future<void> _search({bool next = false}) async {
     final chat = this.chat;
     if (chat == null || !_ready || (next && loading)) return;
+    _typing?.cancel();
     final ticket = ++_ticket;
     final text = words.text.trim();
     setState(() {
@@ -843,14 +833,14 @@ class _SearchState extends State<_Search> {
         from: from?.id,
         after: since,
         before: before,
-        beforeSeq: next ? hits?.lastOrNull?.message.seq : null,
+        beforeSeq: next ? _matches.beforeSeq : null,
       );
       if (!mounted || ticket != _ticket) return;
-      var found = [...?(next ? hits : null), ...page.hits];
-      if (!next && !chat.isServer) found = _withLoaded(chat, found);
+      final existing = next ? hits ?? const <SearchHit>[] : chat.isServer ? const <SearchHit>[] : _localHits(chat);
+      final found = _matches.merge(existing, page);
       setState(() {
         hits = found;
-        more = page.more;
+        more = page.more && _matches.beforeSeq != null;
         encrypted = encrypted && next || page.encrypted;
         loading = false;
       });
@@ -863,25 +853,21 @@ class _SearchState extends State<_Search> {
     }
   }
 
-  /// In a DM or group chat: the server's results, with the loaded messages that match added (encrypted ones are only
-  /// readable here), newest first.
-  List<SearchHit> _withLoaded(ChannelChat chat, List<SearchHit> found) {
-    final have = {for (final h in found) h.message.id};
-    final wanted = _wordsOf(words.text).map((w) => w.toLowerCase()).toList();
-    final local = [
-      for (final m in chat.messages)
+  /// Confirmed messages are already ordered. Walk backwards so we can
+  /// merge encrypted matches with the server page without sorting again.
+  List<SearchHit> _localHits(ChannelChat chat) {
+    final wanted = _searched.map((w) => w.toLowerCase()).toList();
+    return [
+      for (final m in chat.messages.reversed)
         if (m.seq > 0 &&
             !m.deleted &&
             m.kind == null &&
-            !have.contains(m.id) &&
             (from == null || m.userId == from!.id) &&
             (since == null || !m.at.isBefore(since!)) &&
             (before == null || m.at.isBefore(before!)) &&
-            wanted.every((w) => m.text.toLowerCase().contains(w)))
+            _matches.matches(m, wanted))
           SearchHit(m, channelId: chat.channelId, channelName: chat.channelName),
     ];
-    if (local.isEmpty) return found;
-    return [...found, ...local]..sort((a, b) => b.message.seq.compareTo(a.message.seq));
   }
 
   /// The people the results can be from: the server's members, or the DM's or group chat's.
@@ -954,7 +940,6 @@ class _SearchState extends State<_Search> {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
-    final rows = _rows();
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
       // Enter opens the picked row (here rather than through the text box's own Enter, which not every platform
@@ -962,6 +947,13 @@ class _SearchState extends State<_Search> {
       if (event is KeyDownEvent && !words.value.composing.isValid) _enter();
       return words.value.composing.isValid ? KeyEventResult.ignored : KeyEventResult.handled;
     }
+    // Ordinary typing updates the list via _changed. Avoid building a
+    // second set of rows for the key event before the text changes.
+    if (key != LogicalKeyboardKey.arrowDown && key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.tab && key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    final rows = _rows();
     if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
       if (rows.isEmpty) return KeyEventResult.handled;
       final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -1321,7 +1313,7 @@ class _SearchState extends State<_Search> {
       height = math.max(120.0, screen.height - top - bottom);
     }
     final shown = ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation;
-    final grow = CurvedAnimation(parent: shown, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    final grow = shown.drive(CurveTween(curve: surfaceCurve));
     return Stack(
       children: [
         Positioned(

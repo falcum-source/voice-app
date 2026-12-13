@@ -75,6 +75,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
     ),
   );
   return showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(Rect.fromLTWH(at.left, top, at.width, 0), Offset.zero & overlay.size),
     items: [
@@ -794,6 +795,7 @@ class _LiveQualityButton extends StatelessWidget {
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'Stream quality',
       onSelected: (picked) => switch (picked) {
         ScreenQuality q => voice.setLiveScreenQuality(q),
@@ -1209,6 +1211,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
   final id = screen.id;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [

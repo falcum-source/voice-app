@@ -1,14 +1,15 @@
 // Growth charts in Statistics, for Destinova's admins: how many were online and in voice, active people per day,
 // sign-ups, accounts and messages over the last 24 hours, 7 days, 30 days, 90 days or year, each compared with the
 // same stretch before it. Online and voice are only known from when the server started recording them.
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../visible_timer.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 class GrowthSection extends StatefulWidget {
   const GrowthSection({super.key});
@@ -23,18 +24,20 @@ class _GrowthSectionState extends State<GrowthSection> {
   Map<String, dynamic>? data;
   Object? error;
   bool loading = false;
-  Timer? timer;
+  late final VisibleTimer timer;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-    timer = Timer.periodic(const Duration(minutes: 1), (_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
+    timer = VisibleTimer(windowShown, const Duration(minutes: 1), _load, refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    timer.dispose();
     super.dispose();
   }
 

@@ -1,13 +1,14 @@
 // Polls in a server's channels: the dialog that makes one (from the + by the message box), and the card a poll
 // message shows as: its options with their votes as bars, yours highlighted, and how long it has left.
 // Not in DMs and group chats: they are end-to-end encrypted, and a poll's question and options wouldn't be.
-import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../chat.dart';
+import '../visible_timer.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 const _maxOptions = 10;
 
@@ -168,20 +169,20 @@ class PollCard extends StatefulWidget {
 class _PollCardState extends State<PollCard> {
   // Redraws now and then so "ends in…" counts down, and the poll shows as ended once its time is up even if nothing
   // else changes in the channel.
-  Timer? _tick;
+  late final VisibleTimer _tick;
 
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (widget.message.poll?.isOver ?? true) _tick?.cancel();
+    _tick = VisibleTimer(windowShown, const Duration(seconds: 30), () {
+      if (widget.message.poll?.isOver ?? true) _tick.shown = false;
       if (mounted) setState(() {});
-    });
+    }, refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
+    _tick.dispose();
     super.dispose();
   }
 

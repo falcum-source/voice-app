@@ -424,6 +424,7 @@ class _GifPickerState extends State<_GifPicker> {
   Future<void> _gifMenu(_Tile gif, Offset position) async {
     final favourite = favourites.of(gif.url);
     final picked = await showMenu<String>(
+      popUpAnimationStyle: popupMotion(context),
       context: context,
       position: _at(position),
       items: [
@@ -442,6 +443,7 @@ class _GifPickerState extends State<_GifPicker> {
       case 'move':
         final current = favourite?.folder;
         final to = await showMenu<String>(
+          popUpAnimationStyle: popupMotion(context),
           context: context,
           position: _at(position),
           items: [
@@ -481,6 +483,7 @@ class _GifPickerState extends State<_GifPicker> {
 
   Future<void> _folderMenu(GifFolder folder, Offset position) async {
     final picked = await showMenu<String>(
+      popUpAnimationStyle: popupMotion(context),
       context: context,
       position: _at(position),
       items: const [

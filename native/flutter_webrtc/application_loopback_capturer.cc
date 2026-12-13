@@ -711,6 +711,22 @@ void ApplicationLoopbackCapturer::FeederThread() {
   std::vector<int32_t> mix(frames_per_10ms * kChannelsIn, 0);
   std::vector<int16_t> feed(frames_per_10ms * kChannelsIn, 0);
 
+  // Resolve once, outside the audio loop. Older runners use the local loops.
+  using Add = void (*)(int32_t*, const int16_t*, size_t);
+  using Finish = void (*)(int16_t*, const int32_t*, size_t);
+  const auto runner = GetModuleHandleW(nullptr);
+  auto add_proc = GetProcAddress(runner, "destinova_stereo_add_v1");
+  auto finish_proc = GetProcAddress(runner, "destinova_stereo_finish_v1");
+  Add add = nullptr;
+  Finish finish = nullptr;
+  static_assert(sizeof(add) == sizeof(add_proc) && sizeof(finish) == sizeof(finish_proc));
+  std::memcpy(&add, &add_proc, sizeof(add));
+  std::memcpy(&finish, &finish_proc, sizeof(finish));
+  auto accumulate = [add](int32_t* dst, const int16_t* src, size_t n) {
+    if (add) return add(dst, src, n);
+    for (size_t i = 0; i < n; ++i) dst[i] += src[i];
+  };
+
   HANDLE timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
   LARGE_INTEGER due = {};
   due.QuadPart = -100000LL;
@@ -722,13 +738,13 @@ void ApplicationLoopbackCapturer::FeederThread() {
   const auto start = Clock::now();
   int64_t delivered = 0;
 
+  std::vector<std::shared_ptr<Source>> sources;
   while (running_) {
     if (WaitForSingleObject(timer, 40) == WAIT_FAILED) break;
     if (!running_) break;
     const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
     if (delivered > static_cast<int64_t>(elapsed * kSampleRate) + static_cast<int64_t>(frames_per_10ms)) continue;
 
-    std::vector<std::shared_ptr<Source>> sources;
     {
       std::lock_guard<std::mutex> lock(sources_mutex_);
       sources = sources_;
@@ -747,20 +763,27 @@ void ApplicationLoopbackCapturer::FeederThread() {
         s->prebuffering = false;
       }
       const size_t take = (std::min)(s->avail, frames_per_10ms);
-      for (size_t f = 0; f < take; ++f) {
-        for (int c = 0; c < kChannelsIn; ++c) mix[f * kChannelsIn + c] += s->ring[s->read * kChannelsIn + c];
-        s->read = (s->read + 1) % capacity;
+      const auto first = (std::min)(take, capacity - s->read);
+      if (first) accumulate(mix.data(), s->ring.data() + s->read * kChannelsIn, first * kChannelsIn);
+      if (take > first) {
+        accumulate(mix.data() + first * kChannelsIn, s->ring.data(), (take - first) * kChannelsIn);
       }
+      s->read = (s->read + take) % capacity;
       s->avail -= take;
       if (s->avail == 0) s->prebuffering = true;
     }
-    for (size_t i = 0; i < mix.size(); ++i) {
-      feed[i] = static_cast<int16_t>(std::clamp<int32_t>(mix[i], -32768, 32767));
+    if (finish) {
+      finish(feed.data(), mix.data(), mix.size());
+    } else {
+      for (size_t i = 0; i < mix.size(); ++i) {
+        feed[i] = static_cast<int16_t>(std::clamp<int32_t>(mix[i], -32768, 32767));
+      }
     }
     if (source_) {
       source_->CaptureFrame(feed.data(), 16, kSampleRate, kChannelsIn, frames_per_10ms);
       delivered += static_cast<int64_t>(frames_per_10ms);
     }
+    sources.clear();  // Release processes promptly and keep the vector capacity.
   }
 
   CancelWaitableTimer(timer);

@@ -40,6 +40,24 @@ final class MicCleanupNative {
     return loaded && process(block, n);
   }
 
+  static void setChain(MicChain.Settings s) {
+    if (loaded) chainSettings(s.boost, s.eq, s.eqLow, s.eqMid, s.eqHigh, s.level, s.levelTarget,
+        s.levelMax, s.gate, s.comp, s.compThreshold, s.compRatio);
+  }
+
+  static void resetChain() {
+    if (loaded) chainReset();
+  }
+
+  static boolean runChain(float[] block, int n) {
+    return loaded && chainProcess(block, n);
+  }
+
+  private static native void chainSettings(float boost, boolean eq, float low, float mid, float high,
+      boolean level, float target, float maximum, float gate, boolean comp, float threshold, float ratio);
+  private static native void chainReset();
+  private static native boolean chainProcess(float[] block, int n);
+
   private static native void set(int strength, int engine, String modelDir);
   private static native void reset();
   private static native boolean process(float[] block, int n);

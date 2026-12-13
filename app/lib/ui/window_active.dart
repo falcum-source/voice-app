@@ -64,8 +64,8 @@ void noteChatScrolled() {
 
 /// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
 /// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
-/// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
-/// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
+/// [stillWhileScrolling] also pause in the list's offscreen cache. Flutter
+/// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
   const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
   final Widget child;
@@ -76,24 +76,60 @@ class WhileActive extends StatefulWidget {
 }
 
 class _WhileActiveState extends State<WhileActive> {
-  bool _fresh = true;
-  Timer? _settle;
+  ScrollPosition? _position;
+  bool _visible = true;
+  bool _queued = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.stillWhileScrolling) {
-      _settle = Timer(const Duration(milliseconds: 400), () {
-        if (!mounted) return;
-        _fresh = false;
-        if (chatScrolling.value) setState(() {});
-      });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _watchViewport();
+  }
+
+  @override
+  void didUpdateWidget(WhileActive old) {
+    super.didUpdateWidget(old);
+    if (widget.stillWhileScrolling || old.stillWhileScrolling) _watchViewport();
+  }
+
+  void _watchViewport() {
+    final position = widget.stillWhileScrolling ? Scrollable.maybeOf(context)?.position : null;
+    if (_position != position) {
+      _position?.removeListener(_checkSoon);
+      chatScrolling.removeListener(_checkSoon);
+      _position = position;
+      _visible = true;
+      if (position != null) {
+        position.addListener(_checkSoon);
+        chatScrolling.addListener(_checkSoon);
+      }
     }
+    _checkSoon();
+  }
+
+  // Check geometry once after layout, never on every frame of a chat fling.
+  void _checkSoon() {
+    if (_position == null || _queued || chatScrolling.value) return;
+    _queued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      if (!mounted || _position == null || chatScrolling.value) return;
+      final view = Scrollable.maybeOf(context)?.context.findRenderObject();
+      final box = context.findRenderObject();
+      if (view is! RenderBox || box is! RenderBox || !view.attached || !box.attached ||
+          !view.hasSize || !box.hasSize) {
+        return;
+      }
+      final rect = MatrixUtils.transformRect(box.getTransformTo(view), Offset.zero & box.size);
+      final visible = rect.overlaps(Offset.zero & view.size);
+      if (visible != _visible) setState(() => _visible = visible);
+    });
   }
 
   @override
   void dispose() {
-    _settle?.cancel();
+    _position?.removeListener(_checkSoon);
+    if (_position != null) chatScrolling.removeListener(_checkSoon);
     super.dispose();
   }
 
@@ -108,7 +144,7 @@ class _WhileActiveState extends State<WhileActive> {
     builder: (context, child) => TickerMode(
       enabled:
           (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
-          (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+          (!widget.stillWhileScrolling || (_visible && !chatScrolling.value)),
       child: child!,
     ),
     child: widget.child,
@@ -137,16 +173,24 @@ class _Still implements Listenable {
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
 /// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
 class SlowClock extends ChangeNotifier {
-  SlowClock(this.period, {this.fps = 30, this.effect = false});
+  SlowClock(this.period, {this.fps = 30, this.effect = false, this.displaySync = false});
   final Duration period;
   final int fps;
   final bool effect;
 
+  /// Use the display timestamp for continuous animation. All painters see
+  /// the same phase even when the frame takes a while to draw.
+  final bool displaySync;
+  Ticker? _ticker;
+  Duration _elapsed = Duration.zero;
   Timer? _timer;
   final _watch = Stopwatch();
   int _users = 0;
 
-  double get value => (_watch.elapsedMicroseconds % period.inMicroseconds) / period.inMicroseconds;
+  double get value {
+    final micros = displaySync ? _elapsed.inMicroseconds : _watch.elapsedMicroseconds;
+    return (micros % period.inMicroseconds) / period.inMicroseconds;
+  }
 
   @override
   void addListener(VoidCallback listener) {
@@ -188,6 +232,19 @@ class SlowClock extends ChangeNotifier {
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
+    if (displaySync) {
+      if (!run) {
+        _ticker?.dispose();
+        _ticker = null;
+      } else if (_ticker == null) {
+        final start = _elapsed;
+        _ticker = Ticker((elapsed) {
+          _elapsed = start + elapsed;
+          notifyListeners();
+        })..start();
+      }
+      return;
+    }
     if (run && _timer == null) {
       _watch.start();
       _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());

@@ -2,6 +2,15 @@
 //! reports a failure instead.
 // The microphone's sound chain in Rust (mic_chain_rs.h), linked into the apps with this library.
 pub mod mic_chain;
+mod declick;
+mod cleanup;
+mod screen_echo;
+#[cfg(target_os = "android")]
+mod screen_sound;
+#[cfg(any(target_os = "android", target_os = "windows"))]
+mod stereo;
+#[path = "../../core/mod.rs"]
+mod app_core;
 
 use std::os::raw::c_int;
 use std::panic::{catch_unwind, AssertUnwindSafe};

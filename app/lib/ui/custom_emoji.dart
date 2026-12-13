@@ -108,6 +108,7 @@ Future<void> showEmojiMenu(BuildContext context, CustomEmoji emoji, Offset at) a
   final saved = state.myEmojis.has(emoji);
   final favourite = state.isFavoriteEmoji(emoji.token);
   final choice = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [

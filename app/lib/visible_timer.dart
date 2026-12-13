@@ -10,6 +10,7 @@ class VisibleTimer {
     this._tick, {
     bool initialVisibility = true,
     this.onPause,
+    this.refreshOnResume = false,
   }) {
     _shown = initialVisibility;
     _active.addListener(_sync);
@@ -20,8 +21,12 @@ class VisibleTimer {
   final Duration _interval;
   final VoidCallback _tick;
   final VoidCallback? onPause;
+  final bool refreshOnResume;
+  bool _paused = false;
   late bool _shown;
   Timer? _timer;
+
+  bool get running => _timer != null;
 
   set shown(bool value) {
     if (_shown == value) return;
@@ -32,9 +37,14 @@ class VisibleTimer {
   void _sync() {
     if (_shown && _active.value) {
       _timer ??= Timer.periodic(_interval, (_) => _tick());
+      if (_paused) {
+        _paused = false;
+        if (refreshOnResume) _tick();
+      }
     } else if (_timer != null) {
       _timer!.cancel();
       _timer = null;
+      _paused = true;
       onPause?.call();
     }
   }
@@ -42,5 +52,6 @@ class VisibleTimer {
   void dispose() {
     _active.removeListener(_sync);
     _timer?.cancel();
+    _timer = null;
   }
 }

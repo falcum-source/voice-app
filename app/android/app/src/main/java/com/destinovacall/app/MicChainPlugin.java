@@ -14,7 +14,7 @@ import java.util.Map;
 
 /**
  * Runs the app's own noise suppression ({@link MicCleanupNative}; the "destinova/mic" channel's "set" call, from
- * lib/audio_mode.dart) and then {@link MicChain} on the microphone, after the voice engine's own clean-up and before
+ * lib/audio_mode.dart) and then the Rust sound chain (or {@link MicChain} without Rust) on the microphone, after the voice engine's own clean-up and before
  * it's sent (the channel's "chain" call, from lib/mic_chain.dart, sets the chain up and changes it). Then, while you share
  * your screen, mixes in its sound ({@link ScreenSound}; "screenSound"), with your voice silenced while you're muted
  * ("voice": the microphone stays on to carry the screen's sound).
@@ -104,6 +104,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     s.compRatio = num(map, "compRatio", s.compRatio);
     synchronized (lock) {
       settings = s;
+      MicCleanupNative.setChain(s);
       if (chain != null) chain.set(s);
     }
   }
@@ -162,6 +163,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void initialize(int sampleRateHz, int numChannels) {
     synchronized (lock) {
       chain = null;
+      MicCleanupNative.resetChain();
       settleLocked();
     }
   }
@@ -170,6 +172,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void reset(int newRate) {
     synchronized (lock) {
       chain = null;
+      MicCleanupNative.resetChain();
       settleLocked();
     }
   }
@@ -188,14 +191,16 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       }
       lastSound = now;
       final float rate = numFrames * 100f; // blocks are 10 ms
-      if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
       final FloatBuffer samples = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer();
       if (samples.capacity() < numFrames) return;
       samples.get(block, 0, numFrames);
       // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
       // removal needs no learning, and its gate starts closed), so your voice isn't held back then.
       final boolean cleaned = MicCleanupNative.clean(block, numFrames);
-      chain.process(block, numFrames);
+      if (!MicCleanupNative.runChain(block, numFrames)) {
+        if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
+        chain.process(block, numFrames);
+      }
       if (cleaned) {
         settling = false;
       } else {

@@ -1670,7 +1670,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const style = req.body?.style ?? null;
-    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
     return { profile: profileShape(req.user.id) };
@@ -2325,14 +2325,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Profile cards ----------
   const callTimeOf = db.prepare('SELECT ms FROM call_time WHERE user_a = ? AND user_b = ?');
-  const dmCounts = db.prepare(`SELECT msg.user_id, COUNT(*) AS n FROM messages msg JOIN channels c ON c.id = msg.channel_id
-    WHERE c.group_id = ? AND msg.deleted = 0 GROUP BY msg.user_id`);
+  // Start with this DM’s channels so SQLite never scans the sender’s entire history.
+  const dmCounts = db.prepare(`SELECT COUNT(*) AS n FROM channels c CROSS JOIN messages msg ON msg.channel_id = c.id
+    WHERE c.group_id = ? AND msg.user_id = ? AND msg.deleted = 0`);
   const betweenUs = (me, other) => {
     const [a, b] = me < other ? [me, other] : [other, me];
     const dm = q.directWith.get(me, other);
-    const counts = new Map(dm ? dmCounts.all(dm.id).map(r => [r.user_id, r.n]) : []);
+    const count = id => dm ? dmCounts.get(dm.id, id).n : 0;
     return { callTimeTogether: callTimeOf.get(a, b)?.ms ?? 0,
-      dmMessages: { mine: counts.get(me) ?? 0, theirs: counts.get(other) ?? 0 } };
+      dmMessages: { mine: count(me), theirs: count(other) } };
   };
   // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
   app.get('/api/users/:userId', auth, route(req => {
@@ -2344,12 +2345,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     // Opened from a server (?server=id) both are in: when they joined it.
     const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
+    const channels = shownChannels(other.id);
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
         ...withCustomStatus(other.id), ...withStreak(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
-        ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
+        ...(channels.length && { channels }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
