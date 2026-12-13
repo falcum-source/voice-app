@@ -84,6 +84,28 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     if (problem != null && mounted) showMessage(context, problem);
   }
 
+  /// A volume slider (0 to 200 %), which also works while streaming.
+  Widget _level(IconData icon, String label, double value, void Function(double, bool save) set) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+    child: Row(
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 12),
+        SizedBox(width: 110, child: Text(label, style: const TextStyle(fontSize: 13))),
+        Expanded(
+          child: Slider(
+            value: value.clamp(0, 2),
+            max: 2,
+            divisions: 40,
+            onChanged: (v) => set(v, false),
+            onChangeEnd: (v) => set(v, true),
+          ),
+        ),
+        SizedBox(width: 44, child: Text('${(value * 100).round()}%', style: const TextStyle(fontSize: 12))),
+      ],
+    ),
+  );
+
   String _live() {
     final since = out.since;
     if (since == null) return '';
@@ -166,6 +188,11 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   : 'In a voice room it’s your call microphone: muted there, muted on the stream too.',
             ),
           ),
+          if (isIOS) ...[
+            _level(Icons.mic_none_rounded, 'Your voice', out.voiceLevel, (v, save) => out.setLevels(voice: v, save: save)),
+            _level(Icons.volume_up_rounded, 'Game and phone sound', out.soundLevel,
+                (v, save) => out.setLevels(sound: v, save: save)),
+          ],
           if (isIOS)
             AppSwitchTile(
               value: out.clean,

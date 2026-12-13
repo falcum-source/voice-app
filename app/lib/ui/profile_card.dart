@@ -542,7 +542,7 @@ class _ProfileCardState extends State<_ProfileCard> {
               height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
-                color: selected ? Colors.white.withValues(alpha: .07) : null,
+                color: selected ? _ink.withValues(alpha: .07) : null,
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
@@ -566,20 +566,20 @@ class _ProfileCardState extends State<_ProfileCard> {
           // Your custom status: tap to set or change it, the cross clears it.
           Container(
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: .04),
+              color: _ink.withValues(alpha: .04),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white.withValues(alpha: .06)),
+              border: Border.all(color: _ink.withValues(alpha: .06)),
             ),
             child: row(
               onTap: () => editCustomStatus(context, state),
-              leading: Icon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: mutedText),
+              leading: Icon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: _muted),
               label: custom != null && !custom.expired
                   ? CustomStatusLine(custom, style: const TextStyle(fontSize: 13))
-                  : const Text(
+                  : Text(
                       'Set a custom status',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: mutedText),
+                      style: TextStyle(fontSize: 13, color: _muted),
                     ),
               trailing: custom == null
                   ? null
@@ -626,10 +626,10 @@ class _ProfileCardState extends State<_ProfileCard> {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: value == status ? FontWeight.w600 : FontWeight.w500,
-                    color: value == status ? null : mutedText,
+                    color: value == status ? null : _muted,
                   ),
                 ),
-                trailing: value == status ? Icon(Icons.check_rounded, size: 16, color: accent) : null,
+                trailing: value == status ? Icon(Icons.check_rounded, size: 16, color: _accent) : null,
               ),
             ),
         ],
@@ -677,6 +677,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     final style = cardStyleOf(p?.look.cardStyle);
     final banner = ProfileBanner.colorOf(person.username, p?.look);
     _boxColor = style.box(banner);
+    _light = style.light(banner);
     // Holds the keyboard while nothing in the card does, so typed keys reach the message bar.
     return Focus(
       autofocus: true,
@@ -772,7 +773,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                         Clipboard.setData(ClipboardData(text: person.username));
                         showMessage(context, 'Copied ${person.username}');
                       },
-                      child: Text(person.username, style: const TextStyle(color: mutedText, fontSize: 13)),
+                      child: Text(person.username, style: TextStyle(color: _muted, fontSize: 13)),
                     ),
                   // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers.
                   if (p != null && p.badges.isNotEmpty) ...[
@@ -808,7 +809,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                             : Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
                                 child: _box([
-                                  const Text('IN YOUR CALL', style: _section),
+                                  Text('IN YOUR CALL', style: _sectionStyle),
                                   const SizedBox(height: 6),
                                   PersonVoiceControls(
                                     state.voice,
@@ -822,9 +823,9 @@ class _ProfileCardState extends State<_ProfileCard> {
                     // Sharing their screen in a call right now, with Watch when it's a call you can join.
                     if ((isMe ? state.myStreaming : p.user.streaming) case final live?) ...[
                       _box([
-                        const Row(
+                        Row(
                           children: [
-                            Text('STREAMING NOW', style: _section),
+                            Text('STREAMING NOW', style: _sectionStyle),
                             SizedBox(width: 8),
                             LiveBadge(small: true),
                           ],
@@ -844,7 +845,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       _box([
                         Row(
                           children: [
-                            Text('LIVE ON ${live.site.toUpperCase()}', style: _section),
+                            Text('LIVE ON ${live.site.toUpperCase()}', style: _sectionStyle),
                             const SizedBox(width: 8),
                             const LiveBadge(small: true),
                           ],
@@ -857,7 +858,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     // The Twitch and YouTube channels they linked and chose to show: each opens the channel.
                     if (p.channels.isNotEmpty) ...[
                       _box([
-                        const Text('CHANNELS', style: _section),
+                        Text('CHANNELS', style: _sectionStyle),
                         const SizedBox(height: 4),
                         for (final channel in p.channels) _Channel(channel),
                       ]),
@@ -866,7 +867,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     // What they're doing, as their Windows app found it: a game, or an app they added.
                     if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
                       _box([
-                        Text(playing.kind == 'using' ? 'RIGHT NOW' : 'PLAYING', style: _section),
+                        Text(playing.kind == 'using' ? 'RIGHT NOW' : 'PLAYING', style: _sectionStyle),
                         const SizedBox(height: 8),
                         _Playing(playing, userId: person.id, api: state.api),
                       ]),
@@ -875,20 +876,20 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
-                        const Text('ABOUT ME', style: _section),
+                        Text('ABOUT ME', style: _sectionStyle),
                         const SizedBox(height: 6),
                         SelectableText(p.look.bio),
                       ]),
                       const SizedBox(height: 12),
                     ],
                     _box([
-                      const Text('MEMBER SINCE', style: _section),
+                      Text('MEMBER SINCE', style: _sectionStyle),
                       const SizedBox(height: 6),
                       Text('${p.joinedAt.day} ${_months[p.joinedAt.month - 1]} ${p.joinedAt.year}'),
                       // When they joined the server the card was opened in.
                       if ((p.serverJoinedAt, widget.server) case (final joined?, final server?)) ...[
                         const SizedBox(height: 12),
-                        Text('JOINED ${server.name.toUpperCase()}', style: _section, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Text('JOINED ${server.name.toUpperCase()}', style: _sectionStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
                         const SizedBox(height: 6),
                         Text('${joined.day} ${_months[joined.month - 1]} ${joined.year}'),
                       ],
@@ -897,11 +898,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (p.callTimeTogether case final together?) ...[
                       const SizedBox(height: 12),
                       _box([
-                        const Text('YOU AND THEM', style: _section),
+                        Text('YOU AND THEM', style: _sectionStyle),
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            const Icon(Icons.headset_mic_rounded, size: 16, color: mutedText),
+                            Icon(Icons.headset_mic_rounded, size: 16, color: _muted),
                             const SizedBox(width: 6),
                             Expanded(child: Text('${_callTime(together)} in calls together')),
                           ],
@@ -909,7 +910,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            const Icon(Icons.chat_bubble_rounded, size: 16, color: mutedText),
+                            Icon(Icons.chat_bubble_rounded, size: 16, color: _muted),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
@@ -925,14 +926,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (p.apps case final apps? when apps.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       _box([
-                        const Text('APP VERSIONS (ADMINS ONLY)', style: _section),
+                        Text('APP VERSIONS (ADMINS ONLY)', style: _sectionStyle),
                         const SizedBox(height: 6),
                         for (final a in apps)
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 2),
                             child: Row(
                               children: [
-                                Icon(_platformIcon(a.platform), size: 16, color: accent),
+                                Icon(_platformIcon(a.platform), size: 16, color: _accent),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: SelectableText(
@@ -952,11 +953,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                         when widget.server!.levels) ...[
                       const SizedBox(height: 12),
                       _box([
-                        const Text('LEVEL', style: _section),
+                        Text('LEVEL', style: _sectionStyle),
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            Icon(Icons.military_tech, size: 18, color: accent),
+                            Icon(Icons.military_tech, size: 18, color: _accent),
                             const SizedBox(width: 6),
                             Text('Level $level in ${widget.server!.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
                           ],
@@ -968,7 +969,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                         when widget.server!.rolesOf(member).any((r) => !r.hidden)) ...[
                       const SizedBox(height: 12),
                       _box([
-                        const Text('ROLES', style: _section),
+                        Text('ROLES', style: _sectionStyle),
                         const SizedBox(height: 8),
                         Wrap(spacing: 6, runSpacing: 6, children: [
                           for (final r in widget.server!.rolesOf(member))
@@ -1043,7 +1044,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget _messageBar(String name) => Container(
     padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
     decoration: BoxDecoration(
-      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: .06))),
+      border: Border(top: BorderSide(color: _ink.withValues(alpha: .06))),
     ),
     child: Column(
       mainAxisSize: MainAxisSize.min,
@@ -1098,7 +1099,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           decoration: BoxDecoration(
                             color: panelColor,
                             shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white.withValues(alpha: .15)),
+                            border: Border.all(color: _ink.withValues(alpha: .15)),
                           ),
                           child: const Icon(Icons.close, size: 12),
                         ),
@@ -1131,22 +1132,22 @@ class _ProfileCardState extends State<_ProfileCard> {
           style: const TextStyle(fontSize: 14),
           decoration: InputDecoration(
             hintText: 'Message @$name',
-            hintStyle: const TextStyle(fontSize: 14, color: mutedText),
+            hintStyle: TextStyle(fontSize: 14, color: _muted),
             isDense: true,
             filled: true,
             fillColor: Colors.black.withValues(alpha: .22),
             contentPadding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: Colors.white.withValues(alpha: .08)),
+              borderSide: BorderSide(color: _ink.withValues(alpha: .08)),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: Colors.white.withValues(alpha: .08)),
+              borderSide: BorderSide(color: _ink.withValues(alpha: .08)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: Colors.white.withValues(alpha: .22)),
+              borderSide: BorderSide(color: _ink.withValues(alpha: .22)),
             ),
             suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 36),
             suffixIcon: _sending
@@ -1157,7 +1158,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                 : IconButton(
                     tooltip: 'Send',
                     visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.send_rounded, size: 18, color: hasText ? accent : mutedText),
+                    icon: Icon(Icons.send_rounded, size: 18, color: hasText ? _accent : _muted),
                     onPressed: hasText ? () => _sendMessage(name) : null,
                   ),
           ),
@@ -1289,6 +1290,13 @@ class _ProfileCardState extends State<_ProfileCard> {
   /// The boxes' colour in the card's style.
   Color _boxColor = railColor;
 
+  /// A white card: dark words on it (see [CardTone]; this state builds above the card, so it can't look that up).
+  bool _light = false;
+  Color get _muted => _light ? CardTone.lightMuted : mutedText;
+  Color get _ink => _light ? CardTone.lightInk : Colors.white;
+  Color get _accent => _light ? Color.lerp(accent, Colors.black, .5)! : accent;
+  TextStyle get _sectionStyle => _section.copyWith(color: _muted);
+
   // Mutual servers / friends start closed; tapping the header opens the list.
   bool _serversOpen = false;
   bool _friendsOpen = false;
@@ -1298,11 +1306,11 @@ class _ProfileCardState extends State<_ProfileCard> {
     borderRadius: BorderRadius.circular(6),
     child: Row(
       children: [
-        Expanded(child: Text(title, style: _section)),
+        Expanded(child: Text(title, style: _sectionStyle)),
         AnimatedRotation(
           turns: open ? 0.5 : 0,
           duration: const Duration(milliseconds: 150),
-          child: const Icon(Icons.expand_more, size: 20, color: mutedText),
+          child: Icon(Icons.expand_more, size: 20, color: _muted),
         ),
       ],
     ),
@@ -1370,9 +1378,13 @@ class _ProfileCardState extends State<_ProfileCard> {
         title: Text(label, style: TextStyle(color: red ? danger : null)),
       ),
     );
-    return PopupMenuButton<String>(
+    // In the app's own colours: the menu opens over the app, not on the card (on a white card, the card's dark words
+    // would be on the menu's dark background).
+    return Theme(
+      data: Theme.of(context),
+      child: PopupMenuButton<String>(
       tooltip: 'More',
-      icon: const Icon(Icons.more_horiz),
+      icon: Icon(Icons.more_horiz, color: _ink),
       onSelected: (action) => Navigator.pop(context, _Action(action)),
       itemBuilder: (_) => [
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
@@ -1381,6 +1393,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (server != null)
           for (final a in memberActions(server, me, widget.person.id)) item(a.action, a.icon, a.label, red: a.red),
       ],
+      ),
     );
   }
 }
@@ -1395,7 +1408,7 @@ class _Chip extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     margin: const EdgeInsets.only(right: 6),
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(color: (color ?? accent).withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
+    decoration: BoxDecoration(color: (color ?? CardTone.accentOf(context)).withValues(alpha: .16), borderRadius: BorderRadius.circular(8)),
     // One line of text (the icon inline, centred on it), so the chip's baseline is its label's.
     child: Text.rich(
       TextSpan(
@@ -1405,13 +1418,13 @@ class _Chip extends StatelessWidget {
               alignment: PlaceholderAlignment.middle,
               child: Padding(
                 padding: const EdgeInsets.only(right: 3),
-                child: Icon(icon, size: 13, color: color ?? accent),
+                child: Icon(icon, size: 13, color: color ?? CardTone.accentOf(context)),
               ),
             ),
           TextSpan(text: label),
         ],
       ),
-      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? accent),
+      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? CardTone.accentOf(context)),
     ),
   );
 }
@@ -1467,7 +1480,7 @@ class _LiveOutside extends StatelessWidget {
                   under.join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: mutedText, fontSize: 12),
+                  style: TextStyle(color: CardTone.muted(context), fontSize: 12),
                 ),
             ],
           ),
@@ -1529,12 +1542,12 @@ class _Channel extends StatelessWidget {
                         channel.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: mutedText, fontSize: 12),
+                        style: TextStyle(color: CardTone.muted(context), fontSize: 12),
                       ),
                   ],
                 ),
               ),
-              const Icon(Icons.open_in_new_rounded, size: 16, color: mutedText),
+              Icon(Icons.open_in_new_rounded, size: 16, color: CardTone.muted(context)),
             ],
           ),
         ),
@@ -1605,15 +1618,15 @@ class _StreamingNowState extends State<_StreamingNow> {
                 under,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: mutedText, fontSize: 12),
+                style: TextStyle(color: CardTone.muted(context), fontSize: 12),
               ),
             ],
           ),
         ),
         if (widget.watching)
-          const Padding(
-            padding: EdgeInsets.only(left: 8),
-            child: Text('Watching', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Text('Watching', style: TextStyle(color: CardTone.muted(context), fontSize: 12, fontWeight: FontWeight.w600)),
           )
         else if (widget.onWatch != null)
           Padding(
@@ -1680,7 +1693,7 @@ class _PlayingState extends State<_Playing> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    final accent = CardTone.accentOf(context);
     final fallback = Container(
       width: 40,
       height: 40,
@@ -1711,7 +1724,7 @@ class _PlayingState extends State<_Playing> {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
               ),
-              Text(_for, style: const TextStyle(color: mutedText, fontSize: 12)),
+              Text(_for, style: TextStyle(color: CardTone.muted(context), fontSize: 12)),
             ],
           ),
         ),

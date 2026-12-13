@@ -243,33 +243,85 @@ class StreamOverlay extends ChangeNotifier {
     );
   }
 
-  /// "Powered by Destinova" with the app's icon, which the stream shows for a few seconds every five minutes
-  /// (StreamPicture in ios/Broadcast/SampleHandler.swift): a PNG and where it goes, at the bottom right.
+  /// "Powered by Destinova" with the app's icon, in the app's look (its dark panels, lime accent and Inter), which the
+  /// stream shows for a few seconds every five minutes, sliding in with a shine (StreamPicture in
+  /// ios/Broadcast/SampleHandler.swift): a PNG and where it goes, at the bottom right.
   static Future<({Uint8List png, List<int> rect})?> renderBadge(int width, int height) async {
     try {
       final data = await rootBundle.load('assets/icon/icon.png');
       final icon = await _decode(data.buffer.asUint8List());
-      final h = (height * 0.075).roundToDouble();
-      final pad = (h * 0.16).roundToDouble();
+      const accent = Color(0xFFC9F569);
+      final h = (height * 0.082).roundToDouble();
+      final pad = (h * 0.2).roundToDouble();
+      final shadow = (h * 0.3).roundToDouble(); // room for the soft shadow around the card
       final iconSize = h - pad * 2;
-      final text = TextPainter(
+      final top = TextPainter(
         text: TextSpan(
-          children: [
-            TextSpan(text: 'Powered by ', style: TextStyle(fontWeight: FontWeight.w500, color: const Color(0xDDFFFFFF))),
-            const TextSpan(text: 'Destinova', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFFFFFFF))),
-          ],
-          style: TextStyle(fontSize: h * 0.36, height: 1),
+          text: 'POWERED BY',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontSize: h * 0.17,
+            fontWeight: FontWeight.w600,
+            letterSpacing: h * 0.03,
+            color: const Color(0x99FFFFFF),
+            height: 1,
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      final w = (pad + iconSize + pad * 1.2 + text.width + pad * 1.6).ceilToDouble();
+      final name = TextPainter(
+        text: TextSpan(
+          text: 'Destinova',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontSize: h * 0.34,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -h * 0.005,
+            color: const Color(0xFFFFFFFF),
+            height: 1,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final gap = h * 0.07;
+      final textW = math.max(top.width, name.width);
+      final cardW = (pad + iconSize + pad * 0.9 + textW + pad * 1.4).ceilToDouble();
+      final w = cardW + shadow * 2, fullH = h + shadow * 2;
+      final card = Rect.fromLTWH(shadow, shadow, cardW, h);
+      final radius = Radius.circular(h * 0.3);
+      final shape = RRect.fromRectAndRadius(card, radius);
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
-      final pill = RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, w, h), Radius.circular(h / 2));
-      canvas.drawRRect(pill, Paint()..color = const Color(0xD9101218));
+      // Soft shadow, then the card: the app's dark panel, a faint lime glow from the left, and a thin accent edge.
+      canvas.drawRRect(
+        shape.shift(Offset(0, h * 0.06)),
+        Paint()
+          ..color = const Color(0x8C000000)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, h * 0.12),
+      );
+      canvas.drawRRect(shape, Paint()..color = const Color(0xEB151619));
+      canvas.drawRRect(
+        shape,
+        Paint()
+          ..shader = ui.Gradient.linear(card.centerLeft, card.centerRight, [
+            accent.withValues(alpha: 0.16),
+            accent.withValues(alpha: 0),
+          ], [0, 0.55]),
+      );
+      canvas.drawRRect(
+        shape.deflate(0.5),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1, h * 0.018)
+          ..shader = ui.Gradient.linear(card.topLeft, card.bottomRight, [
+            accent.withValues(alpha: 0.55),
+            const Color(0x26FFFFFF),
+          ]),
+      );
+      // The icon, with rounded corners like the app's.
+      final iconRect = Rect.fromLTWH(card.left + pad, card.top + pad, iconSize, iconSize);
       canvas.save();
-      final iconRect = Rect.fromLTWH(pad, pad, iconSize, iconSize);
-      canvas.clipRRect(RRect.fromRectAndRadius(iconRect, Radius.circular(iconSize * 0.24)));
+      canvas.clipRRect(RRect.fromRectAndRadius(iconRect, Radius.circular(iconSize * 0.26)));
       canvas.drawImageRect(
         icon,
         Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
@@ -277,18 +329,26 @@ class StreamOverlay extends ChangeNotifier {
         Paint()..filterQuality = FilterQuality.high,
       );
       canvas.restore();
-      text.paint(canvas, Offset(pad + iconSize + pad * 1.2, (h - text.height) / 2));
+      final textX = iconRect.right + pad * 0.9;
+      final textTop = card.top + (h - top.height - gap - name.height) / 2;
+      top.paint(canvas, Offset(textX, textTop));
+      name.paint(canvas, Offset(textX, textTop + top.height + gap));
       final picture = recorder.endRecording();
-      final image = await picture.toImage(w.toInt(), h.toInt());
+      final image = await picture.toImage(w.ceil(), fullH.ceil());
       picture.dispose();
       icon.dispose();
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       if (png == null) return null;
-      final margin = (height * 0.04).round();
+      final margin = (height * 0.035).round();
       return (
         png: png.buffer.asUint8List(),
-        rect: [width - margin - w.toInt(), height - margin - h.toInt(), w.toInt(), h.toInt()],
+        rect: [
+          width - margin - w.ceil() + shadow.toInt(),
+          height - margin - fullH.ceil() + shadow.toInt(),
+          w.ceil(),
+          fullH.ceil(),
+        ],
       );
     } catch (_) {
       return null;

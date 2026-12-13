@@ -10,6 +10,7 @@ import '../app_usage.dart';
 import '../file_saver.dart';
 import '../main.dart';
 import '../performance.dart';
+import '../stream_out.dart';
 import '../webrtc_library.dart';
 import 'perf_graph.dart';
 import 'perf_graph_window.dart';
@@ -52,6 +53,8 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
   }
 
   Future<void> _copy() async {
+    await StreamOut.instance.loadStats();
+    if (!mounted) return;
     await Clipboard.setData(ClipboardData(text: recorder.report(AppScope.of(context).voice)));
     _say('Report copied. Paste it in a ticket or a message to us.');
   }
@@ -59,6 +62,8 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
   Future<void> _save() async {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
+    await StreamOut.instance.loadStats();
+    if (!mounted) return;
     final name = 'destinova-performance-${now.year}-${two(now.month)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}.txt';
     final saved = await saveFile(name, 'text/plain', utf8.encode(recorder.report(AppScope.of(context).voice)));
     if (saved.message != null) _say(saved.message!);
