@@ -609,6 +609,13 @@ enum StreamOutBridge {
           authSession = nil
           result(nil)
         }
+      case "levels":
+        // Your voice's and the phone's sound's volume on the stream (read by the extension every two seconds).
+        if let map = call.arguments as? [String: Any], let target = file("stream_levels.json"),
+           let data = try? JSONSerialization.data(withJSONObject: map) {
+          try? data.write(to: target, options: .atomic)
+        }
+        result(nil)
       case "testAlert":
         // A made-up pop-up on the stream (StreamAlerts in the extension listens for this).
         CFNotificationCenterPostNotification(

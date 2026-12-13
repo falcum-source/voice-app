@@ -285,6 +285,8 @@ final class StreamOut: NSObject {
     private let hevc: Bool
     private let bitrate: Int
     private let statusFile: URL
+    private let levelsFile: URL
+    private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
 
@@ -347,6 +349,7 @@ final class StreamOut: NSObject {
         self.hevc = hevc
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
+        levelsFile = container.appendingPathComponent("stream_levels.json")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
     }
@@ -387,13 +390,17 @@ final class StreamOut: NSObject {
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         picture.alerts?.start()
         queue.async {
+            self.readLevels()
             self.write()
             self.connection.connect(self.url)
         }
         // The app takes a status older than a few seconds as "the stream is gone" (iOS can close this extension).
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 2)
-        timer.setEventHandler { [weak self] in self?.write() }
+        timer.setEventHandler { [weak self] in
+            self?.readLevels()
+            self?.write()
+        }
         timer.resume()
         self.timer = timer
     }
@@ -490,6 +497,16 @@ final class StreamOut: NSObject {
         }
     }
 
+    /// The volumes the app sets (lib/stream_out.dart), also while streaming.
+    private func readLevels() {
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: levelsFile.path))?[.modificationDate] as? Date,
+              changed != levelsChanged else { return }
+        levelsChanged = changed
+        guard let data = try? Data(contentsOf: levelsFile),
+              let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        voice.setLevels(voice: (map["voice"] as? NSNumber)?.floatValue ?? 1, sound: (map["sound"] as? NSNumber)?.floatValue ?? 1)
+    }
+
     private func write(error: String? = nil) {
         var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
         if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
@@ -547,13 +564,57 @@ final class StreamPicture {
             .concatenating(CGAffineTransform(translationX: rect.minX, y: height - rect.maxY)))
     }
 
-    /// How much of the badge shows at [time] seconds into the stream (0 to 1): 12 seconds every five minutes, from
-    /// 30 seconds in, fading in and out over half a second.
-    private static func badgeShown(at time: Double) -> CGFloat {
-        guard time >= 30 else { return 0 }
+    /// Where the badge is in its showing at [time] seconds into the stream: nil when hidden, else the seconds since it
+    /// came in. 12 seconds every five minutes, from 30 seconds in.
+    private static func badgeTime(at time: Double) -> Double? {
+        guard time >= 30 else { return nil }
         let t = (time - 30).truncatingRemainder(dividingBy: 300)
-        guard t < 12 else { return 0 }
-        return CGFloat(min(1, t / 0.5, (12 - t) / 0.5))
+        return t < badgeLength ? t : nil
+    }
+    private static let badgeLength = 12.0
+
+    /// The badge as it looks [t] seconds into its showing: it slides in from the right and fades in (0.7 s, easing
+    /// out), a light sweeps across it once, and it slides back out and fades at the end.
+    private func badgeFrame(_ badge: CIImage, at t: Double) -> CIImage {
+        func easeOut(_ x: Double) -> Double { 1 - pow(1 - max(0, min(1, x)), 3) }
+        let enter = easeOut(t / 0.7), leave = easeOut((StreamPicture.badgeLength - t) / 0.6)
+        let shown = CGFloat(min(enter, leave))
+        let e = badge.extent
+        var image = badge.transformed(by: CGAffineTransform(translationX: (1 - shown) * e.height * 0.6, y: 0))
+        // The light: a soft white band across the card, from 0.8 s to 1.8 s, only where the card is.
+        let sweep = (t - 0.8) / 1.0
+        if sweep > 0, sweep < 1 {
+            let x = image.extent.minX + CGFloat(sweep) * (image.extent.width + e.height * 2) - e.height
+            let middle = CIFilter(name: "CISmoothLinearGradient", parameters: [
+                "inputPoint0": CIVector(x: x - e.height * 0.5, y: 0),
+                "inputPoint1": CIVector(x: x, y: 0),
+                "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 0),
+                "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0.22),
+            ])?.outputImage
+            let after = CIFilter(name: "CISmoothLinearGradient", parameters: [
+                "inputPoint0": CIVector(x: x, y: 0),
+                "inputPoint1": CIVector(x: x + e.height * 0.5, y: 0),
+                "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 0.22),
+                "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0),
+            ])?.outputImage
+            if let middle = middle, let after = after {
+                let light = middle.cropped(to: CGRect(x: x - e.height * 0.5, y: image.extent.minY, width: e.height * 0.5, height: image.extent.height))
+                    .composited(over: after.cropped(to: CGRect(x: x, y: image.extent.minY, width: e.height * 0.5, height: image.extent.height)))
+                // Only on the card itself (its own transparency), added on top.
+                let onCard = light.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: image])
+                image = onCard.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+                    .cropped(to: image.extent)
+            }
+        }
+        if shown < 1 {
+            image = image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
+            ])
+        }
+        return image
     }
 
     /// The frame to send for this frame of the screen; nil to skip it.
@@ -584,19 +645,8 @@ final class StreamPicture {
         let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
-        if let badge = badge {
-            let shown = StreamPicture.badgeShown(at: elapsed)
-            if shown >= 1 {
-                picture = badge.composited(over: picture)
-            } else if shown > 0 {
-                let faded = badge.applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
-                ])
-                picture = faded.composited(over: picture)
-            }
+        if let badge = badge, let t = StreamPicture.badgeTime(at: elapsed) {
+            picture = badgeFrame(badge, at: t).composited(over: picture)
         }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         var made: CVPixelBuffer?
@@ -1020,6 +1070,16 @@ final class StreamVoice {
     private var mic = [Float](repeating: 0, count: StreamVoice.ring)
     private var micWritten: UInt64 = 0
     private var micReadAt = -1.0
+    // The volumes set in the app (0 to 2; stream_levels.json, read every two seconds while streaming).
+    private var voiceGain: Float = 1
+    private var soundGain: Float = 1
+
+    func setLevels(voice: Float, sound: Float) {
+        lock.lock()
+        voiceGain = max(0, min(2, voice))
+        soundGain = max(0, min(2, sound))
+        lock.unlock()
+    }
     // Noise removal on the extension's microphone (out of voice): RNNoise on each 10 ms, collected here first.
     private var pending: [Float] = []
     #if canImport(DestinovaStreamDenoise)
@@ -1144,6 +1204,9 @@ final class StreamVoice {
         let right = got.channels.count > 1 ? got.channels[1] : left
         let frames = left.count
         var voice = [Float](repeating: 0, count: frames)
+        lock.lock()
+        let voiceGain = self.voiceGain, soundGain = self.soundGain
+        lock.unlock()
         if wanted {
             lock.lock()
             let step = StreamVoice.rate / got.rate
@@ -1169,7 +1232,7 @@ final class StreamVoice {
         }
         var mix = [Int16](repeating: 0, count: frames * 2)
         for i in 0..<frames {
-            let l = left[i] + voice[i], r = right[i] + voice[i]
+            let l = left[i] * soundGain + voice[i] * voiceGain, r = right[i] * soundGain + voice[i] * voiceGain
             mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
             mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
         }
