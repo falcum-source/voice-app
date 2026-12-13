@@ -1750,6 +1750,9 @@ class VoiceController extends ChangeNotifier {
   Set<String>? _live;
   Timer? _liveCheck;
 
+  /// You stopped your own stream: it counts as ended from that moment, while it's still being taken down.
+  bool _ownStreamStopped = false;
+
   Set<String> _liveNow(Room room) {
     final local = room.localParticipant;
     return {
@@ -1780,6 +1783,17 @@ class VoiceController extends ChangeNotifier {
         Sounds.instance.streamEnded();
       }
     });
+  }
+
+  /// You stopped your stream (the Stop button, or iOS's own stop on the iPhone): its chime plays right away, not after
+  /// the checks above (about 2.5 s), which only wait out a switch that turns it straight back on.
+  void _endOwnStreamNow() {
+    _ownStreamStopped = true;
+    final me = _room?.localParticipant?.identity;
+    final live = _live;
+    if (me == null || live == null || !live.contains(me)) return;
+    _live = {...live}..remove(me);
+    Sounds.instance.streamEnded();
   }
 
   /// Your microphone or deafen changed in a room (not a DM call): the app tells the server.
@@ -2093,9 +2107,11 @@ class VoiceController extends ChangeNotifier {
   );
 
   /// Whether you're live: any screen you publish, as the others see it (LiveKit's isScreenShareEnabled looks only at
-  /// the first, and calls a muted one off, while viewers still see it as live).
+  /// the first, and calls a muted one off, while viewers still see it as live). Off as soon as you stop it, while it's
+  /// still being taken down.
   bool get sharingScreen =>
-      _room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false;
+      !_ownStreamStopped &&
+      (_room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false);
 
   /// What the voice server asks your shared screen to send right now, per codec (it asks for another codec when a
   /// viewer can't play the one the screen is shared in), and the extra codecs this app has started for it. For the
@@ -3021,8 +3037,10 @@ class VoiceController extends ChangeNotifier {
         } else {
           sharingFrom = null;
           watchingOwnScreen = false;
-          await local.setScreenShareEnabled(false);
-          await BroadcastManager().requestStop();
+          _endOwnStreamNow();
+          notifyListeners();
+          // iOS stops recording the screen straight away, while the stream is taken down from the call.
+          await Future.wait([local.setScreenShareEnabled(false), BroadcastManager().requestStop()]);
         }
       } catch (e) {
         debugPrint('Screen share: $e');
@@ -3039,6 +3057,7 @@ class VoiceController extends ChangeNotifier {
     await previous;
     try {
       if (_room?.localParticipant != local) return;
+      if (!on) _endOwnStreamNow();
       _watchSharedWindow(null);
       await _unpublishOwnScreens(local);
       if (!on) {
@@ -3627,7 +3646,8 @@ class VoiceController extends ChangeNotifier {
         })
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
-        ..on<LocalTrackPublishedEvent>((_) {
+        ..on<LocalTrackPublishedEvent>((e) {
+          if (e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
           _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
@@ -3640,6 +3660,11 @@ class VoiceController extends ChangeNotifier {
           final sound = local?.getTrackPublicationBySource(TrackSource.screenShareAudio);
           if (local != null && sound != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
             unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
+          }
+          // Stopped from iOS itself (the red recording pill or Control Center): the iPhone never switches a stream
+          // off and back on, so it ended.
+          if (_iPhone && local != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
+            _endOwnStreamNow();
           }
           _checkStreams(room);
           _syncScreenSound();
@@ -3834,6 +3859,7 @@ class VoiceController extends ChangeNotifier {
     _playChecked.clear();
     watchingOwnScreen = false;
     _live = null;
+    _ownStreamStopped = false;
     _liveCheck?.cancel();
     _liveCheck = null;
     sharingFrom = null;
