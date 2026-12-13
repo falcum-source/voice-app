@@ -3,12 +3,24 @@ library;
 
 import 'dart:io';
 
+import 'package:destinova/video_poster_io.dart';
 import 'package:destinova/video_source_io.dart';
+import 'package:image/image.dart' as img;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('reuse complete phone JPEG posters only within the dimension and encrypted byte caps', () {
+    final small = img.encodeJpg(img.Image(width: 640, height: 32));
+    expect(readyVideoPoster(small), isTrue);
+    expect(readyVideoPoster(img.encodeJpg(img.Image(width: 32, height: 641))), isFalse);
+    expect(readyVideoPoster(Uint8List.sublistView(small, 0, small.length - 1)), isFalse);
+    expect(readyVideoPoster(Uint8List(0)), isFalse);
+    final large = Uint8List(1 << 20)..setAll(0, small)..setAll((1 << 20) - 2, [255, 217]);
+    expect(readyVideoPoster(large), isFalse);
+  });
 
   test(
     'concurrent players share a complete file and reuse sent videos',

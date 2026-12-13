@@ -57,3 +57,26 @@ test('mention index keeps edited role pings, deduplicates tags and respects mute
   db.exec("UPDATE messages SET deleted=1 WHERE id='role'");
   assert.deepEqual(counts(), [2, 1]);
 });
+
+test('room permissions reuse a snapshot only until the next listing', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO users(id,username,email,password,created_at) VALUES ('u','reader','u','',0);
+    INSERT INTO groups(id,name,owner_id,invite_code,created_at) VALUES ('g','test','u','code',0);
+    INSERT INTO roles(id,group_id,name,color,position,created_at) VALUES ('r','g','Crew',1,1,0);
+    INSERT INTO member_roles(role_id,group_id,user_id) VALUES ('r','g','u');
+  `);
+  const group = { kind: 'server', id: 'g' };
+  const room = { view_roles: 'r', join_roles: 'r' };
+  let checks = 0;
+  const chat = createChat({ db, now: Date.now, can: () => { checks++; return false; } });
+  const snapshot = {};
+  assert.equal(chat.seesPlace(room, group, 'u', snapshot), true);
+  assert.equal(chat.joinsRoom(room, group, 'u', snapshot), true);
+  assert.equal(chat.joinsRoom({ ...room, join_roles: '' }, group, 'u', snapshot), false);
+  assert.equal(checks, 1);
+  db.exec("DELETE FROM member_roles WHERE user_id = 'u'");
+  assert.equal(chat.joinsRoom(room, group, 'u'), false);
+  assert.equal(checks, 2);
+});

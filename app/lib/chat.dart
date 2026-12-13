@@ -8,9 +8,11 @@ import 'dart:typed_data' show Uint32List;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
 import 'live.dart';
+import 'message_outbox.dart';
 import 'pictures.dart';
 import 'video_source.dart';
 import 'voice_messages.dart';
@@ -59,7 +61,10 @@ class ChannelChat extends ChangeNotifier {
 
   List<ChatMessage> messages = [];
   List<ReadMark> reads = [];
-  List<String> typing = [];
+  // Typing alone should never rebuild media players, messages or the composer.
+  final _typing = ValueNotifier<List<String>>(const []);
+  ValueListenable<List<String>> get typingChanges => _typing;
+  List<String> get typing => _typing.value;
   int members = 0;
   bool more = false;
   bool loaded = false;
@@ -188,8 +193,9 @@ class ChannelChat extends ChangeNotifier {
   int _readSent = 0;
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
   static int _tempIds = 0;
-  // Correlation only. The server independently assigns the real message ID.
-  static final _random = Random();
+  // One stable idempotency key per optimistic row, including manual retries.
+  static final _random = Random.secure();
+  static String _newTag() => List.generate(8, (_) => _random.nextInt(65536).toRadixString(16).padLeft(4, '0')).join();
   final _sending = <String, ChatMessage>{};
   final _rowIds = <String, (int, String)>{};
   int _lastDelivered = 0;
@@ -306,8 +312,27 @@ class ChannelChat extends ChangeNotifier {
   void _apply(ChannelPage page, {bool fromCache = false}) {
     // The check every 25 seconds mostly finds nothing new: then nothing changes, nothing is saved and nothing is
     // redrawn (each redraw rebuilds the whole chat).
+    if (!fromCache && page.raw?['retrySafe'] == true) {
+      unawaited(api.resumeSends(channelId, () => !_closed && visible, (saved) {
+        final temp = _sending.remove(saved.sendTag);
+        if (temp == null) return; // A restored send arrives via the live page.
+        _confirm(temp, saved);
+        _replacePending(temp, saved);
+        notifyListeners();
+      }, (tag, error) {
+        final temp = _sending.remove(tag);
+        if (temp == null) return;
+        api.forgetSend(channelId, tag);
+        temp.failReason = error.message;
+        notifyListeners();
+      }));
+    }
+    if (!listEquals(typing, page.typing)) _typing.value = page.typing;
     if (!fromCache && page.raw != null) {
-      final text = jsonEncode(page.raw);
+      final content = {...page.raw!}
+        ..remove('mark')
+        ..remove('typing');
+      final text = jsonEncode(content);
       if (loaded && text == _lastPage) {
         _mark = page.mark;
         return;
@@ -329,7 +354,6 @@ class ChannelChat extends ChangeNotifier {
       _openedNewestSeq = newest > page.readSeq! ? newest : 0;
     }
     reads = page.reads;
-    typing = page.typing;
     members = page.members;
     // A kept page's wait is old news; only the server's newest says how long is left.
     if (!fromCache) {
@@ -490,6 +514,7 @@ class ChannelChat extends ChangeNotifier {
     _openedNewestSeq = 0; // Notify together with the new bubble.
     final temp = ChatMessage(
       id: 'pending-${_tempIds++}',
+      sendTag: _newTag(),
       seq: 0,
       userId: myId,
       username: myName,
@@ -518,6 +543,7 @@ class ChannelChat extends ChangeNotifier {
       for (final next in followingFiles)
         ChatMessage(
           id: 'pending-${_tempIds++}',
+          sendTag: _newTag(),
           seq: 0,
           userId: myId,
           username: myName,
@@ -591,6 +617,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> _deliver(ChatMessage temp, String? replyId, {Future<void>? after}) async {
+    final session = api.token, base = api.baseUrl;
     final wasTyping = after == null && _typingSent.millisecondsSinceEpoch != 0;
     if (wasTyping) _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
     String? tag;
@@ -605,8 +632,9 @@ class ChannelChat extends ChangeNotifier {
           ..voice = voice;
       }
       if (after != null) await after;
+      if (api.token != session || base != api.baseUrl) throw ApiException(401, 'Your sign-in changed.');
       // Never match by text: rapid identical messages are separate sends.
-      tag = List.generate(8, (_) => _random.nextInt(65536).toRadixString(16).padLeft(4, '0')).join();
+      tag = temp.sendTag ?? _newTag();
       _sending[tag] = temp;
       final saved = await api.sendMessage(
         channelId,
@@ -643,7 +671,7 @@ class ChannelChat extends ChangeNotifier {
         ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null
         ..appealId = e is ApiException ? e.appeal : null;
     } finally {
-      _sending.remove(tag);
+      if (!temp.failed) _sending.remove(tag);
     }
     notifyListeners();
   }
@@ -675,6 +703,11 @@ class ChannelChat extends ChangeNotifier {
   }
 
   void discard(ChatMessage failed) {
+    final tag = failed.sendTag;
+    if (tag != null) {
+      _sending.remove(tag);
+      api.forgetSend(channelId, tag);
+    }
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     messages = [...messages]..remove(failed);
     notifyListeners();
@@ -907,6 +940,7 @@ class ChannelChat extends ChangeNotifier {
   void dispose() {
     _closed = true;
     _focusTimer?.cancel();
+    _typing.dispose();
     live?.unfollow('channel:$channelId');
     if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     super.dispose();
@@ -997,6 +1031,8 @@ class ChatCache {
     _recent.clear();
     final p = prefs;
     if (p == null) return;
+    MessageOutbox.clear(p);
+    ChatPlaces.instance.clear(p);
     for (final id in p.getStringList('chatCache.order') ?? const <String>[]) {
       unawaited(p.remove('chatCache.$id'));
     }

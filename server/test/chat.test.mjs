@@ -46,8 +46,13 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.equal(first.text, 'hello   squad');
   assert.equal(first.mine, true);
   assert.equal(first.sendTag, sendTag);
+  const retry = await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: 'hello   squad', sendTag } });
+  assert.equal(retry.body.message.id, first.id);
+  assert.equal(retry.body.message.seq, first.seq);
   const ownPage = await api('GET', `/api/channels/${general}/messages`, { token: ana.token });
   const otherPage = await api('GET', `/api/channels/${general}/messages`, { token: ben.token });
+  assert.equal(ownPage.body.retrySafe, true);
+  assert.equal(ownPage.body.messages.length, 1);
   assert.equal(ownPage.body.messages.find(m => m.id === first.id).sendTag, sendTag);
   assert.equal(otherPage.body.messages.find(m => m.id === first.id).sendTag, undefined);
 

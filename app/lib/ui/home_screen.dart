@@ -186,7 +186,7 @@ class _WideLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = state.group;
-    final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
+    final inThisGroup = (state.voice.connected || state.voice.connecting) && state.voice.groupId == group?.id;
     final width = MediaQuery.sizeOf(context).width;
     final membersWidth = _membersWidth(width);
     final over = membersOverChat(width, state);
@@ -219,7 +219,7 @@ class _WideLayout extends StatelessWidget {
                                 ? HomeSidebar(state)
                                 : _belowStatusBar(
                                     group == null
-                                        ? (state.starting ? const LoadingChannels() : const SizedBox())
+                                        ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const SizedBox())
                                         : RoomsPanel(state, group),
                                   ),
                           ),
@@ -251,8 +251,11 @@ class _WideLayout extends StatelessWidget {
         : _belowStatusBar(MembersView(state, group));
     // The member list on the right, opened and closed with the members button in the channel's header.
     final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
+    final reserveMembers = group == null && !over && membersOpen && (state.savedSidebar?.$1 ?? 0) > 0;
     final members = !withMembers
-        ? null
+        ? reserveMembers
+            ? SizedBox(width: membersWidth, child: ColoredBox(color: panelColor))
+            : null
         : ClipRect(
             child: AnimatedContainer(
               duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
@@ -347,7 +350,7 @@ class _PhoneLayout extends StatelessWidget {
                               child: state.showFriends
                                   ? HomeSidebar(state)
                                   : group == null
-                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
+                                  ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const NoGroupView())
                                   : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                             ),
                             if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),

@@ -28,6 +28,7 @@ import '../api.dart';
 import '../markdown.dart';
 import '../browser_pictures.dart';
 import '../chat.dart';
+import '../chat_places.dart';
 import '../e2ee.dart';
 import '../main.dart';
 import '../picture_clipboard.dart';
@@ -611,10 +612,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     return null;
   }
 
-  /// Where each chat was scrolled to when last left (while the app runs), by channel: going back to it (say from a
-  /// server to the DM you had open) shows the same place instead of the newest messages. [oldest] is the oldest
-  /// message loaded then, so the pages above the newest are loaded again before scrolling back.
-  static final _scrolledPlaces = <String, ({double pixels, int oldest})>{};
+  final _places = ChatPlaces.instance;
+  late String _placeKey;
+  late int _placeGeneration;
+  int _restoreTurn = 0;
   void Function()? _stopBrowserPictures;
 
   /// People to @mention for what's typed after the @ before the cursor, most likely first; [picked] is highlighted.
@@ -783,31 +784,70 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     unawaited(_restoreScroll());
   }
 
-  /// Back where you were in this chat when you last left it (see [_scrolledPlaces]).
+  /// Keep an anchor relative to the viewport so relayouts and new messages
+  /// don't move the reading position when the same row is still nearby.
+  double? _rowTop(String? id) {
+    final row = _rows[id];
+    final list = _listBox.currentContext?.findRenderObject();
+    final box = row != null && row.mounted ? row.findRenderObject() : null;
+    if (box is! RenderBox || !box.attached || !box.hasSize ||
+        list is! RenderBox || !list.attached || !list.hasSize) {
+      return null;
+    }
+    final top = box.localToGlobal(Offset.zero).dy - list.localToGlobal(Offset.zero).dy;
+    return top.isFinite ? top : null;
+  }
+
+  void _savePlace({bool anchor = false}) {
+    if (_restoring || !scroll.hasClients) return;
+    final oldest = chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
+    final pixels = scroll.position.pixels;
+    ChatPlace? place;
+    if (pixels > 50 && pixels.isFinite && oldest != null) {
+      String? id;
+      if (anchor) {
+        final list = _listBox.currentContext?.findRenderObject();
+        if (list is RenderBox && list.attached && list.hasSize) {
+          id = _rowAt(list.localToGlobal(Offset.zero).dy + 16);
+        }
+      }
+      place = (pixels: pixels, oldest: oldest, anchor: id, top: id == null ? 0.0 : (_rowTop(id) ?? 0.0));
+    }
+    _places.record(ChatCache.prefs, _placeKey, place, _placeGeneration);
+  }
+
   Future<void> _restoreScroll() async {
-    final place = _scrolledPlaces[chat.channelId];
+    final turn = ++_restoreTurn;
+    _restoring = false;
+    _placeKey = ChatPlaces.key(chat.api.baseUrl, chat.myId, chat.channelId);
+    _placeGeneration = _places.generation;
+    final place = _places.read(ChatCache.prefs, _placeKey);
     if (place == null) return;
+    bool active() => mounted && turn == _restoreTurn && _restoring && chat.focusId == null;
     _restoring = true;
     try {
-      for (var i = 0; i < 100 && mounted && !chat.loaded; i++) {
+      for (var i = 0; i < 100 && active() && !chat.loaded; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       int? oldest() => chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
-      for (var i = 0; i < 40 && mounted && chat.more && (oldest() ?? 0) > place.oldest; i++) {
+      for (var i = 0; i < 40 && active() && chat.more && (oldest() ?? 0) > place.oldest; i++) {
         final before = chat.messages.length;
         await chat.loadOlder();
-        if (chat.messages.length == before) break;
+        if (!active() || chat.messages.length == before) break;
       }
-      // The list only knows its full length once built, so the jump is made again until it stays put.
-      for (var i = 0; i < 10 && mounted && chat.focusId == null; i++) {
+      // The list is reversed. More pixels move a row down the screen.
+      for (var i = 0; i < 10 && active(); i++) {
         await WidgetsBinding.instance.endOfFrame;
-        if (!mounted || !scroll.hasClients) continue;
-        final target = math.min(place.pixels, scroll.position.maxScrollExtent);
-        if ((scroll.position.pixels - target).abs() < 1) break;
-        scroll.jumpTo(target);
+        if (!active() || !scroll.hasClients) continue;
+        final position = scroll.position;
+        final top = place.anchor == null ? null : _rowTop(place.anchor);
+        final target = top == null ? place.pixels : position.pixels + place.top - top;
+        final offset = target.clamp(0.0, position.maxScrollExtent);
+        if ((position.pixels - offset).abs() < 1) break;
+        scroll.jumpTo(offset);
       }
     } finally {
-      _restoring = false;
+      if (turn == _restoreTurn) _restoring = false;
     }
   }
 
@@ -829,6 +869,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _restoreDraft(widget.chat);
       _newSeen = false;
       _focusSoon();
+      unawaited(_restoreScroll());
     }
   }
 
@@ -912,6 +953,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _places.flush(ChatCache.prefs);
     _keepDraft(chat);
     _draftTimer?.cancel();
     _stopBrowserPictures?.call();
@@ -958,6 +1000,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     chat.visible = lifecycle == AppLifecycleState.resumed;
     if (chat.visible) chat.markRead();
+    if (!chat.visible) {
+      _places.flush(ChatCache.prefs);
+      if (_draftTimer?.isActive ?? false) _keepDraft(chat);
+    }
   }
 
   void _scrolled() {
@@ -965,14 +1011,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (_dragging) WidgetsBinding.instance.addPostFrameCallback((_) => _dragPick());
     // The list runs from the bottom: the top (older messages) is the far end.
     if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
-    if (!_restoring) {
-      final oldest = chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
-      if (scroll.position.pixels > 50 && oldest != null) {
-        _scrolledPlaces[chat.channelId] = (pixels: scroll.position.pixels, oldest: oldest);
-      } else {
-        _scrolledPlaces.remove(chat.channelId);
-      }
-    }
+    _savePlace();
     _showJump.value = scroll.position.pixels > 400;
     _checkNewLine();
   }
@@ -994,6 +1033,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Scrolls up to the first message you hadn't read, loading older pages first if it isn't loaded yet.
   Future<void> _jumpToNew() async {
     if (_jumpingToNew) return;
+    _restoring = false;
     setState(() => _jumpingToNew = true);
     try {
       await chat.loadUnread();
@@ -1125,6 +1165,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// stop the slide on the way, so the glide is dropped and, if the slide is cut short anyway, it jumps the rest.
   /// From far up it jumps straight there.
   void _toBottom() {
+    _restoring = false;
+    _places.record(ChatCache.prefs, _placeKey, null, _placeGeneration);
     if (!scroll.hasClients) return;
     PacedBinding.stopWheels();
     final position = scroll.position;
@@ -1497,7 +1539,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
         : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
-    return everyone.toList(); // yourself included: you can @mention yourself
+    return everyone; // yourself included: you can @mention yourself
   }
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
@@ -2795,7 +2837,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             ),
           if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId, keyboard: _keyboardNow),
           if (!chat.isServer) _SecurityBar(widget.state, chat),
-          if (chat.error != null)
+          if (chat.error != null && (chat.error != 'Reconnecting…' || _isTickets))
             Container(
               width: double.infinity,
               color: chat.error == 'Reconnecting…' ? cardColor : danger.withValues(alpha: .25),
@@ -2818,6 +2860,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     const ChannelLoading()
                   else
                     _history(unread.first),
+                  // Keep connection status out of the list layout, so a
+                  // brief outage never resizes the viewport or moves messages.
+                  if (chat.error == 'Reconnecting…')
+                    const Positioned(
+                      left: 12, right: 68, bottom: 12,
+                      child: IgnorePointer(child: ReconnectNotice()),
+                    ),
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
                   if (chat.loaded && !_newSeen && unread.count > 0)
                     Positioned(
@@ -2848,8 +2897,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                         tooltip: 'Newest messages',
                         backgroundColor: cardColor,
                         foregroundColor: accent,
-                        onPressed: () =>
-                            scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
+                        onPressed: () {
+                          _restoring = false;
+                          unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut));
+                        },
                         child: const Icon(Icons.keyboard_arrow_down),
                       ),
                     ),
@@ -3015,9 +3066,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onPointerUp: _dragEnd,
       onPointerCancel: _dragEnd,
       // While the messages scroll, GIFs in them hold still (see noteChatScrolled).
-      child: NotificationListener<ScrollUpdateNotification>(
+      child: NotificationListener<ScrollNotification>(
         onNotification: (n) {
-          if (n.depth == 0) noteChatScrolled();
+          if (n.depth != 0) return false;
+          if (n is UserScrollNotification || (n is ScrollStartNotification && n.dragDetails != null)) {
+            _restoring = false;
+          }
+          if (n is ScrollUpdateNotification) noteChatScrolled();
+          if (n is ScrollEndNotification && !_restoring) {
+            // jumpTo can end before the new rows have been laid out.
+            final turn = _restoreTurn;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && turn == _restoreTurn && scroll.hasClients && !scroll.position.isScrollingNotifier.value) {
+                _savePlace(anchor: true);
+              }
+            });
+          }
           return false;
         },
         child: ChatTimeline(
@@ -3025,7 +3089,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           messages: messages,
           firstUnread: firstUnread,
           divider: _NewMessagesLine(key: _newLine),
-          typing: _TypingRow(chat.typing, nameOf: _nameOf),
+          typing: ValueListenableBuilder<List<String>>(
+            valueListenable: chat.typingChanges,
+            builder: (_, names, _) => _TypingRow(names, nameOf: _nameOf),
+          ),
           oldest: chat.more || chat.loadingOlder ? _OlderMessages(chat) : _ChannelStart(chat),
           messageBuilder: buildMessage,
           timeBuilder: (at, key) => _TimeLine(at, key: key),
@@ -3578,7 +3645,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       offset: Offset(left, 0),
                       child: SizedBox(
                         width: math.max(0, row.maxWidth - left - 12),
-                        child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: ListenableBuilder(listenable: chat.typingChanges, builder: (_, _) => _suggestionList()),
+                        ),
                       ),
                     ),
                   );
@@ -4885,7 +4955,9 @@ class _MessageRowState extends State<_MessageRow> {
                           onTap: () => _failedMenu(context),
                           // Refused by the server (slow mode, the word filter...): its reason, so it's clear why.
                           child: Text(
-                            m.failReason == null ? 'Not sent. Tap to try again' : 'Not sent: ${m.failReason}',
+                            widget.chat.api.queuedSend(widget.chat.channelId, m.sendTag)
+                                ? 'Queued. Tap to retry or cancel'
+                                : m.failReason == null ? 'Not sent. Tap to try again' : 'Not sent: ${m.failReason}',
                             textAlign: TextAlign.end,
                             style: const TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
                           ),

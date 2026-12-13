@@ -10,11 +10,12 @@ import 'core/core.dart';
 import 'api.dart';
 
 class _Followed {
-  _Followed(this.refresh);
+  _Followed(this.refresh, this.mark);
 
   /// Fetches the thing again and gives its new mark (null if it can't be followed now).
   final Future<String?> Function() refresh;
   String? mark;
+  Future<void>? pending;
 }
 
 class LiveWatch {
@@ -33,7 +34,13 @@ class LiveWatch {
   /// Follows [key] ('calls', `group:ID` or `channel:ID`): [refresh] runs now, and again each time it changes on
   /// the server (and at least every 25 seconds, which also catches what isn't announced, like a call left by a crash).
   void follow(String key, Future<String?> Function() refresh) {
-    _followed[key] = _Followed(refresh);
+    followFrom(key, null, refresh);
+  }
+
+  /// A request that opened a server already returned its mark. Start waiting
+  /// from there so we don't immediately fetch the entire server a second time.
+  void followFrom(String key, String? mark, Future<String?> Function() refresh) {
+    _followed[key] = _Followed(refresh, mark);
     _restart();
   }
 
@@ -60,7 +67,9 @@ class LiveWatch {
       // Everything without a current mark is fetched first (all at once).
       await Future.wait([
         for (final entry in _followed.entries.toList())
-          if (entry.value.mark == null) _refresh(entry.key, entry.value),
+          // Switching channels restarts the poll, but the same subscription
+          // can still be fetching its first page (e.g. calls or the server).
+          if (entry.value.mark == null) entry.value.pending ??= _refresh(entry.value),
       ]);
       if (run != _run) return;
       final want = {
@@ -107,10 +116,14 @@ class LiveWatch {
     }
   }
 
-  Future<void> _refresh(String key, _Followed followed) async {
+  Future<void> _refresh(_Followed followed) async {
     try {
-      final mark = await followed.refresh();
-      if (identical(_followed[key], followed)) followed.mark = mark;
-    } catch (_) {}
+      // Replaced subscriptions have their own _Followed instance.
+      followed.mark = await Future.sync(followed.refresh);
+    } catch (_) {
+      followed.mark = null;
+    } finally {
+      followed.pending = null;
+    }
   }
 }

@@ -6,6 +6,7 @@
 // (and who joined voice) is noted in stats_active, kept only ACTIVE_KEEP_DAYS: long enough to count the people of the
 // last week and month. Those counts are kept per day as plain numbers (stats_days), about a year like the samples.
 // Sign-ups, accounts and messages come from the tables themselves, so their charts go back to the start.
+import { Worker } from 'node:worker_threads';
 import { growthSamples } from './core.mjs';
 import { dayKey, dayBefore } from './streaks.mjs';
 
@@ -64,19 +65,24 @@ export function bucketsFor(range, at) {
   return out;
 }
 
-export function createGrowth({ db, now = Date.now, online, inVoice = async () => null, tickMs = 60e3, ticksPerRow = 5 }) {
+export function createGrowth({ db, now = Date.now, online, inVoice = async () => null, tickMs = 60e3, ticksPerRow = 5, readOnly = false }) {
   const q = {
     addSample: db.prepare(`INSERT OR REPLACE INTO stats_samples (at, minutes, online_avg, online_peak, voice_avg, voice_peak, rooms_peak)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
     samples: db.prepare('SELECT at, minutes, online_avg, online_peak, voice_avg, voice_peak, rooms_peak FROM stats_samples WHERE at > ? AND at <= ? ORDER BY at'),
+    earliest: db.prepare('SELECT MIN(at) AS at FROM stats_samples WHERE at > ? AND at <= ?'),
+    latest: db.prepare('SELECT MAX(at) AS at FROM stats_samples WHERE at > ? AND at <= ?'),
     firstSample: db.prepare('SELECT MIN(at) AS at FROM stats_samples'),
     markActive: db.prepare('INSERT OR IGNORE INTO stats_active (day, user_id) VALUES (?, ?)'),
     markVoice: db.prepare(`INSERT INTO stats_active (day, user_id, voice) VALUES (?, ?, 1)
-      ON CONFLICT (day, user_id) DO UPDATE SET voice = 1`),
+      ON CONFLICT (day, user_id) DO UPDATE SET voice = 1 WHERE voice != 1`),
     activeBetween: db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM stats_active WHERE day >= ? AND day <= ?'),
-    voiceOn: db.prepare('SELECT COUNT(*) AS n FROM stats_active WHERE day = ? AND voice = 1'),
-    anyOn: db.prepare('SELECT 1 FROM stats_active WHERE day = ? LIMIT 1'),
-    saveDay: db.prepare(`INSERT OR REPLACE INTO stats_days (day, active, voice_users, active_week, active_month) VALUES (?, ?, ?, ?, ?)`),
+    dayCounts: db.prepare('SELECT COUNT(*) AS active, SUM(voice) AS voice FROM stats_active WHERE day = ?'),
+    saveDay: db.prepare(`INSERT INTO stats_days (day, active, voice_users, active_week, active_month) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(day) DO UPDATE SET active = excluded.active, voice_users = excluded.voice_users,
+        active_week = excluded.active_week, active_month = excluded.active_month
+      WHERE active != excluded.active OR voice_users != excluded.voice_users
+        OR active_week != excluded.active_week OR active_month != excluded.active_month`),
     days: db.prepare('SELECT * FROM stats_days WHERE day >= ? AND day <= ?'),
     firstDay: db.prepare('SELECT MIN(day) AS day FROM stats_days'),
     signups: db.prepare("SELECT COUNT(*) AS n FROM users WHERE created_at >= ? AND created_at < ? AND id != 'deleted'"),
@@ -106,13 +112,17 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
   };
 
   /// Today's and yesterday's counts, from who was noted (yesterday's last minutes are only in after midnight).
+  let savedThrough;
   function saveDays() {
     const key = dayKey(now());
+    if (savedThrough === key) return;
     for (const d of [dayBefore(key), key]) {
-      if (!q.anyOn.get(d)) continue;
+      const { active, voice } = q.dayCounts.get(d);
+      if (!active) continue;
       const back = n => lastDays(d, n)[0];
-      q.saveDay.run(d, count(q.activeBetween, d, d), count(q.voiceOn, d), count(q.activeBetween, back(7), d), count(q.activeBetween, back(30), d));
+      q.saveDay.run(d, active, voice, count(q.activeBetween, back(7), d), count(q.activeBetween, back(30), d));
     }
+    savedThrough = key;
   }
 
   // The minutes since the last row.
@@ -135,20 +145,31 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     if (acc.ticks >= ticksPerRow) flush();
   }
 
+  let generation = 0;
   function flush() {
     const t = now();
-    if (acc.ticks) {
-      q.addSample.run(t, Math.max(1, (t - acc.since) / 60e3), acc.onlineSum / acc.ticks, acc.onlinePeak,
-        acc.voiceTicks ? acc.voiceSum / acc.voiceTicks : null, acc.voicePeak, acc.roomsPeak);
+    const prune = t - lastPrune > HOUR;
+    db.exec('SAVEPOINT growth_flush');
+    try {
+      if (acc.ticks) {
+        q.addSample.run(t, Math.max(1, (t - acc.since) / 60e3), acc.onlineSum / acc.ticks, acc.onlinePeak,
+          acc.voiceTicks ? acc.voiceSum / acc.voiceTicks : null, acc.voicePeak, acc.roomsPeak);
+      }
+      saveDays();
+      if (prune) {
+        q.pruneSamples.run(t - KEEP_DAYS * 24 * HOUR);
+        q.pruneDays.run(dayKey(t - KEEP_DAYS * 24 * HOUR));
+        q.pruneActive.run(lastDays(dayKey(t), ACTIVE_KEEP_DAYS)[0]);
+      }
+      db.exec('RELEASE growth_flush');
+    } catch (error) {
+      savedThrough = null;
+      db.exec('ROLLBACK TO growth_flush; RELEASE growth_flush');
+      throw error;
     }
+    if (prune) lastPrune = t;
+    if (prune || acc.ticks) generation++;
     acc = fresh();
-    saveDays();
-    if (t - lastPrune > HOUR) {
-      lastPrune = t;
-      q.pruneSamples.run(t - KEEP_DAYS * 24 * HOUR);
-      q.pruneDays.run(dayKey(t - KEEP_DAYS * 24 * HOUR));
-      q.pruneActive.run(lastDays(dayKey(t), ACTIVE_KEEP_DAYS)[0]);
-    }
   }
 
   let timer = null;
@@ -172,19 +193,33 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     };
   }
 
-  /// The charts' numbers for [range] (a key of RANGES), with the same stretch before it to compare with.
-  function history(range) {
-    if (!RANGES[range]) range = '7d';
-    saveDays();
-    const t = now();
+  // The recorder appends samples, occasionally replacing one at the same
+  // timestamp. Its generation covers replacements and pruning. Indexed bounds
+  // also catch moving comparison windows, without rescanning a year of rows.
+  const cache = new Map();
+  function sampleStats(key, start, end, intervals, summary) {
+    const first = q.earliest.get(start, end).at, last = q.latest.get(start, end).at;
+    const entry = cache.get(key);
+    if (entry && entry.generation === generation && entry.first === first && entry.last === last &&
+        (!summary || entry.start === start)) return entry.values;
+    const values = growthSamples(q.samples.all(start, end), intervals, summary);
+    cache.set(key, { generation, start, first, last, values });
+    return values;
+  }
+
+  /// The charts' numbers for [range] and the same stretch before it.
+  function history(range, t = now(), revision = generation) {
+    if (!Object.hasOwn(RANGES, range)) range = '7d';
+    if (!readOnly) saveDays();
+    if (readOnly) generation = revision;
     const buckets = bucketsFor(range, t);
     const from = buckets[0].from;
     const n = RANGES[range].days;
     const days = lastDays(dayKey(t), n);
     const daysBefore = lastDays(dayBefore(days[0]), n);
     const byDay = new Map(q.days.all(daysBefore[0], days.at(-1)).map(r => [r.day, r]));
-    const samples = growthSamples(q.samples.all(from, t), buckets, true);
-    const current = samples.pop();
+    const samples = sampleStats(range, from, t, buckets, true);
+    const current = samples.at(-1);
     let accounts = count(q.accountsBefore, from);
     const points = buckets.map((b, i) => {
       const signups = count(q.signups, b.from, b.to);
@@ -208,7 +243,7 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
       messages: count(q.messages, start, end),
       accounts: count(q.accountsBefore, end),
     });
-    const previous = growthSamples(q.samples.all(from - length, from), [{ from: from - length, to: from }])[0];
+    const previous = sampleStats(range + '-before', from - length, from, [{ from: from - length, to: from }], false)[0];
     return {
       range,
       label: RANGES[range].label,
@@ -219,25 +254,96 @@ export function createGrowth({ db, now = Date.now, online, inVoice = async () =>
     };
   }
 
+  // A file-backed server has WAL enabled, so a separate read-only connection
+  // can compute a consistent chart without stopping the request thread.
+  const file = !readOnly && db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file;
+  let reader;
+  function historyAsync(range) {
+    if (!file) return history(range);
+    saveDays();
+    reader ??= chartReader(file);
+    return reader.request(range, now(), generation);
+  }
+
   return {
     /// [userId] used Destinova just now.
     seen(userId) {
       const d = day();
       if (marked.has(userId)) return;
-      marked.add(userId);
-      try { q.markActive.run(d, userId); } catch { /* not an account (any more) */ }
+      try {
+        if (q.markActive.run(d, userId).changes) savedThrough = null;
+        marked.add(userId);
+      } catch { /* not an account (any more) */ }
     },
     /// [userId] joined voice just now.
     joinedVoice(userId) {
       const d = day();
       if (voiced.has(userId)) return;
-      voiced.add(userId);
-      marked.add(userId);
-      try { q.markVoice.run(d, userId); } catch { /* not an account (any more) */ }
+      try {
+        if (q.markVoice.run(d, userId).changes) savedThrough = null;
+        voiced.add(userId);
+        marked.add(userId);
+      } catch { /* not an account (any more) */ }
+    },
+    // Account deletion cascades into stats_active.
+    removed(userId) {
+      marked.delete(userId);
+      voiced.delete(userId);
+      savedThrough = null;
     },
     tick,
     flush,
     history,
-    stop: () => clearInterval(timer),
+    historyAsync,
+    stop() { clearInterval(timer); return reader?.stop(); },
+  };
+}
+
+// One lazy reader per active server, no pool of concurrent year-long scans.
+function chartReader(file) {
+  let worker, idleTimer, sequence = 0;
+  const pending = new Map();
+  function start() {
+    const thread = new Worker(new URL('./growth-worker.mjs', import.meta.url), { workerData: file });
+    thread.on('message', ({ id, result, error }) => {
+      const job = pending.get(id);
+      if (!job) return;
+      pending.delete(id);
+      if (error) job.reject(new Error(error));
+      else job.resolve(result);
+      if (!pending.size) {
+        thread.unref();
+        // Release the worker heap, WASM scratch buffer and SQLite connection
+        // when no administrator is looking at charts any more.
+        idleTimer = setTimeout(() => {
+          if (worker !== thread || pending.size) return;
+          worker = null;
+          void thread.terminate();
+        }, 60000);
+        idleTimer.unref();
+      }
+    });
+    function closed(error) {
+      if (worker !== thread) return;
+      worker = null;
+      for (const job of pending.values()) job.reject(error);
+      pending.clear();
+    }
+    thread.on('error', closed);
+    thread.on('exit', () => closed(new Error('Statistics reader stopped')));
+    return thread;
+  }
+  return {
+    request(range, at, revision) {
+      clearTimeout(idleTimer);
+      worker ??= start();
+      worker.ref();
+      const id = ++sequence;
+      return new Promise((resolve, reject) => {
+        worker.postMessage({ id, range, at, revision });
+        pending.set(id, { resolve, reject });
+      });
+    },
+    stop() { clearTimeout(idleTimer); return worker?.terminate(); },
   };
 }

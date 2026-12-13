@@ -550,6 +550,7 @@ void main() {
     await send;
     expect(chat.messages.single.failed, isTrue);
     final retry = chat.retry(chat.messages.single);
+    expect(api.posts.last.tag, api.posts.first.tag);
     api.posts.last.result.complete(saved(1, 'retry'));
     await retry;
     expect(chat.messages.single.rowId, key);
@@ -602,6 +603,39 @@ void main() {
       expect(tester.getRect(row), bounds);
     }
     expect(api.typingUpdates, [true, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('remote typing updates leave mounted history untouched and advance the live mark', (tester) async {
+    await mount(tester);
+    ChannelPage page(String mark, List<String> typing, String text) => ChannelPage.fromJson({
+      'channel': {'name': 'Chat', 'kind': 'server'},
+      'messages': [
+        {'id': 's1', 'seq': 1, 'userId': 'friend', 'username': 'name', 'text': text, 'at': 1},
+      ],
+      'mark': mark,
+      'typing': typing,
+    });
+    api.messagePage = page('1', [], 'hi');
+    await watch.refresh();
+    await tester.pump();
+    final history = tester.widget<ChatTimeline>(find.byType(ChatTimeline));
+    final messages = chat.messages;
+    api.messagePage = page('2', ['friend'], 'hi');
+    expect(await watch.refresh(), '2');
+    await tester.pump();
+    expect(chat.typing, ['friend']);
+    // The typing row animates from zero height before it enters the viewport.
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.text('friend is typing'), findsOneWidget);
+    expect(tester.widget<ChatTimeline>(find.byType(ChatTimeline)), same(history));
+    expect(chat.messages, same(messages));
+    api.messagePage = page('3', [], 'changed');
+    await watch.refresh();
+    await tester.pump();
+    expect(find.text('friend is typing'), findsNothing);
+    expect(chat.messages.single.text, 'changed');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   });

@@ -104,3 +104,44 @@ class _ChannelLoadingState extends State<ChannelLoading> {
   Widget build(BuildContext context) =>
       _delay == null ? const Center(child: CircularProgressIndicator()) : const SizedBox.shrink();
 }
+
+/// Only show persistent interruptions. This overlay never moves the composer.
+class ReconnectNotice extends StatefulWidget {
+  const ReconnectNotice({super.key});
+
+  @override
+  State<ReconnectNotice> createState() => _ReconnectNoticeState();
+}
+
+class _ReconnectNoticeState extends State<ReconnectNotice> {
+  late final Timer _delay;
+
+  @override
+  void initState() {
+    super.initState();
+    _delay = Timer(const Duration(milliseconds: 500), () => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _delay.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _delay.isActive
+      ? const SizedBox.shrink()
+      : Align(
+          alignment: Alignment.centerLeft,
+          child: Semantics(
+            liveRegion: true,
+            child: const DecoratedBox(
+              decoration: BoxDecoration(color: Color(0xEC25272B), borderRadius: BorderRadius.all(Radius.circular(12))),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Text('Reconnecting…', style: TextStyle(fontSize: 13, color: Colors.white)),
+              ),
+            ),
+          ),
+        );
+}

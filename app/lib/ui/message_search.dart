@@ -826,6 +826,9 @@ class _SearchState extends State<_Search> {
       if (!next) _searched = _wordsOf(text);
     });
     try {
+      if (!next && !chat.isServer && _searched.isNotEmpty) {
+        unawaited(_matches.text.prepare(chat.messages, () => mounted && !_closing && ticket == _ticket));
+      }
       final page = await chat.api.searchMessages(
         channelId: wholeServer ? null : chat.channelId,
         groupId: wholeServer ? state.group?.id : null,
@@ -856,7 +859,7 @@ class _SearchState extends State<_Search> {
   /// Confirmed messages are already ordered. Walk backwards so we can
   /// merge encrypted matches with the server page without sorting again.
   List<SearchHit> _localHits(ChannelChat chat) {
-    final wanted = _searched.map((w) => w.toLowerCase()).toList();
+    final matches = _matches.text.query(_searched.map((w) => w.toLowerCase()).toList());
     return [
       for (final m in chat.messages.reversed)
         if (m.seq > 0 &&
@@ -865,7 +868,7 @@ class _SearchState extends State<_Search> {
             (from == null || m.userId == from!.id) &&
             (since == null || !m.at.isBefore(since!)) &&
             (before == null || m.at.isBefore(before!)) &&
-            _matches.matches(m, wanted))
+            matches(m))
           SearchHit(m, channelId: chat.channelId, channelName: chat.channelName),
     ];
   }

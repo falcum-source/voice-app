@@ -142,8 +142,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
     dropOldEmojis: db.prepare(`DELETE FROM recent_emojis WHERE user_id = ? AND emoji NOT IN
       (SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT 20)`),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded, no_reply_ping) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
-    memberNames: db.prepare('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
+    previousSend: db.prepare(`SELECT id FROM messages WHERE user_id = ? AND channel_id = ? AND send_tag = ?
+      AND user_id != 'deleted'`),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, created_at, picture_id, enc, forwarded, no_reply_ping, send_tag) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    // Seek the NOCASE username index for each distinct ASCII handle. '$'
+    // follows '#' so the range includes the bare name and all its #tags.
+    // Validate the tag below and require membership via the composite key.
+    memberNames: db.prepare(`SELECT u.id, u.username FROM json_each(?) n
+      CROSS JOIN users u ON u.username >= n.value AND u.username < n.value || '$'
+      CROSS JOIN members m ON m.group_id = ? AND m.user_id = u.id`),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
       wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
@@ -263,9 +270,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
 
   // ---------- Live marks: what each open channel waits on ----------
-  // Correlate a live update with an in-flight send on its author's device.
-  // Bounded, process-local hints only. Message IDs still come from the server.
-  const sendTags = new Map();
   const bootId = randomBytes(4).toString('hex');
   // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }; channels nobody follows are
   // dropped now and then (see live.mjs).
@@ -518,7 +522,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const pinged = new Set(q.pingsOf.all(viewerId, JSON.stringify(rows.map(row => row.id))).map(r => r.message_id));
     return rows.map(row => ({
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
-      ...(row.user_id === viewerId && sendTags.has(row.id) && { sendTag: sendTags.get(row.id) }),
+      ...(row.user_id === viewerId && row.send_tag && { sendTag: row.send_tag }),
       text: row.deleted ? '' : row.text, at: row.created_at,
       ...(row.enc && !row.deleted && (encrypted ? { text: '', cipher: row.text, enc: row.enc } : { text: LOCKED_TEXT })),
       // A file or voice message without words: words for apps from before them, marked so newer apps leave them out.
@@ -570,25 +574,25 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // moderators do); it's seen by moderators, and by the roles it's opened to.
   const roleList = value => (value == null ? null : String(value).split(',').filter(Boolean));
   const MODERATOR_PERMISSIONS = ['manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'mute', 'disconnect'];
+  // Snapshots only live for one viewer, one group and one synchronous listing.
+  function categoryView(id, snapshot) {
+    if (!id) return null;
+    const categories = snapshot.categories ??= new Map();
+    if (!categories.has(id)) categories.set(id, roleList(q.categoryRoles.get(id)?.view_roles));
+    return categories.get(id);
+  }
+  function hasRole(list, group, userId, snapshot) {
+    const mine = snapshot.roles ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
+    return list.some(id => mine.has(id));
+  }
   // A channel in a private category is only for that category's roles as well (both have to let you in).
-  // Reuse permissions only inside one synchronous listing for one viewer.
   function access(channel, group, userId, snapshot = {}) {
     if (group.kind !== 'server') return { view: true, send: true };
     const viewRoles = roleList(channel.view_roles);
     const sendRoles = roleList(channel.send_roles);
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
-    const has = list => {
-      snapshot.roles ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
-      return list.some(id => snapshot.roles.has(id));
-    };
-    let categoryRoles = null;
-    if (!manager && channel.category_id) {
-      const categories = snapshot.categories ??= new Map();
-      if (!categories.has(channel.category_id)) {
-        categories.set(channel.category_id, roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
-      }
-      categoryRoles = categories.get(channel.category_id);
-    }
+    const has = list => hasRole(list, group, userId, snapshot);
+    const categoryRoles = manager ? null : categoryView(channel.category_id, snapshot);
     const inCategory = manager || !categoryRoles || has(categoryRoles);
     if (channel.kind === 'audit') {
       const view = inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
@@ -606,23 +610,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   /// Whether someone can see a server's voice room or category ([place]: its row, with view_roles and, for a room,
   /// category_id): everyone unless it's private (view_roles) or in a private category; then only those roles. The owner,
   /// admins and whoever can manage channels always can.
-  function seesPlace(place, group, userId) {
-    if (!place || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+  function seesPlace(place, group, userId, snapshot = {}) {
+    if (!place || group.kind !== 'server' || (snapshot.manager ??= can(group, userId, 'manage_channels'))) return true;
     const own = roleList(place.view_roles);
-    const category = place.category_id ? roleList(q.categoryRoles.get(place.category_id)?.view_roles) : null;
-    if (!own && !category) return true;
-    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
-    return [own, category].every(list => !list || list.some(id => mine.has(id)));
+    const category = categoryView(place.category_id, snapshot);
+    return (!own || hasRole(own, group, userId, snapshot)) && (!category || hasRole(category, group, userId, snapshot));
   }
   /// Whether someone can join a server's voice room: they see it, and it's open to everyone who sees it (join_roles
   /// null) or they have one of its join roles. The owner, admins and whoever can manage channels always can.
-  function joinsRoom(room, group, userId) {
-    if (!seesPlace(room, group, userId)) return false;
-    if (!room || group.kind !== 'server' || can(group, userId, 'manage_channels')) return true;
+  function joinsRoom(room, group, userId, snapshot = {}) {
+    if (!seesPlace(room, group, userId, snapshot)) return false;
+    if (!room || group.kind !== 'server' || snapshot.manager) return true;
     const join = roleList(room.join_roles);
-    if (!join) return true;
-    const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
-    return join.some(id => mine.has(id));
+    return !join || hasRole(join, group, userId, snapshot);
   }
   /// Role ids for a place's view_roles from a request's value: null (everyone) or a list of the server's roles
   /// (others dropped; an empty list leaves only those who can manage channels).
@@ -693,6 +693,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // reply's ping is off), if they can see the channel.
   // With `tagged`, the ones it @names (or tags through a role) are added to that set; the rest only get a reply.
   function pingedBy(channel, group, senderId, words, replyTo, extra = [], tagged = null) {
+    // Role recipients were already checked for view access synchronously.
+    const alreadyVisible = extra.length ? new Set(extra) : null;
     const ids = new Set(extra);
     for (const id of extra) tagged?.add(id);
     if (replyTo) {
@@ -702,13 +704,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
     if (named.size) {
-      for (const m of q.memberNames.all(group.id)) {
+      for (const m of q.memberNames.all(JSON.stringify([...named]), group.id)) {
         if (named.has(shownName(m.username).toLowerCase())) { ids.add(m.id); tagged?.add(m.id); }
       }
     }
     ids.delete(senderId);
     // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
-    return [...ids].filter(id => access(channel, group, id).view && !q.blocked.get(id, senderId));
+    return [...ids].filter(id => (alreadyVisible?.has(id) || access(channel, group, id).view) && !q.blocked.get(id, senderId));
   }
 
   // ---------- What the group page shows ----------
@@ -811,7 +813,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const visible = new Set(send.keys());
     const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
-    const managing = group?.kind === 'server' && can(group, userId, 'manage_channels');
+    const managing = group?.kind === 'server' && snapshot.manager;
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
     const existing = list => list && list.filter(id => roles.has(id));
     const follows = new Map(q.follows.all(userId).map(f => [f.channel_id, Boolean(f.follow)]));
@@ -933,13 +935,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }
     if (from) {
       // A name matches with any #tag after it (or none, for older accounts and the exact handle).
-      where += " AND (m.user_id = ? OR u.username = ? OR u.username LIKE ? ESCAPE '\\')";
+      // Resolve handles once, including former members whose messages remain.
+      // This lets SQLite seek (channel_id, user_id) before checking the text.
+      where += ` AND m.user_id IN (SELECT ? UNION ALL SELECT id FROM users WHERE username = ?
+        UNION ALL SELECT id FROM users WHERE username LIKE ? ESCAPE '\\')`;
       params.push(from, from, `${from.replace(/[\\%_]/g, c => `\\${c}`)}#____`);
     }
     if (after != null) { where += ' AND m.created_at >= ?'; params.push(after); }
     if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
-    const rows = db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
+    const rows = db.prepare(`SELECT m.*, u.username FROM messages m ${from ? 'INDEXED BY messages_by_sender' : ''}
+      JOIN users u ON u.id = m.user_id WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
         AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
@@ -1079,7 +1084,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
             ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
           ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
           ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
-        messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
+        retrySafe: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
         reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
         members: q.memberCount.get(group.id).n,
@@ -1091,6 +1096,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      // Check access first, then acknowledge a lost POST response without
+      // consuming slow mode, attaching media or emitting notifications twice.
+      const tag = typeof req.body.sendTag === 'string' && /^[a-f0-9]{32}$/.test(req.body.sendTag) ? req.body.sendTag : null;
+      const prior = tag && q.previousSend.get(req.user.id, channel.id, tag);
+      if (prior) {
+        const saved = q.message.get(prior.id);
+        if (saved.deleted || q.hidden.get(req.user.id, prior.id)) fail(409, 'This message was already sent and removed.');
+        return { message: shape([saved], req.user.id, readsEncrypted(req))[0] };
+      }
       mayWriteIn(group, req.user.id);
       notTooSoon(channel, group, req.user.id);
       const { words, enc } = messageWords(req, group);
@@ -1135,7 +1149,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
       transaction(() => {
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0,
-          replyTo && noReplyPing ? 1 : 0);
+          replyTo && noReplyPing ? 1 : 0, tag);
         if (noEmbeds) q.setNoEmbeds.run(1, id);
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
@@ -1146,11 +1160,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const { seq } = q.message.get(id);
         q.markRead.run(channel.id, req.user.id, seq, now());
       });
-      const tag = req.body.sendTag;
-      if (typeof tag === 'string' && /^[a-f0-9]{32}$/.test(tag)) {
-        sendTags.set(id, tag);
-        if (sendTags.size > 4096) sendTags.delete(sendTags.keys().next().value);
-      }
       // Emoji in it count as recently used (the last one in the message the most recent).
       if (!enc) useEmojis(req.user.id, emojisIn(words));
       setTyping(channel.id, req.user, false);
@@ -1637,7 +1646,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // What apps from before polls show: the question and the options, and that updating lets them vote.
       const standIn = `📊 Poll: ${question}\n${given.map((o, i) => `${i + 1}. ${o}`).join('\n')}\nUpdate Destinova to vote.`;
       transaction(() => {
-        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0);
+        q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0, null);
         pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
         q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
       });

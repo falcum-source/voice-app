@@ -625,7 +625,9 @@ impl Mixer {
                     * if target < self.gain {
                         1.0 / 48.0
                     } else {
-                        1.0 / 7200.0
+                        // Restore game audio between syllables in 85 ms
+                        // at 48 kHz. Keep the 1 ms attack for voice onset.
+                        1.0 / 4080.0
                     };
                 *s *= self.gain;
                 if let Some(g) = &mut gains {

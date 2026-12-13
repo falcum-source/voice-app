@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../memory_trim.dart';
 import '../pictures.dart';
 import '../video_source.dart';
 import 'media_download.dart';
@@ -91,11 +92,25 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   @override
   bool get wantKeepAlive => _expanded || (player?.value.isPlaying ?? false);
   bool _wasPlaying = false;
+  bool _pausedInForeground = false;
+  Duration _resumeAt = Duration.zero;
+
+  // Preserve videos paused automatically by the OS. The plugin may restart
+  // them on resume. A manually paused player can return to its poster.
+  void _trimPlayer() {
+    final value = player?.value;
+    if (!mounted || value == null || loading || _expanded || value.isPlaying || value.isBuffering) return;
+    if (!_pausedInForeground && !value.isCompleted) return;
+    _resumeAt = value.isCompleted ? Duration.zero : value.position;
+    setState(_release);
+    updateKeepAlive();
+  }
 
   void _playingChanged() {
     final playing = player?.value.isPlaying ?? false;
     if (playing == _wasPlaying) return;
     _wasPlaying = playing;
+    _pausedInForeground = !playing && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     updateKeepAlive();
   }
 
@@ -106,9 +121,11 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     _request++;
     final old = player;
     player = null;
+    if (old != null) MemoryTrim.trimRequests.removeListener(_trimPlayer);
     old?.removeListener(_playingChanged);
     unawaited(old?.dispose());
     _wasPlaying = false;
+    _pausedInForeground = false;
   }
 
   @override
@@ -116,6 +133,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     super.didUpdateWidget(old);
     if (old.sent?.id != widget.sent?.id || old.api != widget.api) {
       _release();
+      _resumeAt = Duration.zero;
       loading = false;
       error = null;
       updateKeepAlive();
@@ -166,10 +184,20 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       if (!current()) return;
       await made.setVolume(await volume);
       if (!current()) return;
+      if (_resumeAt > Duration.zero && _resumeAt < made.value.duration) {
+        try {
+          await made.seekTo(_resumeAt);
+        } catch (_) {
+          // A non-seekable source still plays from its beginning.
+        }
+        if (!current()) return;
+      }
+      _resumeAt = Duration.zero;
       final ready = made;
       made = null; // ownership moves to the mounted player
       setState(() => player = ready);
       ready.addListener(_playingChanged);
+      MemoryTrim.trimRequests.addListener(_trimPlayer);
       await ready.play();
       if (current()) _playingChanged();
     } catch (e) {

@@ -166,6 +166,45 @@ class _Still implements Listenable {
   void removeListener(VoidCallback listener) {}
 }
 
+/// Reduce decorative redraws after sustained frame misses. A single slow
+/// navigation or shader compile should never switch the whole app to low rate.
+class EffectBudget {
+  static final shared = EffectBudget();
+  final reduced = ValueNotifier(false);
+  int _frames = 0, _slow = 0, _users = 0;
+
+  void watch(VoidCallback sync) {
+    reduced.addListener(sync);
+    if (_users++ == 0) SchedulerBinding.instance.addTimingsCallback(_measure);
+  }
+
+  void unwatch(VoidCallback sync) {
+    reduced.removeListener(sync);
+    if (--_users == 0) {
+      SchedulerBinding.instance.removeTimingsCallback(_measure);
+      _frames = _slow = 0;
+      reduced.value = false;
+    }
+  }
+
+  void _measure(List<FrameTiming> timings) {
+    for (final t in timings) {
+      record(math.max(t.buildDuration.inMicroseconds, t.rasterDuration.inMicroseconds));
+    }
+  }
+
+  void record(int costUs) {
+    if (costUs > 16667) _slow++;
+    if (++_frames < (reduced.value ? 96 : 24)) return;
+    if (!reduced.value && _slow >= 6) {
+      reduced.value = true;
+    } else if (reduced.value && _slow <= 2) {
+      reduced.value = false;
+    }
+    _frames = _slow = 0;
+  }
+}
+
 /// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
@@ -183,6 +222,7 @@ class SlowClock extends ChangeNotifier {
   final bool displaySync;
   Ticker? _ticker;
   Duration _elapsed = Duration.zero;
+  Duration? _interval;
   Timer? _timer;
   final _watch = Stopwatch();
   int _users = 0;
@@ -198,6 +238,7 @@ class SlowClock extends ChangeNotifier {
     if (_users++ == 0) {
       windowActive.addListener(_sync);
       if (effect) {
+        EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
@@ -212,6 +253,7 @@ class SlowClock extends ChangeNotifier {
     if (--_users == 0) {
       windowActive.removeListener(_sync);
       if (effect) {
+        EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
@@ -232,26 +274,34 @@ class SlowClock extends ChangeNotifier {
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
-    if (displaySync) {
-      if (!run) {
-        _ticker?.dispose();
-        _ticker = null;
-      } else if (_ticker == null) {
-        final start = _elapsed;
-        _ticker = Ticker((elapsed) {
-          _elapsed = start + elapsed;
-          notifyListeners();
-        })..start();
-      }
-      return;
+    final reduced = effect && (DeviceHeat.state.value == 1 || EffectBudget.shared.reduced.value);
+    final tick = run && displaySync && !reduced;
+    final rate = reduced ? math.min(fps, 20) : fps;
+    final interval = Duration(microseconds: 1000000 ~/ rate);
+    if (!tick) {
+      _ticker?.dispose();
+      _ticker = null;
     }
-    if (run && _timer == null) {
-      _watch.start();
-      _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
-    } else if (!run && _timer != null) {
+    if (!run || tick || _interval != interval) {
       _watch.stop();
-      _timer!.cancel();
+      _timer?.cancel();
       _timer = null;
+    }
+    if (tick && _ticker == null) {
+      final start = _elapsed;
+      _ticker = Ticker((elapsed) {
+        _elapsed = start + elapsed;
+        notifyListeners();
+      })..start();
+    } else if (run && !tick && _timer == null) {
+      _interval = interval;
+      final start = _elapsed;
+      if (displaySync) _watch.reset();
+      _watch.start();
+      _timer = Timer.periodic(interval, (_) {
+        if (displaySync) _elapsed = start + _watch.elapsed;
+        notifyListeners();
+      });
     }
   }
 }

@@ -21,6 +21,13 @@ class Pictures {
       ? 16 << 20
       : 30 << 20;
 
+  // Keep the smaller cap in force for downloads completing after a trim.
+  bool _constrained = false;
+  void setConstrained(bool value) {
+    _constrained = value;
+    if (value) trimBackground();
+  }
+
   final _loaded = <String, Future<Uint8List?>>{};
   final _sizes = <String, int>{};
   final _gifs = <String>{}; // ids of the loaded ones that are GIFs
@@ -89,6 +96,10 @@ class Pictures {
 
   /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
   void _trim() {
+    if (_constrained) {
+      trimBackground();
+      return;
+    }
     if (_loaded.length <= 1 || (_loaded.length <= _keep && _bytes <= _keepBytes)) return;
     _evict(_keep, _keepBytes, _loaded.keys.last);
   }
@@ -225,11 +236,15 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
       buffer,
       getTargetSize: (_, _) => ui.TargetImageSize(width: w, height: h),
     );
-    final image = (await codec.getNextFrame()).image;
-    final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-    image.dispose();
-    codec.dispose();
-    if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+    ui.Image? image;
+    try {
+      image = (await codec.getNextFrame()).image;
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+      if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+    } finally {
+      image?.dispose();
+      codec.dispose();
+    }
   }
   throw ApiException(413, 'That picture is too big (20 MB at most).');
 }
@@ -253,12 +268,28 @@ Uint8List _opaqueBmp(Uint8List bytes) {
 /// A picture's width and height (of its first frame, for a GIF). [unknown]: not a kind the app sends as it is.
 Future<(int, int)> _sizeOf(Uint8List bytes, {bool unknown = false}) async {
   try {
+    // Clipboard images must be transcoded anyway. Read the dimensions
+    // without first allocating a full-size copy of the decoded pixels.
+    if (unknown && !kIsWeb) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      ui.ImageDescriptor? descriptor;
+      try {
+        descriptor = await ui.ImageDescriptor.encoded(buffer);
+        return (descriptor.width, descriptor.height);
+      } finally {
+        descriptor?.dispose();
+        buffer.dispose();
+      }
+    }
     final codec = await ui.instantiateImageCodec(bytes);
-    final image = (await codec.getNextFrame()).image;
-    final size = (image.width, image.height);
-    image.dispose();
-    codec.dispose();
-    return size;
+    ui.Image? image;
+    try {
+      image = (await codec.getNextFrame()).image;
+      return (image.width, image.height);
+    } finally {
+      image?.dispose();
+      codec.dispose();
+    }
   } catch (_) {
     if (unknown) throw ApiException(400, 'Choose a PNG, JPEG, WebP, GIF or BMP picture.');
     throw ApiException(400, 'That picture couldn’t be opened.');

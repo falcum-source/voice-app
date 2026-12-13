@@ -7,6 +7,7 @@ import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import 'core/pixels.dart';
+import 'pictures.dart' show pictureSizeOf, pictureType;
 
 /// The longest side of a video's first frame.
 const posterSide = 640;
@@ -32,7 +33,10 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
     final got = await (Platform.isWindows ? _desktop : _files)
         .invokeMethod<Object?>('videoFrame', args)
         .timeout(const Duration(seconds: 20));
-    if (got is Uint8List && got.isNotEmpty) return await compute(_fromPicture, got);
+    if (got is Uint8List && got.isNotEmpty) {
+      if (readyVideoPoster(got)) return got;
+      return await compute(_fromPicture, got);
+    }
     if (got is Map) {
       final (width, height, pixels) = (got['width'], got['height'], got['pixels']);
       if (width is int && height is int && pixels is Uint8List && pixels.length >= width * height * 4) {
@@ -45,6 +49,20 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
   } finally {
     file?.delete().ignore();
   }
+}
+
+/// The platform thumbnailers already return a scaled JPEG on modern
+/// phones. Reserve room for the encrypted nonce and tag in the 1 MiB cap.
+@visibleForTesting
+bool readyVideoPoster(Uint8List jpeg) {
+  if (jpeg.length + 28 > 1 << 20 ||
+      pictureType(jpeg) != 'image/jpeg' ||
+      jpeg[jpeg.length - 2] != 0xff ||
+      jpeg.last != 0xd9) {
+    return false;
+  }
+  final size = pictureSizeOf(jpeg);
+  return size != null && math.max(size.$1, size.$2) <= posterSide;
 }
 
 Uint8List? _fromPicture(Uint8List bytes) {

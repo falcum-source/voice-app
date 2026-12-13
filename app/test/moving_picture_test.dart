@@ -9,6 +9,33 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  test('shared GIF output matches the package through LZW resets, transparency and short delays', () {
+    final random = Random(53);
+    final frames = List.generate(4, (i) {
+      final image = img.Image(width: 191, height: 93, numChannels: 4)..frameDuration = [0, 10, 20, 2670][i];
+      for (final p in image) {
+        final gray = i.isEven ? random.nextInt(256) : 11;
+        p.setRgba(gray, gray, gray, p.x == i ? 0 : 255);
+      }
+      return image;
+    });
+    final q = img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
+    final palette = img.PaletteUint8(256, 4);
+    for (var i = 0; i < 255; i++) {
+      palette.setRgba(i, q.palette.getRed(i), q.palette.getGreen(i), q.palette.getBlue(i), 255);
+    }
+    final mapper = GifMapper(palette, q);
+    final encoder = img.GifEncoder();
+    for (final frame in frames) {
+      final image = img.Image(width: frame.width, height: frame.height, numChannels: 1, palette: palette);
+      mapper.map(frame, image.toUint8List());
+      encoder.addFrame(image, duration: frame.frameDuration < 20 ? 10 : frame.frameDuration ~/ 10);
+    }
+    final bytes = encodeMappedGif(frames, mapper);
+    expect(bytes, encoder.finish());
+    expect(img.decodeGif(bytes)!.numFrames, frames.length);
+  });
+
   test('local GIF palettes preserve transparent pixels and the surrounding canvas', () {
     final canvas = img.Image(width: 102, height: 83, numChannels: 4);
     final original = canvas.toUint8List()..fillRange(0, 102 * 83 * 4, 51);

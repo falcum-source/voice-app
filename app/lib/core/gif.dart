@@ -180,3 +180,58 @@ class GifCompositor {
     return true;
   }
 }
+
+/// Shared-palette animation. The Rust path compresses one indexed frame
+/// at a time, retaining only its compressed bytes. Keep GIF89a control
+/// fields, local tables and timing identical to the image package.
+Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
+  final width = frames.first.width;
+  final height = frames.first.height;
+  final pixels = width * height;
+  int delay(img.Image frame) {
+    final ticks = frame.frameDuration ~/ 10;
+    return ticks < 2 ? 10 : ticks;
+  }
+
+  if (coreAvailable && pixels >= 1024 && pixels <= 8 << 20 && width <= 65535 && height <= 65535) {
+    final dimensions = [width & 255, width >> 8, height & 255, height >> 8];
+    final gif = BytesBuilder(copy: false)
+      ..add([...'GIF89a'.codeUnits, ...dimensions, 0, 0, 0])
+      ..add([0x21, 0xff, 11, ...'NETSCAPE2.0'.codeUnits, 3, 1, 0, 0, 0]);
+    final descriptor = Uint8List.fromList([0x2c, 0, 0, 0, 0, ...dimensions, 0x87]);
+    final palette = Uint8List(768);
+    final rgba = mapper.palette.toUint8List();
+    for (var i = 0; i < 256; i++) {
+      palette.setRange(i * 3, i * 3 + 3, rgba, i * 4);
+    }
+    final indices = Uint8List(pixels);
+    for (final frame in frames) {
+      mapper.map(frame, indices);
+      final compressed = CoreOp.gifLzw.bytes(indices);
+      // Older native libraries don't implement this operation. Restart
+      // with the package encoder instead of returning a partial file.
+      if (compressed == null || compressed.isEmpty || compressed.first > compressed.lengthInBytes - 4) {
+        return _encodeFallback(frames, mapper, delay);
+      }
+      final ticks = delay(frame);
+      gif
+        ..add([0x21, 0xf9, 4, 9, ticks & 255, (ticks >> 8) & 255, 255, 0])
+        ..add(descriptor)
+        ..add(palette)
+        ..add(Uint8List.view(compressed.buffer, compressed.offsetInBytes + 4, compressed.first));
+    }
+    gif.addByte(0x3b);
+    return gif.takeBytes();
+  }
+  return _encodeFallback(frames, mapper, delay);
+}
+
+Uint8List _encodeFallback(List<img.Image> frames, GifMapper mapper, int Function(img.Image) delay) {
+  final encoder = img.GifEncoder();
+  for (final frame in frames) {
+    final out = img.Image(width: frame.width, height: frame.height, numChannels: 1, palette: mapper.palette);
+    mapper.map(frame, out.toUint8List());
+    encoder.addFrame(out, duration: delay(frame));
+  }
+  return encoder.finish()!;
+}

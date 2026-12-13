@@ -2,6 +2,7 @@
 import 'dart:typed_data';
 
 import 'package:destinova/core/core.dart';
+import 'package:destinova/core/search_filters.dart';
 import 'package:destinova/markdown.dart';
 
 void check(List<int>? actual, List<int> expected) {
@@ -13,12 +14,46 @@ void check(List<int>? actual, List<int> expected) {
   }
 }
 
-void main() {
+class _Message {
+  _Message(this.text);
+  String text;
+}
+
+Future<void> main() async {
+  final pair = Uint16List.fromList([2, 0, 31, 2, 0, 255]);
+  check(CoreOp.searchFilters.bytes(Uint8List.sublistView(pair)), [
+    0x80000000, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0x80000000,
+  ]);
+  if (CoreOp.searchFilters.bytes(Uint8List.fromList([1, 0, 9])) != null) {
+    throw StateError('Accepted partial UTF-16 data');
+  }
+  final rows = List.generate(600, (i) => _Message('CAFÉ 🎵 Ελληνικά 🧡 NUL\x00 e\u0301 这是一个测试 number $i'));
+  final local = SearchFilters<_Message>((row) => row.text);
+  await local.prepare(rows, () => true);
+  rows[212].text = 'Changed';
+  for (final words in [
+    ['café', '🎵'],
+    ['ελληνικά', '20'],
+    ['e\u0301', '一个'],
+    ['l\x00'],
+    ['changed'],
+    ['x'],
+    ['abce'],
+    ['\udfb5'],
+  ]) {
+    final hit = local.query(words);
+    for (final row in rows) {
+      if (hit(row) != words.every(row.text.toLowerCase().contains)) throw StateError('Local search mismatch for $words');
+    }
+  }
   check(CoreOp.picture.bytes(Uint8List.fromList([...'GIF89a'.codeUnits, 37, 0, 21, 0])), [1, 37, 21]);
   check(CoreOp.video.bytes(Uint8List.fromList('0000ftypqt  '.codeUnits)), [1]);
   check(CoreOp.bgra.bytes(Uint8List.fromList([1, 2, 3, 4, 9, 8, 7, 0])), [0x04010203, 0x00090807]);
   final fonts = Uint16List.fromList(['arial', 'arial', 'arial mt', 'new arial', 'xarial', 'arila', 'verdana'].join('\u0000').codeUnits);
   check(CoreOp.fontRanks.bytes(Uint8List.sublistView(fonts)), [0, 1, 2, 3, 4, 5]);
+  check(CoreOp.gifLzw.bytes(Uint8List.fromList([51])), [7, 1728054280, 1028]);
+  if (CoreOp.gifLzw.bytes(Uint8List(0)) != null) throw StateError('Accepted empty GIF image data');
   final overlay = Uint8List(1034)..setAll(4, [1, 2, 3, 255])..setAll(1024, [0, 1, 4, 5, 6, 7, 8, 9, 10, 11]);
   check(CoreOp.gifComposite.bytes(overlay), [0x07060504, 0xff030201]);
   if (CoreOp.gifComposite.bytes(Uint8List(1028)) != null) throw StateError('Accepted malformed GIF planes');

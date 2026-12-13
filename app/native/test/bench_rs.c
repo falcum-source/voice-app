@@ -20,6 +20,9 @@ int main(void) {
       for (int i = 0; i < n; i += 480) mic_chain_rs_process(r, buf + i, 480);
       mic_chain_rs_free(r);
     }
-    printf("%s: %.1f ms for a minute of sound (%.2f us per 10 ms block)\n", round ? "Rust" : "C   ", (now() - t) * 1e3, (now() - t) * 1e6 / (n / 480));
+    const double seconds = now() - t;
+    printf("%s: %.1f ms for a minute of sound (%.2f us per 10 ms block)\n", round ? "Rust" : "C   ", seconds * 1e3, seconds * 1e6 / (n / 480));
+    // Keep at least 2x real-time headroom on a shared runner.
+    if (round && seconds > 30) return 1;
   }
 }

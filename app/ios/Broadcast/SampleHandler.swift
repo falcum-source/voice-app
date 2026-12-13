@@ -824,6 +824,8 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     private var frames = 0
     private var asked = 0.0
     private var timer: DispatchSourceTimer?
+    private var convertedFrames = 0
+    private var conversionNs: UInt64 = 0
     private var nv12Pool: CVPixelBufferPool?
     private var nv12Size = CGSize.zero
     private let frameLock = NSLock()
@@ -1207,13 +1209,17 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
 
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame = frame else { return }
-        var image: CIImage?
+        var elapsed: UInt64 = 0
+        let image: CIImage
         if let buffer = frame.buffer as? RTCCVPixelBuffer {
             image = CIImage(cvPixelBuffer: buffer.pixelBuffer)
-        } else if let nv12 = nv12(frame.buffer.toI420()) {
-            image = CIImage(cvPixelBuffer: nv12)
+        } else {
+            let start = DispatchTime.now().uptimeNanoseconds
+            guard let converted = nv12(frame.buffer.toI420()) else { return }
+            elapsed = DispatchTime.now().uptimeNanoseconds - start
+            image = CIImage(cvPixelBuffer: converted)
         }
-        guard var picture = image else { return }
+        var picture = image
         switch frame.rotation {
         case ._90: picture = picture.oriented(.right)
         case ._180: picture = picture.oriented(.down)
@@ -1222,6 +1228,10 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         }
         frameLock.lock()
         latest = picture
+        if elapsed > 0 {
+            convertedFrames += 1
+            conversionNs += elapsed
+        }
         frames += 1
         frameLock.unlock()
     }
@@ -1230,9 +1240,17 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     func report() -> String {
         frameLock.lock()
         let n = frames
+        let converted = convertedFrames
+        let ns = conversionNs
+        convertedFrames = 0
+        conversionNs = 0
         frames = 0
         let size = latest?.extent.size
         frameLock.unlock()
+        if converted > 0 {
+            os_log(.debug, log: broadcastLogger, "Camera I420 conversions %d of %d, mean %llu us",
+                   converted, n, ns / UInt64(converted) / 1000)
+        }
         var text = queue.sync { status }
         if n > 0 {
             text = "playing \(n / 2) fps"
@@ -1259,25 +1277,46 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         var made: CVPixelBuffer?
         guard let pool = nv12Pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) == kCVReturnSuccess,
               let out = made else { return nil }
-        CVPixelBufferLockBaseAddress(out, [])
+        let cw = Int(i420.chromaWidth), ch = Int(i420.chromaHeight)
+        guard cw == (w + 1) / 2, ch == (h + 1) / 2,
+              CVPixelBufferGetPlaneCount(out) == 2,
+              CVPixelBufferGetHeightOfPlane(out, 0) >= h,
+              CVPixelBufferGetHeightOfPlane(out, 1) >= ch,
+              CVPixelBufferLockBaseAddress(out, []) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(out, []) }
         guard let yBase = CVPixelBufferGetBaseAddressOfPlane(out, 0)?.assumingMemoryBound(to: UInt8.self),
               let uvBase = CVPixelBufferGetBaseAddressOfPlane(out, 1)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let yStride = CVPixelBufferGetBytesPerRowOfPlane(out, 0), uvStride = CVPixelBufferGetBytesPerRowOfPlane(out, 1)
         let sy = Int(i420.strideY), su = Int(i420.strideU), sv = Int(i420.strideV)
-        for row in 0..<h {
-            memcpy(yBase + row * yStride, i420.dataY + row * sy, w)
-        }
-        let cw = Int(i420.chromaWidth), ch = Int(i420.chromaHeight)
-        for row in 0..<ch {
-            let line = uvBase + row * uvStride
-            let u = i420.dataU + row * su, v = i420.dataV + row * sv
-            for col in 0..<cw {
-                line[col * 2] = u[col]
-                line[col * 2 + 1] = v[col]
+        guard sy >= w, su >= cw, sv >= cw, yStride >= w, uvStride >= 2 * cw else { return nil }
+        // Fetch each WebRTC plane once, outside the row loops.
+        Self.copyI420(i420.dataY, sy, i420.dataU, su, i420.dataV, sv, yBase, yStride, uvBase, uvStride, w, h)
+        return out
+    }
+
+    // Also compiled directly by native/test/camera.sh on macOS.
+    private static func copyI420(_ y: UnsafePointer<UInt8>, _ sy: Int,
+                                 _ u: UnsafePointer<UInt8>, _ su: Int,
+                                 _ v: UnsafePointer<UInt8>, _ sv: Int,
+                                 _ yBase: UnsafeMutablePointer<UInt8>, _ yStride: Int,
+                                 _ uvBase: UnsafeMutablePointer<UInt8>, _ uvStride: Int,
+                                 _ w: Int, _ h: Int) {
+        if sy == w && yStride == w {
+            memcpy(yBase, y, w * h)
+        } else {
+            for row in 0..<h {
+                memcpy(yBase + row * yStride, y + row * sy, w)
             }
         }
-        return out
+        let cw = (w + 1) / 2, ch = (h + 1) / 2
+        for row in 0..<ch {
+            let line = uvBase + row * uvStride
+            let cb = u + row * su, cr = v + row * sv
+            for col in 0..<cw {
+                line[col * 2] = cb[col]
+                line[col * 2 + 1] = cr[col]
+            }
+        }
     }
 }
 

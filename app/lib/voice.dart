@@ -17,7 +17,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         MediaStreamTrack,
         RTCRtpCodecCapability,
         RTCRtpEncoding,
-        RTCRtpSender,
+        RTCRtpTransceiver,
         StatsReport,
         getRtpReceiverCapabilities,
         getRtpSenderCapabilities,
@@ -41,6 +41,7 @@ import 'headphones.dart';
 import 'mic_chain.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
+import 'screen_adaptation.dart';
 import 'screen_sound_room.dart';
 import 'shared_window.dart';
 import 'sounds.dart';
@@ -49,6 +50,7 @@ import 'updater.dart' show appBuild;
 import 'ui/window_active.dart' show windowActive;
 import 'visible_timer.dart';
 import 'voice_library.dart';
+import 'voice_pass_cache.dart';
 import 'webrtc_library.dart';
 
 /// LiveKit stops each track and disposes its stream. Windows returns one stream for both
@@ -503,6 +505,48 @@ class ScreenLimit {
 
   /// Whether a screen shared at [height] and [fps] is sent lower than that under this limit.
   bool lowers(int height, int fps) => height > this.height || fps > this.fps;
+}
+
+/// Temporary sender ceiling. WebRTC handles short dips. Only sustained
+/// pressure on the full copy calls for fewer pixels, never low FPS alone
+/// (a static desktop can legitimately send a single frame).
+class ScreenPressure {
+  ScreenLimit _limit = ScreenLimit.none;
+  int _poor = 0, _clear = 0;
+  Duration? _last;
+
+  ScreenLimit cap(ScreenLimit room) => _limit.kbps < room.kbps ? _limit : room;
+
+  void reset() {
+    _limit = ScreenLimit.none;
+    _poor = _clear = 0;
+    _last = null;
+  }
+
+  void sample(Duration now, StreamHealth health, int height, {bool lossy = false}) {
+    final last = _last;
+    // Room events can ask for fresh stats between the five-second checks.
+    if (last != null && now - last < const Duration(seconds: 4)) return;
+    if (last != null && now - last > const Duration(seconds: 12)) _poor = _clear = 0;
+    _last = now;
+    if (!lossy && health.level == StreamLevel.waiting) {
+      _poor = _clear = 0;
+      return;
+    }
+    if (lossy || (health.level == StreamLevel.poor && health.heldBack != null)) {
+      _clear = 0;
+      if (++_poor >= 3 && _limit == ScreenLimit.none) {
+        _limit = height > 1080 ? ScreenLimit.p1080fps60 : ScreenLimit.p720fps60;
+      }
+    } else {
+      _poor = 0;
+      if (health.heldBack == null) {
+        if (++_clear >= 5) _limit = ScreenLimit.none;
+      } else {
+        _clear = 0;
+      }
+    }
+  }
 }
 
 class TalkKey {
@@ -1270,10 +1314,10 @@ class VoiceController extends ChangeNotifier {
 
   // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
   // voice service that's already been looked up.
-  final _passes = <String, (VoicePass, DateTime)>{};
+  final _passes = VoicePassCache();
 
   /// Forgets a pass fetched ahead for a room, so joining it asks the server again (a room with a people limit).
-  void dropPass(String roomId) => _passes.remove(roomId);
+  void dropPass(String roomId) => _passes.drop(roomId);
   Room? _prepared;
   MicProcessing? _preparedWith;
 
@@ -1404,9 +1448,9 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> _measureLoss() async {
     final room = _room;
-    if (room == null) return;
+    if (room == null || reconnecting) return;
     final reports = await _allStats(room);
-    if (_room != room) return;
+    if (_room != room || reconnecting) return;
     num sent = 0, sentLost = 0;
     final received = <String, (num, num)>{};
     for (final r in reports) {
@@ -1617,7 +1661,7 @@ class VoiceController extends ChangeNotifier {
   /// 8 seconds while it's on screen: the voice server sends a codec only to an app that took it when connecting,
   /// and Chrome lists H.265 as played without always taking it. Stops once every watched one has shown a frame.
   void _checkWatchedPlays() {
-    if (_playCheck != null || _watchedInBetter().isEmpty) return;
+    if (reconnecting || _playCheck != null || _watchedInBetter().isEmpty) return;
     var reading = false;
     _playCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
       if (reading) return;
@@ -1635,6 +1679,7 @@ class VoiceController extends ChangeNotifier {
       try {
         for (final pub in todo) {
           final stats = await pub.track?.receiver?.getStats() ?? const <rtc.StatsReport>[];
+          if (!timer.isActive || reconnecting || !_watchedInBetter().contains(pub)) return;
           final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
           num n(String key) => v?[key] is num ? v![key] as num : num.tryParse('${v?[key]}') ?? 0;
           if (n('framesDecoded') > 0) {
@@ -1884,6 +1929,7 @@ class VoiceController extends ChangeNotifier {
   /// Forgets watching people who stopped sharing, so sharing again asks again. Not at once: a screen that's shared
   /// again within a few seconds (the sharer's app changing its codec or quality) keeps its viewers.
   void _forgetStoppedScreens() {
+    if (reconnecting) return;
     final sharing = {for (final s in screens) s.id};
     for (final id in _watching) {
       if (sharing.contains(id)) {
@@ -1901,6 +1947,18 @@ class VoiceController extends ChangeNotifier {
   }
 
   final _stoppedScreens = <String, Timer>{};
+
+  void _stopWatchingChecks() {
+    for (final t in _stoppedScreens.values) {
+      t.cancel();
+    }
+    _stoppedScreens.clear();
+    _playCheck?.cancel();
+    _playCheck = null;
+    _playStuck.clear();
+    _playNothing.clear();
+    _playChecked.clear();
+  }
 
   /// Whether you're talking: the same check that puts the green ring on you in the call.
   bool get youSpeaking {
@@ -2222,6 +2280,8 @@ class VoiceController extends ChangeNotifier {
   int? screenKbps;
 
   Future<void> setScreenKbps(int? kbps) async {
+    _pressure.reset();
+    _traffic.reset();
     screenKbps = kbps;
     notifyListeners();
     if (sharingScreen) unawaited(_applyScreenLimit());
@@ -2352,6 +2412,7 @@ class VoiceController extends ChangeNotifier {
   /// coming and going don't make it flip. Switching shares the same screen again (viewers keep watching, see
   /// [_forgetStoppedScreens]); two streams side by side would cost the sharer more than H.264 alone.
   void _checkScreenCodec() {
+    if (reconnecting) return;
     const order = ['h264', 'h265', 'av1'];
     final live = _liveCodec;
     final local = _room?.localParticipant;
@@ -2374,7 +2435,7 @@ class VoiceController extends ChangeNotifier {
       if (source.sourceId == null && source.cameraId == null) return;
       try {
         final next = await _betterCodec(now) ?? 'h264';
-        if (next == live || _liveCodec != live) return;
+        if (reconnecting || next == live || _liveCodec != live) return;
         debugPrint('Screen: sharing again in ${_codecName(next)} (was ${_codecName(live)}): who watches changed');
         await setScreenShare(
           true,
@@ -2403,11 +2464,15 @@ class VoiceController extends ChangeNotifier {
           final listed = {for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[]) c.mimeType.toLowerCase()};
           _encodes['h265'] = listed.contains('video/h265');
           _encodes['av1'] = listed.contains('video/av1');
+          // Reuse the same native capability query for the fallback codec.
+          if (listed.contains('video/h264')) _screenCodecFound = 'h264';
         } catch (e) {
           debugPrint('Video codecs: $e');
         }
       }());
     }
+    // A transient failure at startup mustn't permanently disqualify hardware.
+    if (_encodes.isEmpty) _encodesRead = null;
     return _encodes[codec] ?? false;
   }
 
@@ -2475,6 +2540,10 @@ class VoiceController extends ChangeNotifier {
     _encoderCheck = Timer.periodic(const Duration(seconds: 2), (timer) async {
       final sender = track.sender;
       final stillLive = _room?.localParticipant?.videoTrackPublications.any((p) => identical(p.track, track)) ?? false;
+      if (reconnecting) {
+        onSince = null;
+        return;
+      }
       if (sender == null || !stillLive) return timer.cancel();
       if (reading) return;
       reading = true;
@@ -2488,8 +2557,10 @@ class VoiceController extends ChangeNotifier {
         num frames = 0;
         String? trouble;
         var noAv1 = false;
-        for (final r in await sender.getStats()) {
-          if (r.type != 'outbound-rtp') continue;
+        final reports = await sender.getStats();
+        if (!timer.isActive || reconnecting) return;
+        for (final r in reports) {
+          if (r.type != 'outbound-rtp' || r.values['kind'] == 'audio') continue;
           final encoder = r.values['encoderImplementation'] as String? ?? '';
           final name = encoder.toLowerCase();
           if (name.contains('libvpx')) {
@@ -2574,7 +2645,7 @@ class VoiceController extends ChangeNotifier {
       // below 1e14), which made every stream there look like it sent nothing.
       final at = s.timestamp > 1e14 ? s.timestamp / 1000 : s.timestamp;
       _healthBytes[key] = (bytes: bytes, at: at);
-      if (before == null || at <= before.at) continue;
+      if (before == null || at <= before.at || bytes < before.bytes) continue;
       final kbps = (bytes - before.bytes) * 8 / (at - before.at);
       samples.add((s, kbps.toDouble()));
     }
@@ -2617,6 +2688,22 @@ class VoiceController extends ChangeNotifier {
         onGraphicsCard: onGraphicsCard(best.encoderImplementation),
         heldBack: heldBack,
       );
+    }
+    // A lower simulcast layer can run below the requested FPS by design.
+    // Preserve manual bitrates and the iPhone encoder's fixed frame size.
+    if (!_iPhone && screenKbps == null && best.rid == encodings.last.rid) {
+      final now = _shareClock.elapsed;
+      final lossy = _traffic.sample(
+        now,
+        sent: best.packetsSent,
+        lost: best.packetsLost,
+        fps: best.framesPerSecond,
+        kbps: bestKbps,
+        unconstrained: best.qualityLimitationReason == 'none',
+      );
+      _pressure.sample(now, health, min(_sentAt.height, screenLimit.height), lossy: lossy);
+    } else {
+      _traffic.reset();
     }
     screenHealth.value = health;
   }
@@ -2852,6 +2939,8 @@ class VoiceController extends ChangeNotifier {
         );
         return;
       }
+      _pressure.reset();
+      _traffic.reset();
       _liveQuality = quality;
       notifyListeners();
       await _applyScreenLimit();
@@ -2864,17 +2953,28 @@ class VoiceController extends ChangeNotifier {
   /// share (see [_sentAt]) makes it lower than the quality picked; else null.
   String? get screenLoweredTo {
     if (!sharingScreen) return null;
-    final shared = _sharedAt, sent = _sentAt, limit = screenLimit;
-    final height = min(sent.height, limit.height), fps = min(sent.fps, limit.fps);
+    final shared = _sharedAt, sent = _sentAt, limit = _pressure.cap(screenLimit);
+    final height = min(sent.height, limit.height), fps = _senderFps(min(sent.fps, limit.fps));
     if (height >= shared.height && fps >= shared.fps) return null;
     return '${height}p, $fps fps';
   }
 
   // Keeping your live screen within the call's limit (see _limitOwnScreen).
+  final _pressure = ScreenPressure();
+  final _traffic = ScreenTraffic();
+
+  int _senderFps(int requested) => _traffic.fpsCap(
+    requested,
+    heat: _iPhone ? DeviceHeat.state.value : 0,
+    autoDesktop: !isPhone && screenKbps == null && _liveSource?.cameraId == null,
+  );
+  final _shareClock = Stopwatch()..start();
   bool _limiting = false;
   bool _limitAgain = false;
   Timer? _limitTimer;
-  rtc.RTCRtpSender? _limitedSender;
+  // Web creates a new Dart sender wrapper on each read. LiveKit retains
+  // the transceiver, so repeated checks keep the original encoding limits.
+  rtc.RTCRtpTransceiver? _limitedTransceiver;
   ({int? kbps, int? fps, double scale, List<double> smaller})? _senderBase;
   ({double short, double long})? _sourceSize;
   DateTime _limitChanged = DateTime(0);
@@ -2903,23 +3003,25 @@ class VoiceController extends ChangeNotifier {
   /// 360p; phones send none) keep those heights, from the real picture, and go at the same frame rate as the top one. Changes nothing when nothing
   /// needs lowering.
   Future<void> _limitOwnScreen() async {
+    if (reconnecting) return;
     final local = _room?.localParticipant;
     LocalVideoTrack? track;
     for (final p in local?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
       if (p.source == TrackSource.screenShareVideo && p.track != null) track = p.track;
     }
-    final sender = track?.sender;
-    if (track == null || sender == null) {
+    final transceiver = track?.transceiver;
+    if (track == null || transceiver == null) {
       _forgetScreenLimit();
       return;
     }
+    final sender = transceiver.sender;
     final encodings = sender.parameters.encodings;
     if (encodings == null || encodings.isEmpty) return;
     // The encodings go from the smallest copy to the full one.
     final top = encodings.last;
-    if (!identical(sender, _limitedSender)) {
+    if (!identical(transceiver, _limitedTransceiver)) {
       _forgetScreenLimit();
-      _limitedSender = sender;
+      _limitedTransceiver = transceiver;
       _senderBase = (
         kbps: top.maxBitrate,
         fps: top.maxFramerate,
@@ -2935,10 +3037,20 @@ class VoiceController extends ChangeNotifier {
     // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
     // upload or processor. Sides are short and long, so a phone turned on its side stays the same. Until it's known:
     // Android's screen (it captures the whole screen as it is), the iPhone's 1080p-sized frames, else the chosen height.
-    if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
+    if (!encodings.any((e) => e.active)) {
+      // Dynacast has suspended every layer. Keep checking for a restart,
+      // but skip building a full WebRTC report while nobody receives it.
+      _healthBytes.clear();
+      _pressure.reset();
+      _traffic.reset();
+      if (screenHealth.value?.level != StreamLevel.waiting) {
+        screenHealth.value = StreamHealth(level: StreamLevel.waiting, targetFps: shared.fps);
+      }
+    } else if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
       try {
         final topScale = top.scaleResolutionDownBy ?? 1;
         final stats = await track.getSenderStats();
+        if (reconnecting || !identical(transceiver, _limitedTransceiver)) return;
         _judgeStream(stats, encodings, top.maxFramerate ?? _sharedAt.fps);
         for (final s in stats) {
           if (s.rid != null && s.rid != top.rid) continue;
@@ -2968,7 +3080,7 @@ class VoiceController extends ChangeNotifier {
     }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final sent = _sentAt;
-    final limit = screenLimit;
+    final limit = _pressure.cap(screenLimit);
     final maxShort = min(sent.height, limit.height).toDouble();
     // A phone's one copy also keeps its long side within 1080p's (a phone's screen is often bigger, up to 1440x3200,
     // which made Android's encoder fall behind and the picture choppy). The iPhone's one copy keeps its
@@ -2979,7 +3091,7 @@ class VoiceController extends ChangeNotifier {
         : base.scale *
             max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
-    final fps = min(isPhone ? base.fps ?? sent.fps : sent.fps, limit.fps);
+    final fps = _senderFps(min(isPhone ? base.fps ?? sent.fps : sent.fps, limit.fps));
     // A bitrate picked by hand (screenKbps) may go above the quality's own while yours is the only screen live.
     final kbps = min(
       isPhone ? base.kbps ?? sent.kbps * 1000 : sent.kbps * 1000,
@@ -3032,12 +3144,14 @@ class VoiceController extends ChangeNotifier {
   void _forgetScreenLimit() {
     _limitTimer?.cancel();
     _limitTimer = null;
-    _limitedSender = null;
+    _limitedTransceiver = null;
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
     screenHeldBack = null;
     screenHealth.value = null;
+    _pressure.reset();
+    _traffic.reset();
     _healthBytes.clear();
   }
 
@@ -3120,6 +3234,11 @@ class VoiceController extends ChangeNotifier {
         codecTrouble.removeWhere((c, _) => !_codecGone.contains(c));
       }
       final q = screenQuality;
+      // Probe Windows hardware while awaiting capture. Recheck viewer support
+      // at publish time, since viewers may change during the picker.
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && _autoCodecs.isNotEmpty) {
+        unawaited(canShareIn(_autoCodecs.first).catchError((Object _) => false));
+      }
       final LocalVideoTrack track;
       LocalAudioTrack? sound;
       if (isAndroid) {
@@ -3426,6 +3545,7 @@ class VoiceController extends ChangeNotifier {
       if ((caps.codecs ?? const []).any((c) => c.mimeType.toLowerCase() == 'video/h264')) codec = 'h264';
     } catch (e) {
       debugPrint('Video codecs: $e');
+      return codec; // Retry capability discovery on the next share.
     }
     return _screenCodecFound = codec;
   }
@@ -3456,17 +3576,9 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
-    final now = DateTime.now();
-    _passes.removeWhere((_, entry) => now.difference(entry.$2) > const Duration(minutes: 10));
-    final missing = roomIds.where((id) => !_passes.containsKey(id)).toList();
-    await Future.wait(missing.map((id) async {
-      try {
-        _passes[id] = (await api.voicePass(id), DateTime.now());
-      } catch (_) {}
-    }));
+    final pass = await _passes.warm(api, roomIds);
     if (connected || connecting) return;
     if (_prepared != null && identical(_preparedWith, processing)) return;
-    final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
     if (pass == null) return;
     await audioEngineReady;
     // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
@@ -3536,12 +3648,6 @@ class VoiceController extends ChangeNotifier {
     if (old != null) unawaited(old.dispose());
   }
 
-  Future<VoicePass> _passFor(Api api, String roomId) async {
-    final saved = _passes.remove(roomId); // used once: the next join gets a fresh one
-    if (saved != null && DateTime.now().difference(saved.$2) < const Duration(minutes: 10)) return saved.$1;
-    return api.voicePass(roomId);
-  }
-
   /// True while the call is a DM's or group chat's (then [roomId] and [groupId] are the conversation's id).
   bool dmCall = false;
 
@@ -3600,7 +3706,7 @@ class VoiceController extends ChangeNotifier {
           debugPrint('Leaving the old room: $e');
           return null;
         }),
-        loadPass != null ? loadPass() : _passFor(api, roomId),
+        loadPass != null ? loadPass() : _passes.take(api, roomId),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
@@ -3621,14 +3727,34 @@ class VoiceController extends ChangeNotifier {
             _cleanUp();
           }
         })
-        ..on<RoomReconnectingEvent>((_) {
+        ..on<ReconnectingEvent>((_) {
+          if (_room != room) return;
+          // A full reconnect temporarily removes publications. Don't treat
+          // this as a stopped screen or a failed hardware decoder.
+          _stopWatchingChecks();
+          _codecSwitch?.cancel();
+          _codecSwitch = null;
+          _lossTotals = null;
+          _micPackets = null;
+          _micStuckChecks = 0;
+          _healthBytes.clear();
+          _traffic.reset();
+          _pressure.reset();
           _set(() => reconnecting = true);
-          if (_room == room) _checkAlone();
+          _checkAlone();
         })
         ..on<RoomReconnectedEvent>((_) {
+          if (_room != room) return;
           _set(() => reconnecting = false);
-          // Everyone else is back in remoteParticipants by now, without a ParticipantConnectedEvent.
-          if (_room == room) _checkAlone();
+          // A full reconnect may have no ParticipantConnectedEvent.
+          _checkAlone();
+          _forgetStoppedScreens();
+          _applyListening();
+          _checkWatchedPlays();
+          _checkScreenCodec();
+          final local = room.localParticipant;
+          if (local != null) _announce(local, again: true);
+          unawaited(_applyScreenLimit());
         })
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
@@ -3899,18 +4025,12 @@ class VoiceController extends ChangeNotifier {
     _preferredScreen = null;
     _watchSoon?.cancel();
     _watchSoon = null;
-    for (final t in _stoppedScreens.values) {
-      t.cancel();
-    }
-    _stoppedScreens.clear();
+    _stopWatchingChecks();
+    _volumeRetry?.cancel();
+    _volumeRetry = null;
     _codecSwitch?.cancel();
     _codecSwitch = null;
     _liveCodec = null;
-    _playCheck?.cancel();
-    _playCheck = null;
-    _playStuck.clear();
-    _playNothing.clear();
-    _playChecked.clear();
     watchingOwnScreen = false;
     _live = null;
     _ownStreamStopped = false;
@@ -4064,9 +4184,9 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> _measureLevels() async {
     final room = _room;
-    if (room == null || _measuring) return;
+    if (room == null || reconnecting || _measuring) return;
     final timer = _phoneLevels;
-    bool stale() => _room != room || (isPhone && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
+    bool stale() => _room != room || reconnecting || (isPhone && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
     if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
@@ -4099,8 +4219,12 @@ class VoiceController extends ChangeNotifier {
       final mineStats = mineOn && !ownNative;
       final othersOn = room.remoteParticipants.values.any((p) => _remoteMic(p) != null);
       if (!mineStats && !othersOn) {
-        if (!ownNative && _talking.isNotEmpty) {
-          _talking = {};
+        _energy.clear();
+        // Keep only the Windows ring driven directly by the native mic.
+        final keep = ownNative ? local.identity : null;
+        _lastLoud.removeWhere((key, _) => key != keep);
+        if (_talking.any((id) => id != keep)) {
+          _talking = {if (keep != null && _talking.contains(keep)) keep};
           speakers.ping();
         }
         return;
@@ -4229,6 +4353,7 @@ class VoiceController extends ChangeNotifier {
   /// is checked follow.
   void _heatChanged() {
     final hot = DeviceHeat.hot;
+    if (sharingScreen) unawaited(_applyScreenLimit());
     if (hot == _wasHot) return;
     _wasHot = hot;
     debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
@@ -4296,7 +4421,11 @@ class VoiceController extends ChangeNotifier {
 
   /// Someone's microphone (not their shared screen's sound).
   static RemoteAudioTrack? _remoteMic(RemoteParticipant person) =>
-      person.audioTrackPublications.where((p) => p.source != TrackSource.screenShareAudio).firstOrNull?.track;
+      person.audioTrackPublications
+          .where((p) => p.source != TrackSource.screenShareAudio && !p.muted && p.enabled)
+          .firstOrNull?.track;
+
+  Timer? _volumeRetry;
 
   /// Your microphone (not your shared screen's sound).
   static LocalAudioTrack? _localMic(LocalParticipant? local) =>
@@ -4332,7 +4461,9 @@ class VoiceController extends ChangeNotifier {
     }
     _applyVolumes();
     // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
-    Future.delayed(const Duration(milliseconds: 600), _applyVolumes);
+    // A burst of subscriptions needs one delayed pass over the room.
+    _volumeRetry?.cancel();
+    _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
   }
 
   /// People you muted for yourself only (they still talk to everyone else), by user id. Kept on this device by

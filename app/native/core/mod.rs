@@ -3,8 +3,10 @@
 mod markdown;
 mod media;
 mod gif;
+mod gif_lzw;
 mod fonts;
 mod state;
+mod search;
 
 const MAX: usize = 32 << 20;
 
@@ -57,6 +59,8 @@ fn dispatch(op: u32, bytes: &[u8]) -> Option<Vec<u32>> {
         20 => media::bgra(bytes),
         21 => fonts::ranks(bytes),
         22 => gif::composite(bytes),
+        23 => gif_lzw::encode(bytes),
+        24 => search::filters(bytes),
         5..=14 | 17 if bytes.len() % 8 == 0 && bytes.len() <= 8 << 20 => {
             // The input is little-endian. All bit patterns are valid f64,
             // and align_to checks alignment before returning the middle slice.

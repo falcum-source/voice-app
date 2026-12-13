@@ -27,7 +27,9 @@ enum CoreOp {
   gifResize,
   bgra,
   fontRanks,
-  gifComposite;
+  gifComposite,
+  gifLzw,
+  searchFilters;
 
   Uint32List? bytes(Uint8List input) => bridge.run(index + 2, input);
   Uint32List? numbers(List<num> input) {

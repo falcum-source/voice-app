@@ -65,13 +65,15 @@ _GifFrames? _frames(Uint8List bytes) {
   final gif = img.GifDecoder();
   if (gif.startDecode(bytes) == null || gif.numFrames() < 2) return null;
   final info = gif.info!;
-  final first = gif.decodeFrame(0);
-  if (first?.palette == null) return null;
-  final colours = first!.palette!.toUint8List();
+  // startDecode already read every colour table and transparency index.
+  // Inspect those directly instead of decompressing each frame twice.
+  final first = info.frames.first.colorMap ?? info.globalColorMap;
+  if (first == null) return null;
+  final colours = first.getPalette().toUint8List();
   var same = true;
   for (var i = 1; i < gif.numFrames() && same; i++) {
-    final p = info.frames[i].colorMap;
-    same = p == null || _equal(gif.decodeFrame(i)?.palette?.toUint8List(), colours);
+    final p = info.frames[i].colorMap ?? info.globalColorMap;
+    same = _equal(p?.getPalette().toUint8List(), colours);
   }
   return same ? null : _GifFrames(gif, info);
 }
@@ -142,7 +144,6 @@ class _GifFrames {
 /// Full colour [frames] as a GIF with one colour table for all of them (learnt from up to 16 of them), so the
 /// colours stay right and don't flicker from frame to frame. The last colour is see-through.
 Uint8List _encodeShared(List<img.Image> frames) {
-  final (w, h) = (frames.first.width, frames.first.height);
   final quantizer = img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
   final palette = img.PaletteUint8(256, 4);
   for (var i = 0; i < 255; i++) {
@@ -150,16 +151,7 @@ Uint8List _encodeShared(List<img.Image> frames) {
     palette.setRgba(i, quantizer.palette.getRed(n), quantizer.palette.getGreen(n), quantizer.palette.getBlue(n), 255);
   }
   palette.setRgba(255, 0, 0, 0, 0);
-  final mapper = GifMapper(palette, quantizer);
-  final encoder = img.GifEncoder();
-  for (final frame in frames) {
-    final out = img.Image(width: w, height: h, numChannels: 1, palette: palette);
-    mapper.map(frame, out.toUint8List());
-    // In hundredths of a second; one with none (or almost none) shows as browsers show it, at 10 frames a second.
-    final duration = frame.frameDuration ~/ 10;
-    encoder.addFrame(out, duration: duration < 2 ? 10 : duration);
-  }
-  return encoder.finish()!;
+  return encodeMappedGif(frames, GifMapper(palette, quantizer));
 }
 
 /// [rgba] pixels ([width] x [height]) as a JPEG: a wide photo is many times smaller than as a PNG, so banners load

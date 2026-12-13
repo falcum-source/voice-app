@@ -225,6 +225,16 @@ class StreamSound(private val context: Context, private val projection: MediaPro
         @Synchronized
         fun writeMono(samples: FloatArray, frames: Int, rate: Int) {
             if (channels != 1 || rate <= 0) return
+            // The common 48 kHz input needs no interpolation. Copy one
+            // or two contiguous spans, including a wrap at the ring end.
+            if (rate == RATE && frames in 1..RATE) {
+                val start = (written % RATE).toInt()
+                val first = minOf(frames, RATE - start)
+                samples.copyInto(data, start, 0, first)
+                if (first < frames) samples.copyInto(data, 0, first, frames)
+                written += frames
+                return
+            }
             val out = frames.toLong() * RATE / rate
             for (j in 0 until out) {
                 val pos = j.toDouble() * rate / RATE

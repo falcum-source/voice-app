@@ -1,32 +1,12 @@
 import 'api.dart';
+import 'core/search_filters.dart';
 
 /// Lives only as long as the search panel. Never persist opened DM text.
 /// Weak keys allow replaced messages to be collected between searches.
 class MessageMatches {
-  final _folded = Expando<(String, String)>();
-  int _budget = 1 << 20; // UTF-16 code units
+  final text = SearchFilters<ChatMessage>((message) => message.text);
 
-  bool matches(ChatMessage message, List<String> lowerWords) {
-    if (lowerWords.isEmpty) return true;
-    final original = message.text;
-    final cached = _folded[message];
-    final String text;
-    if (cached != null && cached.$1 == original) {
-      text = cached.$2;
-    } else {
-      text = original.toLowerCase();
-      if (text.isNotEmpty && text.length <= _budget) {
-        _folded[message] = (original, text);
-        _budget -= text.length;
-      } else {
-        _folded[message] = null;
-      }
-    }
-    for (final word in lowerWords) {
-      if (!text.contains(word)) return false;
-    }
-    return true;
-  }
+  bool matches(ChatMessage message, List<String> lowerWords) => text.query(lowerWords)(message);
 
   /// A local result can be older than every server hit. Only the server
   /// page determines the next cursor. Merge two newest-first lists.

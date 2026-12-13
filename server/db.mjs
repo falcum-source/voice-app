@@ -859,6 +859,13 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
   }
+  // Keep the author's retry key atomically with the message. Deleted accounts
+  // share a sentinel ID and can legitimately have used the same key.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'send_tag')) {
+    db.exec('ALTER TABLE messages ADD COLUMN send_tag TEXT');
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS messages_by_send_tag ON messages(user_id, channel_id, send_tag)
+    WHERE send_tag IS NOT NULL AND user_id != 'deleted'`);
   // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
   if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
     db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');
