@@ -1,0 +1,80 @@
+import 'package:destinova/audio_mode.dart';
+import 'package:destinova/device_heat.dart';
+import 'package:destinova/ui/window_active.dart';
+import 'package:destinova/visible_timer.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test(
+    'iPhone microphone drops both DeepFilterNet models only at serious heat',
+    () {
+      addTearDown(() => DeviceHeat.state.value = 0);
+      for (final thermal in [0, 1, 2, 3, 2, 1, 0]) {
+        DeviceHeat.state.value = thermal;
+        for (final selected in [lockedIphoneNoiseEngine, 0, 1]) {
+          expect(DeviceHeat.micEngine(selected), thermal >= 2 ? 1 : selected);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'call UI timer stops when covered or backgrounded and never doubles on resume',
+    (tester) async {
+      final active = ValueNotifier(true);
+      var ticks = 0;
+      var pauses = 0;
+      final timer = VisibleTimer(
+        active,
+        const Duration(milliseconds: 300),
+        () => ticks++,
+        onPause: () => pauses++,
+      );
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(ticks, 3);
+      timer.shown = false;
+      await tester.pump(const Duration(seconds: 5));
+      active.value = false;
+      timer.shown = true;
+      await tester.pump(const Duration(seconds: 5));
+      expect(ticks, 3);
+      expect(pauses, 1);
+      active.value = true;
+      timer.shown = true;
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(ticks, 5);
+      active.value = false;
+      expect(pauses, 2);
+      timer.dispose();
+      active.value = true;
+      await tester.pump(const Duration(seconds: 1));
+      expect(ticks, 5);
+      active.dispose();
+    },
+  );
+
+  testWidgets('serious heat pauses decorative clocks until the phone cools', (
+    tester,
+  ) async {
+    final clock = SlowClock(const Duration(seconds: 4), effect: true);
+    var frames = 0;
+    void frame() => frames++;
+    clock.addListener(frame);
+    addTearDown(() {
+      clock.removeListener(frame);
+      DeviceHeat.state.value = 0;
+    });
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(frames, greaterThan(0));
+    final before = frames;
+    DeviceHeat.state.value = 2;
+    await tester.pump(const Duration(seconds: 1));
+    DeviceHeat.state.value = 3;
+    await tester.pump(const Duration(seconds: 1));
+    expect(frames, before);
+    DeviceHeat.state.value = 1;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(frames, greaterThan(before));
+  });
+}

@@ -45,6 +45,8 @@ import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 import 'updater.dart' show appBuild;
+import 'ui/window_active.dart' show windowActive;
+import 'visible_timer.dart';
 import 'voice_library.dart';
 import 'webrtc_library.dart';
 
@@ -525,6 +527,7 @@ class VoiceController extends ChangeNotifier {
     }
     watchIphoneHeadset(_headsetChanged);
     // iPhone and iPad: while iOS says the device is hot, the call does less (device_heat.dart).
+    _wasHot = DeviceHeat.hot;
     DeviceHeat.state.addListener(_heatChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
     // come or go, and on phones when where sound plays changes.
@@ -1253,6 +1256,7 @@ class VoiceController extends ChangeNotifier {
   // Who's talking, measured on this device from each voice's loudness several times a second. The server's own
   // "active speaker" updates come less often and miss quieter voices, so the green ring used to flicker.
   Timer? _levelTimer;
+  VisibleTimer? _phoneLevels;
   Set<String> _talking = {};
 
   /// Changes when someone starts or stops talking, and only then: just what shows who's talking (the people in a
@@ -3727,6 +3731,8 @@ class VoiceController extends ChangeNotifier {
     _quietApi = null;
     _levelTimer?.cancel();
     _levelTimer = null;
+    _phoneLevels?.dispose();
+    _phoneLevels = null;
     _lossTimer?.cancel();
     _lossTimer = null;
     _lossTotals = null;
@@ -3858,8 +3864,15 @@ class VoiceController extends ChangeNotifier {
 
   // How many call screens (VoiceView) are open. On a phone, who's talking is only worked out while one is.
   int _callViews = 0;
-  void callViewOpened() => _callViews++;
-  void callViewClosed() => _callViews--;
+  void callViewOpened() {
+    _callViews++;
+    _phoneLevels?.shown = true;
+  }
+
+  void callViewClosed() {
+    _callViews--;
+    _phoneLevels?.shown = _callViews > 0;
+  }
 
   /// Every stats report of the call's connections (one read each; with a single connection, one read).
   /// [outgoing] / [incoming] false leave that connection out (who's talking skips a read nobody needs).
@@ -3897,6 +3910,8 @@ class VoiceController extends ChangeNotifier {
   Future<void> _measureLevels() async {
     final room = _room;
     if (room == null || _measuring) return;
+    final timer = _phoneLevels;
+    bool stale() => _room != room || (isIOS && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
     if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
@@ -3935,7 +3950,7 @@ class VoiceController extends ChangeNotifier {
       // Your mic off: the next read once it's on again only sets where your totals start.
       if (!mineOn && local != null) _energy.remove(local.identity);
       final reports = await _allStats(room, outgoing: mineOn, incoming: othersOn);
-      if (_room != room) return;
+      if (stale()) return;
       if (mineOn) {
         final id = mine.mediaStreamTrack.id;
         final source = _report(reports, 'media-source', id);
@@ -3948,7 +3963,7 @@ class VoiceController extends ChangeNotifier {
           if (loud) _lastLoud[local.identity] = now;
         } else {
           final stats = (await mine.getSenderStats())?.audioSourceStats;
-          if (_room != room) return;
+          if (stale()) return;
           final loud = stats?.totalAudioEnergy != null
               ? _loud(local.identity, stats!.totalAudioEnergy, stats.totalSamplesDuration)
               : (stats?.audioLevel ?? 0) >= _loudEnough * 2;
@@ -3976,7 +3991,7 @@ class VoiceController extends ChangeNotifier {
         } else {
           // Not found in the shared read (a platform that names tracks differently): this person's own read.
           final stats = await track.getReceiverStats();
-          if (_room != room) return;
+          if (stale()) return;
           if (!room.remoteParticipants.containsValue(person)) continue;
           energy = stats?.totalAudioEnergy;
           seconds = stats?.totalSamplesDuration;
@@ -3999,15 +4014,26 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The iPhone's noise removal engine in use: while the device is hot, the lighter RNNoise (Speed) instead of
-  /// DeepFilterNet (Standard); the setting itself stays as chosen.
-  int get _noiseEngine => DeviceHeat.hot && processing.noiseEngine == 0 ? 1 : processing.noiseEngine;
+  /// either DeepFilterNet model. The saved setting stays as chosen.
+  int get _noiseEngine => DeviceHeat.micEngine(processing.noiseEngine);
 
   /// Who's talking is read from WebRTC's stats: 4 times a second on a PC (the rings stay lit 450 ms between words, so
   /// that's still quick), a bit less on a phone, and once a second while the device is hot.
   void _startLevelTimer() {
     _levelTimer?.cancel();
     final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 250);
-    _levelTimer = Timer.periodic(Duration(milliseconds: every), (_) => unawaited(_measureLevels()));
+    final interval = Duration(milliseconds: every);
+    void read() => unawaited(_measureLevels());
+    if (isIOS) {
+      _phoneLevels?.dispose();
+      _phoneLevels = VisibleTimer(windowActive, interval, read, initialVisibility: _callViews > 0, onPause: () {
+        _energy.clear();
+        _lastLoud.clear();
+        _talking = {};
+      });
+    } else {
+      _levelTimer = Timer.periodic(interval, (_) => read());
+    }
   }
 
   bool _wasHot = false;
@@ -4019,10 +4045,12 @@ class VoiceController extends ChangeNotifier {
     if (hot == _wasHot) return;
     _wasHot = hot;
     debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
-    if (processing.noiseEngine == 0) unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
+    if ((_room != null || connecting) && processing.noiseEngine != 1) {
+      unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
+    }
     if (_room != null) {
       _applyListening();
-      if (_levelTimer != null) _startLevelTimer();
+      if (_levelTimer != null || _phoneLevels != null) _startLevelTimer();
     }
     notifyListeners();
   }

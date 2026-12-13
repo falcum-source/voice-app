@@ -819,6 +819,7 @@ class AppState extends ChangeNotifier {
 
   void _backInFront() {
     if (!windowActive.value || !onPhone || !signedIn) return;
+    if (isIOS && _friendsOnScreen > 0) unawaited(loadFriends(poll: true).catchError((Object _) {}));
     unawaited(loadDms(poll: true).catchError((Object _) {}));
     if (_poll != null) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
   }
@@ -1826,6 +1827,8 @@ class AppState extends ChangeNotifier {
   Future<void> loadFriends({bool poll = false}) async {
     if (!signedIn) return; // as in loadDms
     _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      // The calls watch still delivers friend changes. Presence can wait until the list is visible.
+      if (isIOS && _phoneAway && api.lastFriends != null) return;
       if (!signedIn || (_friendsOnScreen == 0 && api.lastFriends != null)) return;
       unawaited(loadFriends(poll: true).catchError((Object _) {}));
     });

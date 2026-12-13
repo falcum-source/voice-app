@@ -7,6 +7,7 @@ import '../audio_mode.dart';
 import '../phone_audio.dart' show PhoneAudio;
 import '../state.dart';
 import '../track_volume.dart' show maxPersonVolume;
+import '../visible_timer.dart';
 import '../voice.dart' show StreamHealth, StreamLevel, VoiceController, VoiceMember;
 import 'camera.dart';
 import 'phone_audio_sheet.dart';
@@ -662,26 +663,22 @@ class ConnectionSignal extends StatefulWidget {
 class _ConnectionSignalState extends State<ConnectionSignal> {
   // The ping is measured every few seconds; looking every two is plenty. Not while nobody can see it (the app in the
   // background, or a page over it): each look draws a frame.
-  late final Timer _tick = Timer.periodic(const Duration(seconds: 2), (_) {
-    if (_shown && windowActive.value) setState(() {});
-  });
-  bool _shown = true;
+  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 2), () => setState(() {}));
 
   @override
-  void initState() {
-    super.initState();
-    _tick;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tick.shown = TickerMode.valuesOf(context).enabled;
   }
 
   @override
   void dispose() {
-    _tick.cancel();
+    _tick.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    _shown = TickerMode.valuesOf(context).enabled;
     final voice = widget.voice;
     final waiting = voice.connecting || voice.reconnecting;
     final level = waiting ? null : voice.connectionLevel;
@@ -1006,26 +1003,22 @@ class Elapsed extends StatefulWidget {
 
 class _ElapsedState extends State<Elapsed> {
   // Not while nobody can see it (the app in the background, or a page over it): each second draws a frame.
-  late final Timer _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-    if (_shown && windowActive.value) setState(() {});
-  });
-  bool _shown = true;
+  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 1), () => setState(() {}));
 
   @override
-  void initState() {
-    super.initState();
-    _tick;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tick.shown = TickerMode.valuesOf(context).enabled;
   }
 
   @override
   void dispose() {
-    _tick.cancel();
+    _tick.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    _shown = TickerMode.valuesOf(context).enabled;
     final d = DateTime.now().difference(widget.since);
     String two(int n) => n.toString().padLeft(2, '0');
     final h = d.inHours;
