@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../avatars.dart' show isGif, stillOf, stillReady;
 import '../main.dart' show AppScope;
 import 'theme.dart';
 import 'window_active.dart';
@@ -44,10 +45,14 @@ String customEmojisAsNames(String text) => text.replaceAllMapped(CustomEmoji.tok
 
 /// A custom emoji's picture, [size] square. With [savable], holding it or right-clicking it offers to save it.
 class CustomEmojiImage extends StatelessWidget {
-  const CustomEmojiImage(this.emoji, {super.key, this.size = 22, this.savable = false});
+  const CustomEmojiImage(this.emoji, {super.key, this.size = 22, this.savable = false, this.onlyMovesWhenPlaying = false});
   final CustomEmoji emoji;
   final double size;
   final bool savable;
+
+  /// A moving one (GIF) shows its first frame unless [GifsPlay] says to play, e.g. in the DM list, where it moved all
+  /// the time and redrew the whole window at its frame rate while the app sat open.
+  final bool onlyMovesWhenPlaying;
 
   @override
   Widget build(BuildContext context) {
@@ -58,15 +63,7 @@ class CustomEmojiImage extends StatelessWidget {
         _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
-            ? WhileActive(
-                // Decoded at the size it's shown: one made from a GIF can be far bigger.
-                child: Image.memory(
-                  got.data!,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                  cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                ),
-              )
+            ? _picture(context, got.data!)
             : got.connectionState == ConnectionState.done
             ? FittedBox(
                 child: Text(emoji.code, style: const TextStyle(color: mutedText)),
@@ -86,6 +83,20 @@ class CustomEmojiImage extends StatelessWidget {
               onSecondaryTapUp: (d) => showEmojiMenu(context, emoji, d.globalPosition),
               child: picture,
             ),
+    );
+  }
+
+  Widget _picture(BuildContext context, Uint8List bytes) {
+    // Decoded at the size it's shown: one made from a GIF can be far bigger.
+    final cacheWidth = (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil();
+    Widget image(Uint8List bytes) =>
+        Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: cacheWidth);
+    if (!onlyMovesWhenPlaying || !isGif(bytes) || GifsPlay.of(context)) return WhileActive(child: image(bytes));
+    final still = stillReady(bytes);
+    if (still != null) return image(still);
+    return FutureBuilder(
+      future: stillOf(bytes),
+      builder: (context, s) => s.hasData ? image(s.data!) : const SizedBox.shrink(),
     );
   }
 }
@@ -173,6 +184,7 @@ List<InlineSpan> withCustomEmojis(
   double size, {
   InlineSpan Function(String words)? plain,
   bool savable = true,
+  bool onlyMovesWhenPlaying = false,
 }) {
   final words = plain ?? (String w) => TextSpan(text: w);
   if ((group == null || group.emojis.isEmpty) && !text.contains('<:')) return [words(text)];
@@ -187,7 +199,7 @@ List<InlineSpan> withCustomEmojis(
         alignment: PlaceholderAlignment.middle,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 1),
-          child: CustomEmojiImage(emoji, size: size, savable: savable),
+          child: CustomEmojiImage(emoji, size: size, savable: savable, onlyMovesWhenPlaying: onlyMovesWhenPlaying),
         ),
       ),
     );
