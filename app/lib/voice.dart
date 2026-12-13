@@ -535,6 +535,7 @@ class SpeakersChanged extends ChangeNotifier {
 
 class VoiceController extends ChangeNotifier {
   VoiceController() {
+    if (isPhone) addListener(_syncPictureInPicture);
     unawaited(_loadPushToTalk());
     // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
     if (isAndroid) {
@@ -1803,9 +1804,42 @@ class VoiceController extends ChangeNotifier {
 
   bool isWatching(String id) => _watching.contains(id);
 
+  // The system player follows a watched remote screen, including when its track is replaced.
+  static const _player = MethodChannel('destinova/screenPlayer');
+  String? _preferredScreen;
+  VideoTrack? _playerTrack;
+
+  String? get preferredScreen => _preferredScreen;
+
+  void preferScreen(String id) {
+    if (!isPhone || !_watching.contains(id)) return;
+    _preferredScreen = id;
+    _syncPictureInPicture();
+  }
+
+  void _syncPictureInPicture() {
+    if (_watching.isEmpty && _playerTrack == null) return;
+    final watched = screens.where((s) => !s.isYou && isWatching(s.id));
+    final screen = watched.where((s) => s.id == _preferredScreen).firstOrNull ?? watched.firstOrNull;
+    if (identical(_playerTrack, screen?.track)) return;
+    _playerTrack = screen?.track;
+    unawaited(_setPlayer(_playerTrack?.mediaStreamTrack.id));
+  }
+
+  Future<void> _setPlayer(String? trackId) async {
+    try {
+      await _player.invokeMethod<void>('watch', trackId);
+    } on PlatformException catch (error) {
+      debugPrint('Picture in picture: $error');
+    } on MissingPluginException {
+      // No system player on this device.
+    }
+  }
+
   /// Watching someone's screen also plays its sound (see [_applyListening]).
   void watch(String id) {
     if (!_watching.add(id)) return;
+    _preferredScreen = id;
     _checkWatchedPlays();
     _announceWatching();
     _applyListening();
@@ -3839,6 +3873,7 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    _preferredScreen = null;
     _watchSoon?.cancel();
     _watchSoon = null;
     for (final t in _stoppedScreens.values) {

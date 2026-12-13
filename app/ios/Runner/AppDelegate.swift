@@ -138,6 +138,7 @@ import UserNotifications
     // The microphone clean-up against handling noise (MicCleanup.m).
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MicCleanup") {
       MicCleanup.start(messenger: registrar.messenger())
+      ScreenPlayer.start(messenger: registrar.messenger())
     }
     // How hot the device is and the app's own use (lib/device_heat.dart): the performance report, and doing less
     // while iOS says it's hot.

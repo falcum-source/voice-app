@@ -1191,14 +1191,17 @@ class _HevcHintState extends State<_HevcHint> {
 }
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.
-void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) => openVideo(
-  context,
-  voice,
-  screen.track,
-  _screenTitle(screen),
-  stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
-  stream: screen.isYou ? null : screen,
-);
+void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) {
+  if (!screen.isYou) voice.preferScreen(screen.id);
+  openVideo(
+    context,
+    voice,
+    screen.track,
+    _screenTitle(screen),
+    stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
+    stream: screen.isYou ? null : screen,
+  );
+}
 
 /// Right-click (or press and hold) on someone's shared screen: mute its sound, set how loud it plays for you
 /// (apart from their voice), or watch a smaller copy that's lighter on the processor.

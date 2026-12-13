@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
@@ -30,6 +31,22 @@ import java.io.StringWriter
 class MainActivity : FlutterActivity() {
     // Whether you're in a voice room (set from lib/voice.dart).
     private var inVoice = false
+    private val player by lazy { ScreenPlayer(this) }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31) player.enter()
+    }
+
+    override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(active, config)
+        if (active) player.show() else player.hide()
+    }
+
+    override fun onDestroy() {
+        player.hide()
+        super.onDestroy()
+    }
 
     // The falling snow, drawn by Android over the app (SnowView.kt); null while it's off.
     private var snow: SnowView? = null
@@ -38,7 +55,7 @@ class MainActivity : FlutterActivity() {
     // background instead, like Home, so the call keeps going.
     override fun popSystemNavigator(): Boolean {
         if (!inVoice) return super.popSystemNavigator()
-        moveTaskToBack(true)
+        if (!player.enter()) moveTaskToBack(true)
         return true
     }
 
@@ -76,6 +93,13 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "watch") {
+                    player.watch(call.arguments as? String)
+                    result.success(null)
+                } else result.notImplemented()
+            }
         val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")
         voice.setMethodCallHandler { call, result ->
             when (call.method) {
