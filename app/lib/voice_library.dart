@@ -15,6 +15,9 @@ class VoiceLibrary {
   static Future<void>? _starting;
   static final _waiting = <void Function()>[];
 
+  /// When it was started this time (performance report); null while it isn't.
+  static DateTime? startedAt;
+
   /// The app's game audio setting at start, for the voice engine (main.dart).
   static bool gameAudio = true;
 
@@ -31,6 +34,7 @@ class VoiceLibrary {
         debugPrint('Voice library: $e');
       }
       _started = true;
+      startedAt = DateTime.now();
       await startAudioEngine(gameAudio: gameAudio);
       for (final run in List.of(_waiting)) {
         try {

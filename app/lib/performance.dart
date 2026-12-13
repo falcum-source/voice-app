@@ -23,6 +23,7 @@ import 'ui/theme.dart' show Appearance;
 import 'ui/window_active.dart' show FrameAsks, windowActive;
 import 'updater.dart' show appVersion;
 import 'voice.dart';
+import 'voice_library.dart';
 import 'webrtc_library.dart';
 
 /// One copy of your shared screen as it's sent (the full one, 720p, 360p).
@@ -1230,6 +1231,12 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
     if (StartTime.describe() case final start?) b.writeln(start);
+    if (Desktop.available) {
+      final at = VoiceLibrary.startedAt;
+      b.writeln(at == null
+          ? 'Voice library: not started (no call yet since the app opened)'
+          : 'Voice library: started at ${_clock(at)}');
+    }
     if (GraphicsCache.limit case final cache?) b.writeln('Drawing cache limit: ${(cache / (1 << 20)).round()} MB');
     final look = Appearance.instance;
     b.writeln(
