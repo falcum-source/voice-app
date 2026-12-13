@@ -637,6 +637,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// How tall the keyboard was when last up, so the panel takes its place exactly; and the inset last seen.
   double _keyboardHeight = 300;
   double _lastInset = 0;
+  // The keyboard's height now, for the call panel above the chat (it gives the message box room while typing).
+  final _keyboardNow = ValueNotifier<double>(0);
 
   /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
   bool _panelSearching = false;
@@ -920,6 +922,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     scroll.dispose();
     input.dispose();
     focus.dispose();
+    _keyboardNow.dispose();
     unawaited(recorder.cancel());
     recorder.dispose();
     super.dispose();
@@ -934,6 +937,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // Kept while the keyboard comes up (not while it goes down, which passes through smaller heights).
     if (inset > 150 && inset >= _lastInset) _keyboardHeight = inset;
     _lastInset = inset;
+    _keyboardNow.value = inset;
   }
 
   /// Shows the emojis or GIFs where the keyboard is, and puts the keyboard away.
@@ -2785,7 +2789,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
-          if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId),
+          if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId, keyboard: _keyboardNow),
           if (!chat.isServer) _SecurityBar(widget.state, chat),
           if (chat.error != null)
             Container(

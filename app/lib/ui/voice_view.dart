@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -1087,13 +1088,17 @@ class ReturnToCallBar extends StatelessWidget {
 /// At the top of a DM or group chat while its call is going: who's in it (lighting up as they talk), how long you've
 /// been in it, and the call's buttons; or, if you're not in it, who is and a Join button.
 class DmCallPanel extends StatelessWidget {
-  const DmCallPanel(this.state, this.channelId, {super.key});
+  const DmCallPanel(this.state, this.channelId, {super.key, this.keyboard});
   final AppState state;
   final String channelId;
 
+  /// How tall the on-screen keyboard is now (a phone or iPad), from the chat below: the scaffold takes it out of
+  /// MediaQuery there, so nothing would rebuild the panel when it comes up.
+  final ValueNotifier<double>? keyboard;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state, state.voice, state.voice.speakers, screenFillsCallPanel]),
+    listenable: Listenable.merge([state, state.voice, state.voice.speakers, screenFillsCallPanel, ?keyboard]),
     builder: (context, _) {
       final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
@@ -1153,7 +1158,17 @@ class DmCallPanel extends StatelessWidget {
       if (!watching && screenFillsCallPanel.value) {
         WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
       }
-      final height = filled ? (height0 ?? minHeight) : height0;
+      final height1 = filled ? (height0 ?? minHeight) : height0;
+      // The on-screen keyboard up (a phone or iPad, typing a message): the panel keeps to under half of the room above
+      // it, so the message box and what's being sent (picked pictures) stay in sight. The panel's own minimum, and a
+      // stream's usual height, are for the whole screen: on an iPad they took all the room and pushed the message box
+      // under the keyboard.
+      final keyboardHeight = keyboard?.value ?? 0.0;
+      final typing = keyboardHeight > 0;
+      final typingHeight = ((screenHeight - keyboardHeight) * .45).clamp(150.0, double.infinity);
+      final height = typing && (height1 != null || watching)
+          ? math.min(height1 ?? double.infinity, typingHeight)
+          : height1;
       // With screens shown they take the room, not the cameras. Screens nobody watches are only a bar each.
       final cameraHeight = height == null || watching
           ? 120.0
@@ -1230,7 +1245,8 @@ class DmCallPanel extends StatelessWidget {
                         Expanded(
                           child: Center(child: SingleChildScrollView(child: people0)),
                         )
-                      else
+                      // Typing over a stream: the stream and the call's buttons keep the little room there is.
+                      else if (!(typing && watching))
                         people0,
                       const SizedBox(height: 10),
                       if (inIt)
