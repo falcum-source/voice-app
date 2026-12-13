@@ -36,7 +36,7 @@ test('assetlinks.json lists both Android apps with the signing key', async () =>
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /application\/json/);
   const body = await response.json();
-  assert.deepEqual(body.map(e => e.target.package_name), ['com.falcum.destinova', 'com.falcum.destinova.test']);
+  assert.deepEqual(body.map(e => e.target.package_name), ['com.destinovacall.app', 'com.destinovacall.app.test', 'com.falcum.destinova', 'com.falcum.destinova.test']);
   for (const entry of body) {
     assert.deepEqual(entry.relation, ['delegate_permission/common.handle_all_urls']);
     assert.equal(entry.target.namespace, 'android_app');
@@ -56,7 +56,7 @@ test('assetlinks.json is empty without a key, and reads the one the Android buil
     // Written by a new app build while the server runs: picked up at once.
     writeFileSync(join(webDir, 'downloads', 'android-cert-sha256.txt'), CERT.replace(/:/g, '') + '\n');
     const body = await (await fetch(`${base}/.well-known/assetlinks.json`)).json();
-    assert.equal(body.length, 2);
+    assert.equal(body.length, 4);
     assert.deepEqual(body[0].target.sha256_cert_fingerprints, [CERT_UPPER]);
   } finally {
     rmSync(webDir, { recursive: true, force: true });

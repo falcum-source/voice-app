@@ -13,7 +13,7 @@ MicCleanup& Cleanup() {
 }
 }  // namespace
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
                                                                                  jint engine, jstring model_dir) {
   std::string dir;
   if (model_dir != nullptr) {
@@ -26,11 +26,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set
   Cleanup().Set(strength, engine, dir);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_reset(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_reset(JNIEnv*, jclass) {
   Cleanup().Reset();
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_MicCleanupNative_process(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_MicCleanupNative_process(JNIEnv* env, jclass,
                                                                                         jfloatArray block, jint n) {
   if (block == nullptr || n <= 0 || env->GetArrayLength(block) < n || !Cleanup().on()) return JNI_FALSE;
   float* x = static_cast<float*>(env->GetPrimitiveArrayCritical(block, nullptr));

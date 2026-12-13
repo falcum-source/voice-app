@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.app.Activity
 import android.app.PictureInPictureParams

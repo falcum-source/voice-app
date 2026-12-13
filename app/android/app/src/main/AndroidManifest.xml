@@ -121,6 +121,9 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- The app's id until Dec 2026: the new app offers to remove the old copy (MainActivity's oldAppInstalled). -->
+        <package android:name="com.falcum.destinova" />
+        <package android:name="com.falcum.destinova.test" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

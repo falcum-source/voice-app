@@ -18,6 +18,8 @@ const _askedKey = 'installPermissionAsked';
 Future<void> checkForAndroidUpdate(String server, SharedPreferences prefs,
     void Function(AvailableUpdate update, String path) onReady, void Function() onAskPermission) async {
   if (!canUpdateInBackground) return;
+  // The old copy is still there (it installed this one): removing it comes first, updates from the next start.
+  if (await oldAndroidAppInstalled()) return;
   try {
     final update = await findUpdate(server);
     if (update == null) {
@@ -108,4 +110,30 @@ Future<void> showAndroidUpdate(BuildContext context, AvailableUpdate update, Str
   // Waits for the person to come back from the setting, then installs if they allowed it.
   await _openSettingsAndWait();
   if (await canInstallUpdates()) await runUpdate(path);
+}
+
+/// The app's id changed in Dec 2026 (com.falcum.destinova to com.destinovacall.app), so Android took the update from
+/// the old copy as a new app and the phone has both. Asks, at each start while the old one is there, to remove it.
+Future<void> checkForOldAndroidApp(void Function() onOldApp) async {
+  if (await oldAndroidAppInstalled()) onOldApp();
+}
+
+/// "Remove the old app": opens its App info page (Uninstall is there) and waits for the person to come back.
+Future<void> showRemoveOldApp(BuildContext context) async {
+  final remove = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Remove the old app'),
+      content: Text(
+        'This is the new $appName app. The old one is still on your phone and won\'t get updates anymore.\n\n'
+        'Tap Remove, then Uninstall. If you\'re signed out here, sign in again.',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Later')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+      ],
+    ),
+  );
+  if (remove != true) return;
+  await openOldAndroidApp();
 }

@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.Manifest
 import android.app.ActivityManager
@@ -214,6 +214,24 @@ class MainActivity : FlutterActivity() {
                                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
                             )
                         }
+                        result.success(null)
+                    }
+                    // The copy from before the app id changed (com.falcum.destinova, .test for the test app): it
+                    // installed this one as its update, so both are on the phone (AndroidManifest.xml's <queries>).
+                    "oldAppInstalled" -> result.success(
+                        try {
+                            packageManager.getPackageInfo(oldAppId(), 0)
+                            true
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            false
+                        }
+                    )
+                    // Its App info page, where Uninstall is (that needs no permission, unlike asking to delete it).
+                    "openOldApp" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${oldAppId()}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
                         result.success(null)
                     }
                     // Opens Android's "update this app?" screen for the downloaded APK.
@@ -451,4 +469,7 @@ object CrashRecorder {
         if (run.length >= 4) out.append(run)
         return out.toString()
     }
+
+    /** This app's id from before Dec 2026: com.falcum.destinova (the test app's with .test). */
+    private fun oldAppId() = packageName.replace("com.destinovacall.app", "com.falcum.destinova")
 }

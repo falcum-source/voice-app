@@ -39,6 +39,15 @@
   itself (`STORE_APP`); the Store updates it. **Every live Windows build makes it too** (a release with the Windows
   app, "Build on Windows only" included; not with `app_tag`), without `store`: tell the user the package is in that
   run's artifacts to upload. The release doesn't wait for it.
+- Google Play (Android): `-f 'inputs[play]=true'` builds `Destinova.aab` (live server; without `release`, the newest
+  release's app code), as the run's artifact `destinova-google-play`, signed with the same key as the site's APK (Play's
+  upload key). The Play copy doesn't update itself and has no install permission (`STORE_APP`; Play forbids both).
+  **Every live Android build makes it too** (a release with the Android app; not with `app_tag`): tell the user the
+  bundle is in that run's artifacts to upload in Play Console (app `com.destinovacall.app`; the user doesn't want
+  their name in it: the Android app moved off `com.falcum.destinova` in Dec 2026, `.github/android-app-id.sh`). The run's summary shows
+  the 16 KB page check Play requires. Joining Play App Signing with that same key (so the Play copy and the APK update
+  each other and invite links keep working): `-f 'inputs[play_key]=<text of Play Console's encryption_public_key.pem>'`
+  makes artifact `destinova-play-signing-key` (kept one day) to upload there.
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
   `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.

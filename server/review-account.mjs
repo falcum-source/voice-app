@@ -15,3 +15,10 @@ export const MICROSOFT_REVIEW_ACCOUNT = {
   email: 'msreview@review.invalid',
   password: 'scrypt$iIaPnmHbPMxjOdGRSNAkPQ$5d7f8WwRhcHVsrmZiU4jse4JmzTmrhsLiQuMtJQK9fhAv7QIygE2PVffO8i8S5TFfU3-kuYlrEFdg9NAipr6Gg',
 };
+
+// The same for Google Play's reviewers; its password goes in Play Console (App content → App access).
+export const GOOGLE_REVIEW_ACCOUNT = {
+  username: 'googlereview',
+  email: 'googlereview@review.invalid',
+  password: 'scrypt$VMUsLSTPfoMWnOEfDbutAg$hp2-Ll8SrGy-uFhHKrl2-1lSB9G4K6YuJMi5sO_fXoqYAp2qa0E6kq1UkkFIY3oH-aIfwpZK7q0exRDMtQiRFw',
+};

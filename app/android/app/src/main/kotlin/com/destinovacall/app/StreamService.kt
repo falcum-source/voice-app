@@ -1,4 +1,4 @@
-package com.falcum.destinova
+package com.destinovacall.app
 
 import android.Manifest
 import android.app.Activity
@@ -222,7 +222,7 @@ class StreamService : Service(), ConnectChecker {
         private const val TAG = "StreamService"
         private const val CHANNEL = "stream_out"
         private const val NOTIFICATION_ID = 4243
-        private const val ACTION_STOP = "com.falcum.destinova.STOP_STREAM"
+        private const val ACTION_STOP = "com.destinovacall.app.STOP_STREAM"
         const val REQUEST_CODE = 4243
 
         private var channel: MethodChannel? = null
