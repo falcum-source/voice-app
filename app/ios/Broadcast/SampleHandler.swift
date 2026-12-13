@@ -586,6 +586,10 @@ final class StreamPicture {
     // No colour matching: the screen and the overlay's colours go out as they are, as in other streaming apps.
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
     private var pool: CVPixelBufferPool?
+    private var covers = false
+    // At most this many frames waiting in the encoder: when it falls behind, a frame is skipped instead of memory
+    // growing (iOS closes the extension when it uses too much).
+    private static let poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 10] as CFDictionary
     private var format: CMVideoFormatDescription?
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
@@ -603,6 +607,8 @@ final class StreamPicture {
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ]
         CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+        // The screen fills the whole picture (stretched or cropped): no black behind it to draw.
+        covers = fit != "bars"
     }
 
     /// A picture the app drew, put in its place ([layer]: the file, and where it goes in pixels from the top left).
@@ -736,7 +742,7 @@ final class StreamPicture {
         }
         let scaled = image.extent
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
-        var picture = image.composited(over: black)
+        var picture = covers ? image.cropped(to: CGRect(origin: .zero, size: size)) : image.composited(over: black)
         if let overlay = overlay { picture = overlay.composited(over: picture) }
         let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if now.isFinite, firstFrame == nil { firstFrame = now }
@@ -746,7 +752,8 @@ final class StreamPicture {
         }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         var made: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) == kCVReturnSuccess, let out = made else { return nil }
+        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, StreamPicture.poolLimit, &made) == kCVReturnSuccess,
+              let out = made else { return nil }
         context.render(picture, to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: nil)
         if format == nil {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: out, formatDescriptionOut: &format)
@@ -1188,7 +1195,8 @@ final class StreamVoice {
         guard wanted else { return }
         #if canImport(DestinovaStreamDenoise)
         if clean {
-            denoise = stream_denoise_create(2)
+            // One pass, as the app's own clean-up: two made the voice sound robotic.
+            denoise = stream_denoise_create(1)
             pending.reserveCapacity(480)
         }
         #endif
@@ -1284,11 +1292,14 @@ final class StreamVoice {
         let step = got.rate / StreamVoice.rate
         lock.lock()
         defer { lock.unlock() }
+        // To 48 kHz with straight lines between samples (picking the nearest one roughened the voice).
         var t = 0.0
-        let count = Double(first.count)
-        while t < count {
-            let i = Int(t)
-            putMic((first[i] + second[i]) * 0.5)
+        let count = first.count
+        while t < Double(count) {
+            let i = Int(t), f = Float(t - Double(i))
+            let j = min(i + 1, count - 1)
+            let a = (first[i] + second[i]) * 0.5, b = (first[j] + second[j]) * 0.5
+            putMic(a + (b - a) * f)
             t += step
         }
     }
