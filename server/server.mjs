@@ -87,6 +87,10 @@ const app = createApp({
   liveChannels: createLiveChannels({ twitchClientId: env.TWITCH_CLIENT_ID?.trim() || null, twitchClientSecret: env.TWITCH_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
+  // Signing in with Streamlabs on the phone (the app's alerts): the secret of Destinova's Streamlabs app.
+  streamlabs: env.STREAMLABS_CLIENT_SECRET?.trim()
+    ? { clientId: env.STREAMLABS_CLIENT_ID?.trim() || undefined, secret: env.STREAMLABS_CLIENT_SECRET.trim() }
+    : null,
   // Videos sent in chats (see media.mjs), made smaller with ffmpeg unless COMPRESS_VIDEOS=0.
   mediaDir: join(dataDir, 'media'),
   compressVideos: env.COMPRESS_VIDEOS !== '0',
@@ -101,12 +105,13 @@ const app = createApp({
   // iPhone: the Apple team ID (APNS_TEAM_ID's is the same team).
   androidCerts: (env.ANDROID_CERT_SHA256 ?? '').split(',').map(s => s.trim()).filter(Boolean),
   appleTeamId: env.APPLE_TEAM_ID?.trim() || env.APNS_TEAM_ID?.trim() || null,
-  // The shop (see shop.mjs): on unless SHOP=0, but only admins (and the app review accounts, for Apple's review of
-  // the in-app purchases) see it until SHOP_EVERYONE=1. Test purchases (no money) only on the test site (it has
+  // The shop (see shop.mjs): on unless SHOP=0, but only admins (and, with SHOP_REVIEW=1, the app review accounts, for
+  // Apple's review of the in-app purchases) see it until SHOP_EVERYONE=1. Test purchases (no money) only on the test site (it has
   // ACCOUNTS_FROM), or with SHOP_TEST=1.
   shop: {
     enabled: env.SHOP?.trim() !== '0',
     everyone: env.SHOP_EVERYONE?.trim() === '1',
+    review: env.SHOP_REVIEW?.trim() === '1',
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });

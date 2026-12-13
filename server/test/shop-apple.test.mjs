@@ -110,12 +110,17 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
   assert.equal((await call('POST', '/api/apple/notifications', null, { signedPayload: 'nope' })).status, 400);
 });
 
-test('the app review accounts see the shop, held to it like a new account', () => {
+test('with SHOP_REVIEW the app review accounts see the shop, held to it like a new account', () => {
   const db = openDatabase(':memory:');
-  const shop = createShop({ db, now: Date.now, fail: (status, message) => { throw new Error(message); },
+  const options = { db, now: Date.now, fail: (status, message) => { throw new Error(message); },
     isAdmin: () => false, isTester: () => false, enabled: true,
-    isReviewer: user => /@review\.invalid$/.test(user.email) });
+    isReviewer: user => /@review\.invalid$/.test(user.email) };
   const reviewer = { id: 'r', email: 'applereview@review.invalid', created_at: 0 };
+  // Without it (the first App Store review is without purchases), they don't see it and keep every style.
+  const off = createShop(options);
+  assert.equal(off.shown(reviewer), false);
+  assert.equal(off.cardStyleAllowed(reviewer, 'holo'), true);
+  const shop = createShop({ ...options, review: true });
   assert.equal(shop.shown(reviewer), true);
   assert.equal(shop.shape(reviewer).status, 'basic');
   assert.equal(shop.cardStyleAllowed(reviewer, 'holo'), false);
