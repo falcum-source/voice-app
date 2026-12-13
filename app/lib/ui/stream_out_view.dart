@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
+import '../twitch_sign_in.dart';
 import 'stream_alerts_view.dart';
 import 'stream_overlay_editor.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
@@ -21,6 +22,7 @@ class StreamOutScreen extends StatefulWidget {
 
 class _StreamOutScreenState extends State<StreamOutScreen> {
   final out = StreamOut.instance;
+  final twitch = TwitchAccount.instance;
   final keyField = TextEditingController();
   final serverField = TextEditingController();
   bool showKey = false;
@@ -30,7 +32,9 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   void initState() {
     super.initState();
     unawaited(out.load().then((_) => _fill()));
+    unawaited(twitch.load());
     out.addListener(_changed);
+    twitch.addListener(_changed);
     // The time live, every second.
     clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (out.state == 'live' && mounted) setState(() {});
@@ -51,6 +55,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   @override
   void dispose() {
     out.removeListener(_changed);
+    twitch.removeListener(_changed);
     clock?.cancel();
     keyField.dispose();
     serverField.dispose();
@@ -65,6 +70,17 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     }
     await out.save(key: keyField.text, server: serverField.text);
     final problem = await out.start(inVoice: voice.connected);
+    if (problem != null && mounted) showMessage(context, problem);
+  }
+
+  Future<void> _twitchSignIn() async {
+    final problem = await twitch.signIn(
+      gotKey: (key) async {
+        if (out.site != StreamSite.twitch) await out.save(site: StreamSite.twitch);
+        await out.save(key: key);
+        keyField.text = key;
+      },
+    );
     if (problem != null && mounted) showMessage(context, problem);
   }
 
@@ -183,6 +199,32 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                           keyField.text = out.keys[out.site] ?? '';
                         },
                 ),
+                if (site == StreamSite.twitch && isIOS) ...[
+                  const SizedBox(height: 16),
+                  if (twitch.signedIn)
+                    Row(
+                      children: [
+                        const Icon(Icons.check_circle_rounded, color: Color(0xFF9146FF), size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text('Signed in as ${twitch.name ?? twitch.login}')),
+                        TextButton(onPressed: busy ? null : twitch.signOut, child: const Text('Sign out')),
+                      ],
+                    )
+                  else
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF9146FF), foregroundColor: Colors.white),
+                      onPressed: busy ? null : _twitchSignIn,
+                      icon: const Icon(Icons.login_rounded),
+                      label: const Text('Sign in with Twitch'),
+                    ),
+                  const SizedBox(height: 4),
+                  Text(
+                    twitch.signedIn
+                        ? 'Your stream key came from Twitch, and your alerts come straight from Twitch.'
+                        : 'Fills in your stream key for you, and gets your alerts straight from Twitch. Or paste the key below.',
+                    style: TextStyle(color: mutedText, fontSize: 12),
+                  ),
+                ],
                 if (site == StreamSite.other) ...[
                   const SizedBox(height: 16),
                   TextField(

@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'audio_mode.dart' show isAndroid, isIOS;
 import 'stream_alerts.dart';
 import 'stream_overlay.dart';
+import 'twitch_sign_in.dart';
 
 /// Where to stream to.
 enum StreamSite {
@@ -223,6 +224,10 @@ class StreamOut extends ChangeNotifier {
       final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
       final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
       final alerts = isIOS ? await StreamAlerts.instance.forStream() : null;
+      // Signed in with Twitch: its alerts come straight from Twitch.
+      if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
+        if (TwitchAccount.instance.forAlerts() case final twitch?) alerts['twitch'] = twitch;
+      }
       final alertImage = alerts != null ? await StreamAlerts.instance.pictureBytes() : null;
       final answer = await _channel.invokeMethod<String>('start', {
         'url': isIOS ? url.substring(0, cut) : url,

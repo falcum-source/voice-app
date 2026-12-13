@@ -616,7 +616,9 @@ final class StreamPicture {
 }
 
 /// Pop-ups on the stream for follows, subscribers, members, donations, bits, raids and Super Chats, on Twitch and
-/// YouTube, from Streamlabs (its Socket API, with the socket token the person pasted in the app; lib/stream_alerts.dart).
+/// YouTube, from Streamlabs (its Socket API, with the socket token the person pasted in the app; lib/stream_alerts.dart),
+/// and, when the person signed in with Twitch (lib/twitch_sign_in.dart), Twitch's own from Twitch (EventSub over a
+/// WebSocket; Streamlabs' Twitch ones are then left out, so none shows twice).
 /// Drawn here, into the picture (StreamPicture), so they show wherever the stream goes. The app's "Test alert" button
 /// shows a made-up one (the Darwin notification below).
 final class StreamAlerts: NSObject {
@@ -628,6 +630,8 @@ final class StreamAlerts: NSObject {
     }
 
     private let token: String
+    private let twitch: (token: String, clientId: String, userId: String)?
+    private var twitchSocket: URLSessionWebSocketTask?
     private let texts: [String: String]
     private let color: UIColor
     private let duration: Double
@@ -649,6 +653,11 @@ final class StreamAlerts: NSObject {
         texts = config["texts"] as? [String: String] ?? [:]
         guard !texts.isEmpty else { return nil }
         token = (config["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let t = config["twitch"] as? [String: String], let token = t["token"], let client = t["clientId"], let user = t["userId"] {
+            twitch = (token, client, user)
+        } else {
+            twitch = nil
+        }
         let argb = (config["color"] as? NSNumber)?.uint32Value ?? 0xFF9B6BFF
         color = UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
                         blue: CGFloat(argb & 0xFF) / 255, alpha: 1)
@@ -669,6 +678,7 @@ final class StreamAlerts: NSObject {
             },
             StreamAlerts.testNotification as CFString, nil, .deliverImmediately)
         if !token.isEmpty { queue.async { self.connect() } }
+        if twitch != nil { queue.async { self.connectTwitch() } }
     }
 
     func stop() {
@@ -681,6 +691,8 @@ final class StreamAlerts: NSObject {
             pinger = nil
             socket?.cancel(with: .goingAway, reason: nil)
             socket = nil
+            twitchSocket?.cancel(with: .goingAway, reason: nil)
+            twitchSocket = nil
         }
     }
 
@@ -759,6 +771,8 @@ final class StreamAlerts: NSObject {
 
     private func received(_ event: [String: Any]) {
         guard let type = event["type"] as? String else { return }
+        // Twitch's own come from Twitch when signed in.
+        if twitch != nil, event["for"] as? String == "twitch_account" { return }
         let youtube = event["for"] as? String == "youtube_account"
         let key = youtube && (type == "follow" || type == "subscription") ? "youtube_\(type)" : type
         guard let template = texts[key] else { return }
@@ -782,6 +796,110 @@ final class StreamAlerts: NSObject {
             let message = string(["message", "comment"]) ?? ""
             add(Alert(title: fill(template, name: name, amount: amount, months: months), message: message))
         }
+    }
+
+    // MARK: Twitch (EventSub over a WebSocket, with the sign-in's token)
+
+    private func connectTwitch(to address: String = "wss://eventsub.wss.twitch.tv/ws") {
+        guard !stopped, let url = URL(string: address) else { return }
+        let socket = session.webSocketTask(with: url)
+        twitchSocket = socket
+        socket.resume()
+        receiveTwitch(socket)
+    }
+
+    private func receiveTwitch(_ socket: URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                guard socket === self.twitchSocket, !self.stopped else { return }
+                switch result {
+                case .success(.string(let text)):
+                    self.handleTwitch(text)
+                    self.receiveTwitch(socket)
+                case .success:
+                    self.receiveTwitch(socket)
+                case .failure:
+                    self.twitchSocket = nil
+                    self.queue.asyncAfter(deadline: .now() + 5) { [weak self] in self?.connectTwitch() }
+                }
+            }
+        }
+    }
+
+    private func handleTwitch(_ text: String) {
+        guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+              let meta = message["metadata"] as? [String: Any], let kind = meta["message_type"] as? String else { return }
+        let payload = message["payload"] as? [String: Any] ?? [:]
+        switch kind {
+        case "session_welcome":
+            if let id = (payload["session"] as? [String: Any])?["id"] as? String { subscribeTwitch(session: id) }
+        case "session_reconnect":
+            // Twitch moves the connection; the subscriptions go along.
+            if let next = (payload["session"] as? [String: Any])?["reconnect_url"] as? String {
+                let old = twitchSocket
+                connectTwitch(to: next)
+                queue.asyncAfter(deadline: .now() + 10) { old?.cancel(with: .goingAway, reason: nil) }
+            }
+        case "notification":
+            guard let type = meta["subscription_type"] as? String, let event = payload["event"] as? [String: Any] else { return }
+            if let id = meta["message_id"] as? String {
+                if seen.contains(id) { return }
+                seen.insert(id)
+            }
+            func s(_ key: String) -> String {
+                if let v = event[key] as? String { return v }
+                if let n = event[key] as? NSNumber { return n.stringValue }
+                return ""
+            }
+            switch type {
+            case "channel.follow":
+                notify("follow", name: s("user_name"))
+            case "channel.subscribe":
+                notify("subscription", name: s("user_name"))
+            case "channel.subscription.message":
+                notify("subscription", name: s("user_name"), months: s("cumulative_months"),
+                       message: (event["message"] as? [String: Any])?["text"] as? String ?? "")
+            case "channel.cheer":
+                notify("bits", name: (event["is_anonymous"] as? Bool ?? false) ? "Anonymous" : s("user_name"), amount: s("bits"),
+                       message: s("message"))
+            case "channel.raid":
+                notify("raid", name: s("from_broadcaster_user_name"), amount: s("viewers"))
+            default:
+                break
+            }
+        default:
+            break
+        }
+    }
+
+    private func subscribeTwitch(session id: String) {
+        guard let twitch = twitch, let url = URL(string: "https://api.twitch.tv/helix/eventsub/subscriptions") else { return }
+        let me = twitch.userId
+        let wanted: [(String, String, [String: String])] = [
+            ("channel.follow", "2", ["broadcaster_user_id": me, "moderator_user_id": me]),
+            ("channel.subscribe", "1", ["broadcaster_user_id": me]),
+            ("channel.subscription.message", "1", ["broadcaster_user_id": me]),
+            ("channel.cheer", "1", ["broadcaster_user_id": me]),
+            ("channel.raid", "1", ["to_broadcaster_user_id": me]),
+        ]
+        for (type, version, condition) in wanted {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(twitch.token)", forHTTPHeaderField: "Authorization")
+            request.setValue(twitch.clientId, forHTTPHeaderField: "Client-Id")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "type": type, "version": version, "condition": condition,
+                "transport": ["method": "websocket", "session_id": id],
+            ])
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    private func notify(_ key: String, name: String, amount: String = "", months: String = "1", message: String = "") {
+        guard let template = texts[key] else { return }
+        add(Alert(title: fill(template, name: name.isEmpty ? "Someone" : name, amount: amount, months: months), message: message))
     }
 
     private func fill(_ template: String, name: String, amount: String, months: String) -> String {
