@@ -478,6 +478,16 @@ bool FlutterWindow::OnCreate() {
           }
           desktop::SetAppIcon(GetHandle(), sizes, pixels);
           result->Success();
+        } else if (method == "setShortcutIcon") {
+          // The shortcuts' icon (Start menu, desktop, pinned taskbar button) in the appearance's colours; none: the
+          // installed one.
+          std::vector<uint8_t> ico;
+          const auto got = args.find(flutter::EncodableValue("ico"));
+          if (got != args.end()) {
+            if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&got->second)) ico = *bytes;
+          }
+          desktop::SetShortcutIcon(ico, WideArgument(args, "name"));
+          result->Success();
         } else if (method == "hideToTray") {
           tray::HideWindow(GetHandle());
           result->Success();
