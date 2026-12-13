@@ -195,6 +195,12 @@ std::vector<std::wstring> InstalledFonts();
 // tray icon: nothing here touches the see-through glass.
 void SetAppIcon(HWND window, const std::vector<int>& sizes, const std::vector<std::vector<uint8_t>>& pixels);
 
+// The icon of the app's shortcuts (Start menu, desktop, and the taskbar's pinned button, which shows the shortcut's
+// icon rather than the window's): [ico] is the app's logo in the appearance's colours as an .ico file, saved as
+// %LOCALAPPDATA%\Destinova\app-icons\icon-<name>.ico; empty: the installed destinova.ico again. Only shortcuts that
+// start this destinova.exe are changed, on a thread of its own; Windows is then told to show the new icon.
+void SetShortcutIcon(const std::vector<uint8_t>& ico, const std::wstring& name);
+
 }  // namespace desktop
 
 #endif  // RUNNER_DESKTOP_H_

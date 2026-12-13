@@ -200,6 +200,11 @@ class Desktop {
     'pixels': [for (final icon in icons) icon.pixels],
   });
 
+  /// The icon of the app's shortcuts (Start menu, desktop and the pinned taskbar button, which shows its shortcut's
+  /// icon, not the window's): [ico] an .ico file's bytes, kept under [name] (the colour); null: the installed icon.
+  static Future<void> setShortcutIcon(Uint8List? ico, String name) =>
+      _call('setShortcutIcon', {'ico': ?ico, 'name': name});
+
   /// Hides the window into the system tray (the icon is put there if it isn't yet).
   static Future<void> hideToTray() => _call('hideToTray');
 
