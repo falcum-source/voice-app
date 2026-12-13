@@ -356,6 +356,8 @@ final class StreamOut: NSObject {
 
     /// Whether this device has a hardware HEVC encoder for that size.
     static func encodesHEVC(width: Int, height: Int) -> Bool {
+        // Asking for the hardware encoder by name needs iOS 17.4; older ones stay on H.264.
+        guard #available(iOS 17.4, *) else { return false }
         var session: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true] as CFDictionary
         let made = VTCompressionSessionCreate(
