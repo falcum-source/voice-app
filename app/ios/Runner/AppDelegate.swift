@@ -570,7 +570,7 @@ enum StreamOutBridge {
         map["armedAt"] = Date().timeIntervalSince1970
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
         // for the extension to lay over the screen.
-        for name in ["overlay", "badge"] {
+        for name in ["overlay", "badge", "alertImage"] {
           guard let target = file("stream_\(name).png") else { continue }
           try? FileManager.default.removeItem(at: target)
           if let png = map[name] as? FlutterStandardTypedData, (try? png.data.write(to: target, options: .atomic)) != nil {
@@ -589,6 +589,11 @@ enum StreamOutBridge {
         }
         showPicker(microphone: map["micButton"] as? Bool ?? false)
         result("armed")
+      case "testAlert":
+        // A made-up pop-up on the stream (StreamAlerts in the extension listens for this).
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "com.destinovacall.app.streamAlertTest" as CFString), nil, nil, true)
+        result(nil)
       case "disarm":
         if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }
         result(nil)

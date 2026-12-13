@@ -19,6 +19,7 @@ import HaishinKit
 import DestinovaStreamDenoise
 #endif
 import ReplayKit
+import UIKit
 import OSLog
 import VideoToolbox
 
@@ -324,7 +325,11 @@ final class StreamOut: NSObject {
             bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
             clean: (map["clean"] as? NSNumber)?.boolValue ?? true,
             picture: StreamPicture(width: width, height: height, fit: map["fit"] as? String ?? "stretch",
-                                   overlay: layer("overlay"), badge: layer("badge")),
+                                   overlay: layer("overlay"), badge: layer("badge"),
+                                   alerts: (map["alerts"] as? [String: Any]).flatMap {
+                                       StreamAlerts(config: $0, picture: (map["alertImage"] as? String).map { container.appendingPathComponent($0) },
+                                                    width: width, height: height)
+                                   }),
             container: container)
     }
 
@@ -363,6 +368,7 @@ final class StreamOut: NSObject {
         // The bitrate stays as chosen, as in OBS: lowering it whenever the connection hiccuped made the picture blocky.
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
+        picture.alerts?.start()
         queue.async {
             self.write()
             self.connection.connect(self.url)
@@ -401,6 +407,7 @@ final class StreamOut: NSObject {
     }
 
     private func close() {
+        picture.alerts?.stop()
         timer?.cancel()
         timer = nil
         connection.removeEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
@@ -486,6 +493,7 @@ final class StreamPicture {
     private let fit: String
     private let overlay: CIImage?
     private let badge: CIImage?
+    let alerts: StreamAlerts?
     private var firstFrame: Double?
     private let black: CIImage
     // No colour matching: the screen and the overlay's colours go out as they are, as in other streaming apps.
@@ -494,8 +502,9 @@ final class StreamPicture {
     private var format: CMVideoFormatDescription?
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
-    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?) {
+    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?) {
         size = CGSize(width: width, height: height)
+        self.alerts = alerts
         self.fit = fit
         black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(origin: .zero, size: size))
         self.overlay = StreamPicture.load(overlay, height: size.height)
@@ -555,10 +564,11 @@ final class StreamPicture {
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = image.composited(over: black)
         if let overlay = overlay { picture = overlay.composited(over: picture) }
-        if let badge = badge, case let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds, now.isFinite {
-            let start = firstFrame ?? now
-            firstFrame = start
-            let shown = StreamPicture.badgeShown(at: now - start)
+        let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        if now.isFinite, firstFrame == nil { firstFrame = now }
+        let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
+        if let badge = badge {
+            let shown = StreamPicture.badgeShown(at: elapsed)
             if shown >= 1 {
                 picture = badge.composited(over: picture)
             } else if shown > 0 {
@@ -571,6 +581,7 @@ final class StreamPicture {
                 picture = faded.composited(over: picture)
             }
         }
+        if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         var made: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) == kCVReturnSuccess, let out = made else { return nil }
         context.render(picture, to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: nil)
@@ -584,6 +595,273 @@ final class StreamPicture {
         CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: out, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result)
         return result
+    }
+}
+
+/// Pop-ups on the stream for follows, subscribers, members, donations, bits, raids and Super Chats, on Twitch and
+/// YouTube, from Streamlabs (its Socket API, with the socket token the person pasted in the app; lib/stream_alerts.dart).
+/// Drawn here, into the picture (StreamPicture), so they show wherever the stream goes. The app's "Test alert" button
+/// shows a made-up one (the Darwin notification below).
+final class StreamAlerts: NSObject {
+    static let testNotification = "com.destinovacall.app.streamAlertTest"
+
+    private struct Alert {
+        let title: String
+        let message: String
+    }
+
+    private let token: String
+    private let texts: [String: String]
+    private let color: UIColor
+    private let duration: Double
+    private let position: String
+    private let picture: UIImage?
+    private let size: CGSize
+    private let lock = NSLock()
+    private var waiting: [Alert] = []
+    private var showing: (image: CIImage, since: Double)?
+    private var seen = Set<String>()
+
+    private lazy var session = URLSession(configuration: .default)
+    private var socket: URLSessionWebSocketTask?
+    private var pinger: DispatchSourceTimer?
+    private var stopped = false
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.alerts")
+
+    init?(config: [String: Any], picture file: URL?, width: Int, height: Int) {
+        texts = config["texts"] as? [String: String] ?? [:]
+        guard !texts.isEmpty else { return nil }
+        token = (config["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let argb = (config["color"] as? NSNumber)?.uint32Value ?? 0xFF9B6BFF
+        color = UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
+                        blue: CGFloat(argb & 0xFF) / 255, alpha: 1)
+        duration = max(2, min(30, (config["duration"] as? NSNumber)?.doubleValue ?? 6))
+        position = config["position"] as? String ?? "top"
+        picture = file.flatMap { UIImage(contentsOfFile: $0.path) }
+        size = CGSize(width: width, height: height)
+        super.init()
+    }
+
+    func start() {
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), observer,
+            { _, observer, _, _, _ in
+                guard let observer = observer else { return }
+                Unmanaged<StreamAlerts>.fromOpaque(observer).takeUnretainedValue().test()
+            },
+            StreamAlerts.testNotification as CFString, nil, .deliverImmediately)
+        if !token.isEmpty { queue.async { self.connect() } }
+    }
+
+    func stop() {
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+            CFNotificationName(StreamAlerts.testNotification as CFString), nil)
+        queue.sync {
+            stopped = true
+            pinger?.cancel()
+            pinger = nil
+            socket?.cancel(with: .goingAway, reason: nil)
+            socket = nil
+        }
+    }
+
+    private func test() {
+        let template = texts["follow"] ?? texts.values.first ?? "{name} just followed!"
+        add(Alert(title: fill(template, name: "Destinova", amount: "$5.00", months: "3"), message: "This is a test alert"))
+    }
+
+    private func add(_ alert: Alert) {
+        lock.lock()
+        if waiting.count < 20 { waiting.append(alert) }
+        lock.unlock()
+    }
+
+    // MARK: Streamlabs (socket.io 2, Engine.IO 3, over a WebSocket)
+
+    private func connect() {
+        guard !stopped, var parts = URLComponents(string: "wss://sockets.streamlabs.com/socket.io/") else { return }
+        parts.queryItems = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "EIO", value: "3"),
+            URLQueryItem(name: "transport", value: "websocket"),
+        ]
+        guard let url = parts.url else { return }
+        let socket = session.webSocketTask(with: url)
+        self.socket = socket
+        socket.resume()
+        receive(socket)
+    }
+
+    private func receive(_ socket: URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                guard socket === self.socket, !self.stopped else { return }
+                switch result {
+                case .success(.string(let text)):
+                    self.handle(text, on: socket)
+                    self.receive(socket)
+                case .success:
+                    self.receive(socket)
+                case .failure:
+                    self.retry()
+                }
+            }
+        }
+    }
+
+    private func retry() {
+        pinger?.cancel()
+        pinger = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in self?.connect() }
+    }
+
+    private func handle(_ text: String, on socket: URLSessionWebSocketTask) {
+        if text.hasPrefix("0") {
+            // Opened: the client pings every pingInterval.
+            let info = (try? JSONSerialization.jsonObject(with: Data(text.dropFirst().utf8))) as? [String: Any]
+            let every = max(5.0, ((info?["pingInterval"] as? NSNumber)?.doubleValue ?? 25000) / 1000)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + every, repeating: every)
+            timer.setEventHandler { socket.send(.string("2")) { _ in } }
+            timer.resume()
+            pinger?.cancel()
+            pinger = timer
+        } else if text.hasPrefix("42") {
+            guard let list = (try? JSONSerialization.jsonObject(with: Data(text.dropFirst(2).utf8))) as? [Any],
+                  list.count >= 2, list[0] as? String == "event", let event = list[1] as? [String: Any] else { return }
+            received(event)
+        } else if text.hasPrefix("41") || text.hasPrefix("1") {
+            retry()
+        }
+    }
+
+    private func received(_ event: [String: Any]) {
+        guard let type = event["type"] as? String else { return }
+        let youtube = event["for"] as? String == "youtube_account"
+        let key = youtube && (type == "follow" || type == "subscription") ? "youtube_\(type)" : type
+        guard let template = texts[key] else { return }
+        let items = event["message"] as? [[String: Any]] ?? []
+        for item in items {
+            // Streamlabs sometimes sends the same event twice.
+            if let id = item["_id"] as? String ?? (item["id"] as? String) {
+                if seen.contains(id) { continue }
+                seen.insert(id)
+            }
+            func string(_ keys: [String]) -> String? {
+                for k in keys {
+                    if let s = item[k] as? String, !s.isEmpty { return s }
+                    if let n = item[k] as? NSNumber { return n.stringValue }
+                }
+                return nil
+            }
+            let name = string(["name", "from", "display_name"]) ?? "Someone"
+            let amount = string(["formatted_amount", "formattedAmount", "displayString", "raiders", "viewers", "amount"]) ?? ""
+            let months = string(["months"]) ?? "1"
+            let message = string(["message", "comment"]) ?? ""
+            add(Alert(title: fill(template, name: name, amount: amount, months: months), message: message))
+        }
+    }
+
+    private func fill(_ template: String, name: String, amount: String, months: String) -> String {
+        template.replacingOccurrences(of: "{name}", with: name)
+            .replacingOccurrences(of: "{amount}", with: amount)
+            .replacingOccurrences(of: "{months}", with: months)
+    }
+
+    // MARK: Drawing
+
+    /// The pop-up to lay over the picture at [time] (seconds), if one is showing.
+    func layer(at time: Double) -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let current = showing, time - current.since >= duration { showing = nil }
+        if showing == nil, !waiting.isEmpty {
+            let next = waiting.removeFirst()
+            if let image = draw(next) { showing = (image, time) }
+        }
+        guard let current = showing else { return nil }
+        let t = time - current.since
+        // Slides in and fades in over 0.4 s, fades out over the last 0.4 s.
+        let shown = CGFloat(max(0, min(1, t / 0.4, (duration - t) / 0.4)))
+        let e = current.image.extent
+        let margin = size.height * 0.05
+        let x = (size.width - e.width) / 2
+        let y: CGFloat
+        switch position {
+        case "bottom": y = margin
+        case "center": y = (size.height - e.height) / 2
+        default: y = size.height - margin - e.height
+        }
+        let slide = (1 - shown) * size.height * 0.04 * (position == "bottom" ? -1 : 1)
+        var image = current.image.transformed(by: CGAffineTransform(translationX: x - e.minX, y: y + slide - e.minY))
+        if shown < 1 {
+            image = image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: shown, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: shown),
+            ])
+        }
+        return image
+    }
+
+    /// The pop-up's card: the picture on the left, the title and the message on the right.
+    private func draw(_ alert: Alert) -> CIImage? {
+        let unit = size.height / 1080
+        let pad = 24 * unit
+        let pictureSize = picture == nil ? 0 : 150 * unit
+        let textWidth = min(size.width * 0.6, 1100 * unit) - pictureSize - pad * (picture == nil ? 2 : 3)
+        let title = NSAttributedString(string: alert.title, attributes: [
+            .font: UIFont.systemFont(ofSize: 46 * unit, weight: .heavy),
+            .foregroundColor: UIColor.white,
+        ])
+        let message = NSAttributedString(string: String(alert.message.prefix(200)), attributes: [
+            .font: UIFont.systemFont(ofSize: 30 * unit, weight: .medium),
+            .foregroundColor: UIColor.white.withAlphaComponent(0.85),
+        ])
+        let bound = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
+        let titleBox = title.boundingRect(with: bound, options: [.usesLineFragmentOrigin], context: nil).integral
+        let messageBox = alert.message.isEmpty
+            ? CGRect.zero
+            : message.boundingRect(with: CGSize(width: textWidth, height: 120 * unit), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil).integral
+        let gap = alert.message.isEmpty ? 0 : 8 * unit
+        let textHeight = titleBox.height + gap + messageBox.height
+        let height = max(pictureSize, textHeight) + pad * 2
+        let width = ceil(pad + (picture == nil ? 0 : pictureSize + pad) + max(titleBox.width, messageBox.width) + pad)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let card = UIGraphicsImageRenderer(size: CGSize(width: width, height: ceil(height)), format: format).image { _ in
+            let box = CGRect(x: 0, y: 0, width: width, height: ceil(height))
+            let shape = UIBezierPath(roundedRect: box.insetBy(dx: 2 * unit, dy: 2 * unit), cornerRadius: 22 * unit)
+            UIColor(white: 0.06, alpha: 0.88).setFill()
+            shape.fill()
+            color.setStroke()
+            shape.lineWidth = 4 * unit
+            shape.stroke()
+            var textX = pad
+            if let picture = picture {
+                let r = CGRect(x: pad, y: (height - pictureSize) / 2, width: pictureSize, height: pictureSize)
+                let s = picture.size
+                let fit = min(r.width / max(1, s.width), r.height / max(1, s.height))
+                let w = s.width * fit, h = s.height * fit
+                picture.draw(in: CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
+                textX = pad * 2 + pictureSize
+            }
+            let top = (height - textHeight) / 2
+            title.draw(with: CGRect(x: textX, y: top, width: textWidth, height: titleBox.height), options: [.usesLineFragmentOrigin], context: nil)
+            if !alert.message.isEmpty {
+                message.draw(with: CGRect(x: textX, y: top + titleBox.height + gap, width: textWidth, height: messageBox.height),
+                             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+            }
+        }
+        guard let cg = card.cgImage else { return nil }
+        return CIImage(cgImage: cg, options: [.colorSpace: NSNull()])
     }
 }
 

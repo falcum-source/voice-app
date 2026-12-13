@@ -17,6 +17,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart' show isAndroid, isIOS;
+import 'stream_alerts.dart';
 import 'stream_overlay.dart';
 
 /// Where to stream to.
@@ -216,6 +217,8 @@ class StreamOut extends ChangeNotifier {
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
       final layer = isIOS ? await StreamOverlay.instance.render(quality.width, quality.height) : null;
       final badge = isIOS ? await StreamOverlay.renderBadge(quality.width, quality.height) : null;
+      final alerts = isIOS ? await StreamAlerts.instance.forStream() : null;
+      final alertImage = alerts != null ? await StreamAlerts.instance.pictureBytes() : null;
       final answer = await _channel.invokeMethod<String>('start', {
         'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS) 'name': url.substring(cut + 1),
@@ -233,6 +236,8 @@ class StreamOut extends ChangeNotifier {
         if (layer != null) 'overlayRect': layer.rect,
         if (badge != null) 'badge': badge.png,
         if (badge != null) 'badgeRect': badge.rect,
+        'alerts': ?alerts,
+        'alertImage': ?alertImage,
       });
       if (answer == 'armed') {
         _watch();
@@ -253,6 +258,13 @@ class StreamOut extends ChangeNotifier {
       notifyListeners();
       return 'The stream didn’t start: $e';
     }
+  }
+
+  /// A made-up alert on the stream (iPhone, while live), to see how they look.
+  Future<void> testAlert() async {
+    try {
+      await _channel.invokeMethod('testAlert');
+    } catch (_) {}
   }
 
   Future<void> stop() async {

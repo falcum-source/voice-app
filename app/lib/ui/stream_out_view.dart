@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
+import 'stream_alerts_view.dart';
 import 'stream_overlay_editor.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
@@ -272,6 +273,13 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               subtitle: const Text('Pictures and text on top of your stream'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const StreamOverlayEditor())),
+            ),
+            ListTile(
+              leading: const Icon(Icons.notifications_active_outlined),
+              title: const Text('Alerts'),
+              subtitle: const Text('Pop-ups for follows, subs, donations and more, from Streamlabs'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const StreamAlertsScreen())),
             ),
           ]),
         const Padding(
