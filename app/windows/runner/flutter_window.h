@@ -20,8 +20,8 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
-  // Brings the window in front once it first shows. For a copy opened by the app itself (after an update, by the
-  // installer; or a restart), which Windows doesn't let come to the front on its own: left behind another window, the
+  // Brings the window in front once it first shows. For a copy not opened by a click (by the installer after an
+  // update, by Windows at sign-in, or a restart), which Windows doesn't let come to the front on its own: left behind another window, the
   // Windows acrylic glass shows as Windows' plain grey until the window is clicked.
   void ComeForwardOnFirstShow() { come_forward_ = true; }
 

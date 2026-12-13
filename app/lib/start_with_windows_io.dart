@@ -22,7 +22,9 @@ const _name = bool.fromEnvironment('TEST_APP') ? 'Destinova Test' : 'Destinova';
 /// Whether this app can open itself when Windows starts (the Windows app only, not the Store's copy).
 bool get canStartWithWindows => defaultTargetPlatform == TargetPlatform.windows && !storeApp;
 
-String get _command => '"${Platform.resolvedExecutable}"';
+// --startup: the window comes to the front once it shows (windows/runner/main.cpp). Windows leaves an app it opens at
+// sign-in behind other windows, where the Windows acrylic glass is drawn plain grey.
+String get _command => '"${Platform.resolvedExecutable}" --startup';
 
 T? _withKey<T>(String path, T Function(RegistryKey key) body, {required bool write}) {
   try {

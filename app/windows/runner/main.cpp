@@ -79,10 +79,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const std::string link = links::LinkArgument(command_line_arguments);
   bool restarting = false;
   bool opened_as_admin = false;
-  // The installer reopening the app after an update (installer.iss).
+  // The installer reopening the app after an update (installer.iss), or Windows opening it at sign-in
+  // (lib/start_with_windows_io.dart).
   bool updated = false;
   for (auto it = command_line_arguments.begin(); it != command_line_arguments.end();) {
-    if (*it == "--updated") {
+    if (*it == "--updated" || *it == "--startup") {
       updated = true;
       it = command_line_arguments.erase(it);
     } else if (*it == "--restart" || *it == "--as-admin") {
@@ -117,7 +118,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  // Opened by the installer or by the app itself, not by a click: Windows wouldn't put it in front by itself.
+  // Opened by the installer, by Windows at sign-in or by the app itself, not by a click: Windows wouldn't put it in front by itself.
   if (updated || restarting) window.ComeForwardOnFirstShow();
   // Where you left it last time (and maximised if it was); the first time, centred on the main screen.
   RECT bounds;
