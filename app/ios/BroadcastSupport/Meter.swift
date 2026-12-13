@@ -9,6 +9,46 @@ public final class BroadcastMeter {
     private var keyInterval = 0.0
     private var quality = "default"
 
+    private var lastSubmission: Double?
+    private var lastForced = -Double.infinity
+    private var requestedRecovery = false
+    private var forced = 0
+
+    public func recoverAfterUpload() {
+        lock.lock()
+        requestedRecovery = true
+        lock.unlock()
+    }
+
+    func forceKeyframe(at time: Double) -> Bool {
+        guard time.isFinite else { return false }
+        lock.lock()
+        defer { lastSubmission = time; lock.unlock() }
+        let gap = time - (lastSubmission ?? time)
+        guard gap > 0.12 || requestedRecovery else { return false }
+        requestedRecovery = false
+        // Avoid keyframe storms if ReplayKit stays at a very low frame rate.
+        guard time - lastForced >= 0.75 else { return false }
+        lastForced = time
+        forced += 1
+        return true
+    }
+
+    private var tap: ((CMSampleBuffer, Bool) -> Void)?
+
+    public func setVideoTap(_ callback: ((CMSampleBuffer, Bool) -> Void)?) {
+        lock.lock()
+        tap = callback
+        lock.unlock()
+    }
+
+    func copyVideo(_ sample: CMSampleBuffer, keyframe: Bool) {
+        lock.lock()
+        let callback = tap
+        lock.unlock()
+        callback?(sample, keyframe)
+    }
+
     func preference(_ accepted: Bool) {
         lock.lock()
         quality = accepted ? "accepted" : "unsupported"
@@ -52,6 +92,7 @@ public final class BroadcastMeter {
     public func report(seconds: Double) -> (text: String, issue: Bool) {
         lock.lock()
         defer {
+            forced = 0
             encoded = 0
             failures = 0
             muxed = 0
@@ -76,7 +117,7 @@ public final class BroadcastMeter {
         let text = String(format: "encoded %.1f fps, RTMP %.1f fps, video %.1f Mbit/s, failed %d, encoder pending %d peak %d, last key interval %.2f s, quality preference %@",
                       Double(encoded) / seconds, Double(muxed) / seconds, Double(videoBytes) * 8 / seconds / 1e6,
                       failures, pending, peak, keyInterval, quality)
-            + " | " + allocation + " | " + av
+            + " | " + allocation + ", recovery keys requested " + String(forced) + " | " + av
         return (text, issue)
     }
 }

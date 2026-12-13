@@ -316,10 +316,15 @@ struct BroadcastCadence {
 // still queued on the next reading, and the backlog is not draining.
 struct BroadcastBacklog {
     private var previous: Int64 = 0
+    private var congested = false
+    private(set) var recovered = false
 
     mutating func stalled(bytes: Int64, bitrate: Int) -> Bool {
         defer { previous = bytes }
         let threshold = Int64(max(bitrate, 1)) / 4
+        recovered = congested && bytes < threshold / 8
+        if recovered { congested = false }
+        if bytes >= threshold { congested = true }
         return previous >= threshold && bytes >= previous
     }
 }
@@ -330,6 +335,9 @@ struct ScreenMotion {
     private var last = [Int](repeating: 0, count: 16 * 9)
     private var initialized = false
     private var samples = 0, unchanged = 0, motion = 0
+    private var score = 0.0
+    private(set) var moving = false
+    private var fastFrames = 0
 
     mutating func sample(_ luma: (Int, Int) -> Int) {
         var changed = 0, difference = 0
@@ -344,15 +352,22 @@ struct ScreenMotion {
             samples += 1
             if changed == 0 { unchanged += 1 }
             motion += difference
+            // A single scene cut should not soften the next still frame. Use hysteresis
+            // so that short pauses in a pan do not alternate between sharp and soft.
+            score = 0.82 * score + 0.18 * min(24, Double(difference) / Double(last.count))
+            if score >= 7 { moving = true }
+            if score < 3 { moving = false }
+            if moving { fastFrames += 1 }
         }
         initialized = true
     }
 
     mutating func report() -> String {
-        defer { samples = 0; unchanged = 0; motion = 0 }
+        defer { samples = 0; unchanged = 0; motion = 0; fastFrames = 0 }
         guard samples > 0 else { return "screen motion unavailable" }
         return String(format: "similar screen samples %d/%d, mean luma change %.1f/255",
                       unchanged, samples, Double(motion) / Double(samples * last.count))
+            + ", fast motion frames " + String(fastFrames)
     }
 }
 
@@ -368,6 +383,122 @@ func compactBroadcast(_ lines: [String]) -> [String] {
     }
     kept.append(contentsOf: lines[i...])
     return kept
+}
+
+// Diagnostic video only. Use the same compressed access units and timestamps as
+// the RTMP muxer. Never wait for disk I/O on the transport or ReplayKit threads.
+private final class ComparisonClip {
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.clip", qos: .utility)
+    private let slots = DispatchSemaphore(value: 12)
+    private let done = DispatchGroup()
+    private let folder: URL
+    private let partial: URL
+    private let final: URL
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var start: Double?
+    private var finishing = false
+    private var remaining = 0
+    private let lock = NSLock()
+    private var message = "Waiting for video"
+    var status: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return message
+    }
+
+    init(container: URL) {
+        let directory = container.appendingPathComponent("ComparisonClips", isDirectory: true)
+        folder = directory
+        partial = directory.appendingPathComponent("current.partial")
+        final = directory.appendingPathComponent("Destinova-\(Int(Date().timeIntervalSince1970)).mov")
+    }
+
+    private func note(_ text: String) {
+        lock.lock()
+        message = text
+        lock.unlock()
+    }
+
+    func begin() {
+        done.enter()
+        BroadcastMeter.shared.setVideoTap { [weak self] sample, keyframe in
+            guard let self else { return }
+            guard self.slots.wait(timeout: .now()) == .success else {
+                BroadcastMeter.shared.setVideoTap(nil)
+                self.queue.async { self.finish("Storage was too slow") }
+                return
+            }
+            self.queue.async {
+                defer { self.slots.signal() }
+                self.append(sample, keyframe: keyframe)
+            }
+        }
+    }
+
+    private func append(_ sample: CMSampleBuffer, keyframe: Bool) {
+        guard !finishing else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard pts.seconds.isFinite else { return }
+        if writer == nil {
+            guard keyframe, let format = CMSampleBufferGetFormatDescription(sample) else { return }
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: partial)
+                let output = try AVAssetWriter(outputURL: partial, fileType: .mov)
+                let track = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+                track.expectsMediaDataInRealTime = true
+                guard output.canAdd(track) else { return finish("Unsupported video format") }
+                output.add(track)
+                output.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+                guard output.startWriting() else { return finish("Could not start writing") }
+                output.startSession(atSourceTime: pts)
+                writer = output
+                input = track
+                start = pts.seconds
+                note("Recording the comparison clip")
+            } catch { return finish("Could not create the clip") }
+        }
+        guard let input, let start else { return }
+        if pts.seconds - start >= 180 { return finish() }
+        if remaining <= 0 {
+            let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+            if let free, free < 150_000_000 { return finish("Low storage") }
+            remaining = 120
+        }
+        remaining -= 1
+        guard input.isReadyForMoreMediaData, input.append(sample) else { return finish("Storage was too slow") }
+    }
+
+    private func finish(_ reason: String? = nil) {
+        guard !finishing else { return }
+        finishing = true
+        BroadcastMeter.shared.setVideoTap(nil)
+        guard let writer, writer.status == .writing else {
+            try? FileManager.default.removeItem(at: partial)
+            note(reason ?? "No comparison clip was saved")
+            done.leave()
+            return
+        }
+        input?.markAsFinished()
+        writer.finishWriting {
+            defer { self.done.leave() }
+            if writer.status == .completed,
+               (try? FileManager.default.moveItem(at: self.partial, to: self.final)) != nil {
+                self.note(reason.map { "Short clip saved (\($0))" } ?? "Comparison clip saved")
+            } else {
+                try? FileManager.default.removeItem(at: self.partial)
+                self.note("Could not save the comparison clip")
+            }
+        }
+    }
+
+    func stop() {
+        BroadcastMeter.shared.setVideoTap(nil)
+        queue.async { self.finish() }
+        // iOS may terminate the extension immediately after broadcastFinished returns.
+        if done.wait(timeout: .now() + 1.5) == .timedOut { note("Finishing the comparison clip") }
+    }
 }
 
 /// Streaming the screen to Twitch, YouTube or another RTMP server, straight from this extension with HaishinKit
@@ -399,6 +530,7 @@ final class StreamOut: NSObject {
     private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
+    private let clip: ComparisonClip?
 
     private let connection = RTMPConnection()
     private lazy var stream = RTMPStream(connection: connection)
@@ -438,7 +570,9 @@ final class StreamOut: NSObject {
             bitrate: number("bitrate", 3_500_000), mic: (map["mic"] as? NSNumber)?.boolValue ?? true,
             clean: (map["clean"] as? NSNumber)?.boolValue ?? true,
             hevc: (map["hevc"] as? NSNumber)?.boolValue ?? false,
-            picture: StreamPicture(width: width, height: height, fit: map["fit"] as? String ?? "stretch",
+            picture: StreamPicture(width: width, height: height,
+                                   motionFilter: map["motionFilter"] as? Bool == true,
+                                   fit: map["fit"] as? String ?? "stretch",
                                    overlay: layer("overlay"), badge: layer("badge"),
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
                                        StreamAlerts(config: $0, picture: (map["alertImage"] as? String).map { container.appendingPathComponent($0) },
@@ -447,11 +581,12 @@ final class StreamOut: NSObject {
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
                                        StreamCamera(config: $0, streamHeight: CGFloat(height))
                                    }),
-            container: container)
+            recordClip: map["recordClip"] as? Bool == true, container: container)
     }
 
     private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool, hevc: Bool,
-                 picture: StreamPicture, container: URL) {
+                 picture: StreamPicture, recordClip: Bool, container: URL) {
+        clip = recordClip ? ComparisonClip(container: container) : nil
         self.picture = picture
         self.url = url
         self.name = name
@@ -510,10 +645,12 @@ final class StreamOut: NSObject {
         // The bitrate stays as chosen, as in OBS: lowering it whenever the connection hiccuped made the picture blocky.
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
+        clip?.begin()
+        picture.prepareBadge()
         picture.alerts?.start()
         picture.cameras.forEach { $0.start() }
         let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
-            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, Rec. 709 video range, microphone noise removal \(voiceClean ? "on" : "off"), "
+            + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, motion filter \(picture.motionFilter ? "on" : "off"), Rec. 709 video range, microphone noise removal \(voiceClean ? "on" : "off"), "
             + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
         queue.async {
             self.writeStats(header: header)
@@ -539,6 +676,7 @@ final class StreamOut: NSObject {
             guard !stopped else { return }
             stopped = true
             state = "off"
+            clip?.stop()
             write()
             close()
         }
@@ -611,6 +749,7 @@ final class StreamOut: NSObject {
                 : "\(place) didn't accept the stream. Check the stream key."
             stopped = true
             state = "off"
+            clip?.stop()
             write(error: message)
             close()
             onEnd?(message)
@@ -655,6 +794,7 @@ final class StreamOut: NSObject {
         }
         let queued = max(0, connection.broadcastQueueBytes)
         let stalled = state == "live" && backlog.stalled(bytes: queued, bitrate: bitrate)
+        if state == "live", backlog.recovered { BroadcastMeter.shared.recoverAfterUpload() }
         if stalled {
             connection.disconnectStalledBroadcast(threshold: Int64(bitrate) / 4)
         } else if state == "live", queued < Int64(bitrate) / 8 {
@@ -717,6 +857,7 @@ final class StreamOut: NSObject {
     private func write(error: String? = nil) {
         var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
         if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
+        if let clip { map["clip"] = clip.status }
         if let error = error { map["error"] = error }
         if let data = try? JSONSerialization.data(withJSONObject: map) {
             try? data.write(to: statusFile, options: .atomic)
@@ -732,6 +873,10 @@ final class StreamOut: NSObject {
 final class StreamPicture {
     private let size: CGSize
     private let fit: String
+    let motionFilter: Bool
+    private var coolingFrames = 0
+    private var filtered = 0
+    private var fallbackFrames = 0
     private let overlay: CIImage?
     private let badge: CIImage?
     let alerts: StreamAlerts?
@@ -761,12 +906,13 @@ final class StreamPicture {
     private var format: CMVideoFormatDescription?
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
-    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
+    init(width: Int, height: Int, motionFilter: Bool, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
          cameras: [StreamCamera] = []) {
         size = CGSize(width: width, height: height)
         self.alerts = alerts
         self.cameras = cameras
         self.fit = fit
+        self.motionFilter = motionFilter
         black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(origin: .zero, size: size))
         self.overlay = StreamPicture.load(overlay, height: size.height)
         self.badge = StreamPicture.load(badge, height: size.height)
@@ -810,6 +956,17 @@ final class StreamPicture {
         return t < badgeLength ? t : nil
     }
     private static let badgeLength = 12.0
+
+    // Warm up the fade and sweep kernels on the small badge, before the first live frame.
+    func prepareBadge() {
+        guard let badge else { return }
+        autoreleasepool {
+            for t in [0.35, 1.3] {
+                let image = badgeFrame(badge, at: t)
+                _ = context.createCGImage(image, from: image.extent.integral)
+            }
+        }
+    }
 
     /// The badge as it looks [t] seconds into its showing: it slides in from the right and fades in (0.7 s, easing
     /// out), a light sweeps across it once, and it slides back out and fades at the end.
@@ -891,10 +1048,13 @@ final class StreamPicture {
             drawTotal = 0
             drawWorst = 0
             pressureEvents = 0
+            filtered = 0
+            fallbackFrames = 0
             statsLock.unlock()
         }
         let issue = cadence.hasIssue || pressureEvents > 0
         let details = cadence.report() + " | " + motion.report() + " | memory warnings " + String(pressureEvents)
+            + ", filtered " + String(filtered) + ", lighter scaling " + String(fallbackFrames)
         return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst, details, issue)
     }
 
@@ -920,6 +1080,8 @@ final class StreamPicture {
         } else {
             let ms = (CACurrentMediaTime() - began) * 1000
             statsLock.lock()
+            // Reduce work briefly after a long render. Never change the frame rate or bitrate.
+            if ms > 1500 / Double(fps) { coolingFrames = fps / 2 }
             framesOut += 1
             drawTotal += ms
             drawWorst = max(drawWorst, ms)
@@ -927,6 +1089,9 @@ final class StreamPicture {
         }
         return made
     }
+
+    // A unit-sum kernel on the screen only. The camera, text and overlays stay unfiltered.
+    private static let motionWeights = CIVector(values: [0, 0.06, 0, 0.06, 0.76, 0.06, 0, 0.06, 0], count: 9)
 
     // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
     static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
@@ -951,7 +1116,26 @@ final class StreamPicture {
         let w = e.width * sx, h = e.height * sy
         // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
         image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-        if sx == 1, sy == 1 {
+        let light = coolingFrames > 0
+        if light { coolingFrames -= 1 }
+        statsLock.lock()
+        let smooth = motionFilter && motion.moving
+        statsLock.unlock()
+        if smooth || light {
+            // Avoid amplifying fine moving textures with Lanczos. Spend fewer bits
+            // on shimmer so the encoder can preserve larger shapes and edges.
+            image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy),
+                                      highQualityDownsample: !light && min(sx, sy) < 0.8)
+            if smooth && !light {
+                let bounds = image.extent
+                image = image.clampedToExtent().applyingFilter("CIConvolution3X3", parameters: [
+                    "inputWeights": StreamPicture.motionWeights, "inputBias": 0
+                ]).cropped(to: bounds)
+            }
+            statsLock.lock()
+            if light { fallbackFrames += 1 } else { filtered += 1 }
+            statsLock.unlock()
+        } else if sx == 1, sy == 1 {
             // Already the right size.
         } else if StreamPicture.sharpScaling {
             // Extend the edge before filtering so a moving border never blends with transparent black.
@@ -972,7 +1156,8 @@ final class StreamPicture {
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
         if let badge = badge, let t = StreamPicture.badgeTime(at: elapsed) {
-            picture = badgeFrame(badge, at: t).composited(over: picture)
+            let layer = t >= 1.8 && t <= StreamPicture.badgeLength - 0.6 ? badge : badgeFrame(badge, at: t)
+            picture = layer.composited(over: picture)
         }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         var made: CVPixelBuffer?
@@ -1035,14 +1220,17 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     private let frameLock = NSLock()
     private var latest: CIImage?
     private var generation: UInt64 = 0
-    // Accessed only from the drawing thread. Cache the small inset across repeated screen frames.
+    private let resizeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.inset", qos: .userInitiated)
+    private var insetPool: CVPixelBufferPool?
+    private var resizing = false
     private var cachedGeneration: UInt64 = 0
-    private var inset: CVPixelBuffer?
     private var cachedLayer: CIImage?
 
     func clearLayer() {
+        frameLock.lock()
         cachedLayer = nil
-        inset = nil
+        frameLock.unlock()
+        resizeQueue.async { [weak self] in self?.insetPool = nil }
     }
 
     init?(config: [String: Any], streamHeight: CGFloat) {
@@ -1097,9 +1285,11 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         frameLock.lock()
         let image = latest
         let version = generation
+        let ready = cachedLayer
+        let reuse = resizing || (cachedGeneration == version && ready != nil)
         frameLock.unlock()
-        if version == cachedGeneration, let cachedLayer { return cachedLayer }
-        guard let image = image else { return nil }
+        guard let image else { return nil }
+        if reuse { return ready }
         let e = image.extent
         guard e.width > 0, e.height > 0 else { return nil }
         let scale = max(rect.width / e.width, rect.height / e.height)
@@ -1110,24 +1300,44 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: scale < 0.75)
             .transformed(by: CGAffineTransform(translationX: (rect.width - w) / 2, y: (rect.height - h) / 2))
             .cropped(to: local)
-        // Avoid allocating a second full-screen surface for a large camera. Render small insets once
-        // per camera frame instead of re-scaling a 1080p source on every 60 Hz screen update.
+        // A single outstanding resize, never a queue of decoded camera frames.
+        // Keep displaying the last completed inset while the next one is prepared.
         guard scale < 1, rect.width * rect.height <= 960 * 540 else {
-            clearLayer()
             return scaled.transformed(by: offset)
         }
-        if inset == nil {
-            let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-                                        kCVPixelBufferMetalCompatibilityKey as String: true]
-            CVPixelBufferCreate(kCFAllocatorDefault, Int(rect.width), Int(rect.height), kCVPixelFormatType_32BGRA,
-                                attrs as CFDictionary, &inset)
+        frameLock.lock()
+        resizing = true
+        frameLock.unlock()
+        resizeQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.frameLock.lock()
+                self.resizing = false
+                self.frameLock.unlock()
+            }
+            if self.insetPool == nil {
+                let attrs: [String: Any] = [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(local.width),
+                    kCVPixelBufferHeightKey as String: Int(local.height)
+                ]
+                CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &self.insetPool)
+            }
+            var buffer: CVPixelBuffer?
+            let limit = [kCVPixelBufferPoolAllocationThresholdKey as String: 3] as CFDictionary
+            guard let pool = self.insetPool,
+                  CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, limit, &buffer) == kCVReturnSuccess,
+                  let inset = buffer else { return }
+            context.render(scaled, to: inset, bounds: local, colorSpace: StreamPicture.colorSpace)
+            let layer = CIImage(cvPixelBuffer: inset, options: [.colorSpace: StreamPicture.colorSpace]).transformed(by: offset)
+            self.frameLock.lock()
+            self.cachedLayer = layer
+            self.cachedGeneration = version
+            self.frameLock.unlock()
         }
-        guard let inset else { return scaled.transformed(by: offset) }
-        cachedLayer = nil
-        context.render(scaled, to: inset, bounds: local, colorSpace: StreamPicture.colorSpace)
-        cachedLayer = CIImage(cvPixelBuffer: inset, options: [.colorSpace: StreamPicture.colorSpace]).transformed(by: offset)
-        cachedGeneration = version
-        return cachedLayer
+        return ready ?? scaled.transformed(by: offset)
     }
 
     // MARK: Signalling (VDO.Ninja's WebSocket)

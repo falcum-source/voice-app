@@ -22,6 +22,7 @@
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		B409B4F9BA70AFB983200E8E /* SocketConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 536F81AFDE7A7688E18FF50F /* SocketConnection.swift */; };
+		00D3571A1234567890ABCDEF /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 00D3571A1234567890ABCDE0 /* PrivacyInfo.xcprivacy */; };
 		BC425CA0C1FE6C8C354CF8BA /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 122E4CEE6F135755D8DD8D5C /* SampleHandler.swift */; };
 		CA81E85FBB7B3DF0B6A504B7 /* Atomic.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA8CF0AFC3EECBDC17034C3 /* Atomic.swift */; };
 		D03E4DD173D0B57023D1E50A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EC599F7FCDF21B930B22522A /* Foundation.framework */; };
@@ -95,6 +96,7 @@
 
 /* Begin PBXFileReference section */
 		0C7064F2ECDD4DE2EF3A7DA2 /* Broadcast.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Broadcast.entitlements; sourceTree = "<group>"; };
+		00D3571A1234567890ABCDE0 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		122E4CEE6F135755D8DD8D5C /* SampleHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				3B2513BBF4024C454DBA0F57 /* Broadcast.xcconfig */,
 				8F323F6E62655DA1C00AFF5B /* Info.plist */,
 				0C7064F2ECDD4DE2EF3A7DA2 /* Broadcast.entitlements */,
+				00D3571A1234567890ABCDE0 /* PrivacyInfo.xcprivacy */,
 				122E4CEE6F135755D8DD8D5C /* SampleHandler.swift */,
 				79A4A8444F090A1B4C777258 /* SampleUploader.swift */,
 				536F81AFDE7A7688E18FF50F /* SocketConnection.swift */,
@@ -448,6 +451,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				00D3571A1234567890ABCDEF /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
