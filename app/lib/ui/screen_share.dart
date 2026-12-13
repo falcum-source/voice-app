@@ -227,7 +227,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       setState(() {
         _canH265 = h265;
         _canAv1 = av1;
-        _canBetter = isTestApp ? h265 || av1 : (VoiceController.testingH265 ? h265 : av1);
+        _canBetter = h265 || av1;
       });
     }());
   }
@@ -441,11 +441,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               Text(
                 isTestApp && VoiceController.testCodec != ScreenCodec.auto
                     ? '${VoiceController.testCodec.note}. Check the codec in the stream statistics on both computers.'
-                    : VoiceController.testingH265
-                    ? 'H.265 trial library: your screen goes out in H.265. Check the stream statistics for H.265 on '
-                          'both computers.'
                     : 'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
-                          '${isTestApp ? 'else H.265 the same way, ' : ''}H.264 otherwise. It follows who watches while '
+                          'else H.265 the same way, H.264 otherwise. It follows who watches while '
                           'you’re live.',
                 style: const TextStyle(color: mutedText, fontSize: 12),
               ),

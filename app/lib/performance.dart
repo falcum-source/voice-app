@@ -1038,8 +1038,6 @@ class PerformanceRecorder extends ChangeNotifier {
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
       const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
-          : VoiceController.testingH265
-          ? 'codec H.265 (the H.265 trial library)'
           : 'codec chosen by the app',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');

@@ -59,6 +59,6 @@ foreach ($tag in $tags) {
   Write-Host "Added trial WebRTC library $added`: $tag$commit"
 }
 if ($added -gt 0) {
-  $usualTag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-bitrate-cap' }
+  $usualTag = if ($env:WEBRTC_TAG) { $env:WEBRTC_TAG } else { 'webrtc-win-h265-playback' }
   Set-Content (Join-Path $release 'webrtc-usual-test.txt') (Get-TestNote $usualTag) -NoNewline
 }

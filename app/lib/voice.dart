@@ -1646,15 +1646,6 @@ class VoiceController extends ChangeNotifier {
           _playStuck[pub.sid] = (packets: packets, times: times);
           if (times >= 3 && packets > 100 || nothing >= 4) {
             final codec = pub.mimeType.toLowerCase().substring(6);
-            // Keep the trial on HEVC so an H.264 republish cannot mask a failed test.
-            if (codec == 'h265' && testingH265) {
-              playTrouble = 'H.265 trial had no picture after $packets packets '
-                  '(${v?['decoderImplementation'] ?? 'no decoder'}). Staying on H.265.';
-              debugPrint('Watching: $playTrouble');
-              _playChecked.add(pub.sid);
-              notifyListeners();
-              continue;
-            }
             _wontPlay.add(codec);
             playTrouble = nothing >= 4
                 ? '${_codecName(codec)} never arrived here (the voice server sends it only to an app that takes '
@@ -2202,12 +2193,6 @@ class VoiceController extends ChangeNotifier {
 
   static const _testApp = bool.fromEnvironment('TEST_APP');
 
-  /// The H.265 trial library (webrtc-win-h265-playback) runs: with [testCodec] on Automatic, the screen goes out in
-  /// H.265, also on a graphics card that makes AV1, and stays H.265 when it fails so the test shows it.
-  static bool get testingH265 => WebRtcLibrary.trials.any(
-    (t) => t.id == WebRtcLibrary.inUse && t.name.startsWith('webrtc-win-h265-playback'),
-  );
-
   /// The codec a tester picked in Go live (test apps only; saved on this device). Everyone else: [ScreenCodec.auto].
   static ScreenCodec testCodec = ScreenCodec.auto;
 
@@ -2224,14 +2209,15 @@ class VoiceController extends ChangeNotifier {
   /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first: the best one this
   /// computer's graphics card makes, the voice server takes and everyone watching plays, and H.264 otherwise. Only one
   /// stream ever goes out: while someone watches who can't play it, the screen is shared in a codec they all play
-  /// instead (see [_checkScreenCodec]). H.265 only for testers (the H.265 trial library, or picked in Go live); a test
-  /// app's Automatic falls back to H.265 before H.264 when someone watching can't play AV1 (the iPhone, which plays
-  /// H.265 on its video hardware and AV1 only on the processor).
+  /// instead (see [_checkScreenCodec]). Automatic: AV1, else H.265 (e.g. someone watching can't play AV1, like the
+  /// iPhone, which plays H.265 on its video hardware and AV1 only on the processor, or a graphics card without an AV1
+  /// encoder), else H.264. The usual Windows library (webrtc-win-h265-playback) encodes and plays all three. Testers
+  /// can pick one in Go live ([testCodec]).
   static List<String> get _autoCodecs => switch (_testApp ? testCodec : ScreenCodec.auto) {
     ScreenCodec.av1 => const ['av1'],
     ScreenCodec.h265 => const ['h265'],
     ScreenCodec.h264 => const [],
-    ScreenCodec.auto => testingH265 ? const ['h265'] : (_testApp ? const ['av1', 'h265'] : const ['av1']),
+    ScreenCodec.auto => const ['av1', 'h265'],
   };
 
   /// A tester's H.265 share that fails stays H.265 (kept for the stream statistics and report) instead of switching
