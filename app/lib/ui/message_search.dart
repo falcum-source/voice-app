@@ -9,10 +9,11 @@
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox, ClipRRectLayer, BoxHitTestResult, LayerHandle;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -33,31 +34,123 @@ import 'swipe_back.dart';
 
 /// Opens the search, for [chat] if one is open (then its messages are searched too; in a server, the whole server's
 /// as well). A bar like Spotlight's, near the top in the middle; on a phone, on top of the keyboard.
-Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: 'Close search',
-  barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
-  transitionDuration: const Duration(milliseconds: 320),
-  pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context),
-  // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
-  // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
-  transitionBuilder: (context, animation, _, child) {
-    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
-    final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
-    return FadeTransition(
-      opacity: fade,
-      child: SlideTransition(
-        position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
-        child: ScaleTransition(
-          scale: Tween(begin: .97, end: 1.0).animate(curved),
-          alignment: Alignment.topCenter,
-          child: child,
-        ),
-      ),
+///
+/// With [from] (the search bar in Home's header, in global coordinates), it opens where that bar is instead: the
+/// panel grows out of the bar, down and to the right, and stays at the top left.
+Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat? chat, {Rect? from}) =>
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close search',
+      barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
+      transitionDuration: Duration(milliseconds: from == null ? 320 : 360),
+      pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context, from: from),
+      // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
+      // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
+      // From the bar: the panel's own growth is in [_Grow]; here it only fades in, quickly.
+      transitionBuilder: (context, animation, _, child) {
+        if (from != null) {
+          return FadeTransition(
+            opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .35, curve: Curves.easeOut)),
+            child: child,
+          );
+        }
+        final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutQuart, reverseCurve: Curves.easeInCubic);
+        final fade = CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Curves.easeOut));
+        return FadeTransition(
+          opacity: fade,
+          child: SlideTransition(
+            position: Tween(begin: const Offset(0, -.04), end: Offset.zero).animate(curved),
+            child: ScaleTransition(
+              scale: Tween(begin: .97, end: 1.0).animate(curved),
+              alignment: Alignment.topCenter,
+              child: child,
+            ),
+          ),
+        );
+      },
     );
-  },
-);
+
+/// The search panel growing out of the bar it was opened from: the panel is laid out at its full size (so nothing in
+/// it moves or wraps while it grows) and shown clipped, from the bar's size at [t] 0 to its own at 1, from the top
+/// left.
+class _Grow extends SingleChildRenderObjectWidget {
+  const _Grow({required this.t, required this.from, required this.radius, super.child});
+  final double t;
+  final Size from;
+  final double radius;
+
+  @override
+  _RenderGrow createRenderObject(BuildContext context) => _RenderGrow(t, from, radius);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderGrow render) => render
+    ..t = t
+    ..from = from
+    ..radius = radius;
+}
+
+class _RenderGrow extends RenderProxyBox {
+  _RenderGrow(this._t, this._from, this._radius);
+  double _t;
+  Size _from;
+  double _radius;
+  set t(double v) {
+    if (v == _t) return;
+    _t = v;
+    markNeedsLayout();
+  }
+
+  set from(Size v) {
+    if (v == _from) return;
+    _from = v;
+    markNeedsLayout();
+  }
+
+  set radius(double v) {
+    if (v == _radius) return;
+    _radius = v;
+    markNeedsPaint();
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    child.layout(constraints.loosen(), parentUsesSize: true);
+    final full = child.size;
+    size = constraints.constrain(
+      Size(lerpDouble(math.min(_from.width, full.width), full.width, _t)!, lerpDouble(math.min(_from.height, full.height), full.height, _t)!),
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      (Offset.zero & size).contains(position) && super.hitTestChildren(result, position: position);
+
+  final _clip = LayerHandle<ClipRRectLayer>();
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_t >= 1) {
+      _clip.layer = null;
+      return super.paint(context, offset);
+    }
+    _clip.layer = context.pushClipRRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(_radius)),
+      super.paint,
+      oldLayer: _clip.layer,
+    );
+  }
+
+  @override
+  void dispose() {
+    _clip.layer = null;
+    super.dispose();
+  }
+}
 
 /// How many results the search shows on a phone under All (Settings → Appearance → Search): 3, 4 or 5.
 class SearchResults {
@@ -337,9 +430,12 @@ int _scoreOf(String query, Iterable<String> names) {
 }
 
 class _Search extends StatefulWidget {
-  const _Search({required this.state, required this.chat, required this.outer});
+  const _Search({required this.state, required this.chat, required this.outer, this.from});
   final AppState state;
   final ChannelChat? chat;
+
+  /// The bar it was opened from, if any (see [showMessageSearch]): then it sits there, at the top left.
+  final Rect? from;
 
   /// Where the search was opened from: its navigator opens what's picked.
   final BuildContext outer;
@@ -1168,6 +1264,7 @@ class _SearchState extends State<_Search> {
         ),
       ),
     );
+    if (widget.from case final from?) return _fromBar(box, from, radius.topLeft.x, keyboard, safe, screen, wide);
     if (wide) {
       return SafeArea(
         child: Align(
@@ -1204,6 +1301,43 @@ class _SearchState extends State<_Search> {
           child: box,
         ),
       ),
+    );
+  }
+
+  /// Opened from the search bar in Home's header: at that bar's top left, growing out of it, wider than it to the
+  /// right and down to the keyboard (phone) or two thirds of the way down (computer).
+  Widget _fromBar(Widget box, Rect from, double radius, double keyboard, EdgeInsets safe, Size screen, bool wide) {
+    const gap = 8.0;
+    final left = from.left.clamp(gap, math.max(gap, screen.width - 200)).toDouble();
+    final top = math.max(safe.top + 4, from.top - 6);
+    final width = math.max(from.width, math.min(wide ? 560.0 : double.infinity, screen.width - left - gap));
+    double height;
+    if (wide) {
+      height = screen.height * .66;
+    } else {
+      // As in the middle: the keyboard comes up only after the animation, so until then where it was last time.
+      _keyboardSeen = math.max(_keyboardSeen, keyboard);
+      final bottom = math.max(math.max(_keyboardSeen, _keyboardHeight), safe.bottom) + gap;
+      height = math.max(120.0, screen.height - top - bottom);
+    }
+    final shown = ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation;
+    final grow = CurvedAnimation(parent: shown, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return Stack(
+      children: [
+        Positioned(
+          left: left,
+          top: top,
+          width: width,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: height),
+            child: AnimatedBuilder(
+              animation: grow,
+              builder: (context, child) => _Grow(t: grow.value, from: from.size, radius: radius, child: child),
+              child: box,
+            ),
+          ),
+        ),
+      ],
     );
   }
 

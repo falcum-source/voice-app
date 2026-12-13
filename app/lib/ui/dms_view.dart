@@ -41,9 +41,15 @@ class _HomeSearchBar extends StatelessWidget {
     valueListenable: SearchShortcut.key,
     builder: (context, key, _) {
       final tip = key == null ? 'Search' : 'Search (${key.label})';
-      void open() => unawaited(showMessageSearch(context, state, null));
       return LayoutBuilder(
         builder: (context, box) {
+          // The search opens right here, growing out of this bar, rather than in the middle as Ctrl+F's does.
+          void open() {
+            final bar = context.findRenderObject();
+            final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
+            unawaited(showMessageSearch(context, state, null, from: from));
+          }
+
           if (box.maxWidth < 96) {
             return IconButton(tooltip: tip, onPressed: open, icon: const Icon(Icons.search));
           }

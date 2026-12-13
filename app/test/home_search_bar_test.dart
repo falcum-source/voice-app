@@ -52,9 +52,14 @@ void main() {
     await _home(tester, 300);
     expect(find.text('Search'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
+    final bar = tester.getTopLeft(find.text('Search'));
     await tester.tap(find.text('Search'));
     await _frames(tester);
     expect(find.byType(TextField), findsOneWidget);
+    // It opens where the bar is, at the top left, not in the middle as Ctrl+F's does.
+    final field = tester.getTopLeft(find.byType(TextField));
+    expect((field.dy - bar.dy).abs(), lessThan(30));
+    expect(field.dx, lessThan(300));
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 1));
   });
