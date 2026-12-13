@@ -619,8 +619,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if ((message == WM_SIZE && wparam == SIZE_MINIMIZED) || (message == WM_SHOWWINDOW && !wparam)) {
     SetTimer(hwnd, kTrimMemoryTimer, 10 * 1000, nullptr);
   }
+  // Behind another window (a game in front): the same after 30 seconds. Back in front, the timer stops.
+  if (message == WM_ACTIVATE) {
+    if (LOWORD(wparam) == WA_INACTIVE) {
+      SetTimer(hwnd, kTrimMemoryTimer, 30 * 1000, nullptr);
+    } else {
+      KillTimer(hwnd, kTrimMemoryTimer);
+    }
+  }
   if (message == WM_TIMER && wparam == kTrimMemoryTimer) {
-    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetForegroundWindow() != hwnd) {
       SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
       SetTimer(hwnd, kTrimMemoryTimer, 10 * 60 * 1000, nullptr);
     } else {
