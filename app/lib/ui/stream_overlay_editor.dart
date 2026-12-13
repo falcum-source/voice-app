@@ -8,14 +8,26 @@ import 'package:material_ui/material_ui.dart';
 import '../stream_overlay.dart';
 import 'theme.dart';
 
-class StreamOverlayEditor extends StatefulWidget {
+/// The layout on a page of its own.
+class StreamOverlayEditor extends StatelessWidget {
   const StreamOverlayEditor({super.key});
 
   @override
-  State<StreamOverlayEditor> createState() => _StreamOverlayEditorState();
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Stream layout')),
+    body: ListView(padding: const EdgeInsets.all(16), children: const [StreamLayoutPanel()]),
+  );
 }
 
-class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
+/// The layout's preview and its buttons, also at the top of Settings → Stream to Twitch or YouTube.
+class StreamLayoutPanel extends StatefulWidget {
+  const StreamLayoutPanel({super.key});
+
+  @override
+  State<StreamLayoutPanel> createState() => _StreamLayoutPanelState();
+}
+
+class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   final overlay = StreamOverlay.instance;
   OverlayItem? selected;
   String? folder;
@@ -61,6 +73,52 @@ class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
       return;
     }
     setState(() => selected = item);
+  }
+
+  bool loadingWeb = false;
+
+  Future<void> _addWeb() async {
+    final field = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add a web page'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: field,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: const InputDecoration(hintText: 'https://…'),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'A browser overlay, like in OBS (laid out at 1920x1080). It’s drawn when you add it and again each '
+              'time you go live: the stream shows that picture, so things that move or pop up on the page later '
+              '(alerts, chat) don’t show. Use Alerts for pop-ups.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, field.text), child: const Text('Add')),
+        ],
+      ),
+    );
+    field.dispose();
+    if (url == null || url.trim().isEmpty) return;
+    setState(() => loadingWeb = true);
+    final item = await overlay.addWeb(url);
+    if (!mounted) return;
+    setState(() {
+      loadingWeb = false;
+      if (item != null) selected = item;
+    });
+    if (item == null) showMessage(context, 'That page couldn’t be loaded.');
   }
 
   Future<void> _editText([OverlayItem? item]) async {
@@ -137,10 +195,8 @@ class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
   @override
   Widget build(BuildContext context) {
     final item = selected != null && overlay.items.contains(selected) ? selected : null;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Stream layout')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
@@ -183,15 +239,25 @@ class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
                 child: FilledButton.tonalIcon(
                   onPressed: _addImage,
                   icon: const Icon(Icons.image_outlined),
-                  label: const Text('Add picture'),
+                  label: const Text('Picture'),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               Expanded(
                 child: FilledButton.tonalIcon(
                   onPressed: _editText,
                   icon: const Icon(Icons.text_fields_rounded),
-                  label: const Text('Add text'),
+                  label: const Text('Text'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: loadingWeb ? null : _addWeb,
+                  icon: loadingWeb
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.language_rounded),
+                  label: const Text('Web page'),
                 ),
               ),
             ],
@@ -242,6 +308,17 @@ class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
             ],
             Row(
               children: [
+                if (item.isWeb)
+                  TextButton.icon(
+                    onPressed: () async {
+                      setState(() => loadingWeb = true);
+                      await overlay.refreshWeb();
+                      imageCache.clear();
+                      if (mounted) setState(() => loadingWeb = false);
+                    },
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Reload'),
+                  ),
                 if (!item.isImage)
                   TextButton.icon(
                     onPressed: () => _editText(item),
@@ -272,7 +349,6 @@ class _StreamOverlayEditorState extends State<StreamOverlayEditor> {
             ),
           ],
         ],
-      ),
     );
   }
 }

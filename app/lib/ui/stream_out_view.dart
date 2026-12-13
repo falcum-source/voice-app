@@ -132,6 +132,16 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     return SettingsPage(
       title: 'Stream to Twitch or YouTube',
       builder: () => [
+        // The layout first: what the stream looks like (iPhone).
+        if (isIOS)
+          SettingsSection('Layout', [
+            const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
+            if (busy)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text('Changes show from your next stream.', style: TextStyle(color: mutedText, fontSize: 12)),
+              ),
+          ]),
         SettingsSection('Go live', [
           Padding(
             padding: const EdgeInsets.all(16),
@@ -334,14 +344,6 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   ),
                 ],
               ),
-            ),
-            ListTile(
-              enabled: !busy,
-              leading: const Icon(Icons.dashboard_customize_outlined),
-              title: const Text('Layout'),
-              subtitle: const Text('Pictures and text on top of your stream'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const StreamOverlayEditor())),
             ),
             ListTile(
               leading: const Icon(Icons.notifications_active_outlined),

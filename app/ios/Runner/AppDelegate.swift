@@ -1,5 +1,6 @@
 import AVFoundation
 import AuthenticationServices
+import WebKit
 import CryptoKit
 import Flutter
 import Metal
@@ -609,6 +610,13 @@ enum StreamOutBridge {
           authSession = nil
           result(nil)
         }
+      case "snapshotWeb":
+        // A web page in the stream's layout (lib/stream_overlay.dart): drawn once, see-through where the page is,
+        // as a PNG. The stream itself can't run a browser (iOS gives it about 50 MB), so it shows this picture.
+        guard let args = call.arguments as? [String: Any], let text = args["url"] as? String, let url = URL(string: text),
+              let width = (args["width"] as? NSNumber)?.intValue, let height = (args["height"] as? NSNumber)?.intValue
+        else { return result(nil) }
+        WebSnapshot.take(url: url, width: width, height: height) { png in result(png.map { FlutterStandardTypedData(bytes: $0) }) }
       case "stats":
         // The last stream's readings (the extension's stream_stats.txt), for the performance report.
         result(file("stream_stats.txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) })
@@ -666,5 +674,80 @@ final class AuthWindow: NSObject, ASWebAuthenticationPresentationContextProvidin
   func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     return scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.first?.windows.first ?? ASPresentationAnchor()
+  }
+}
+
+/// Draws a web page (a stream overlay from OBS-style tools: alerts boxes, banners, goals) into a see-through PNG, with
+/// a hidden web view at the stream's size. Waits for the page to load and a moment more for it to draw.
+final class WebSnapshot: NSObject, WKNavigationDelegate {
+  private static var running: [WebSnapshot] = []
+  private let view: WKWebView
+  private let done: (Data?) -> Void
+  private var finished = false
+
+  static func take(url: URL, width: Int, height: Int, done: @escaping (Data?) -> Void) {
+    let snap = WebSnapshot(width: width, height: height, done: done)
+    running.append(snap)
+    snap.view.load(URLRequest(url: url, timeoutInterval: 15))
+    // A page that never finishes loading: take what's there.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { snap.capture() }
+  }
+
+  private init(width: Int, height: Int, done: @escaping (Data?) -> Void) {
+    let config = WKWebViewConfiguration()
+    config.mediaTypesRequiringUserActionForPlayback = .all
+    config.websiteDataStore = .nonPersistent()
+    // The page is laid out at the stream's size in CSS pixels (as OBS does), drawn at 1x.
+    view = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: height), configuration: config)
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.scrollView.backgroundColor = .clear
+    view.scrollView.isScrollEnabled = false
+    view.alpha = 0.01 // in a window, so it draws, but not seen
+    view.isUserInteractionEnabled = false
+    self.done = done
+    super.init()
+    view.navigationDelegate = self
+    let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }.first { $0.isKeyWindow }
+    window?.insertSubview(view, at: 0)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    // Overlays often draw with JavaScript after loading.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.capture() }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(nil) }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    finish(nil)
+  }
+
+  private func capture() {
+    guard !finished else { return }
+    let config = WKSnapshotConfiguration()
+    config.rect = view.bounds
+    config.snapshotWidth = NSNumber(value: Double(view.bounds.width))
+    config.afterScreenUpdates = true
+    view.takeSnapshot(with: config) { [weak self] image, _ in
+      guard let image = image else { self?.finish(nil); return }
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      format.opaque = false
+      let png = UIGraphicsImageRenderer(size: self?.view.bounds.size ?? image.size, format: format).pngData { _ in
+        image.draw(in: CGRect(origin: .zero, size: self?.view.bounds.size ?? image.size))
+      }
+      self?.finish(png)
+    }
+  }
+
+  private func finish(_ png: Data?) {
+    guard !finished else { return }
+    finished = true
+    view.stopLoading()
+    view.removeFromSuperview()
+    done(png)
+    WebSnapshot.running.removeAll { $0 === self }
   }
 }

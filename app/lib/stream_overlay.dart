@@ -11,7 +11,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -23,6 +23,7 @@ class OverlayItem {
     required this.kind,
     this.file = '',
     this.text = '',
+    this.url = '',
     this.color = 0xFFFFFFFF,
     this.aspect = 1,
     this.x = 0.05,
@@ -32,8 +33,11 @@ class OverlayItem {
 
   final String id;
 
-  /// 'image' or 'text'.
+  /// 'image', 'text' or 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]).
   final String kind;
+
+  /// A web page's address.
+  final String url;
 
   /// A picture's file name in the layout's folder.
   final String file;
@@ -49,13 +53,16 @@ class OverlayItem {
   /// The height (a picture's, or the text's letters), as a part of the stream's height.
   double size;
 
-  bool get isImage => kind == 'image';
+  /// Shown as a picture (a picture, or a web page's drawing).
+  bool get isImage => kind == 'image' || kind == 'web';
+  bool get isWeb => kind == 'web';
 
   Map<String, Object> toJson() => {
     'id': id,
     'kind': kind,
     'file': file,
     'text': text,
+    'url': url,
     'color': color,
     'aspect': aspect,
     'x': x,
@@ -68,9 +75,10 @@ class OverlayItem {
     num n(String k, num d) => json[k] is num ? json[k] as num : d;
     return OverlayItem(
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
-      kind: json['kind'] == 'image' ? 'image' : 'text',
+      kind: json['kind'] == 'image' || json['kind'] == 'web' ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
+      url: '${json['url'] ?? ''}',
       color: n('color', 0xFFFFFFFF).toInt(),
       aspect: n('aspect', 1).toDouble(),
       x: n('x', 0.05).toDouble(),
@@ -148,6 +156,56 @@ class StreamOverlay extends ChangeNotifier {
     return item;
   }
 
+  static const _channel = MethodChannel('destinova/stream');
+
+  /// The size web pages are laid out at (CSS pixels), as in OBS: most stream overlays are made for 1920x1080.
+  static const webWidth = 1920, webHeight = 1080;
+
+  /// Draws a web page into a see-through picture (the iPhone's web view; the stream can't run a browser itself).
+  Future<Uint8List?> _snapshot(String url) async {
+    try {
+      return await _channel
+          .invokeMethod<Uint8List>('snapshotWeb', {'url': url, 'width': webWidth, 'height': webHeight})
+          .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Adds a web page (a browser overlay: a banner, a goal, a widget from StreamElements or Streamlabs), filling the
+  /// stream at first. It's drawn now and again each time you go live, and shows as that picture: what the page draws
+  /// later (moving things, alerts) doesn't reach the stream. Null when it couldn't be loaded.
+  Future<OverlayItem?> addWeb(String url) async {
+    var address = url.trim();
+    if (!address.contains('://')) address = 'https://$address';
+    final png = await _snapshot(address);
+    if (png == null) return null;
+    final id = '${DateTime.now().microsecondsSinceEpoch}';
+    await File('${(await folder()).path}/$id.png').writeAsBytes(png);
+    final item = OverlayItem(
+      id: id,
+      kind: 'web',
+      file: '$id.png',
+      url: address,
+      aspect: webWidth / webHeight,
+      x: 0,
+      y: 0,
+      size: 1,
+    );
+    items.add(item);
+    await save();
+    return item;
+  }
+
+  /// Draws the web pages again (before going live), keeping the old drawing of one that doesn't load.
+  Future<void> refreshWeb() async {
+    final dir = await folder();
+    for (final i in items.where((i) => i.isWeb && i.url.isNotEmpty)) {
+      final png = await _snapshot(i.url);
+      if (png != null) await File('${dir.path}/${i.file}').writeAsBytes(png);
+    }
+  }
+
   OverlayItem addText(String text) {
     final item = OverlayItem(id: '${DateTime.now().microsecondsSinceEpoch}', kind: 'text', text: text, size: 0.07);
     items.add(item);
@@ -170,6 +228,7 @@ class StreamOverlay extends ChangeNotifier {
   Future<({Uint8List png, List<int> rect})?> render(int width, int height) async {
     await load();
     if (items.isEmpty) return null;
+    await refreshWeb();
     final dir = await folder();
     final images = <String, ui.Image>{};
     for (final i in items.where((i) => i.isImage)) {
