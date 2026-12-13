@@ -1334,6 +1334,22 @@ void Shortcuts(const std::wstring& folder, int depth, std::vector<std::wstring>*
   FindClose(search);
 }
 
+// Whether the file at [path] holds exactly [bytes].
+bool SameFile(const std::wstring& path, const std::vector<uint8_t>& bytes) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size = {};
+  bool same = GetFileSizeEx(file, &size) && size.QuadPart == static_cast<LONGLONG>(bytes.size());
+  if (same) {
+    std::vector<uint8_t> got(bytes.size());
+    DWORD bytes_read = 0;
+    same = ReadFile(file, got.data(), static_cast<DWORD>(got.size()), &bytes_read, nullptr) && bytes_read == got.size() &&
+           got == bytes;
+  }
+  CloseHandle(file);
+  return same;
+}
+
 void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
   std::lock_guard<std::mutex> hold(shortcut_icon_lock);
   if (turn != shortcut_icon_turn.load()) return;
@@ -1351,14 +1367,23 @@ void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
     if (icons_folder.empty()) return;
     CreateDirectoryW((std::wstring(local) + L"\\Destinova").c_str(), nullptr);
     CreateDirectoryW(icons_folder.c_str(), nullptr);
-    // A new file for each colour: Windows keeps icons it has seen by their file's name.
-    icon = icons_folder + L"\\icon-" + name + L".ico";
-    HANDLE file = CreateFileW(icon.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD wrote = 0;
-    const BOOL ok = WriteFile(file, ico.data(), static_cast<DWORD>(ico.size()), &wrote, nullptr);
-    CloseHandle(file);
-    if (!ok || wrote != ico.size()) return;
+    // A new file for each colour: Windows keeps icons it has seen by their file's name. ("v2": the first ones could
+    // be read by Explorer while being rewritten at sign-in, when the app starts with Windows, and it then kept a blank
+    // icon for them.)
+    icon = icons_folder + L"\\icon-v2-" + name + L".ico";
+    if (!SameFile(icon, ico)) {
+      // Written beside it and then put in its place in one step, so Explorer never reads half a file.
+      const std::wstring part = icon + L".part";
+      HANDLE file = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (file == INVALID_HANDLE_VALUE) return;
+      DWORD wrote = 0;
+      const BOOL ok = WriteFile(file, ico.data(), static_cast<DWORD>(ico.size()), &wrote, nullptr);
+      CloseHandle(file);
+      if (!ok || wrote != ico.size() || !MoveFileExW(part.c_str(), icon.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(part.c_str());
+        return;
+      }
+    }
   } else if (GetFileAttributesW(icon.c_str()) == INVALID_FILE_ATTRIBUTES) {
     // Not installed by the installer (a build run from its folder): its exe's own icon.
     icon = exe_path;
