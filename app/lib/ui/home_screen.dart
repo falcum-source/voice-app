@@ -172,7 +172,7 @@ double _defaultChannelsWidth(double width) => width < 1200 ? 220 : 264;
 double _maxChannelsWidth(double width) => (width - 72 - 420).clamp(_minChannelsWidth, 520.0);
 const _minChannelsWidth = 180.0;
 double _channelsWidth(double width, AppState state) =>
-    (state.channelsWidth ?? _defaultChannelsWidth(width)).clamp(_minChannelsWidth, _maxChannelsWidth(width));
+    ((resizingAllowed ? state.channelsWidth : null) ?? _defaultChannelsWidth(width)).clamp(_minChannelsWidth, _maxChannelsWidth(width));
 double _membersWidth(double width) => width < 1200 ? 210 : 232;
 
 /// True when the chat would be too narrow with the member list beside it (a tablet held upright): the member list

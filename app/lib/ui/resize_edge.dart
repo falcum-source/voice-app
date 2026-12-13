@@ -1,8 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Wraps [child] with a thin grab area on its right edge ([Axis.horizontal]) or bottom edge ([Axis.vertical]):
 /// dragging it resizes, a double-click resets to the default. The resize cursor shows on hover.
+/// Not on an iPad (the app or its browser): there the panes keep their standard sizes ([resizingAllowed]).
+/// The user doesn't want panes resized on an iPad: the thin edge was hard to hit with a finger.
+bool get resizingAllowed => defaultTargetPlatform != TargetPlatform.iOS;
+
 class ResizeEdge extends StatefulWidget {
   const ResizeEdge({
     super.key,
@@ -50,6 +55,7 @@ class _ResizeEdgeState extends State<ResizeEdge> {
 
   @override
   Widget build(BuildContext context) {
+    if (!resizingAllowed) return widget.child;
     const grab = 10.0;
     final line = AnimatedOpacity(
       duration: const Duration(milliseconds: 120),
