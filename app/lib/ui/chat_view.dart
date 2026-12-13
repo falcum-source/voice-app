@@ -610,6 +610,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   int? _mentionAt;
   int? _dismissedAt;
 
+  /// The @, # and : suggestions float just above the typing row (see _composer), over whatever is above it: messages,
+  /// attached pictures or the reply banner.
+  final _suggestShown = OverlayPortalController()..show();
+  final _typingRow = LayerLink();
+
   /// Slow mode: redraws the message box each second while it counts down to when you can send again.
   Timer? _slowTick;
 
@@ -2830,16 +2835,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  // Mentions, emojis and commands being typed: a small box floating over the newest messages, lined up
-                  // with the message box (past the + button, and the GIF button on a computer; see _composer), so the
-                  // chat itself doesn't move.
-                  if (suggestions.isNotEmpty && chat.error != 'This channel was deleted.')
-                    Positioned(
-                      left: _compact(context) ? 62 : 112,
-                      right: 12,
-                      bottom: 0,
-                      child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
-                    ),
                 ],
               ),
             ),
@@ -3558,130 +3553,158 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             ),
             if (chat.slowMode > 0 && editing == null) _slowModeLine(wait),
             if (chat.linksOnly) _linksOnlyLine(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (recording)
-                    Expanded(
-                      child: VoiceRecordingBar(
-                        recorder: recorder,
-                        onCancel: () => unawaited(_cancelRecording()),
-                        onSend: () => unawaited(_sendRecording()),
+            // Mentions, emojis and commands being typed: a small box floating right above this row, lined up with
+            // the message box (past the + button, and the GIF button on a computer), so the chat itself doesn't move.
+            LayoutBuilder(
+              builder: (context, row) => OverlayPortal(
+                controller: _suggestShown,
+                overlayChildBuilder: (_) {
+                  if (suggestions.isEmpty) return const SizedBox.shrink();
+                  final left = compact ? 62.0 : 112.0;
+                  return Align(
+                    alignment: Alignment.topLeft,
+                    child: CompositedTransformFollower(
+                      link: _typingRow,
+                      showWhenUnlinked: false,
+                      targetAnchor: Alignment.topLeft,
+                      followerAnchor: Alignment.bottomLeft,
+                      offset: Offset(left, 0),
+                      child: SizedBox(
+                        width: math.max(0, row.maxWidth - left - 12),
+                        child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
                       ),
                     ),
-                  if (!recording) ...[
-                    Builder(
-                      builder: (button) => _RoundButton(
-                        icon: Icons.add,
-                        tooltip: compact
-                            ? 'Pictures, files, emojis and GIFs'
-                            : chat.isServer
-                            ? 'Send pictures, videos, files or a poll'
-                            : 'Send pictures, videos or files',
-                        onPressed: (editing == null || compact) && !preparing ? () => unawaited(_attachMenu(button)) : null,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
-                    if (!compact) ...[
-                      _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: SnowLedge(
-                        radius: 22,
-                        child: TextField(
-                          controller: input,
-                          focusNode: focus,
-                          minLines: 1,
-                          maxLines: 6,
-                          maxLength: 2000,
-                          buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-                          textCapitalization: TextCapitalization.sentences,
-                          keyboardType: TextInputType.multiline,
-                          contentInsertionConfiguration: ContentInsertionConfiguration(
-                            allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-                            onContentInserted: _keyboardInserted,
-                          ),
-                          // A command isn't a message: nobody sees you "typing" it.
-                          onChanged: (value) => chat.typingChanged(
-                            value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText:
-                                _mutedHint ??
-                                'Message ${switch (chat.kind) {
-                                  'dm' => '@',
-                                  'group' => '',
-                                  _ => '#',
-                                }}${chat.channelName}',
-                            filled: true,
-                            fillColor: surfaceColor,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: const BorderSide(color: _theirBorder),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: BorderSide(color: accent),
+                  );
+                },
+                child: CompositedTransformTarget(
+                  link: _typingRow,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (recording)
+                          Expanded(
+                            child: VoiceRecordingBar(
+                              recorder: recorder,
+                              onCancel: () => unawaited(_cancelRecording()),
+                              onSend: () => unawaited(_sendRecording()),
                             ),
                           ),
-                        ),
-                      ),
-                    ),
-                  ],
-                  // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
-                  if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
-                    const SizedBox(width: 8),
-                    // On a phone or tablet it swaps the keyboard for the emojis and GIFs (and back), as a keyboard's
-                    // emoji key does.
-                    if (_touchDevice)
-                      _RoundButton(
-                        icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
-                        tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
-                        onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
-                      )
-                    else
-                      _EmojiButton(onPick: _insertEmoji, group: _group),
-                  ],
-                  const SizedBox(width: 8),
-                  if (mic)
-                    MicButton(
-                      key: const ValueKey('mic'),
-                      recorder: recorder,
-                      onStart: _startRecording,
-                      onSend: () => unawaited(_sendRecording()),
-                      onCancel: () => unawaited(_cancelRecording()),
-                    )
-                  else if (!recording)
-                    AnimatedOpacity(
-                      opacity: canSend ? 1 : .8,
-                      duration: const Duration(milliseconds: 150),
-                      child: SnowLedge(
-                        radius: 21,
-                        child: SizedBox(
-                        height: 42,
-                        child: FilledButton(
-                          onPressed: canSend ? _submit : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: accent,
-                            foregroundColor: accentInk,
-                            disabledBackgroundColor: accent,
-                            disabledForegroundColor: accentInk,
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                            shape: const StadiumBorder(),
-                            textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        if (!recording) ...[
+                          Builder(
+                            builder: (button) => _RoundButton(
+                              icon: Icons.add,
+                              tooltip: compact
+                                  ? 'Pictures, files, emojis and GIFs'
+                                  : chat.isServer
+                                  ? 'Send pictures, videos, files or a poll'
+                                  : 'Send pictures, videos or files',
+                              onPressed: (editing == null || compact) && !preparing ? () => unawaited(_attachMenu(button)) : null,
+                            ),
                           ),
-                          child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
-                        ),
-                      ),
-                      ),
+                          const SizedBox(width: 8),
+                          // On a phone, the emojis and GIFs are in the + menu, to leave room for typing.
+                          if (!compact) ...[
+                            _RoundButton(icon: Icons.gif_box_outlined, tooltip: 'GIFs', onPressed: editing == null ? _sendGif : null),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: SnowLedge(
+                              radius: 22,
+                              child: TextField(
+                                controller: input,
+                                focusNode: focus,
+                                minLines: 1,
+                                maxLines: 6,
+                                maxLength: 2000,
+                                buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                                textCapitalization: TextCapitalization.sentences,
+                                keyboardType: TextInputType.multiline,
+                                contentInsertionConfiguration: ContentInsertionConfiguration(
+                                  allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                                  onContentInserted: _keyboardInserted,
+                                ),
+                                // A command isn't a message: nobody sees you "typing" it.
+                                onChanged: (value) => chat.typingChanged(
+                                  value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                                ),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  hintText:
+                                      _mutedHint ??
+                                      'Message ${switch (chat.kind) {
+                                        'dm' => '@',
+                                        'group' => '',
+                                        _ => '#',
+                                      }}${chat.channelName}',
+                                  filled: true,
+                                  fillColor: surfaceColor,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(22),
+                                    borderSide: const BorderSide(color: _theirBorder),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(22),
+                                    borderSide: BorderSide(color: accent),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
+                        if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
+                          const SizedBox(width: 8),
+                          // On a phone or tablet it swaps the keyboard for the emojis and GIFs (and back), as a keyboard's
+                          // emoji key does.
+                          if (_touchDevice)
+                            _RoundButton(
+                              icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
+                              tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
+                              onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
+                            )
+                          else
+                            _EmojiButton(onPick: _insertEmoji, group: _group),
+                        ],
+                        const SizedBox(width: 8),
+                        if (mic)
+                          MicButton(
+                            key: const ValueKey('mic'),
+                            recorder: recorder,
+                            onStart: _startRecording,
+                            onSend: () => unawaited(_sendRecording()),
+                            onCancel: () => unawaited(_cancelRecording()),
+                          )
+                        else if (!recording)
+                          AnimatedOpacity(
+                            opacity: canSend ? 1 : .8,
+                            duration: const Duration(milliseconds: 150),
+                            child: SnowLedge(
+                              radius: 21,
+                              child: SizedBox(
+                              height: 42,
+                              child: FilledButton(
+                                onPressed: canSend ? _submit : null,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: accent,
+                                  foregroundColor: accentInk,
+                                  disabledBackgroundColor: accent,
+                                  disabledForegroundColor: accentInk,
+                                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                                  shape: const StadiumBorder(),
+                                  textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                ),
+                                child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
+                              ),
+                            ),
+                            ),
+                          ),
+                      ],
                     ),
-                ],
+                  ),
+                ),
               ),
             ),
             if (_panel != null && !recording) _keyboardPanel(),
