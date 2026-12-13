@@ -172,7 +172,8 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   spacing: 10,
                   runSpacing: 10,
                   children: [
-                    for (final (label, a, b) in rolePresets)
+                    // White as well: a white card with dark words (the role gradients are all colours).
+                    for (final (label, a, b) in [...rolePresets, ('White', 0xFFFFFF, 0xEEF0F4)])
                       GradientSwatch(label: label, color: a, color2: b, selected: g.$1 == a && g.$2 == b, onTap: () => gradient(a, b)),
                   ],
                 ),

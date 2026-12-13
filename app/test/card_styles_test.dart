@@ -252,4 +252,39 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(saved, 'mix_ff5f6d-ffc371_gold_snow');
   });
+
+  test('a white card stays white and gets dark words; coloured ones are shaded as before', () {
+    final white = customCardStyle(0xFFFFFF, 0xFFFFFF);
+    expect(white.background(Colors.black), [const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)]);
+    expect(white.light(Colors.black), isTrue);
+    final yellow = customCardStyle(0xFDE68A, 0xFDE68A);
+    expect(yellow.light(Colors.black), isFalse);
+    expect(yellow.background(Colors.black)!.first, isNot(const Color(0xFFFDE68A)));
+    final banner = cardStyleOf('banner');
+    expect(banner.light(Colors.white), isTrue);
+    expect(banner.background(Colors.white)!.first, Colors.white);
+    expect(banner.light(const Color(0xFF8AA8FF)), isFalse);
+    expect(cardStyleOf(null).light(Colors.white), isFalse);
+  });
+
+  testWidgets('words on a white card are dark', (tester) async {
+    late Color shown;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Material(
+          child: StyledCard(
+            style: customCardStyle(0xFFFFFF, 0xEEF0F4),
+            banner: Colors.black,
+            blur: false,
+            child: Builder(builder: (context) {
+              shown = DefaultTextStyle.of(context).style.color!;
+              return const Text('About me');
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(shown.computeLuminance(), lessThan(.1));
+  });
 }
