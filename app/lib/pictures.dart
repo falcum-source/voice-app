@@ -15,11 +15,11 @@ class Pictures {
   Pictures._();
   static final instance = Pictures._();
   static const _keep = 80;
-  // Phones have less memory to spare (and on a phone it all counts against the app): less kept there.
+  // Encoded files have a separate budget from Flutter’s decoded image cache.
   static final _keepBytes =
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android)
       ? 16 << 20
-      : 30 << 20;
+      : !kIsWeb && defaultTargetPlatform == TargetPlatform.windows ? 20 << 20 : 30 << 20;
 
   // Keep the smaller cap in force for downloads completing after a trim.
   bool _constrained = false;
@@ -104,7 +104,7 @@ class Pictures {
     _evict(_keep, _keepBytes, _loaded.keys.last);
   }
 
-  /// Retain a small warm cache after a long mobile background stay.
+  /// Retain a small warm cache after a long background stay.
   /// Widgets own their displayed bytes. Pending downloads can still finish.
   void trimBackground() => _evict(20, 4 << 20, null);
 

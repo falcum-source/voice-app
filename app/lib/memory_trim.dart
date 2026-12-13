@@ -1,9 +1,5 @@
-// iPhone, iPad and Android: memory given back when it isn't needed. On a phone everything the app holds (the
-// graphics too) counts against it, and iOS closes apps in the background that hold a lot.
-//
-// - In the background for 20 s: the decoded pictures that aren't on screen are let go (Flutter keeps up to 40 MB of
-//   them for when they show again; they're decoded again from the files kept, which is quick).
-// - When iOS or Android says memory is low: those, and the picture files kept too (they download again when shown).
+// Trim unused media after prolonged backgrounding or a memory warning.
+// On Windows a fully covered window counts as hidden, but losing focus alone does not.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +12,7 @@ import 'device_heat.dart';
 import 'pictures.dart';
 import 'voice_messages.dart';
 import 'ui/link_card.dart';
+import 'ui/window_active.dart' show windowShown;
 
 class MemoryTrim with WidgetsBindingObserver {
   MemoryTrim._();
@@ -29,30 +26,46 @@ class MemoryTrim with WidgetsBindingObserver {
   static final trimRequests = ValueNotifier<int>(0);
   static bool get constrained => _instance._background || _instance._recovery != null || DeviceHeat.hot;
 
+  static bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
+
   static void _budget() {
     final cache = PaintingBinding.instance.imageCache;
-    cache.maximumSizeBytes = (_instance._background ? 8 : constrained ? 20 : 40) << 20;
+    final normalMiB = _windows ? 24 : 40;
+    cache.maximumSizeBytes = (_instance._background ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
   }
 
   static void start() {
     if (kIsWeb || _started) return;
-    if (defaultTargetPlatform != TargetPlatform.iOS && defaultTargetPlatform != TargetPlatform.android) return;
+    if (!_windows && defaultTargetPlatform != TargetPlatform.iOS && defaultTargetPlatform != TargetPlatform.android) return;
     _started = true;
     WidgetsBinding.instance.addObserver(_instance);
-    DeviceHeat.state.addListener(_budget);
+    if (_windows) {
+      windowShown.addListener(_visibilityChanged);
+      _visibilityChanged();
+    } else {
+      DeviceHeat.state.addListener(_budget);
+    }
     _budget();
   }
 
+  static void _visibilityChanged() => _instance._setAway(!windowShown.value);
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (!_windows) _setAway(state == AppLifecycleState.paused || state == AppLifecycleState.hidden);
+  }
+
+  void _setAway(bool away) {
+    if (away) {
       if (_background) return;
       _away ??= Timer(const Duration(seconds: 20), () {
         _away = null;
         _background = true;
         _budget();
-        PaintingBinding.instance.imageCache.clear();
+        // On desktop, lowering the limit already evicts older images. Keep
+        // recent decodes warm for a quick return from another window.
+        if (!_windows) PaintingBinding.instance.imageCache.clear();
         ChatCache.trimMemory();
         trimRequests.value++;
       });

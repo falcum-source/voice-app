@@ -60,7 +60,7 @@ Future<void> main(List<String> args) async {
   IncomingLinks.instance.start();
   // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
   DeviceHeat.start();
-  // Phones: decoded pictures let go in the background, and kept pictures when memory is low (memory_trim.dart).
+  // Windows and phones adjust media caches for visibility and memory pressure.
   MemoryTrim.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.

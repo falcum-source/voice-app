@@ -50,6 +50,7 @@ import 'updater.dart' show appBuild;
 import 'ui/window_active.dart' show windowActive;
 import 'visible_timer.dart';
 import 'voice_library.dart';
+import 'voice_join.dart';
 import 'voice_pass_cache.dart';
 import 'webrtc_library.dart';
 
@@ -1229,6 +1230,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
+  void Function(String)? onJoinTiming;
 
   /// Called when a room's connection was closed without you ever being in it: you hung up or picked another room
   /// while it was still connecting, or it failed part-way. The voice server may have had you in it for a moment, so
@@ -3666,6 +3668,8 @@ class VoiceController extends ChangeNotifier {
     bool dmCall = false,
   }) async {
     if (this.roomId == roomId && (connected || connecting)) return;
+    final timing = VoiceJoin(onJoinTiming);
+    timing.mark(VoiceLibrary.loaded ? 'started with library loaded' : 'started with library cold');
     // Switching rooms: the old call is let go of at once (leave takes you out of it before its first wait) and
     // closes while this one gets ready, instead of first. Phones still wait for it: closing a call can reset the
     // phone's audio session, which the steps below set up for the new one.
@@ -3692,7 +3696,15 @@ class VoiceController extends ChangeNotifier {
       // These don't depend on each other, so they run at the same time.
       // The app has only just opened: the voice engine (main.dart) and the clearing of a call left over from last
       // time (AppState._resume) finish first.
-      await Future.wait([VoiceLibrary.load(), audioEngineReady, startCleared]);
+      final takePass = timing.prepare(
+        loadPass ?? () => _passes.take(api, roomId),
+        overlapStartup: Desktop.available && !dmCall && loadPass == null,
+      );
+      await Future.wait([
+        VoiceLibrary.load().then((_) => timing.mark('voice library ready')),
+        audioEngineReady.then((_) => timing.mark('audio engine ready')),
+        startCleared.then((_) => timing.mark('previous session cleared')),
+      ]);
       if (attempt != _joins) return;
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
@@ -3706,7 +3718,7 @@ class VoiceController extends ChangeNotifier {
           debugPrint('Leaving the old room: $e');
           return null;
         }),
-        loadPass != null ? loadPass() : _passes.take(api, roomId),
+        takePass(),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
         throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
@@ -3758,7 +3770,8 @@ class VoiceController extends ChangeNotifier {
         })
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
-        ..on<TrackSubscribedEvent>((_) {
+        ..on<TrackSubscribedEvent>((e) {
+          if (attempt == _joins && e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
           _checkWatchedPlays();
           _applyListening();
           notifyListeners();
@@ -3859,12 +3872,14 @@ class VoiceController extends ChangeNotifier {
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
       unawaited(_readPlays());
       opened = true;
+      timing.mark('connecting to voice server');
       try {
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       } on ConnectException catch (e) {
         // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
         // gets through. Not when the pass was refused or you've left meanwhile.
         if (e.reason != ConnectionErrorReason.Timeout || attempt != _joins) rethrow;
+        timing.mark('connection timed out, retrying');
         debugPrint('Joining voice timed out; trying once more: $e');
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       }
@@ -3873,6 +3888,7 @@ class VoiceController extends ChangeNotifier {
         await _closeDropped(room, roomId, dmCall: dmCall);
         return;
       }
+      timing.mark('room connected');
       _room = room;
       since = DateTime.now();
       _checkAlone();
@@ -3913,8 +3929,12 @@ class VoiceController extends ChangeNotifier {
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
       );
+      timing.mark('applying microphone settings');
       await _applyMic();
+      if (_room != room || attempt != _joins) return;
+      timing.mark('microphone setup finished');
       await _keepAliveInBackground(true);
+      if (_room != room || attempt != _joins) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
       // The Windows app: the default output can be changed in Windows without any device coming or going.
@@ -3924,6 +3944,7 @@ class VoiceController extends ChangeNotifier {
       }
     } catch (e) {
       if (attempt == _joins && this.roomId == roomId) {
+        timing.mark('join failed');
         error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
         final room = _room;
         _room = null;

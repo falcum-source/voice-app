@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:destinova/api.dart';
 import 'package:destinova/screen_adaptation.dart';
 import 'package:destinova/voice.dart';
+import 'package:destinova/voice_join.dart';
 import 'package:destinova/voice_pass_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -20,6 +21,42 @@ class _PassApi extends Api {
 }
 
 void main() {
+  test('Windows starts the pass before setup and records only phase timings', () async {
+    final api = _PassApi();
+    final events = <String>[];
+    final timing = VoiceJoin(events.add);
+    final take = timing.prepare(() => api.voicePass('private'), overlapStartup: true);
+    expect(api.calls, hasLength(1));
+    api.calls.single.complete(VoicePass('url', 'secret', 'private'));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.last, endsWith('pass ready'));
+    expect((await take()).token, 'secret');
+    expect(api.calls, hasLength(1));
+    timing.remoteMicrophone();
+    timing.remoteMicrophone();
+    expect(events.where((e) => e.contains('subscribed')), hasLength(1));
+    expect(events.join(), isNot(contains('secret')));
+    expect(events.join(), isNot(contains('private')));
+  });
+
+  test('deferred call passes do not ring before setup', () async {
+    final api = _PassApi();
+    final take = VoiceJoin(null).prepare(() => api.voicePass('dm'), overlapStartup: false);
+    expect(api.calls, isEmpty);
+    final result = take();
+    api.calls.single.complete(VoicePass('url', 'token', 'dm'));
+    expect((await result).token, 'token');
+  });
+
+  test('an early failure stays available to the join without an unhandled error', () async {
+    final api = _PassApi();
+    final take = VoiceJoin(null).prepare(() => api.voicePass('a'), overlapStartup: true);
+    api.calls.single.completeError(StateError('offline'));
+    await Future<void>.delayed(Duration.zero);
+    await expectLater(take(), throwsStateError);
+    expect(api.calls, hasLength(1));
+  });
+
   test('warm-ups and a join share one request and consume the result once', () async {
     final api = _PassApi();
     final cache = VoicePassCache();

@@ -293,7 +293,10 @@ class PerformanceRecorder extends ChangeNotifier {
   void start(VoiceController voice, {Api? api}) {
     _voice = voice;
     _api = api;
-    _reportId = _newId();
+    final id = _reportId = _newId();
+    voice.onJoinTiming = (phase) {
+      if (recording && _reportId == id) _event(DateTime.now(), phase);
+    };
     sentAt = null;
     sendError = null;
     _sendTimer?.cancel();
@@ -334,6 +337,7 @@ class PerformanceRecorder extends ChangeNotifier {
   void stop() {
     if (!recording) return;
     recording = false;
+    _voice?.onJoinTiming = null;
     FrameAsks.on = false;
     recordingStopped = DateTime.now();
     _stopListeningToVoiceLibrary();
