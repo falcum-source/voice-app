@@ -11,6 +11,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -240,6 +241,58 @@ class StreamOverlay extends ChangeNotifier {
       png: data.buffer.asUint8List(),
       rect: [cut.left.toInt(), cut.top.toInt(), cut.width.toInt(), cut.height.toInt()],
     );
+  }
+
+  /// "Powered by Destinova" with the app's icon, which the stream shows for a few seconds every five minutes
+  /// (StreamPicture in ios/Broadcast/SampleHandler.swift): a PNG and where it goes, at the bottom right.
+  static Future<({Uint8List png, List<int> rect})?> renderBadge(int width, int height) async {
+    try {
+      final data = await rootBundle.load('assets/icon/icon.png');
+      final icon = await _decode(data.buffer.asUint8List());
+      final h = (height * 0.075).roundToDouble();
+      final pad = (h * 0.16).roundToDouble();
+      final iconSize = h - pad * 2;
+      final text = TextPainter(
+        text: TextSpan(
+          children: [
+            TextSpan(text: 'Powered by ', style: TextStyle(fontWeight: FontWeight.w500, color: const Color(0xDDFFFFFF))),
+            const TextSpan(text: 'Destinova', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFFFFFFF))),
+          ],
+          style: TextStyle(fontSize: h * 0.36, height: 1),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final w = (pad + iconSize + pad * 1.2 + text.width + pad * 1.6).ceilToDouble();
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      final pill = RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, w, h), Radius.circular(h / 2));
+      canvas.drawRRect(pill, Paint()..color = const Color(0xD9101218));
+      canvas.save();
+      final iconRect = Rect.fromLTWH(pad, pad, iconSize, iconSize);
+      canvas.clipRRect(RRect.fromRectAndRadius(iconRect, Radius.circular(iconSize * 0.24)));
+      canvas.drawImageRect(
+        icon,
+        Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
+        iconRect,
+        Paint()..filterQuality = FilterQuality.high,
+      );
+      canvas.restore();
+      text.paint(canvas, Offset(pad + iconSize + pad * 1.2, (h - text.height) / 2));
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(w.toInt(), h.toInt());
+      picture.dispose();
+      icon.dispose();
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (png == null) return null;
+      final margin = (height * 0.04).round();
+      return (
+        png: png.buffer.asUint8List(),
+        rect: [width - margin - w.toInt(), height - margin - h.toInt(), w.toInt(), h.toInt()],
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<ui.Image> _decode(Uint8List bytes) async {

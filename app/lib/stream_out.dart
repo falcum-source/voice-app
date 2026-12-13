@@ -194,6 +194,7 @@ class StreamOut extends ChangeNotifier {
       if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
       final layer = isIOS ? await StreamOverlay.instance.render(quality.width, quality.height) : null;
+      final badge = isIOS ? await StreamOverlay.renderBadge(quality.width, quality.height) : null;
       final answer = await _channel.invokeMethod<String>('start', {
         'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS) 'name': url.substring(cut + 1),
@@ -208,6 +209,8 @@ class StreamOut extends ChangeNotifier {
         if (isIOS) 'fit': fit.name,
         if (layer != null) 'overlay': layer.png,
         if (layer != null) 'overlayRect': layer.rect,
+        if (badge != null) 'badge': badge.png,
+        if (badge != null) 'badgeRect': badge.rect,
       });
       if (answer == 'armed') {
         _watch();
