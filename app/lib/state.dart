@@ -102,6 +102,10 @@ class AppState extends ChangeNotifier {
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification
       ..onCallButton = _callButton
+      ..emojiPicture = api.emojiImage
+      ..serverEmoji = ((serverId, code) =>
+          myEmojis.servers.where((s) => s.id == serverId).firstOrNull?.emojis.where((e) => e.code == code).firstOrNull ??
+          (group?.id == serverId ? group?.emoji(code) : null))
       ..pushActive = (() => push.active)
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));

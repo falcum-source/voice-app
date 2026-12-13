@@ -20,6 +20,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'ui/custom_emoji.dart' show customEmojisAsNames;
 import 'ui/gif_picker.dart' show isLoneGifLink;
 import 'desktop.dart';
 import 'notification_picture.dart';
@@ -106,6 +107,12 @@ class Alerts extends ChangeNotifier {
 
   /// Opens what a notification was about: `dm:ID` or `group:ID`.
   void Function(String target)? onOpen;
+
+  /// A custom emoji's picture (its file, by id), for the app's own notifications on Windows.
+  Future<Uint8List?> Function(String emojiId)? emojiPicture;
+
+  /// The server [serverId]'s own emoji written [code] (:name:), if it has one.
+  CustomEmoji? Function(String serverId, String code)? serverEmoji;
 
   /// Answer ([answer] true) or Decline was pressed on the notification of a call to you in the chat [chatId].
   void Function(String chatId, bool answer)? onCallButton;
@@ -528,6 +535,7 @@ class Alerts extends ChangeNotifier {
           target: 'group:${g.id}',
           about: 'mention:${g.id}',
           from: from,
+          serverId: g.id,
         ),
       );
     }
@@ -643,6 +651,7 @@ class Alerts extends ChangeNotifier {
     String? dmId,
     String? from,
     String? conversation,
+    String? serverId,
   }) async {
     if (quiet() || (!sound && !notify)) return;
     // Whether you're looking at the app is taken from what the app already knows (as the open chat does to mark
@@ -668,11 +677,13 @@ class Alerts extends ChangeNotifier {
       if (_callBanner != null) return; // a call's card is up: it stays
       await _banner(
         title: title,
-        text: plainMarkdown(body),
+        // Custom emojis kept as written: the card shows their pictures.
+        text: plainMarkdown(body, keepEmojis: true),
         target: target,
         about: about ?? target,
         from: from,
         conversation: conversation,
+        serverId: serverId,
       );
       return;
     }
@@ -743,6 +754,7 @@ class Alerts extends ChangeNotifier {
     required String about,
     String? from,
     String? conversation,
+    String? serverId,
     String answer = '',
     String decline = '',
   }) async {
@@ -762,10 +774,12 @@ class Alerts extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    final (shown, emojis) = await _emojiPictures(text, serverId);
     await Desktop.showBanner(
       title: title,
       subtitle: conversation ?? '',
-      text: text,
+      text: shown,
+      emojis: emojis,
       target: target,
       about: about,
       color: Avatar.colorFor(from ?? title).toARGB32(),
@@ -776,6 +790,52 @@ class Alerts extends ChangeNotifier {
       decline: decline,
       onClick: _opened,
     );
+  }
+
+  /// [text] for the app's own notification: each custom emoji (<:name:id>, or :name: one of [serverId]'s own) as
+  /// U+FFFC, with its picture in the list in the same order. One whose picture can't be had shows as :name:.
+  Future<(String, List<BannerEmoji>)> _emojiPictures(String text, String? serverId) async {
+    final fetch = emojiPicture;
+    final codes = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:').allMatches(text).toList();
+    if (fetch == null || codes.isEmpty) return (customEmojisAsNames(text), const <BannerEmoji>[]);
+    Future<BannerEmoji?> picture(String code) async {
+      final emoji = CustomEmoji.fromToken(code) ?? (serverId == null ? null : serverEmoji?.call(serverId, code));
+      if (emoji == null) return null;
+      try {
+        final bytes = await fetch(emoji.id);
+        if (bytes == null) return null;
+        final codec = await ui.instantiateImageCodec(bytes, targetHeight: 48); // its first frame, if it moves
+        final image = (await codec.getNextFrame()).image;
+        final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+        final got = (rgba: pixels?.buffer.asUint8List(), width: image.width, height: image.height);
+        image.dispose();
+        codec.dispose();
+        final rgba = got.rgba;
+        return rgba == null ? null : (rgba: rgba, width: got.width, height: got.height);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // At most 30 pictures (the card shows 3 lines anyway).
+    final pictures = await Future.wait([for (final m in codes.take(30)) picture(m[0]!)]);
+    final emojis = <BannerEmoji>[];
+    final out = StringBuffer();
+    var at = 0;
+    for (var i = 0; i < codes.length; i++) {
+      final m = codes[i];
+      out.write(text.substring(at, m.start));
+      final got = i < pictures.length ? pictures[i] : null;
+      if (got != null) {
+        out.write('￼');
+        emojis.add(got);
+      } else {
+        out.write(customEmojisAsNames(m[0]!));
+      }
+      at = m.end;
+    }
+    out.write(text.substring(at));
+    return (out.toString(), emojis);
   }
 }
 

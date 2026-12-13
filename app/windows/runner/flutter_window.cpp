@@ -432,6 +432,23 @@ bool FlutterWindow::OnCreate() {
           content.picture_width = static_cast<int>(IntArgument(args, "width"));
           content.picture_height = static_cast<int>(IntArgument(args, "height"));
           content.color = static_cast<uint32_t>(IntArgument(args, "color"));
+          // Custom emojis' pictures, in the order of the U+FFFCs in the text.
+          const auto emojis = args.find(flutter::EncodableValue("emojis"));
+          const auto* emoji_list = emojis == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&emojis->second);
+          if (emoji_list) {
+            for (const auto& item : *emoji_list) {
+              banner::Content::Emoji emoji;
+              if (const auto* one = std::get_if<flutter::EncodableMap>(&item)) {
+                const auto rgba = one->find(flutter::EncodableValue("pixels"));
+                if (rgba != one->end()) {
+                  if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&rgba->second)) emoji.rgba = *bytes;
+                }
+                emoji.width = static_cast<int>(IntArgument(*one, "width"));
+                emoji.height = static_cast<int>(IntArgument(*one, "height"));
+              }
+              content.emojis.push_back(std::move(emoji));
+            }
+          }
           banner::Show(content, [this](const std::string& target) {
             if (desktop_channel_) {
               desktop_channel_->InvokeMethod("bannerClicked", std::make_unique<flutter::EncodableValue>(target));
