@@ -14,7 +14,8 @@
 // likely a picture is NSFW. nsfwjs's model refused plenty of harmless pictures (abstract art, a hamster, portraits);
 // this one scores those low. Pictures are read and shrunk here, by sharp (384 x 384, the middle of the picture, as the
 // model was trained); the program only runs the model. Without it (or sharp), the TensorFlow thread below runs
-// (nsfwjs). The program also still runs nsfwjs's model (nsfw_mobilenet_v2.onnx, the same scores as TensorFlow).
+// (nsfwjs). The program also runs nsfwjs's model (nsfw_mobilenet_v2.onnx, the same scores as TensorFlow) on each frame
+// beside the ViT one: a frame is only flagged as far as both agree, as the ViT model scores harmless anime high.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -60,16 +61,12 @@ export function findPictureCheck(kind = 'vit') {
   return bin && existsSync(model) ? { bin, model, kind } : null;
 }
 
-// The Rust program, one picture at a time: ask() answers like the TensorFlow thread does ({ backend } for 'load', the
-// worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
-function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
-  const { side, fit, kernel, verdict } = MODELS[kind];
+// One copy of the Rust program running one model: run(pixels) gives its scores (null when it stopped).
+function modelProcess({ bin, model, kind }, { log }) {
   let child = null;
   let starting = null;
-  let sharp = null;
   const start = () => starting ??= (async () => {
-    sharp ??= (await import('sharp')).default;
-    const c = spawn(bin, [model, String(side)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const c = spawn(bin, [model, String(MODELS[kind].side)], { stdio: ['pipe', 'pipe', 'pipe'] });
     const lines = [];
     const waiting = [];
     let rest = '';
@@ -98,8 +95,42 @@ function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
     if ((await next()) !== 'ready') throw new Error('the Rust picture check didn’t start');
     return child;
   })().catch(error => { starting = null; throw error; });
+  return {
+    start,
+    async run(pixels) {
+      const { c, next } = await start();
+      c.stdin.write(pixels);
+      const line = await next();
+      return line == null ? null : line.split(' ').map(Number);
+    },
+    kill: () => child?.c.kill(),
+  };
+}
+
+const SEVERITY = { ok: 0, review: 1, block: 2 };
+// Which of two results is worse (a picture's frames: the worst counts).
+const worse = (a, b) => {
+  if (!a || !b) return a ?? b;
+  const by = SEVERITY[b.verdict] - SEVERITY[a.verdict] || (b.explicit + b.sexy / 2) - (a.explicit + a.sexy / 2);
+  return by > 0 ? b : a;
+};
+
+// The Rust program, one picture at a time: ask() answers like the TensorFlow thread does ({ backend } for 'load', the
+// worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
+// [second]: nsfwjs's model, run on each frame too. A frame is only flagged as far as both models agree (the milder
+// verdict of the two): the ViT model scores plenty of harmless drawings and anime high (a smiling anime girl at
+// 0.94), where nsfwjs's model, which tells drawings from hentai, scores them near 0. Explicit pictures, drawn or not,
+// score high on both.
+function rustAsker(main, { log, off, second = null }) {
+  const models = [main, second].filter(Boolean).map(spec => ({ spec, process: modelProcess(spec, { log }) }));
+  let sharp = null;
+  const start = async () => {
+    sharp ??= (await import('sharp')).default;
+    for (const m of models) await m.process.start();
+  };
 
   const classify = async bytes => {
+    await start();
     let pages;
     try {
       pages = Math.max(1, (await sharp(bytes, { animated: true }).metadata()).pages ?? 1);
@@ -108,15 +139,19 @@ function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
     }
     let worst = null;
     for (const page of [...new Set([0, Math.floor(pages / 2), pages - 1])]) {
-      const { data } = await sharp(bytes, { page }).resize(side, side, { fit, kernel }).removeAlpha().raw()
-        .toBuffer({ resolveWithObject: true });
-      const { c, next } = await start();
-      c.stdin.write(data);
-      const line = await next();
-      if (line == null) return null;
-      const values = line.split(' ').map(Number);
-      const result = verdict(values);
-      if (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2) worst = result;
+      let frame = null;
+      for (const { spec, process } of models) {
+        const { side, fit, kernel, verdict } = MODELS[spec.kind];
+        const { data } = await sharp(bytes, { page }).resize(side, side, { fit, kernel }).removeAlpha().raw()
+          .toBuffer({ resolveWithObject: true });
+        const values = await process.run(data);
+        if (values == null) return null;
+        const result = verdict(values);
+        // The first model's scores are the ones shown; the second can only make the verdict milder.
+        frame = !frame ? result
+          : SEVERITY[result.verdict] < SEVERITY[frame.verdict] ? { ...frame, verdict: result.verdict } : frame;
+      }
+      worst = worse(worst, frame);
     }
     return worst;
   };
@@ -125,7 +160,7 @@ function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
     ask: (kind, bytes, ms) => new Promise(resolve => {
       const timer = setTimeout(() => {
         log.error?.('The picture check took too long; that picture went through unchecked.');
-        child?.c.kill();
+        for (const m of models) m.process.kill();
         resolve(null);
       }, ms);
       const done = result => { clearTimeout(timer); resolve(result); };
@@ -135,7 +170,7 @@ function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
         classify(Buffer.from(bytes)).then(done, () => done(null));
       }
     }),
-    close: () => child?.c.kill(),
+    close: () => { for (const m of models) m.process.kill(); },
   };
 }
 
@@ -143,7 +178,9 @@ function rustAsker({ bin, model, kind = 'vit' }, { log, off }) {
  * A picture checker: `check(bytes)` gives { explicit, sexy, verdict }, or null when checking isn't available (the
  * picture is then let through). The model runs in a worker thread (scanner-worker.mjs), one picture at a time.
  */
-export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3, rust = findPictureCheck() } = {}) {
+// [second]: nsfwjs's model in the Rust program, run alongside the ViT one (see rustAsker), when it's there.
+export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3, rust = findPictureCheck(),
+  second = rust?.kind === 'vit' ? findPictureCheck('mobilenet') : null } = {}) {
   let worker = null;
   let ready = false; // the model has loaded
   let backend = null; // 'tensorflow' (native, fast) or 'cpu'
@@ -202,7 +239,7 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
       off(error.message);
     }
   });
-  const rustCheck = rust ? rustAsker(rust, { log, off: message => off(message) }) : null;
+  const rustCheck = rust ? rustAsker(rust, { log, off: message => off(message), second }) : null;
   const askAny = (kind, bytes, ms) => rustCheck ? rustCheck.ask(kind, bytes, ms) : ask(kind, bytes, ms);
   const loading = () => askAny('load', null, 5 * 60e3).then(result => {
     if (!result) return off('the model didn’t load');

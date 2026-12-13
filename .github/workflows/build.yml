@@ -235,6 +235,8 @@ jobs:
           mkdir -p ../../out/picture-check/model
           cp target/x86_64-unknown-linux-musl/release/picture-check ../../out/picture-check/
           cp model/nsfw_vit_tiny_384.onnx ../../out/picture-check/model/
+          # nsfwjs's model, run beside it: it tells harmless drawings and anime from hentai (see scanner.mjs).
+          cp model/nsfw_mobilenet_v2.onnx ../../out/picture-check/model/
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/.env.example out/

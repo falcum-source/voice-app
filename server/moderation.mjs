@@ -54,6 +54,7 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
     (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
     (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
+    (SELECT b.image = r.evidence FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
     EXISTS (SELECT 1 FROM blocked_pictures b WHERE b.report_id = r.id) AS blocked_here
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
 
@@ -110,6 +111,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     setRefused: db.prepare('UPDATE reports SET refused_for = ? WHERE id = ?'),
     dropEvidence: db.prepare('UPDATE reports SET evidence = NULL, evidence_type = NULL WHERE id = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
+    // The same for a profile banner.
+    banner: db.prepare('SELECT image FROM banners WHERE user_id = ?'),
+    dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
+    putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     allowed: db.prepare('SELECT 1 FROM allowed_pictures WHERE user_id = ? AND hash = ?'),
     allow: db.prepare('INSERT OR IGNORE INTO allowed_pictures (user_id, hash) VALUES (?, ?)'),
@@ -253,7 +259,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       // picture through if the check got it wrong). Taken off the report once it's handled.
       const id = addReport({ target: user, groupId, channelId, source: 'auto', evidence: bytes, evidenceType: type,
         reason: `${what} for ${where} was refused as sexual content (${score}).` });
-      q.setRefused.run(where === 'a profile picture' ? 'avatar' : 'other', id);
+      q.setRefused.run(where === 'a profile picture' ? 'avatar' : where === 'a profile banner' ? 'banner' : 'other', id);
       fail(400, `That ${what.slice(2).toLowerCase()} can’t be sent: it looks like sexual content, which isn’t allowed on Destinova.`);
     }
     addReport({ target: user, groupId, channelId, source: 'auto', evidence: bytes, evidenceType: type,
@@ -450,6 +456,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       profilePicture: r.is_avatar === 1,
       // A profile picture the check refused (kept until handled): the admins remove (block) it or let them keep it.
       refusedProfilePicture: r.refused_for === 'avatar' && Boolean(r.has_picture),
+      // The same for their profile banner: it's their banner now, or the check refused it as their banner.
+      banner: r.is_banner === 1,
+      refusedBanner: r.refused_for === 'banner' && Boolean(r.has_picture),
       // Blocked when this report was handled: the admins can unblock it (the check or they got it wrong).
       pictureBlocked: r.blocked_here === 1 && Boolean(r.has_picture),
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
@@ -541,6 +550,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
           q.dropAvatar.run(report.target_id);
           done.push('removed the profile picture');
         }
+        const banner = report.target_id && q.banner.get(report.target_id);
+        if (banner && Buffer.from(banner.image).equals(Buffer.from(report.evidence))) {
+          q.dropBanner.run(report.target_id);
+          done.push('removed the banner');
+        }
         q.block.run(hashOf(Buffer.from(report.evidence)), now(), req.user.id, report.id);
         done.push('blocked the picture');
       }
@@ -569,7 +583,13 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         const wasAvatar = report.refused_for === 'avatar' || /removed the profile picture/.test(report.action ?? '');
         const avatar = q.avatar.get(report.target_id);
         if (!avatar && wasAvatar) q.putAvatar.run(report.target_id, bytes, report.evidence_type, now());
+        // A banner the check refused (or one taken off when it was blocked) goes back up as their banner, unless
+        // they've put up another one since.
+        const wasBanner = report.refused_for === 'banner' || /removed the banner/.test(report.action ?? '');
+        const banner = q.banner.get(report.target_id);
+        if (!banner && wasBanner) q.putBanner.run(report.target_id, bytes, report.evidence_type, now());
         if (wasAvatar || (avatar && Buffer.from(avatar.image).equals(bytes))) done.push('let them keep the profile picture');
+        else if (wasBanner || (banner && Buffer.from(banner.image).equals(bytes))) done.push('let them keep the banner');
         else done.push('let the picture through');
       }
       // A refused picture is kept only until it's handled.
