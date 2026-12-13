@@ -1455,6 +1455,12 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Always a [size] square, centred in whatever space it's given: a parent forcing a different width or height (the
+    // chat's 34-wide avatar column) would otherwise stretch the picture into an oval.
+    return Align(widthFactor: 1, heightFactor: 1, child: _withStatus(context));
+  }
+
+  Widget _withStatus(BuildContext context) {
     final picture = _picture(context);
     if (status == null) return picture;
     final dot = math.max(12.0, size * .36);

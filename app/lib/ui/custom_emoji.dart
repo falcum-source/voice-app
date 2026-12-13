@@ -251,7 +251,11 @@ class ServerAvatar extends StatelessWidget {
           )
         : Avatar(name, size: size, group: true);
     Widget clip(Widget child) => square ? ClipRRect(borderRadius: radius, child: child) : ClipOval(child: child);
-    Widget show(Uint8List bytes) => SizedBox.square(
+    // Centred at [size] square, so a parent forcing another width or height can't stretch it.
+    Widget show(Uint8List bytes) => Align(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: SizedBox.square(
       dimension: size,
       child: Padding(
         padding: EdgeInsets.all(square ? 0 : 2),
@@ -266,6 +270,7 @@ class ServerAvatar extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
     if (picture != null) return show(picture!);
     final version = icon;
