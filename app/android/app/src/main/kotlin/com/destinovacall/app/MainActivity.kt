@@ -68,6 +68,9 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    /** This app's id from before Dec 2026: com.falcum.destinova (the test app's with .test). */
+    private fun oldAppId() = packageName.replace("com.destinovacall.app", "com.falcum.destinova")
+
     private fun videoFrame(path: String, size: Int): ByteArray? {
         val retriever = MediaMetadataRetriever()
         try {
@@ -469,7 +472,4 @@ object CrashRecorder {
         if (run.length >= 4) out.append(run)
         return out.toString()
     }
-
-    /** This app's id from before Dec 2026: com.falcum.destinova (the test app's with .test). */
-    private fun oldAppId() = packageName.replace("com.destinovacall.app", "com.falcum.destinova")
 }
