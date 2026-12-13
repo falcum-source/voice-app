@@ -152,11 +152,39 @@ static const float kScreenGain = 0.6f; // a little under the voice
 // (native/screen_echo.h). NULL if there was no memory for it: the screen's sound then goes out as it came.
 static ScreenEcho *gScreenEcho;
 
-/// What the call plays, kept for taking it out of a shared screen's sound.
+// A Bluetooth headset on its call profile (HFP, its own microphone in use, e.g. AirPods) with Apple's call processing
+// (voice chat mode): iOS plays the call itself noticeably quieter than other apps' sound (games, music), which isn't
+// turned down. So the call is played louder then (kPlayBoost, with a limiter so loud voices don't clip). Set on the
+// main queue on every route change and whenever Dart sets the session up again (updatePlayBoost).
+static atomic_bool gPlayBoost;
+static const float kPlayBoost = 2.0f;      // +6 dB
+static const float kPlayCeiling = 29000.0f; // samples are 16-bit values held as floats
+
+static void updatePlayBoost(void) {
+  AVAudioSession *session = AVAudioSession.sharedInstance;
+  BOOL boost = NO;
+  NSString *mode = session.mode;
+  if ([mode isEqualToString:AVAudioSessionModeVoiceChat] || [mode isEqualToString:AVAudioSessionModeVideoChat]) {
+    for (AVAudioSessionPortDescription *port in session.currentRoute.outputs) {
+      if ([port.portType isEqualToString:AVAudioSessionPortBluetoothHFP]) boost = YES;
+    }
+  }
+  atomic_store(&gPlayBoost, boost);
+}
+
+/// What the call plays: made louder on a Bluetooth headset's call profile (gPlayBoost), and kept for taking it out of
+/// a shared screen's sound.
 @interface PlayedSound : NSObject <ExternalAudioProcessingDelegate>
 @end
 
-@implementation PlayedSound
+@implementation PlayedSound {
+  float _gain; // the boost now, eased in and out; lower while the limiter holds a loud voice down
+}
+
+- (instancetype)init {
+  if (self = [super init]) _gain = 1;
+  return self;
+}
 
 - (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
 }
@@ -164,10 +192,37 @@ static ScreenEcho *gScreenEcho;
 - (void)audioProcessingRelease {
 }
 
+- (void)boost:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
+  const size_t frames = audioBuffer.frames, channels = audioBuffer.channels;
+  const float want = atomic_load(&gPlayBoost) ? kPlayBoost : 1;
+  if (want == 1 && _gain == 1) return;
+  // The block's loudest sample decides how far it can go up (the limiter: no sample over kPlayCeiling).
+  float peak = 0;
+  for (size_t c = 0; c < channels; c++) {
+    const float *x = [audioBuffer rawBufferForChannel:c];
+    for (size_t i = 0; i < frames; i++) peak = fmaxf(peak, fabsf(x[i]));
+  }
+  float target = want;
+  if (peak * target > kPlayCeiling) target = kPlayCeiling / peak;
+  // Down at once within the block (no clipping), back up over about 100 ms.
+  const float start = _gain;
+  const float end = target < start ? target : start + (target - start) * 0.1f;
+  for (size_t c = 0; c < channels; c++) {
+    float *x = [audioBuffer rawBufferForChannel:c];
+    for (size_t i = 0; i < frames; i++) {
+      const float g = target < start ? fminf(start, target) : start + (end - start) * (float)(i + 1) / frames;
+      x[i] *= g;
+    }
+  }
+  _gain = fabsf(end - 1) < 1e-3f ? 1 : end;
+}
+
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   const size_t frames = audioBuffer.frames, channels = audioBuffer.channels;
-  if (gScreenEcho == NULL || frames == 0 || frames > 960 || channels == 0) return;
-  // One channel, as the screen extension makes of the phone's sound. Only read: it's played as it is.
+  if (frames == 0 || frames > 960 || channels == 0) return;
+  [self boost:audioBuffer];
+  if (gScreenEcho == NULL) return;
+  // One channel, as the screen extension makes of the phone's sound. Only read here: it's played as it is.
   float mono[960];
   memcpy(mono, [audioBuffer rawBufferForChannel:0], frames * sizeof(float));
   if (channels > 1) {
@@ -1016,6 +1071,9 @@ static int dfnFilter(void *ctx, float *frame) {
       result(nil);
     } else if ([call.method isEqualToString:@"callMode"]) {
       atomic_store(&gCallMode, [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        updatePlayBoost();
+      });
       result(nil);
     } else if ([call.method isEqualToString:@"chain"]) {
       [chain setSettings:MicSettingsFrom(call.arguments)];
@@ -1050,6 +1108,7 @@ static int dfnFilter(void *ctx, float *frame) {
     } else if ([call.method isEqualToString:@"appleDucking"]) {
       dispatch_async(dispatch_get_main_queue(), ^{
         setAppleDucking();
+        updatePlayBoost(); // called once the session is set up again
       });
       result(nil);
     } else if ([call.method isEqualToString:@"pickMic"]) {
@@ -1090,6 +1149,7 @@ static int dfnFilter(void *ctx, float *frame) {
                                                     AVAudioSessionRouteChangeReasonNewDeviceAvailable;
                                                 // Headphones in or out: Dart switches between game audio and call mode.
                                                 dispatch_async(dispatch_get_main_queue(), ^{
+                                                  updatePlayBoost();
                                                   [channel invokeMethod:@"headset" arguments:@(headsetInUse())];
                                                   // And refreshes the list of devices to choose from.
                                                   [channel invokeMethod:@"routes" arguments:@(newDevice)];
