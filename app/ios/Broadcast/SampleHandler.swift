@@ -12,7 +12,11 @@ import CoreMedia
 import Darwin
 // Only in test builds for now (ios/Podfile): without it, the streaming below is left out.
 #if canImport(HaishinKit)
+import CommonCrypto
+import CryptoKit
 import HaishinKit
+// Live cameras from VDO.Ninja on the stream (StreamCamera; test builds only, like HaishinKit).
+import WebRTC
 #endif
 // RNNoise for the extension's own microphone on a stream (native/stream_denoise.h; test builds only, like HaishinKit).
 #if canImport(DestinovaStreamDenoise)
@@ -336,6 +340,9 @@ final class StreamOut: NSObject {
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
                                        StreamAlerts(config: $0, picture: (map["alertImage"] as? String).map { container.appendingPathComponent($0) },
                                                     width: width, height: height)
+                                   },
+                                   cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
+                                       StreamCamera(config: $0, streamHeight: CGFloat(height))
                                    }),
             container: container)
     }
@@ -399,6 +406,7 @@ final class StreamOut: NSObject {
         connection.addEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         picture.alerts?.start()
+        picture.cameras.forEach { $0.start() }
         let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
             + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, noise removal \(voiceClean ? "on" : "off"), "
             + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
@@ -447,6 +455,7 @@ final class StreamOut: NSObject {
 
     private func close() {
         picture.alerts?.stop()
+        picture.cameras.forEach { $0.stop() }
         timer?.cancel()
         timer = nil
         connection.removeEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
@@ -584,6 +593,8 @@ final class StreamPicture {
     private let overlay: CIImage?
     private let badge: CIImage?
     let alerts: StreamAlerts?
+    /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
+    let cameras: [StreamCamera]
     private var firstFrame: Double?
     private let black: CIImage
     // No colour matching: the screen and the overlay's colours go out as they are, as in other streaming apps.
@@ -596,9 +607,11 @@ final class StreamPicture {
     private var format: CMVideoFormatDescription?
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
-    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?) {
+    init(width: Int, height: Int, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
+         cameras: [StreamCamera] = []) {
         size = CGSize(width: width, height: height)
         self.alerts = alerts
+        self.cameras = cameras
         self.fit = fit
         black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(origin: .zero, size: size))
         self.overlay = StreamPicture.load(overlay, height: size.height)
@@ -746,6 +759,9 @@ final class StreamPicture {
         let scaled = image.extent
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = covers ? image.cropped(to: CGRect(origin: .zero, size: size)) : image.composited(over: black)
+        for camera in cameras {
+            if let live = camera.layer() { picture = live.composited(over: picture) }
+        }
         if let overlay = overlay { picture = overlay.composited(over: picture) }
         let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if now.isFinite, firstFrame == nil { firstFrame = now }
@@ -768,6 +784,426 @@ final class StreamPicture {
         CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: out, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result)
         return result
+    }
+}
+
+/// A live webcam on the stream from VDO.Ninja (the layout's "Live camera", lib/stream_overlay.dart): this extension
+/// asks VDO.Ninja's server for the camera as a viewer would (as its own Raspberry Ninja does: a "play" request over
+/// its WebSocket, the camera's offer, our answer, with the default end-to-end encryption of those messages), receives
+/// the video over WebRTC, and keeps the newest frame, which StreamPicture draws into the camera's box (filled, cut to
+/// fit). Sound from the camera is turned off. Tries again every few seconds when the camera isn't there or drops.
+final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer, RTCDataChannelDelegate, URLSessionWebSocketDelegate {
+    private static let factory: RTCPeerConnectionFactory = {
+        RTCInitializeSSL()
+        // No sound from the camera: WebRTC mustn't take over the extension's audio.
+        let audio = RTCAudioSession.sharedInstance()
+        audio.useManualAudio = true
+        audio.isAudioEnabled = false
+        return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
+    }()
+
+    private let streamID: String
+    private let phrase: String? // password + salt, for the encrypted messages
+    private let rect: CGRect // in Core Image's coordinates (from the bottom left)
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.camera")
+    private var session: URLSession?
+    private var socket: URLSessionWebSocketTask?
+    private var peer: RTCPeerConnection?
+    private var peerUUID: String?
+    private var peerSession: String?
+    private var track: RTCVideoTrack?
+    private var stopped = false
+    private var asked = 0.0
+    private var timer: DispatchSourceTimer?
+    private var nv12Pool: CVPixelBufferPool?
+    private var nv12Size = CGSize.zero
+    private let frameLock = NSLock()
+    private var latest: CIImage?
+
+    init?(config: [String: Any], streamHeight: CGFloat) {
+        guard let view = config["view"] as? String, !view.isEmpty,
+              let r = config["rect"] as? [NSNumber], r.count == 4, r[2].doubleValue > 0, r[3].doubleValue > 0 else { return nil }
+        let password = config["password"] as? String ?? ""
+        let salt = "vdo.ninja"
+        if password.isEmpty {
+            streamID = view
+            phrase = nil
+        } else {
+            // VDO.Ninja adds the first 6 hex digits of SHA-256(password + salt) to the id.
+            let hash = SHA256.hash(data: Data((password + salt).utf8)).map { String(format: "%02x", $0) }.joined()
+            streamID = view + hash.prefix(6)
+            phrase = password + salt
+        }
+        rect = CGRect(x: r[0].doubleValue, y: Double(streamHeight) - r[1].doubleValue - r[3].doubleValue,
+                      width: r[2].doubleValue, height: r[3].doubleValue)
+        super.init()
+    }
+
+    func start() {
+        queue.async {
+            self.connect()
+            // Asks again while the camera isn't playing (it may not be on yet), and reconnects a dropped socket.
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + 8, repeating: 8)
+            timer.setEventHandler { [weak self] in self?.check() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            stopped = true
+            timer?.cancel()
+            timer = nil
+            closePeer()
+            socket?.cancel(with: .goingAway, reason: nil)
+            socket = nil
+            session?.invalidateAndCancel()
+            session = nil
+        }
+        frameLock.lock()
+        latest = nil
+        frameLock.unlock()
+    }
+
+    /// The newest frame, filling the camera's box. Nil before the first one.
+    func layer() -> CIImage? {
+        frameLock.lock()
+        let image = latest
+        frameLock.unlock()
+        guard let image = image else { return nil }
+        let e = image.extent
+        guard e.width > 0, e.height > 0 else { return nil }
+        let scale = max(rect.width / e.width, rect.height / e.height)
+        let w = e.width * scale, h = e.height * scale
+        return image
+            .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: rect.midX - w / 2, y: rect.midY - h / 2))
+            .cropped(to: rect)
+    }
+
+    // MARK: Signalling (VDO.Ninja's WebSocket)
+
+    private func connect() {
+        guard !stopped, let url = URL(string: "wss://wss.vdo.ninja:443") else { return }
+        if session == nil { session = URLSession(configuration: .default, delegate: self, delegateQueue: nil) }
+        let socket = session!.webSocketTask(with: url)
+        self.socket = socket
+        socket.resume()
+        receive(on: socket)
+        askToPlay()
+    }
+
+    private func askToPlay() {
+        asked = CACurrentMediaTime()
+        send(["request": "play", "streamID": streamID])
+    }
+
+    private func check() {
+        guard !stopped else { return }
+        if socket == nil || socket?.state != .running {
+            closePeer()
+            connect()
+            return
+        }
+        // No picture yet, and nothing connected: ask again.
+        let state = peer?.connectionState
+        if peer == nil || state == .failed || state == .closed || state == .disconnected {
+            if state == .failed || state == .closed { closePeer() }
+            if CACurrentMediaTime() - asked > 7 { askToPlay() }
+        }
+    }
+
+    private func receive(on socket: URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                guard !self.stopped, socket === self.socket else { return }
+                switch result {
+                case .success(let message):
+                    switch message {
+                    case .string(let text): self.handle(text)
+                    case .data(let data): self.handle(String(decoding: data, as: UTF8.self))
+                    @unknown default: break
+                    }
+                    self.receive(on: socket)
+                case .failure:
+                    self.socket = nil
+                }
+            }
+        }
+    }
+
+    private func send(_ message: [String: Any]) {
+        guard let socket = socket, let data = try? JSONSerialization.data(withJSONObject: message),
+              let text = String(data: data, encoding: .utf8) else { return }
+        socket.send(.string(text)) { _ in }
+    }
+
+    /// Encrypts [key]'s value as VDO.Ninja does (AES-256-CBC of its JSON, key SHA-256(password + salt), hex), adding
+    /// "vector"; left as it is without a password.
+    private func sealed(_ message: [String: Any], key: String) -> [String: Any] {
+        guard let phrase = phrase, let value = message[key],
+              let json = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed) else { return message }
+        let iv = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        guard let out = StreamCamera.aes(json, phrase: phrase, iv: iv, encrypt: true) else { return message }
+        var m = message
+        m[key] = StreamCamera.hex(out)
+        m["vector"] = StreamCamera.hex(iv)
+        return m
+    }
+
+    private func opened(_ message: [String: Any], key: String) -> Any? {
+        guard let value = message[key] else { return nil }
+        guard let vector = message["vector"] as? String else { return value }
+        guard let phrase = phrase, let text = value as? String, let data = StreamCamera.unhex(text), let iv = StreamCamera.unhex(vector),
+              let plain = StreamCamera.aes(data, phrase: phrase, iv: iv, encrypt: false) else { return nil }
+        return try? JSONSerialization.jsonObject(with: plain, options: .fragmentsAllowed)
+    }
+
+    private static func aes(_ data: Data, phrase: String, iv: Data, encrypt: Bool) -> Data? {
+        let key = Data(SHA256.hash(data: Data(phrase.utf8)))
+        var out = Data(count: data.count + kCCBlockSizeAES128)
+        var moved = 0
+        let outCount = out.count
+        let status = out.withUnsafeMutableBytes { o in
+            data.withUnsafeBytes { d in
+                iv.withUnsafeBytes { v in
+                    key.withUnsafeBytes { k in
+                        CCCrypt(CCOperation(encrypt ? kCCEncrypt : kCCDecrypt), CCAlgorithm(kCCAlgorithmAES),
+                                CCOptions(kCCOptionPKCS7Padding), k.baseAddress, kCCKeySizeAES256, v.baseAddress,
+                                d.baseAddress, data.count, o.baseAddress, outCount, &moved)
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return out.prefix(moved)
+    }
+
+    private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+
+    private static func unhex(_ text: String) -> Data? {
+        var data = Data(capacity: text.count / 2)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
+    private func handle(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let uuid = message["UUID"] as? String
+        if message["description"] != nil {
+            guard let description = opened(message, key: "description") as? [String: Any],
+                  description["type"] as? String == "offer", let sdp = description["sdp"] as? String, let uuid = uuid else { return }
+            answer(offer: sdp, uuid: uuid, session: message["session"] as? String)
+        } else if message["candidates"] != nil || message["candidate"] != nil {
+            guard uuid == nil || uuid == peerUUID else { return }
+            let value = opened(message, key: message["candidates"] != nil ? "candidates" : "candidate")
+            let list = value as? [[String: Any]] ?? (value as? [String: Any]).map { [$0] } ?? []
+            for c in list { addCandidate(c) }
+        }
+    }
+
+    private func addCandidate(_ c: [String: Any]) {
+        guard let peer = peer, let sdp = c["candidate"] as? String, !sdp.isEmpty else { return }
+        let index = (c["sdpMLineIndex"] as? NSNumber)?.int32Value ?? 0
+        peer.add(RTCIceCandidate(sdp: sdp, sdpMLineIndex: index, sdpMid: c["sdpMid"] as? String)) { _ in }
+    }
+
+    // MARK: WebRTC
+
+    private func answer(offer sdp: String, uuid: String, session: String?) {
+        closePeer()
+        let config = RTCConfiguration()
+        config.iceServers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"])]
+        config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherContinually
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let peer = StreamCamera.factory.peerConnection(with: config, constraints: constraints, delegate: self) else { return }
+        self.peer = peer
+        peerUUID = uuid
+        peerSession = session
+        peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] error in
+            guard let self = self, error == nil else { return }
+            let wanted = RTCMediaConstraints(mandatoryConstraints: ["OfferToReceiveVideo": "true", "OfferToReceiveAudio": "false"],
+                                             optionalConstraints: nil)
+            peer.answer(for: wanted) { [weak self] answer, _ in
+                guard let self = self, let answer = answer else { return }
+                peer.setLocalDescription(answer) { [weak self] error in
+                    guard let self = self, error == nil else { return }
+                    self.queue.async {
+                        guard peer === self.peer else { return }
+                        var message: [String: Any] = [
+                            "description": ["type": "answer", "sdp": StreamCamera.preferH264(answer.sdp)],
+                            "UUID": uuid,
+                        ]
+                        if let session = session { message["session"] = session }
+                        self.send(self.sealed(message, key: "description"))
+                    }
+                }
+            }
+        }
+    }
+
+    /// H.264 first in what we answer, so the camera sends it: the phone decodes it in hardware, straight into the
+    /// frames Core Image draws (VP8 or VP9 still work, decoded in software).
+    private static func preferH264(_ sdp: String) -> String {
+        var lines = sdp.components(separatedBy: "\r\n")
+        var h264 = Set<String>()
+        for line in lines where line.hasPrefix("a=rtpmap:") && line.contains(" H264/") {
+            if let pt = line.dropFirst("a=rtpmap:".count).split(separator: " ").first { h264.insert(String(pt)) }
+        }
+        guard !h264.isEmpty, let i = lines.firstIndex(where: { $0.hasPrefix("m=video ") }) else { return sdp }
+        var parts = lines[i].split(separator: " ").map(String.init)
+        guard parts.count > 3 else { return sdp }
+        let types = Array(parts[3...])
+        parts = Array(parts[0..<3]) + types.filter { h264.contains($0) } + types.filter { !h264.contains($0) }
+        lines[i] = parts.joined(separator: " ")
+        return lines.joined(separator: "\r\n")
+    }
+
+    private func closePeer() {
+        track?.remove(self)
+        track = nil
+        peer?.close()
+        peer = nil
+        peerUUID = nil
+        peerSession = nil
+    }
+
+    private func watch(_ track: RTCMediaStreamTrack?) {
+        guard let video = track as? RTCVideoTrack else { return }
+        queue.async {
+            guard self.track !== video else { return }
+            self.track?.remove(self)
+            self.track = video
+            video.add(self)
+        }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        watch(rtpReceiver.track)
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        watch(stream.videoTracks.first)
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        queue.async {
+            guard peerConnection === self.peer, let uuid = self.peerUUID else { return }
+            var c: [String: Any] = ["candidate": candidate.sdp, "sdpMLineIndex": candidate.sdpMLineIndex]
+            if let mid = candidate.sdpMid { c["sdpMid"] = mid }
+            var message: [String: Any] = ["candidates": [c], "UUID": uuid, "type": "remote"]
+            if let session = self.peerSession { message["session"] = session }
+            self.send(self.sealed(message, key: "candidates"))
+        }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        dataChannel.delegate = self
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+
+    // VDO.Ninja's own messages once connected: only video, please; and answering its "ping".
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        guard dataChannel.readyState == .open else { return }
+        sendOver(dataChannel, ["audio": false, "video": true])
+    }
+
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard let message = (try? JSONSerialization.jsonObject(with: buffer.data)) as? [String: Any] else { return }
+        if let ping = message["ping"] { sendOver(dataChannel, ["pong": ping]) }
+        queue.async {
+            if message["candidates"] != nil || message["candidate"] != nil {
+                let value = self.opened(message, key: message["candidates"] != nil ? "candidates" : "candidate")
+                let list = value as? [[String: Any]] ?? (value as? [String: Any]).map { [$0] } ?? []
+                for c in list { self.addCandidate(c) }
+            }
+        }
+    }
+
+    private func sendOver(_ channel: RTCDataChannel, _ message: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    // MARK: Frames
+
+    func setSize(_ size: CGSize) {}
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame = frame else { return }
+        var image: CIImage?
+        if let buffer = frame.buffer as? RTCCVPixelBuffer {
+            image = CIImage(cvPixelBuffer: buffer.pixelBuffer)
+        } else if let nv12 = nv12(frame.buffer.toI420()) {
+            image = CIImage(cvPixelBuffer: nv12)
+        }
+        guard var picture = image else { return }
+        switch frame.rotation {
+        case ._90: picture = picture.oriented(.right)
+        case ._180: picture = picture.oriented(.down)
+        case ._270: picture = picture.oriented(.left)
+        default: break
+        }
+        frameLock.lock()
+        latest = picture
+        frameLock.unlock()
+    }
+
+    /// A software-decoded frame (VP8, VP9) copied into the 4:2:0 frames Core Image reads.
+    private func nv12(_ i420: RTCI420BufferProtocol) -> CVPixelBuffer? {
+        let w = Int(i420.width), h = Int(i420.height)
+        guard w > 0, h > 0 else { return nil }
+        if nv12Pool == nil || nv12Size != CGSize(width: w, height: h) {
+            nv12Pool = nil
+            let attributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: w,
+                kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ]
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &nv12Pool)
+            nv12Size = CGSize(width: w, height: h)
+        }
+        var made: CVPixelBuffer?
+        guard let pool = nv12Pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) == kCVReturnSuccess,
+              let out = made else { return nil }
+        CVPixelBufferLockBaseAddress(out, [])
+        defer { CVPixelBufferUnlockBaseAddress(out, []) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(out, 0)?.assumingMemoryBound(to: UInt8.self),
+              let uvBase = CVPixelBufferGetBaseAddressOfPlane(out, 1)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let yStride = CVPixelBufferGetBytesPerRowOfPlane(out, 0), uvStride = CVPixelBufferGetBytesPerRowOfPlane(out, 1)
+        let sy = Int(i420.strideY), su = Int(i420.strideU), sv = Int(i420.strideV)
+        for row in 0..<h {
+            memcpy(yBase + row * yStride, i420.dataY + row * sy, w)
+        }
+        let cw = Int(i420.chromaWidth), ch = Int(i420.chromaHeight)
+        for row in 0..<ch {
+            let line = uvBase + row * uvStride
+            let u = i420.dataU + row * su, v = i420.dataV + row * sv
+            for col in 0..<cw {
+                line[col * 2] = u[col]
+                line[col * 2 + 1] = v[col]
+            }
+        }
+        return out
     }
 }
 

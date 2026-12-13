@@ -98,7 +98,8 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             Text(
               'A browser overlay, like in OBS (laid out at 1920x1080). It’s drawn when you add it and again each '
               'time you go live: the stream shows that picture, so things that move or pop up on the page later '
-              '(alerts, chat) don’t show. Use Alerts for pop-ups.',
+              '(alerts, chat) don’t show. Use Alerts for pop-ups. A VDO.Ninja link (its view link) becomes a '
+              'live camera instead: the stream plays it live.',
               style: TextStyle(color: mutedText, fontSize: 12),
             ),
           ],
@@ -110,7 +111,17 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
       ),
     );
     field.dispose();
-    if (url == null || url.trim().isEmpty) return;
+    if (!mounted || url == null || url.trim().isEmpty) return;
+    // A webcam from VDO.Ninja: played live by the stream, not drawn as a page.
+    if (url.contains('vdo.ninja')) {
+      final link = VdoNinjaLink.parse(url);
+      if (link == null) {
+        showMessage(context, 'Use the camera’s view link from VDO.Ninja (vdo.ninja/?view=…).');
+        return;
+      }
+      setState(() => selected = overlay.addCamera(link));
+      return;
+    }
     setState(() => loadingWeb = true);
     final item = await overlay.addWeb(url);
     if (!mounted) return;
@@ -160,6 +171,30 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
         child: folder == null
             ? const SizedBox()
             : Image.file(File('$folder/${item.file}'), fit: BoxFit.fill, gaplessPlayback: true),
+      );
+    } else if (item.isCamera) {
+      // The camera itself only plays on the stream.
+      final height = item.size * h;
+      child = Container(
+        width: height * item.aspect,
+        height: height,
+        decoration: BoxDecoration(
+          color: const Color(0xCC151619),
+          border: Border.all(color: const Color(0x66C9F569)),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(Icons.videocam_rounded, color: Color(0xFFC9F569)),
+                Text('Live camera', style: TextStyle(color: Colors.white70, fontSize: 12)),
+              ],
+            ),
+          ),
+        ),
       );
     } else {
       child = Text(item.text, style: item.textStyle(h));
@@ -271,14 +306,14 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                   child: Slider(
                     value: item.size.clamp(0.02, 1.0),
                     min: 0.02,
-                    max: item.isImage ? 1.0 : 0.3,
+                    max: item.isBox ? 1.0 : 0.3,
                     onChanged: (v) => setState(() => item.size = v),
                     onChangeEnd: (_) => overlay.save(),
                   ),
                 ),
               ],
             ),
-            if (!item.isImage) ...[
+            if (!item.isBox) ...[
               Wrap(
                 spacing: 10,
                 runSpacing: 10,
@@ -319,7 +354,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('Reload'),
                   ),
-                if (!item.isImage)
+                if (!item.isBox)
                   TextButton.icon(
                     onPressed: () => _editText(item),
                     icon: const Icon(Icons.edit_outlined),

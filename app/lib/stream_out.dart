@@ -250,6 +250,7 @@ class StreamOut extends ChangeNotifier {
       final size = sizeFor(site, quality);
       final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
       final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
+      final cameras = isIOS ? await StreamOverlay.instance.cameras(size.width, size.height) : const <Object>[];
       final alerts = isIOS ? await StreamAlerts.instance.forStream() : null;
       // Signed in with Twitch: its alerts come straight from Twitch.
       if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
@@ -273,6 +274,7 @@ class StreamOut extends ChangeNotifier {
         if (isIOS) 'hevc': site == StreamSite.youtube,
         if (layer != null) 'overlay': layer.png,
         if (layer != null) 'overlayRect': layer.rect,
+        if (cameras.isNotEmpty) 'cameras': cameras,
         if (badge != null) 'badge': badge.png,
         if (badge != null) 'badgeRect': badge.rect,
         'alerts': ?alerts,

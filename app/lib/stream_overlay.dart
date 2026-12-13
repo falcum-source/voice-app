@@ -33,7 +33,8 @@ class OverlayItem {
 
   final String id;
 
-  /// 'image', 'text' or 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]).
+  /// 'image', 'text', 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]) or 'camera' (a live
+  /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]).
   final String kind;
 
   /// A web page's address.
@@ -56,6 +57,10 @@ class OverlayItem {
   /// Shown as a picture (a picture, or a web page's drawing).
   bool get isImage => kind == 'image' || kind == 'web';
   bool get isWeb => kind == 'web';
+  bool get isCamera => kind == 'camera';
+
+  /// Placed and sized as a box ([aspect] wide for each 1 high): a picture, a web page or a camera.
+  bool get isBox => isImage || isCamera;
 
   Map<String, Object> toJson() => {
     'id': id,
@@ -75,7 +80,7 @@ class OverlayItem {
     num n(String k, num d) => json[k] is num ? json[k] as num : d;
     return OverlayItem(
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
-      kind: json['kind'] == 'image' || json['kind'] == 'web' ? '${json['kind']}' : 'text',
+      kind: const ['image', 'web', 'camera'].contains(json['kind']) ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
       url: '${json['url'] ?? ''}',
@@ -206,6 +211,42 @@ class StreamOverlay extends ChangeNotifier {
     }
   }
 
+  /// Adds a live webcam from a VDO.Ninja link (16:9, a quarter of the stream's height, at the bottom left).
+  OverlayItem addCamera(VdoNinjaLink link) {
+    final item = OverlayItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}',
+      kind: 'camera',
+      url: link.url,
+      aspect: 16 / 9,
+      x: 0.02,
+      y: 0.71,
+      size: 0.27,
+    );
+    items.add(item);
+    unawaited(save());
+    return item;
+  }
+
+  /// The live cameras for the stream, in pixels from the top left at the stream's size; the stream draws them under
+  /// the rest of the layout.
+  Future<List<Map<String, Object>>> cameras(int width, int height) async {
+    await load();
+    return [
+      for (final i in items.where((i) => i.isCamera))
+        if (VdoNinjaLink.parse(i.url) case final link?)
+          {
+            'view': link.view,
+            'password': link.password,
+            'rect': [
+              (i.x * width).round(),
+              (i.y * height).round(),
+              (i.size * height * i.aspect).round(),
+              (i.size * height).round(),
+            ],
+          },
+    ];
+  }
+
   OverlayItem addText(String text) {
     final item = OverlayItem(id: '${DateTime.now().microsecondsSinceEpoch}', kind: 'text', text: text, size: 0.07);
     items.add(item);
@@ -227,7 +268,7 @@ class StreamOverlay extends ChangeNotifier {
   /// ([x, y, width, height] in pixels from the top left). Null when the layout is empty.
   Future<({Uint8List png, List<int> rect})?> render(int width, int height) async {
     await load();
-    if (items.isEmpty) return null;
+    if (items.every((i) => i.isCamera)) return null;
     await refreshWeb();
     final dir = await folder();
     final images = <String, ui.Image>{};
@@ -240,6 +281,7 @@ class StreamOverlay extends ChangeNotifier {
     final placed = <(OverlayItem, Rect, TextPainter?)>[];
     for (final i in items) {
       final at = Offset(i.x * width, i.y * height);
+      if (i.isCamera) continue; // drawn live by the stream (cameras)
       if (i.isImage) {
         if (!images.containsKey(i.id)) continue;
         final h = i.size * height;
@@ -419,5 +461,40 @@ class StreamOverlay extends ChangeNotifier {
     final frame = await codec.getNextFrame();
     codec.dispose();
     return frame.image;
+  }
+}
+
+/// A VDO.Ninja link to a webcam (the view link, https://vdo.ninja/?view=abc, or the sender's ?push=abc): the stream
+/// connects to VDO.Ninja itself and plays the camera live (StreamCamera in ios/Broadcast/SampleHandler.swift).
+class VdoNinjaLink {
+  const VdoNinjaLink({required this.url, required this.view, required this.password});
+
+  final String url;
+
+  /// The camera's stream id.
+  final String view;
+
+  /// The link's password: VDO.Ninja's own default when it has none, '' when it's turned off (&password=false).
+  final String password;
+
+  static const defaultPassword = 'someEncryptionKey123';
+
+  static VdoNinjaLink? parse(String text) {
+    var address = text.trim();
+    if (!address.contains('://')) address = 'https://$address';
+    final uri = Uri.tryParse(address);
+    if (uri == null || !(uri.host == 'vdo.ninja' || uri.host.endsWith('.vdo.ninja'))) return null;
+    final q = uri.queryParameters;
+    final view = q['view'] ?? q['v'] ?? q['push'] ?? q['streamid'] ?? q['permaid'] ?? '';
+    // A view link may name several cameras (view=a,b): the first.
+    final id = view.split(',').first.trim();
+    if (id.isEmpty || !RegExp(r'^[\w-]+$').hasMatch(id)) return null;
+    final pw = q['password'] ?? q['pass'] ?? q['pw'] ?? q['p'];
+    final password = pw == null || pw.isEmpty
+        ? defaultPassword
+        : const ['false', '0', 'off', 'no'].contains(pw.toLowerCase())
+        ? ''
+        : pw;
+    return VdoNinjaLink(url: address, view: id, password: password);
   }
 }
