@@ -286,6 +286,8 @@ class AppIconSync {
     if (_started || !(Desktop.available || kIsWeb || _iphone)) return;
     _started = true;
     Appearance.instance.addListener(_changed);
+    // The iPhone: one that failed is tried again when the app comes back to the front.
+    if (_iphone) AppLifecycleListener(onResume: () => unawaited(_update()));
     unawaited(_update());
   }
 
@@ -320,9 +322,13 @@ class AppIconSync {
       }
       if (_iphone) {
         // iOS shows its own "You have changed the icon" note each time: only when the icon really changes.
-        await const MethodChannel('destinova/device').invokeMethod<void>('setAppIcon', {
+        final problem = await const MethodChannel('destinova/device').invokeMethod<String>('setAppIcon', {
           'name': iosAppIconName(colour, frosted: Appearance.instance.frosted),
         });
+        if (problem != null) {
+          debugPrint('App icon: $problem');
+          _shown = null; // tried again at the next change
+        }
         return;
       }
       final icons = <({int size, Uint8List pixels})>[];
@@ -353,6 +359,7 @@ class AppIconSync {
       }
     } catch (e) {
       debugPrint('App icon: $e');
+      _shown = null; // tried again at the next change
     }
   }
 }
