@@ -1,0 +1,76 @@
+// The search bar beside the @ button in Home's header: it opens the search the shortcut opens, and the @ button
+// carries no count (the servers already show theirs).
+
+import 'package:destinova/api.dart';
+import 'package:destinova/main.dart';
+import 'package:destinova/state.dart';
+import 'package:destinova/ui/dms_view.dart';
+import 'package:destinova/ui/theme.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Future<AppState> _home(WidgetTester tester, double width) async {
+  for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      MethodChannel(name),
+      (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
+    );
+  }
+  SharedPreferences.setMockInitialValues({});
+  final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'));
+  state.user = User('me', 'me#0001');
+  tester.view.physicalSize = const Size(1400, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: width, height: 600, child: HomeSidebar(state)),
+          ),
+        ),
+      ),
+    ),
+  );
+  return state;
+}
+
+Future<void> _frames(WidgetTester tester, [int n = 8]) async {
+  for (var i = 0; i < n; i++) {
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+}
+
+void main() {
+  testWidgets('the search bar opens the search', (tester) async {
+    await _home(tester, 300);
+    expect(find.text('Search'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Search'));
+    await _frames(tester);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a narrow column shows only the search icon', (tester) async {
+    await _home(tester, 180);
+    expect(find.text('Search'), findsNothing);
+    expect(find.byIcon(Icons.search), findsOneWidget);
+    expect(find.byIcon(Icons.alternate_email), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the @ button has no count', (tester) async {
+    await _home(tester, 300);
+    expect(find.ancestor(of: find.byIcon(Icons.alternate_email), matching: find.byType(Badge)), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+}

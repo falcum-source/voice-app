@@ -1,5 +1,6 @@
 // Home: Friends and your DMs and group chats, kept apart from servers (like Discord). A DM is with one person; a group
 // chat is a few friends together. Both are texted exactly like a server's channels.
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
@@ -12,6 +13,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
 import 'inbox_view.dart';
+import 'message_search.dart' show showMessageSearch, SearchShortcut;
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -26,6 +28,62 @@ void openDm(BuildContext context, AppState state, DmChat dm) {
     final chat = state.chat!; // taken now: the page's builder runs again later, when this may be another or none
     Navigator.push(context, SwipeBackRoute<void>(builder: (_) => ChatScreen(state, chat)));
   }
+}
+
+/// The search bar in Home's header: opens the search, as its shortcut does.
+class _HomeSearchBar extends StatelessWidget {
+  const _HomeSearchBar(this.state);
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: SearchShortcut.key,
+    builder: (context, key, _) {
+      final tip = key == null ? 'Search' : 'Search (${key.label})';
+      void open() => unawaited(showMessageSearch(context, state, null));
+      return LayoutBuilder(
+        builder: (context, box) {
+          if (box.maxWidth < 96) {
+            return IconButton(tooltip: tip, onPressed: open, icon: const Icon(Icons.search));
+          }
+          return ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 200),
+            child: Tooltip(
+              message: tip,
+              child: Material(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: open,
+                  child: const SizedBox(
+                    height: 32,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: Row(
+                        children: [
+                          Icon(Icons.search, size: 18, color: mutedText),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Search',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: mutedText, fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }
 
 /// The middle column in Home (PC/tablet): Friends, then your conversations.
@@ -49,18 +107,19 @@ class HomeSidebar extends StatelessWidget {
           ),
           child: Row(
             children: [
-              const Expanded(child: Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16))),
-              // The inbox: messages that tagged you in your servers; its count is those not read yet.
+              const Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(width: 12),
+              // The search the shortcut (Ctrl+F) and the two-thumb swipe open, for those who'd rather click: a small
+              // bar while there's room, only its icon in a narrow column.
+              Expanded(
+                child: Align(alignment: Alignment.centerRight, child: _HomeSearchBar(state)),
+              ),
+              // The inbox: messages that tagged you in your servers. No count here: the Home button and the servers
+              // already show them, and two would be too many.
               IconButton(
                 tooltip: 'Inbox: messages that tagged you',
                 onPressed: () => showInbox(context, state),
-                icon: Badge(
-                  isLabelVisible: inboxCount(state) > 0,
-                  label: Text(inboxCount(state) > 99 ? '99+' : '${inboxCount(state)}'),
-                  backgroundColor: danger,
-                  textColor: Colors.white,
-                  child: const Icon(Icons.alternate_email),
-                ),
+                icon: const Icon(Icons.alternate_email),
               ),
             ],
           ),

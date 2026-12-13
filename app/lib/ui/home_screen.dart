@@ -1484,13 +1484,7 @@ class GroupList extends StatelessWidget {
           ),
           title: const Text('Inbox'),
           subtitle: const Text('Messages that tagged you', style: TextStyle(color: mutedText, fontSize: 12)),
-          trailing: inboxCount(state) == 0
-              ? null
-              : Badge(
-                  label: Text(inboxCount(state) > 99 ? '99+' : '${inboxCount(state)}'),
-                  backgroundColor: danger,
-                  textColor: Colors.white,
-                ),
+          // No count: each server below already shows its own.
           onTap: () {
             onPicked?.call();
             unawaited(showInbox(context, state));
