@@ -53,9 +53,9 @@ class _GrowthSectionState extends State<GrowthSection> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => error = e);
+      if (mounted && asked == range) setState(() => error = e);
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && asked == range) setState(() => loading = false);
     }
   }
 
@@ -95,20 +95,25 @@ class _GrowthSectionState extends State<GrowthSection> {
             ],
           ),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedButton<String>(
-            showSelectedIcon: false,
-            segments: [for (final (v, l) in ranges) ButtonSegment(value: v, label: Text(l))],
-            selected: {range},
-            onSelectionChanged: (s) {
-              setState(() {
-                range = s.first;
-                data = null;
-              });
-              _load();
-            },
-          ),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final (value, label) in ranges)
+              ChoiceChip(
+                label: Text(label),
+                showCheckmark: false,
+                selected: range == value,
+                onSelected: (selected) {
+                  if (!selected) return;
+                  setState(() {
+                    range = value;
+                    data = null;
+                    error = null;
+                  });
+                  _load();
+                },
+              ),
+          ],
         ),
         const SizedBox(height: 14),
         if (d == null)
@@ -123,25 +128,25 @@ class _GrowthSectionState extends State<GrowthSection> {
                 )
         else ...[
           _Compare('Compared with the ${(d['label'] as String).replaceFirst('last', 'previous')}', [
-            ('Most online at once', now?['onlinePeak'], before?['onlinePeak'], false),
-            ('Online on average', now?['onlineAvg'], before?['onlineAvg'], false),
-            ('Most in voice at once', now?['voicePeak'], before?['voicePeak'], false),
-            ('Hours spent in voice', now?['voiceHours'], before?['voiceHours'], false),
-            ('Active people a day (average)', now?['active'], before?['active'], false),
-            ('In voice a day (average)', now?['voiceUsers'], before?['voiceUsers'], false),
+            ('Peak online', now?['onlinePeak'], before?['onlinePeak'], false),
+            ('Average online', now?['onlineAvg'], before?['onlineAvg'], false),
+            ('Peak in voice', now?['voicePeak'], before?['voicePeak'], false),
+            ('Voice hours', now?['voiceHours'], before?['voiceHours'], false),
+            ('Daily active users (avg)', now?['active'], before?['active'], false),
+            ('Daily voice users (avg)', now?['voiceUsers'], before?['voiceUsers'], false),
             ('Sign-ups', now?['signups'], before?['signups'], false),
             ('Messages', now?['messages'], before?['messages'], false),
             ('Accounts', now?['accounts'], before?['accounts'], true),
           ]),
           _Chart(
-            'Most online at once ($per)',
+            'Peak online ($per)',
             points,
             'onlinePeak',
             label,
             extra: (p) => p['onlineAvg'] == null ? null : 'average ${_num(p['onlineAvg'])}',
           ),
           _Chart(
-            'Most in voice at once ($per)',
+            'Peak in voice ($per)',
             points,
             'voicePeak',
             label,
@@ -149,7 +154,7 @@ class _GrowthSectionState extends State<GrowthSection> {
                 ? null
                 : 'average ${_num(p['voiceAvg'])}, up to ${p['roomsPeak']} room${p['roomsPeak'] == 1 ? '' : 's'}',
           ),
-          _Chart('Hours spent in voice ($per)', points, 'voiceHours', label),
+          _Chart('Voice hours ($per)', points, 'voiceHours', label),
           if (byDay)
             _Chart(
               range == '365d' ? 'Active people a day (average per week)' : 'Active people per day',
@@ -218,74 +223,69 @@ class _Compare extends StatelessWidget {
   final List<(String, Object?, Object?, bool)> items;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-          child: Text(title, style: const TextStyle(color: mutedText, fontSize: 12)),
-        ),
-        LayoutBuilder(
-          builder: (context, box) {
-            final columns = box.maxWidth > 560 ? 3 : 2;
-            final width = (box.maxWidth - 10 * (columns - 1)) / columns;
-            return Wrap(
-              spacing: 10,
-              runSpacing: 10,
+  Widget build(BuildContext context) => SettingsSection(title, [
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      child: Table(
+        columnWidths: const {
+          0: FlexColumnWidth(2),
+          1: FlexColumnWidth(),
+          2: FlexColumnWidth(),
+          3: FlexColumnWidth(1.2),
+        },
+        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+        border: const TableBorder(horizontalInside: BorderSide(color: Colors.white10)),
+        children: [
+          const TableRow(
+            children: [
+              Text('Metric'),
+              Text('Now', textAlign: TextAlign.end),
+              Text('Prior', textAlign: TextAlign.end),
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Text('Change', textAlign: TextAlign.end),
+              ),
+            ],
+          ),
+          for (final (label, now, before, total) in items)
+            TableRow(
               children: [
-                for (final (label, now, before, total) in items)
-                  Container(
-                    width: width,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(14)),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(_num(now), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                        Text(label, style: const TextStyle(color: mutedText, fontSize: 12)),
-                        const SizedBox(height: 4),
-                        _change(now, before, total),
-                      ],
-                    ),
-                  ),
+                Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Text(label)),
+                Text(
+                  _num(now),
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  _num(before),
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(color: mutedText),
+                ),
+                _change(now, before, total),
               ],
-            );
-          },
-        ),
-      ],
+            ),
+        ],
+      ),
     ),
-  );
+  ]);
 
   Widget _change(Object? now, Object? before, bool total) {
-    if (now is! num || before is! num) {
-      return const Text('nothing to compare yet', style: TextStyle(color: mutedText, fontSize: 11));
-    }
+    if (now is! num || before is! num) return const Text('–', textAlign: TextAlign.end);
     final diff = now - before;
-    final String text;
-    if (total) {
-      text = diff == 0 ? 'no change' : '${diff > 0 ? '+' : '−'}${_num(diff.abs())}';
-    } else if (before == 0) {
-      text = diff == 0 ? 'same as before' : 'was 0';
-    } else {
-      final percent = (diff / before * 100).round();
-      text = percent == 0 ? 'about the same' : '${percent > 0 ? '+' : '−'}${percent.abs()}% (was ${_num(before)})';
-    }
-    final up = diff > 0;
-    return Row(
-      children: [
-        if (diff != 0)
-          Icon(
-            up ? Icons.trending_up_rounded : Icons.trending_down_rounded,
-            size: 14,
-            color: up ? speakingGreen : danger,
-          ),
-        if (diff != 0) const SizedBox(width: 4),
-        Flexible(
-          child: Text(text, style: const TextStyle(color: mutedText, fontSize: 11)),
-        ),
-      ],
+    final absolute = total || before == 0;
+    final amount = absolute ? _num(diff.abs()) : '${(100 * diff.abs() / before).round()}%';
+    final sign = diff > 0 ? '+' : '−';
+    final unchanged = diff == 0 || amount == '0%';
+    return Text(
+      unchanged ? amount : '$sign$amount',
+      textAlign: TextAlign.end,
+      style: TextStyle(
+        color: unchanged
+            ? mutedText
+            : diff > 0
+            ? speakingGreen
+            : danger,
+      ),
     );
   }
 }
@@ -377,20 +377,24 @@ class _Chart extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             if (points.isNotEmpty)
-              Row(
-                children: [
-                  const SizedBox(width: 42),
-                  Text(label(points.first), style: const TextStyle(color: mutedText, fontSize: 11)),
-                  const Spacer(),
-                  if (known.isNotEmpty)
-                    Text(switch (field) {
-                      'accounts' => 'now ${_num(known.last)}',
-                      'voiceHours' || 'signups' || 'messages' => 'in all ${_num(known.fold<num>(0, (a, v) => a + v))}',
-                      _ => 'most ${_num(most)}',
-                    }, style: const TextStyle(color: mutedText, fontSize: 11)),
-                  const Spacer(),
-                  Text(label(points.last), style: const TextStyle(color: mutedText, fontSize: 11)),
-                ],
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  children: [
+                    Text(label(points.first), style: const TextStyle(color: mutedText, fontSize: 11)),
+                    if (known.isNotEmpty)
+                      Text(switch (field) {
+                        'accounts' => 'now ${_num(known.last)}',
+                        'voiceHours' ||
+                        'signups' ||
+                        'messages' => 'in all ${_num(known.fold<num>(0, (a, v) => a + v))}',
+                        _ => 'most ${_num(most)}',
+                      }, style: const TextStyle(color: mutedText, fontSize: 11)),
+                    Text(label(points.last), style: const TextStyle(color: mutedText, fontSize: 11)),
+                  ],
+                ),
               ),
           ],
         ),
