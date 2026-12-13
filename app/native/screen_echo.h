@@ -14,7 +14,14 @@
 //     phone's sound that is the call (so a loud game isn't disturbed), and get smaller as it settles.
 //  4. It is watched: if taking the filter's guess away leaves more sound than before (iOS dropped a piece, or the
 //     sound moved to other headphones, and the delay changed), it lets go and looks again.
-// While nobody talks in the call, or before a delay is found, the phone's sound goes through untouched.
+//  5. What the filter can't take out is turned down (residual echo suppression): in each 10 ms piece where its guess
+//     of the call's sound is large next to what's left, the phone's sound is turned down, down to -26 dB when it's
+//     nearly all the call's (a game about as loud as the voices dips about 7 dB while someone talks).
+//  6. Until the filter has a delay and has learned for half a second, the phone's sound is turned down to -26 dB
+//     while the call plays voices, so nothing gets through while it looks (the first seconds of sharing, and after
+//     every fresh start). If it keeps looking without finding the call in the phone's sound (iOS left it out), it
+//     stops turning it down: the voices aren't there.
+// While nobody talks in the call, the phone's sound goes through untouched.
 //
 // Plain C (C11, for its atomics) on 16-bit values held as floats (as the voice engine's). The phone's sound is 48 kHz
 // mono; what's played may be at any rate. One thread writes what's played, another cleans: no locks between them.
@@ -44,6 +51,12 @@ enum {
 // A delay is taken when the two sounds match this well there, or this well twice in a row.
 #define SCREEN_ECHO_SURE 0.2f
 #define SCREEN_ECHO_TWICE 0.1f
+// The lowest the phone's sound is turned down to while the call's voices are in it (-26 dB).
+#define SCREEN_ECHO_FLOOR 0.05f
+// How loud what the filter can't take out is taken to be, next to its guess (for step 5).
+#define SCREEN_ECHO_RESIDUAL 0.1f
+// Looks in a row that found no delay while the call played voices: then the voices aren't in the phone's sound.
+#define SCREEN_ECHO_GIVE_UP 6
 
 typedef struct {
   float b0, b1, b2, a1, a2;
@@ -101,8 +114,18 @@ typedef struct {
   int watchBad;
   float buf[SCREEN_ECHO_BLOCK + SCREEN_ECHO_TAPS];
 
-  // For tests.
+  // Turning down what's left (steps 5 and 6).
+  float gain;          // applied now (0 to 1), moves smoothly towards the target
+  int emptyLooks;      // looks in a row that found nothing while voices were played
+  double blockGuess, blockOut; // the last piece: the filter's guess and what was left (sums of squares; -1: none)
+
+  // For tests and the performance report: since the last screen_echo_take_stats.
+  float *gains;              // tests only (NULL in the app): the turn-down of each sample cleaned is written here
   int locks, letGo;
+  double statIn, statOut;    // the phone's sound before and after, while the call played voices (sums of squares)
+  uint64_t statVoiced;       // samples cleaned while the call played voices
+  uint64_t statTurnedDown;   // of those, turned down by more than 6 dB
+  uint64_t statSeen;         // samples cleaned in all
 } ScreenEcho;
 
 static ScreenEchoBiquad screen_echo_biquad(int highPass, double hz, double q) {
@@ -176,6 +199,9 @@ static void screen_echo_restart(ScreenEcho *e) {
   e->watchGain = e->watchPower = 0;
   e->watchCount = e->watchBad = 0;
   memset(e->h, 0, sizeof(e->h));
+  e->gain = 1;
+  e->emptyLooks = 0;
+  e->blockGuess = e->blockOut = -1;
 }
 
 /// NULL if there's no memory for it.
@@ -255,6 +281,7 @@ static void screen_echo_found(ScreenEcho *e, int lag, float match) {
     }
   }
   e->locked = 1;
+  e->emptyLooks = 0;
   e->delay = delay;
   e->share = share;
   e->learned = 0;
@@ -319,6 +346,7 @@ static void screen_echo_look(ScreenEcho *e, uint64_t played, int n) {
   if (e->scanLag < SCREEN_ECHO_LAGS) return;
   e->scanning = 0;
   if (e->scanBest < 0) return;
+  if (e->scanBestMatch < SCREEN_ECHO_TWICE) e->emptyLooks++;
   const int sameAsLast = e->lastBest >= 0 && abs(e->scanBest - e->lastBest) <= 4;
   if (e->scanBestMatch >= SCREEN_ECHO_SURE ||
       (sameAsLast && e->scanBestMatch >= SCREEN_ECHO_TWICE && e->lastMatch >= SCREEN_ECHO_TWICE)) {
@@ -343,6 +371,7 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
   const int64_t first = (int64_t)e->seen + e->anchor - e->delay - SCREEN_ECHO_CENTER;
   const int need = n + SCREEN_ECHO_TAPS;
   if (first < 0 || first + need > (int64_t)played || first < (int64_t)played - (SCREEN_ECHO_PLAYED - 4096)) return;
+  double guessSum = 0, outSum = 0;
   const uint64_t at = (uint64_t)first & (SCREEN_ECHO_PLAYED - 1);
   const int whole = (int)(SCREEN_ECHO_PLAYED - at) < need ? (int)(SCREEN_ECHO_PLAYED - at) : need;
   memcpy(e->buf, e->played + at, sizeof(float) * (size_t)whole);
@@ -377,10 +406,14 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
       e->watchCount++;
     }
     x[i] = out;
+    guessSum += (double)guess * guess;
+    outSum += (double)out * out;
     e->leftPower += (out * out - e->leftPower) * (1.0f / 2400);
     power += buf[i + SCREEN_ECHO_TAPS] * buf[i + SCREEN_ECHO_TAPS] - buf[i] * buf[i];
     if (power < 0) power = 0;
   }
+  e->blockGuess = guessSum;
+  e->blockOut = outSum;
 
   if (e->watchCount < SCREEN_ECHO_RATE) return;
   // A second it learned from. Taking a right guess away leaves less sound (watchGain is minus the guess's power);
@@ -419,6 +452,49 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
   }
 }
 
+// Steps 5 and 6: turns down what the filter left of the call's sound, in [n] samples (a piece), in place. [before]: the
+// piece as it came (sum of squares).
+static void screen_echo_turn_down(ScreenEcho *e, uint64_t played, float *x, int n, double before) {
+  // The call played voices in the last 1.75 s (the longest delay looked for, and a little more).
+  const uint64_t loudAt = atomic_load_explicit(&e->playedLoudAt, memory_order_relaxed);
+  const uint64_t span = (uint64_t)(SCREEN_ECHO_LAGS * SCREEN_ECHO_STEP) + SCREEN_ECHO_RATE / 4;
+  const int voiced = loudAt != 0 && played <= loudAt + span;
+  float target = 1;
+  if (voiced) {
+    const int settled = e->locked && e->learned >= SCREEN_ECHO_RATE / 2;
+    if (settled && e->blockGuess >= 0) {
+      // Large next to what's left: what's left is mostly the call's sound the filter didn't get.
+      const double left = e->blockOut, guess = SCREEN_ECHO_RESIDUAL * e->blockGuess;
+      const double share = left + guess > 0 ? left / (left + guess) : 1;
+      target = (float)(share * share);
+    } else if (!e->locked && e->emptyLooks < SCREEN_ECHO_GIVE_UP) {
+      target = 0; // still looking: nothing of the call's voices gets through meanwhile
+    } else if (e->locked) {
+      target = 0; // just found: the filter is still learning
+    }
+    if (target < SCREEN_ECHO_FLOOR) target = SCREEN_ECHO_FLOOR;
+    e->statVoiced += (uint64_t)n;
+    e->statIn += before;
+  }
+  // Down quickly (5 ms), back up slowly (150 ms).
+  const float down = 1.0f / 240, up = 1.0f / 7200;
+  float g = e->gain;
+  double after = 0;
+  for (int i = 0; i < n; i++) {
+    g += (target - g) * (target < g ? down : up);
+    x[i] *= g;
+    after += (double)x[i] * x[i];
+    if (e->gains != NULL) e->gains[i] = g;
+  }
+  if (e->gains != NULL) e->gains += n;
+  e->gain = g;
+  e->statSeen += (uint64_t)n;
+  if (voiced) {
+    e->statOut += after;
+    if (g < 0.5f) e->statTurnedDown += (uint64_t)n;
+  }
+}
+
 /// Takes the call's sound out of the phone's sound: the next [n] samples (48 kHz), in place, following on from the
 /// last ones given. From one thread.
 static void screen_echo_clean(ScreenEcho *e, float *x, int n) {
@@ -438,7 +514,11 @@ static void screen_echo_clean(ScreenEcho *e, float *x, int n) {
         e->lowCount++;
       }
     }
+    double before = 0;
+    for (int i = 0; i < m; i++) before += (double)x[i] * x[i];
+    e->blockGuess = e->blockOut = -1;
     if (e->locked) screen_echo_take(e, played, x, m);
+    screen_echo_turn_down(e, played, x, m, before);
     e->seen += (uint64_t)m;
     screen_echo_look(e, played, m);
     x += m;
@@ -459,4 +539,30 @@ static void screen_echo_clean(ScreenEcho *e, float *x, int n) {
 /// comes in about 43 pieces a second).
 static int screen_echo_apart(const ScreenEcho *e, int calls) {
   return e->apart >= calls;
+}
+
+/// For the performance report: what happened since the last call (from the thread that cleans, or under its lock).
+typedef struct {
+  int locked;          // a delay is in use
+  double delayMs;      // that delay (counted from when the call handed its sound over)
+  double downDb;       // how far the call's voices were brought down while it played them (0: nothing to measure)
+  double turnedDown;   // share of that time the phone's sound was turned down (steps 5 and 6), 0 to 1
+  double voiced;       // share of the time the call played voices, 0 to 1
+  int locks, letGo;    // delays taken and let go, since sharing started
+  int gaveUp;          // looked and didn't find the call's voices in the phone's sound
+} ScreenEchoStats;
+
+static ScreenEchoStats screen_echo_take_stats(ScreenEcho *e) {
+  ScreenEchoStats s;
+  s.locked = e->locked;
+  s.delayMs = e->locked ? (double)e->delay * 1000 / SCREEN_ECHO_RATE : 0;
+  s.downDb = e->statIn > 0 && e->statOut > 0 ? 10 * log10(e->statIn / e->statOut) : 0;
+  s.turnedDown = e->statVoiced > 0 ? (double)e->statTurnedDown / (double)e->statVoiced : 0;
+  s.voiced = e->statSeen > 0 ? (double)e->statVoiced / (double)e->statSeen : 0;
+  s.locks = e->locks;
+  s.letGo = e->letGo;
+  s.gaveUp = !e->locked && e->emptyLooks >= SCREEN_ECHO_GIVE_UP;
+  e->statIn = e->statOut = 0;
+  e->statVoiced = e->statTurnedDown = e->statSeen = 0;
+  return s;
 }

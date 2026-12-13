@@ -17,6 +17,7 @@ import 'audio_mode.dart' show isIOS, readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'graphics_cache.dart';
+import 'mic_chain.dart' show iphoneScreenEchoStatus;
 import 'perf_context.dart';
 import 'start_time.dart';
 import 'stream_out.dart';
@@ -504,6 +505,7 @@ class PerformanceRecorder extends ChangeNotifier {
   final _pathReadings = <String, int>{};
   final _pings = <int>[];
   String? _lastScreenSound;
+  int _screenEchoReadings = 0;
   String? _lastSoundSessions;
   bool? _windowsDuckingNoted;
   final _wasWatching = <String>{};
@@ -667,6 +669,11 @@ class PerformanceRecorder extends ChangeNotifier {
       recent.add(sample);
       if (recent.length > graphSpan) recent.removeAt(0);
       if (recording) {
+        // iPhone: whether the call's own voices are taken out of the shared screen's sound (every 10 s or so).
+        if (isIOS && ++_screenEchoReadings % 5 == 0) {
+          final echo = await iphoneScreenEchoStatus();
+          if (echo != null) _event(sample.time, 'Screen sound: $echo');
+        }
         // Windows app: which apps' sound the shared screen takes (native/flutter_webrtc).
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
           final sound = await Desktop.screenSoundStatus();

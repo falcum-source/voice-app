@@ -55,6 +55,17 @@ Future<bool> setScreenSound(bool on) async {
   }
 }
 
+/// iPhone, for the performance report: how taking the call's own voices out of your shared screen's sound went since
+/// the last call (native/screen_echo.h). Null while the screen's sound isn't shared, and elsewhere.
+Future<String?> iphoneScreenEchoStatus() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return null;
+  try {
+    return await _mic.invokeMethod<String>('screenEcho');
+  } catch (error) {
+    return null;
+  }
+}
+
 /// Phones: whether your voice goes out in the microphone's stream; false silences it while the stream stays on to
 /// carry your shared screen's sound.
 Future<void> setVoiceGoesOut(bool on) async {

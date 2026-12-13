@@ -129,6 +129,7 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
   float *in = calloc((size_t)total, sizeof(float)), *out = calloc((size_t)total, sizeof(float));
   float *gameKept = calloc((size_t)total, sizeof(float)), *echoKept = calloc((size_t)total, sizeof(float));
   int *when = calloc((size_t)total, sizeof(int)); // the time each sample kept was cleaned
+  float *gain = calloc((size_t)total, sizeof(float)); // how far each was turned down
   int kept = 0;
 
   ScreenEcho *e = screen_echo_new();
@@ -168,6 +169,7 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
       }
       piece++;
     }
+    e->gains = gain + from;
     if (kept > from) screen_echo_clean(e, out + from, kept - from);
     if (screen_echo_apart(e, 50)) screen_echo_restart(e);
     if (e->locked && firstLock < 0) firstLock = now;
@@ -175,14 +177,18 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
 
   // Each second: how loud the voices came in, and what's left of them (what went out, less the game).
   int bad = 0;
-  double echoEnd = 0, leftEnd = 0, changed = 0;
+  double echoEnd = 0, leftEnd = 0, changed = 0, gameEnd = 0, gameKeptEnd = 0, unchangedEnd = 0;
   const int seconds = n / kRate, lastThird = seconds * 2 / 3;
   int at = 0;
   for (int s = 0; s < seconds; s++) {
-    double echo = 0, left = 0, gameSum = 0;
+    double echo = 0, left = 0, gameSum = 0, gameLeft = 0, unchanged = 0;
     int count = 0;
     for (; at < kept && when[at] < (s + 1) * kRate; at++, count++) {
-      const double r = out[at] - gameKept[at];
+      // What's left of the voices: what went out, less the game as it was turned down.
+      const double r = out[at] - gain[at] * gameKept[at];
+      const double u = out[at] - gameKept[at];
+      unchanged += u * u;
+      gameLeft += (double)gain[at] * gain[at] * gameKept[at] * gameKept[at];
       echo += (double)echoKept[at] * echoKept[at];
       left += r * r;
       gameSum += (double)gameKept[at] * gameKept[at];
@@ -199,27 +205,31 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
     if (s >= lastThird && !settling) {
       echoEnd += echo;
       leftEnd += left;
+      gameEnd += gameSum;
+      gameKeptEnd += gameLeft;
+      unchangedEnd += unchanged;
     }
   }
   const double down_db = db(echoEnd) - db(leftEnd);
   printf("%-34s", c->name);
   if (c->want > 0) {
-    printf(" found after %4.1f s (%d times, let go %d), voices down %5.1f dB", firstLock < 0 ? -1.0 : (double)firstLock / kRate, e->locks,
-           e->letGo, down_db);
-    if (firstLock < 0 || down_db < c->want) bad = 1;
+    printf(" found after %4.1f s (%d times, let go %d), voices down %5.1f dB, game down %4.1f dB", firstLock < 0 ? -1.0 : (double)firstLock / kRate, e->locks,
+           e->letGo, down_db, gameEnd > 0 ? db(gameEnd) - db(gameKeptEnd) : 0.0);
+    // The game may dip while the voices are taken out, but not by much.
+    if (firstLock < 0 || down_db < c->want || (gameEnd > 0 && db(gameEnd) - db(gameKeptEnd) > 10)) bad = 1;
   } else {
     // Nothing of the call in the phone's sound: it must stay as it is (a wrong delay taken for a while may change it
     // by next to nothing).
     double gameSum = 0;
     for (int i = 0; i < kept; i++) gameSum += (double)gameKept[i] * gameKept[i];
-    const double differs = db(leftEnd / (kept / 3 + 1)) - db(gameSum / (kept + 1));
-    printf(" delays taken: %d, samples changed: %.0f, changed by %6.1f dB of the game", e->locks, changed, leftEnd > 0 ? differs : -200.0);
-    if (leftEnd > 0 && differs > -30) bad = 1;
+    const double differs = db(unchangedEnd / (kept / 3 + 1)) - db(gameSum / (kept + 1));
+    printf(" delays taken: %d, samples changed: %.0f, changed by %6.1f dB of the game", e->locks, changed, unchangedEnd > 0 ? differs : -200.0);
+    if (unchangedEnd > 0 && differs > -30) bad = 1;
   }
   printf("%s\n", bad ? "   <-- OFF" : "");
   screen_echo_free(e);
   free(gameIn); free(echoIn); free(played); free(gameApp); free(echoApp); free(ends); free(arrives);
-  free(in); free(out); free(gameKept); free(echoKept); free(when); free(down);
+  free(in); free(out); free(gameKept); free(echoKept); free(when); free(gain); free(down);
   return bad;
 }
 

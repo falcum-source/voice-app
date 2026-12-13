@@ -182,6 +182,7 @@ static ScreenEcho *gScreenEcho;
 @interface ScreenSoundMixer : NSObject <ExternalAudioProcessingDelegate>
 @property(atomic) BOOL voice; // NO: your voice is silenced (muted while sharing), the screen's sound still goes out
 - (void)setOn:(BOOL)on;
+- (NSString *)echoStatus;
 @end
 
 @implementation ScreenSoundMixer {
@@ -192,6 +193,7 @@ static ScreenEcho *gScreenEcho;
   float *_clean;
   uint64_t _cleanTo;
   BOOL _cleanStarted;
+  uint64_t _statusWritten; // for echoStatus
 }
 
 - (instancetype)init {
@@ -231,6 +233,32 @@ static ScreenEcho *gScreenEcho;
   _cleanStarted = NO;
   os_unfair_lock_unlock(&_lock);
   if (old != NULL) munmap(old, sizeof(uint64_t) + kScreenRing * sizeof(float));
+}
+
+/// For the performance report: how taking the call's own sound out of the screen's sound went since the last call.
+/// nil while the screen's sound isn't shared.
+- (NSString *)echoStatus {
+  os_unfair_lock_lock(&_lock);
+  const BOOL on = _map != NULL;
+  uint64_t written = 0;
+  if (on) written = atomic_load_explicit((_Atomic uint64_t *)_map, memory_order_acquire);
+  const BOOL have = on && gScreenEcho != NULL;
+  ScreenEchoStats stats = {0};
+  if (have) stats = screen_echo_take_stats(gScreenEcho);
+  const uint64_t came = written >= _statusWritten ? written - _statusWritten : 0;
+  _statusWritten = written;
+  os_unfair_lock_unlock(&_lock);
+  if (!on) return nil;
+  if (!have) return @"no canceller (no memory)";
+  NSString *mode = atomic_load(&gCallMode) ? @"call mode" : @"game audio";
+  NSString *found = stats.locked ? [NSString stringWithFormat:@"call's sound found %.0f ms late", stats.delayMs]
+                    : stats.gaveUp ? @"call's sound not in it" : @"looking for the call's sound";
+  NSString *voices = stats.voiced > 0
+      ? [NSString stringWithFormat:@"voices played %.0f%% of the time, brought down %.0f dB, turned down %.0f%% of that",
+                                   stats.voiced * 100, stats.downDb, stats.turnedDown * 100]
+      : @"no voices played";
+  return [NSString stringWithFormat:@"%@; %llu samples came in; %@ (taken %d, let go %d); %@", mode,
+                                    (unsigned long long)came, found, stats.locks, stats.letGo, voices];
 }
 
 - (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
@@ -968,6 +996,8 @@ static int dfnFilter(void *ctx, float *frame) {
       const BOOL on = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
       [screen setOn:on];
       result(@(on));
+    } else if ([call.method isEqualToString:@"screenEcho"]) {
+      result([screen echoStatus]);
     } else if ([call.method isEqualToString:@"streamVoice"]) {
       [streamVoice setOn:[call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]];
       result(nil);
