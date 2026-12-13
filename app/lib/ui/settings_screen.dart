@@ -2011,7 +2011,7 @@ class _ProfileState extends State<_Profile> {
                     auto: true,
                     onTap: () => _setColor(null),
                   ),
-                  for (final (label, color) in accentChoices)
+                  for (final (label, color) in [...accentChoices, ('White', Colors.white)])
                     _BannerSwatch(
                       color: color,
                       label: label,
@@ -2136,6 +2136,8 @@ class _ProfileState extends State<_Profile> {
     final text = bio.text.trim();
     final style = cardStyleOf(look?.cardStyle);
     final banner = ProfileBanner.colorOf(name, look);
+    // Quieter words: dark grey on a white card (its other words are dark already, see CardTone).
+    final muted = style.light(banner) ? CardTone.lightMuted : mutedText;
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -2223,10 +2225,10 @@ class _ProfileState extends State<_Profile> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('ABOUT ME', style: _label),
+                        Text('ABOUT ME', style: _label.copyWith(color: muted)),
                         const SizedBox(height: 6),
                         text.isEmpty
-                            ? const Text('Your bio shows here.', style: TextStyle(color: mutedText))
+                            ? Text('Your bio shows here.', style: TextStyle(color: muted))
                             : Text(text),
                       ],
                     ),

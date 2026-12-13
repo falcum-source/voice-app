@@ -199,16 +199,66 @@ class CardStyle {
 
   bool get plain => colors == null && !fromBanner && frame == null && decor == CardDecor.none;
 
-  /// The background for someone whose banner is [banner]; null for the app's panel colour.
+  /// The background for someone whose banner is [banner]; null for the app's panel colour. A dark banner colour is
+  /// shaded darker so the words on it stay readable; a white one stays white (the card gets dark words, see [light]).
   List<Color>? background(Color banner) => fromBanner
-      ? [Color.lerp(banner, Colors.black, .45)!, Color.lerp(banner, Colors.black, .82)!]
+      ? (isLightCardColor(banner)
+          ? [banner, Color.lerp(banner, Colors.black, .06)!]
+          : [Color.lerp(banner, Colors.black, .45)!, Color.lerp(banner, Colors.black, .82)!])
       : colors;
+
+  /// A white card: its words and icons are dark (see [CardTone]).
+  bool light(Color banner) => background(banner)?.every(isLightCardColor) ?? false;
 
   /// The colour behind the profile picture's ring, where the banner ends.
   Color top(Color banner) => background(banner)?.first ?? panelColor;
 
-  /// The colour of the boxes on the card (about me, member since...).
-  Color box(Color banner) => background(banner) == null ? railColor : Colors.black.withValues(alpha: .3);
+  /// The colour of the boxes on the card (about me, member since...): a light grey on a white card.
+  Color box(Color banner) => background(banner) == null
+      ? railColor
+      : Colors.black.withValues(alpha: light(banner) ? .07 : .3);
+}
+
+/// White or nearly (light enough that white words on it can't be read): such a card colour isn't shaded darker, and
+/// the card gets dark words instead. Pastels (the Yellow accent and lighter) stay below this, so they're shaded as before.
+bool isLightCardColor(Color c) => c.computeLuminance() >= .8;
+
+/// The colours of the words on a card: dark on a white card ([StyledCard] gives it to what's on it), else the app's own.
+class CardTone extends InheritedWidget {
+  const CardTone({super.key, required this.light, required super.child});
+  final bool light;
+
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<CardTone>()?.light ?? false;
+
+  /// The words' colour.
+  static Color ink(BuildContext context) => of(context) ? lightInk : Colors.white;
+
+  /// Quieter words (labels, hints): [mutedText] on a dark card.
+  static Color muted(BuildContext context) => of(context) ? lightMuted : mutedText;
+
+  /// The accent, darkened on a white card so it can be read there.
+  static Color accentOf(BuildContext context) => of(context) ? Color.lerp(accent, Colors.black, .5)! : accent;
+
+  static const lightInk = Color(0xFF15171C);
+  static const lightMuted = Color(0xFF555B66);
+
+  /// [base] with dark words and icons, for what's on a white card.
+  static ThemeData lightTheme(ThemeData base) => base.copyWith(
+    textTheme: base.textTheme.apply(bodyColor: lightInk, displayColor: lightInk),
+    primaryTextTheme: base.primaryTextTheme.apply(bodyColor: lightInk, displayColor: lightInk),
+    iconTheme: base.iconTheme.copyWith(color: lightInk),
+    hintColor: lightMuted,
+    colorScheme: base.colorScheme.copyWith(onSurface: lightInk, onSurfaceVariant: lightMuted),
+    listTileTheme: base.listTileTheme.copyWith(textColor: lightInk, iconColor: lightInk),
+    textSelectionTheme: base.textSelectionTheme.copyWith(cursorColor: lightInk),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(foregroundColor: lightInk, side: const BorderSide(color: Colors.black26))
+          .merge(base.outlinedButtonTheme.style),
+    ),
+  );
+
+  @override
+  bool updateShouldNotify(CardTone old) => old.light != light;
 }
 
 const _rainbow = [
@@ -433,7 +483,10 @@ CardStyle customCardStyle(int top, int bottom) {
   return CardStyle(
     'custom-${hex(top)}-${hex(bottom)}',
     'Custom gradient',
-    colors: [Color.lerp(rgb(top), Colors.black, .4)!, Color.lerp(rgb(bottom), Colors.black, .72)!],
+    // Both white (or nearly): left as they are, a white card with dark words (see [CardStyle.light]).
+    colors: isLightCardColor(rgb(top)) && isLightCardColor(rgb(bottom))
+        ? [rgb(top), rgb(bottom)]
+        : [Color.lerp(rgb(top), Colors.black, .4)!, Color.lerp(rgb(bottom), Colors.black, .72)!],
   );
 }
 
@@ -793,7 +846,22 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     final behind = decor.behind;
     // The card's contents in a layer of their own: an effect drawing its next frame doesn't draw the text and the
     // pictures on the card again with it.
-    final content = RepaintBoundary(child: widget.child);
+    // On a white card, dark words and icons.
+    final light = style.light(widget.banner);
+    final content = RepaintBoundary(
+      child: CardTone(
+        light: light,
+        child: !light
+            ? widget.child
+            : Theme(
+                data: CardTone.lightTheme(Theme.of(context)),
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(color: CardTone.lightInk),
+                  child: IconTheme.merge(data: const IconThemeData(color: CardTone.lightInk), child: widget.child),
+                ),
+              ),
+      ),
+    );
     final box = DecoratedBox(
       decoration: BoxDecoration(
         color: colors == null ? panelColor : null,
