@@ -76,3 +76,51 @@ meter.audio(30)
 meter.mux(keyframe: false, time: 30.3, bytes: 42, pts: 30.3)
 precondition(meter.report(seconds: 2).issue)
 precondition(!meter.report(seconds: 2).issue)
+
+// The observed long gap should force a single keyframe. Ordinary 60 Hz
+// jitter and the 83 ms gap in the badge animation should not create a burst.
+precondition(!meter.forceKeyframe(at: 100))
+precondition(!meter.forceKeyframe(at: 100.083))
+precondition(meter.forceKeyframe(at: 100.966))
+precondition(!meter.forceKeyframe(at: 100.983))
+var upload = BroadcastBacklog()
+for bytes: Int64 in [0, 1_502_208, 5_064_704, 7_750_656, 6_896_640, 0] {
+    precondition(!upload.stalled(bytes: bytes, bitrate: 24_000_000))
+    if upload.recovered { meter.recoverAfterUpload() }
+}
+precondition(upload.recovered)
+precondition(!meter.forceKeyframe(at: 101.2))
+precondition(!meter.forceKeyframe(at: 101.4))
+precondition(!meter.forceKeyframe(at: 101.6))
+precondition(!meter.forceKeyframe(at: 101.7))
+meter.recoverAfterUpload()
+precondition(meter.forceKeyframe(at: 101.75))
+precondition(!meter.forceKeyframe(at: 101.767))
+precondition(!upload.stalled(bytes: 0, bitrate: 24_000_000) && !upload.recovered)
+
+var game = ScreenMotion()
+game.sample { _, _ in 10 }
+game.sample { _, _ in 240 }
+precondition(!game.moving)
+for _ in 0..<20 { game.sample { _, _ in 240 } }
+for n in 0..<15 { game.sample { _, _ in n.isMultiple(of: 2) ? 228 : 240 } }
+precondition(game.moving)
+_ = game.report()
+game.sample { _, _ in 228 }
+precondition(game.moving)
+for _ in 0..<12 { game.sample { _, _ in 228 } }
+precondition(!game.moving)
+print("Motion hysteresis and build 1839 capture and upload trace passed")
+
+
+let sample = CMSampleBuffer(presentationTimeStamp: Stamp(seconds: 4), decodeTimeStamp: Stamp(seconds: 3.9))
+var copies = 0
+meter.setVideoTap { frame, key in
+    precondition(key && frame.presentationTimeStamp == sample.presentationTimeStamp)
+    copies += 1
+}
+meter.copyVideo(sample, keyframe: true)
+meter.setVideoTap(nil)
+meter.copyVideo(sample, keyframe: false)
+precondition(copies == 1)
+print("Video comparison tap passed")

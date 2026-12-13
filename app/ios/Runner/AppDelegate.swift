@@ -597,7 +597,25 @@ enum StreamOutBridge {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(name)
   }
 
+  // The host app owns the folder visible in Files. Only move completed movies.
+  private static let imports = DispatchQueue(label: "com.destinovacall.app.importClips", qos: .utility)
+  private static func importClips() {
+    imports.async {
+      let fm = FileManager.default
+      guard let folder = file("ComparisonClips"),
+            let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+            let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+      for url in files where url.pathExtension == "mov" {
+        let destination = documents.appendingPathComponent(url.lastPathComponent)
+        try? fm.moveItem(at: url, to: destination)
+      }
+    }
+  }
+
   static func start(messenger: FlutterBinaryMessenger) {
+    importClips()
+    NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                            object: nil, queue: .main) { _ in importClips() }
     let channel = FlutterMethodChannel(name: "destinova/stream", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
       switch call.method {
@@ -679,6 +697,7 @@ enum StreamOutBridge {
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "iOS_BroadcastRequestStop" as CFString), nil, nil, true)
         result(nil)
       case "status":
+        importClips()
         // {state, at, bitrate?, error?}, or nil before the stream has started.
         if let status = file("stream_out_status.json"), let data = try? Data(contentsOf: status),
            let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {

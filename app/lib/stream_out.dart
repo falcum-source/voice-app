@@ -117,6 +117,10 @@ class StreamOut extends ChangeNotifier {
   StreamQuality quality = StreamQuality.p720;
   StreamFit fit = StreamFit.stretch;
   bool mic = true;
+  bool motionFilter = true;
+  // Consent applies to one broadcast only. Never persist this with stream settings.
+  bool recordClip = false;
+  String? clipStatus;
 
   /// Noise removal on your voice when you're not in a voice room (iPhone; in one, the call's clean-up is used).
   bool clean = true;
@@ -239,6 +243,7 @@ class StreamOut extends ChangeNotifier {
       return 'Destinova needs the microphone permission for the stream’s sound.';
     }
     error = null;
+    clipStatus = null;
     state = 'starting';
     notifyListeners();
     // The iPhone's extension takes the address and the key apart.
@@ -269,6 +274,8 @@ class StreamOut extends ChangeNotifier {
         'bitrate': bitrateFor(site, quality),
         'mic': mic,
         if (isIOS) 'fit': fit.name,
+        if (isIOS) 'recordClip': recordClip,
+        if (isIOS) 'motionFilter': site == StreamSite.youtube && quality == StreamQuality.p1440fps60 && motionFilter,
         if (isIOS) 'clean': clean,
         // YouTube takes HEVC (the extension uses it when the phone encodes it in hardware); Twitch only H.264.
         if (isIOS) 'hevc': site == StreamSite.youtube,
@@ -281,6 +288,8 @@ class StreamOut extends ChangeNotifier {
         'alertImage': ?alertImage,
       });
       if (answer == 'armed') {
+        recordClip = false;
+        notifyListeners();
         _watch();
         return null;
       }
@@ -351,6 +360,7 @@ class StreamOut extends ChangeNotifier {
       if (state == 'starting' && DateTime.now().difference(_armedAt!) > const Duration(seconds: 120)) _ended(null);
       return;
     }
+    clipStatus = status['clip'] as String?;
     final next = status['state'] as String? ?? 'off';
     final at = (status['at'] as num?)?.toDouble() ?? 0;
     if (next == 'off') return _ended(status['error'] as String?);

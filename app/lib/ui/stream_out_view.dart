@@ -326,6 +326,30 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ]),
         if (isIOS)
           SettingsSection('Picture', [
+            if (site == StreamSite.youtube && out.quality == StreamQuality.p1440fps60)
+              AppSwitchTile(
+                value: out.motionFilter,
+                onChanged: busy ? null : (value) => setState(() => out.motionFilter = value),
+                title: const Text('Reduce blocking in fast motion'),
+                subtitle: const Text('Lightly smooth moving screen detail at 24 Mbit/s. Camera and overlays stay sharp.'),
+              ),
+            AppSwitchTile(
+              value: out.recordClip || (busy && out.clipStatus == 'Recording the comparison clip'),
+              onChanged: busy ? null : (value) => setState(() {
+                out.recordClip = value;
+                out.clipStatus = null;
+              }),
+              title: const Text('Save a comparison clip'),
+              subtitle: const Text(
+                'Next stream only. Saves up to 3 minutes of video without audio before YouTube processing. '
+                'About 540 MB at 24 Mbit/s. Return to Destinova after streaming, then open Files → On My iPad → Destinova.',
+              ),
+            ),
+            if (out.clipStatus case final message?)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Text(message, style: TextStyle(color: mutedText)),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: Column(

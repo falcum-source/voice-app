@@ -101,3 +101,25 @@ edit("RTMP/RTMPTimestamp", """let compositionTime = (sampleBuffer.presentationTi
 edit("RTMP/RTMPMuxer", "let timedelta = try audioTimestamp.update(when)",
      """let timedelta = try audioTimestamp.update(when)
             if when.isHostTimeValid { BroadcastMeter.shared.audio(when.seconds) }""")
+
+# Feed the optional local comparison writer the compressed samples accepted by the muxer.
+edit("RTMP/RTMPMuxer", "stream.frameCount += 1", """stream.frameCount += 1
+            BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: keyframe)""")
+
+# Force a clean random access point on the first frame after a capture interruption.
+edit("Extension/VTCompressionSession+Extension", "frameProperties: nil,",
+     """frameProperties: BroadcastMeter.shared.forceKeyframe(at: presentationTimeStamp.seconds)
+                ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil,""")
+
+# One network submission per encoded sample, preserving RTMP continuation headers.
+# Avoid holding a completion closure and atomic queue updates for each 8 KB chunk.
+edit("RTMP/RTMPNWSocket", """for i in 0..<chunks.count - 1 {
+            doOutput(data: chunks[i])
+        }
+        doOutput(data: chunks.last!)""", """if chunks.count == 1 {
+            doOutput(data: chunks[0])
+        } else {
+            var packet = Data(capacity: chunks.reduce(0) { $0 + $1.count })
+            for part in chunks { packet.append(part) }
+            doOutput(data: packet)
+        }""")
