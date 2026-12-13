@@ -136,12 +136,19 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     testers: db.prepare(`SELECT id, username FROM users WHERE id != 'deleted' AND (app_tester = 1 OR (app_tester = 0
       AND created_at < ? AND email NOT LIKE '%.invalid' AND email NOT LIKE '%@guest.test')) ORDER BY username`),
     setTester: db.prepare('UPDATE users SET app_tester = ? WHERE id = ?'),
+    supporters: db.prepare("SELECT id, username FROM users WHERE supporter = 1 AND id != 'deleted' ORDER BY username"),
+    // Giving the badge also turns it on on their card (they can turn it off in Settings → Profile).
+    addSupporter: db.prepare(`UPDATE users SET supporter = 1, badges = CASE WHEN supporter = 1 THEN badges
+      WHEN badges IS NULL OR badges = '' THEN 'supporter' ELSE badges || ',supporter' END WHERE id = ?`),
+    removeSupporter: db.prepare('UPDATE users SET supporter = 0 WHERE id = ?'),
   };
   // The app's testers: everyone whose account is from before Destinova went public (testersBefore; not guests or the
   // app review accounts), and whoever an admin adds. users.app_tester: 1 added by an admin, -1 taken off by one, 0 as
   // their account's age says.
   const isTester = user => user?.app_tester === 1 || (user?.app_tester === 0 && user.created_at < testersBefore
     && !/(\.invalid|@guest\.test)$/i.test(String(user.email ?? '')));
+  // Supporters: whoever an admin gives the Supporter badge (users.supporter).
+  const isSupporter = user => user?.supporter === 1;
   const allAdminEmails = () => [...new Set([...adminEmails, ...adminQ.made.all().map(u => u.email.toLowerCase())])];
   const appeal = contactEmail ? ` If you think this is a mistake, email ${contactEmail}.` : '';
   // What someone suspended is told (when they try to sign in), or null when they aren't.
@@ -283,6 +290,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       admins: adminQ.made.all().filter(u => !isOwner(u)).map(u => ({ id: u.id, username: u.username })),
       // The app's testers (see isTester): any admin adds or removes them. They can show a Tester badge on their card.
       testers: adminQ.testers.all(testersBefore).map(u => ({ id: u.id, username: u.username })),
+      // Supporters (see isSupporter): any admin gives or takes the Supporter badge.
+      supporters: adminQ.supporters.all().map(u => ({ id: u.id, username: u.username })),
     });
     // Someone by name: name#1234, or just the name while only one person has it.
     const byName = input => {
@@ -323,6 +332,14 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
     app.delete('/api/admin/testers/:userId', auth, admin, route(req => {
       adminQ.setTester.run(-1, req.params.userId);
+      return adminList(req);
+    }));
+    app.post('/api/admin/supporters', auth, admin, route(req => {
+      adminQ.addSupporter.run(byName(req.body?.name).id);
+      return adminList(req);
+    }));
+    app.delete('/api/admin/supporters/:userId', auth, admin, route(req => {
+      adminQ.removeSupporter.run(req.params.userId);
       return adminList(req);
     }));
 
@@ -623,5 +640,5 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
   }
 
-  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter };
 }

@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,12 @@ struct Member {
 
 struct Settings {
   bool on = false;            // in a call, with the overlay turned on
-  int corner = 0;             // 0 top left, 1 top right, 2 bottom left, 3 bottom right
+  int corner = 0;             // 0 top left, 1 top right, 2 bottom left, 3 bottom right, 4 your own spot (place_x/y)
+  // Your own spot (corner 4), as a share of the screen's width and height: the side it's on (left or right half, top
+  // or bottom half) is the edge it's held by, so it grows away from it as people join. See SetOnPlaced.
+  double place_x = 0;
+  double place_y = 0;
+  bool moving = false;        // being placed: shown over everything (the app too) and dragged with the mouse
   double size = 1;            // 0.8 small, 1 normal, 1.25 large
   double opacity = 0.9;       // of the whole overlay
   bool only_talking = false;  // only the people talking (and no one while nobody is)
@@ -44,6 +50,9 @@ void SetPicture(const std::string& key, int width, int height, const std::vector
 
 // What the overlay shows (it hides while one of the app's own windows is in front: the call is on screen there).
 void Update(const Settings& settings, const std::wstring& title, const std::vector<Member>& members);
+
+// Called when you've dragged it to a new spot (while Settings::moving): place_x and place_y as above.
+void SetOnPlaced(std::function<void(double x, double y)> placed);
 
 // Takes the overlay away (the app is closing).
 void Close();

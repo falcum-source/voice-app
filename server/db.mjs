@@ -417,10 +417,11 @@ export function openDatabase(dataDir) {
     refused_for: 'TEXT' };
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   // app_tester: 1 added as one of the app's testers by an admin (Settings → Admins), -1 taken off, 0 as their account's
-  // age says (see isTester in moderation.mjs). badges: the badges they chose
-  // to show on their profile card ('admin', 'tester', comma-separated; see GET /api/me), shown only while they hold them.
+  // age says (see isTester in moderation.mjs). supporter (1): given the Supporter badge by an admin (Settings → Admins).
+  // badges: the badges they chose to show on their profile card ('admin', 'tester', 'supporter', comma-separated; see
+  // GET /api/me), shown only while they hold them.
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0',
-    app_tester: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
+    app_tester: 'INTEGER NOT NULL DEFAULT 0', supporter: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
