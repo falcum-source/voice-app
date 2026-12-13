@@ -13,6 +13,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
     show
         Helper,
+        MediaStream,
+        MediaStreamTrack,
         RTCRtpCodecCapability,
         RTCRtpEncoding,
         RTCRtpSender,
@@ -45,6 +47,33 @@ import 'track_volume.dart';
 import 'updater.dart' show appBuild;
 import 'voice_library.dart';
 import 'webrtc_library.dart';
+
+/// LiveKit stops each track and disposes its stream. Windows returns one stream for both
+/// tracks, so only video owns the native handle. Audio still stops its own track.
+class _ScreenAudioStream extends rtc.MediaStream {
+  _ScreenAudioStream(this.source) : super(source.id, source.ownerTag);
+  final rtc.MediaStream source;
+
+  @override
+  bool? get active => source.active;
+  @override
+  // ignore: deprecated_member_use
+  Future<void> getMediaTracks() => source.getMediaTracks();
+  @override
+  List<rtc.MediaStreamTrack> getTracks() => source.getTracks();
+  @override
+  List<rtc.MediaStreamTrack> getAudioTracks() => source.getAudioTracks();
+  @override
+  List<rtc.MediaStreamTrack> getVideoTracks() => source.getVideoTracks();
+  @override
+  Future<void> addTrack(rtc.MediaStreamTrack track, {bool addToNative = true}) =>
+      source.addTrack(track, addToNative: addToNative);
+  @override
+  Future<void> removeTrack(rtc.MediaStreamTrack track, {bool removeFromNative = true}) =>
+      source.removeTrack(track, removeFromNative: removeFromNative);
+  @override
+  Future<void> dispose() async {}
+}
 
 class VoiceMember {
   VoiceMember({
@@ -2977,15 +3006,17 @@ class VoiceController extends ChangeNotifier {
           withSound: shareScreenSound,
         );
       }
-      final better = await _betterCodec(local);
-      final sendCodec = better ?? await _screenCodec();
-      screenOnGraphicsCard = null;
-      final sharedFps = isAndroid ? 30 : q.fps;
-      if (!isPhone) {
-        _liveQuality = _capturedQuality = q;
-        _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
-      }
       try {
+        if (_room?.localParticipant != local) throw StateError('Left while starting screen capture');
+        final better = await _betterCodec(local);
+        final sendCodec = better ?? await _screenCodec();
+        screenOnGraphicsCard = null;
+        final sharedFps = isAndroid ? 30 : q.fps;
+        if (!isPhone) {
+          _liveQuality = _capturedQuality = q;
+          _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
+        }
+        if (_room?.localParticipant != local) throw StateError('Left while selecting screen codec');
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
@@ -3029,8 +3060,9 @@ class VoiceController extends ChangeNotifier {
             degradationPreference: isPhone ? DegradationPreference.maintainFramerate : DegradationPreference.maintainResolution,
           ),
         );
+        if (_room?.localParticipant != local) throw StateError('Left while publishing screen');
         if (sound != null) {
-          _screenSoundIds.add(sound.mediaStreamTrack.id ?? '');
+          if (sound.mediaStreamTrack.id case final id?) (_screenSoundIds[local] ??= <String>{}).add(id);
           try {
             await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
           } catch (e) {
@@ -3039,6 +3071,7 @@ class VoiceController extends ChangeNotifier {
             await sound.stop();
           }
         }
+        if (_room?.localParticipant != local) throw StateError('Left while publishing screen sound');
         sharingFrom = label;
         if (window && sourceId != null && cameraId == null) _watchSharedWindow(sourceId);
         if (better != null) {
@@ -3095,11 +3128,14 @@ class VoiceController extends ChangeNotifier {
   /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
   /// new one (viewers then see your screen twice or more).
   static Future<void> _unpublishOwnScreens(LocalParticipant local) async {
-    final screens = local.trackPublications.values
-        .where((p) => p.source == TrackSource.screenShareVideo || p.source == TrackSource.screenShareAudio)
-        .map((p) => p.sid)
-        .toList();
+    // Stop audio first so the video-ended listener doesn't race us to unpublish it.
+    final screens = [
+      for (final source in [TrackSource.screenShareAudio, TrackSource.screenShareVideo])
+        for (final pub in local.trackPublications.values)
+          if (pub.source == source) pub.sid,
+    ];
     for (final sid in screens) {
+      if (!local.trackPublications.containsKey(sid)) continue;
       try {
         await local.removePublishedTrack(sid);
       } catch (e) {
@@ -3110,7 +3146,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// The screen sounds you've shared (their track ids), to find one left sending (see [_dropLostScreens]).
-  static final _screenSoundIds = <String>{};
+  static final _screenSoundIds = Expando<Set<String>>();
 
   /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
   /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
@@ -3136,10 +3172,13 @@ class VoiceController extends ChangeNotifier {
     }
     var dropped = false;
     try {
-      for (final sender in await pc.getSenders()) {
+      final senders = await pc.getSenders();
+      final sounds = _screenSoundIds[local];
+      sounds?.retainAll({...owned, for (final sender in senders) ?sender.track?.id});
+      for (final sender in senders) {
         final media = sender.track;
         if (media == null || media.id == null || owned.contains(media.id)) continue;
-        if (media.kind != 'video' && !_screenSoundIds.contains(media.id)) continue;
+        if (media.kind != 'video' && sounds?.contains(media.id) != true) continue;
         debugPrint('Screen: taking down a leftover ${media.kind} that was still being sent');
         try {
           await media.stop();
@@ -3152,7 +3191,7 @@ class VoiceController extends ChangeNotifier {
         } catch (e) {
           debugPrint('Leftover screen: $e');
         }
-        _screenSoundIds.remove(media.id);
+        sounds?.remove(media.id);
       }
       // ignore: invalid_use_of_internal_member
       if (dropped) await engine.negotiate();
@@ -3203,8 +3242,11 @@ class VoiceController extends ChangeNotifier {
         await a.stop();
       }
     }
+    final audioStream = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && audio != null
+        ? _ScreenAudioStream(stream)
+        : stream;
     // ignore: invalid_use_of_internal_member
-    final sound = audio == null ? null : LocalAudioTrack(TrackSource.screenShareAudio, stream, audio, const AudioCaptureOptions());
+    final sound = audio == null ? null : LocalAudioTrack(TrackSource.screenShareAudio, audioStream, audio, const AudioCaptureOptions());
     return (track, sound);
   }
 
@@ -3469,7 +3511,10 @@ class VoiceController extends ChangeNotifier {
           notifyListeners();
         })
         ..on<ParticipantDisconnectedEvent>((e) {
+          if (_room != room) return;
           _peerStates.remove(e.participant.identity);
+          _energy.remove(e.participant.identity);
+          _lastLoud.remove(e.participant.identity);
           _checkScreenCodec();
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
@@ -3494,7 +3539,8 @@ class VoiceController extends ChangeNotifier {
           _forgetStoppedScreens();
           notifyListeners();
         })
-        ..on<TrackUnpublishedEvent>((_) {
+        ..on<TrackUnpublishedEvent>((e) {
+          _heldBack.remove(e.publication.sid);
           _checkStreams(room);
           _forgetStoppedScreens();
           notifyListeners();
@@ -3509,6 +3555,7 @@ class VoiceController extends ChangeNotifier {
           unawaited(_applyScreenLimit());
         })
         ..on<LocalTrackUnpublishedEvent>((_) {
+          if (_room != room) return;
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
           final local = room.localParticipant;
           final sound = local?.getTrackPublicationBySource(TrackSource.screenShareAudio);
@@ -3888,6 +3935,7 @@ class VoiceController extends ChangeNotifier {
       // Your mic off: the next read once it's on again only sets where your totals start.
       if (!mineOn && local != null) _energy.remove(local.identity);
       final reports = await _allStats(room, outgoing: mineOn, incoming: othersOn);
+      if (_room != room) return;
       if (mineOn) {
         final id = mine.mediaStreamTrack.id;
         final source = _report(reports, 'media-source', id);
@@ -3900,17 +3948,27 @@ class VoiceController extends ChangeNotifier {
           if (loud) _lastLoud[local.identity] = now;
         } else {
           final stats = (await mine.getSenderStats())?.audioSourceStats;
+          if (_room != room) return;
           final loud = stats?.totalAudioEnergy != null
               ? _loud(local.identity, stats!.totalAudioEnergy, stats.totalSamplesDuration)
               : (stats?.audioLevel ?? 0) >= _loudEnough * 2;
           if (loud) _lastLoud[local.identity] = now;
         }
       }
+      // Index once for group calls. Keep the first match, just like _report.
+      final byTrack = room.remoteParticipants.length > 1 ? <String, rtc.StatsReport>{} : null;
+      if (byTrack != null) {
+        for (final report in reports) {
+          if (report.type != 'inbound-rtp' || report.values['kind'] != 'audio') continue;
+          final id = report.values['trackIdentifier'];
+          if (id is String) byTrack[id] ??= report;
+        }
+      }
       for (final person in room.remoteParticipants.values) {
         final track = _remoteMic(person);
         if (track == null) continue;
         final id = track.mediaStreamTrack.id;
-        final inbound = _report(reports, 'inbound-rtp', id);
+        final inbound = byTrack == null ? _report(reports, 'inbound-rtp', id) : byTrack[id];
         num? energy, seconds;
         if (inbound != null) {
           energy = inbound.values['totalAudioEnergy'] as num?;
@@ -3918,6 +3976,8 @@ class VoiceController extends ChangeNotifier {
         } else {
           // Not found in the shared read (a platform that names tracks differently): this person's own read.
           final stats = await track.getReceiverStats();
+          if (_room != room) return;
+          if (!room.remoteParticipants.containsValue(person)) continue;
           energy = stats?.totalAudioEnergy;
           seconds = stats?.totalSamplesDuration;
         }

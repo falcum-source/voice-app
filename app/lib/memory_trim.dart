@@ -9,7 +9,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'avatars.dart';
+import 'banners.dart';
 import 'pictures.dart';
+import 'voice_messages.dart';
 import 'ui/link_card.dart';
 
 class MemoryTrim with WidgetsBindingObserver {
@@ -38,6 +41,9 @@ class MemoryTrim with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     // Flutter's own binding empties the decoded pictures already; the files the app keeps go too.
     PaintingBinding.instance.imageCache.clear();
+    Avatars.instance.forgetUnused();
+    Banners.instance.forgetPictures();
+    VoicePlayer.instance.forgetDownloads();
     Pictures.instance.forget();
     LinkCards.instance.forgetPictures();
   }

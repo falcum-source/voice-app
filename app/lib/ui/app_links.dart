@@ -349,7 +349,7 @@ class AppLinkCard extends StatefulWidget {
 }
 
 class _AppLinkCardState extends State<AppLinkCard> {
-  // Each link is looked up once, and remembered while the app runs.
+  // Keep recent lookups without retaining every link ever displayed.
   static final _seen = <String, Future<Object?>>{};
   static const _gone = Object(); // the link doesn't work anymore
 
@@ -367,15 +367,18 @@ class _AppLinkCardState extends State<AppLinkCard> {
   // Keeps showing what it had while it looks again, so the card never vanishes and comes back.
   Future<void> _load({bool fresh = false}) async {
     final key = _key;
-    if (fresh) _seen.remove(key);
+    final cached = _seen.remove(key);
     final l = widget.link;
-    final future = _seen[key] ??= (l.invite ? widget.state.api.inviteInfo(l.code) : widget.state.api.friendLinkInfo(l.code))
+    late final Future<Object?> future;
+    future = (fresh ? null : cached) ?? (l.invite ? widget.state.api.inviteInfo(l.code) : widget.state.api.friendLinkInfo(l.code))
         .then<Object?>((v) => v)
         .catchError((Object e) {
-          _seen.remove(key);
+          if (identical(_seen[key], future)) _seen.remove(key);
           // Only a link that's really gone says so; a dropped connection keeps what was shown.
           return e is ApiException && e.status == 404 ? _gone : null;
         });
+    _seen[key] = future;
+    if (_seen.length > 128) _seen.remove(_seen.keys.first);
     final result = await future;
     if (!mounted) return;
     if (result != null || data == null) setState(() => data = result ?? _gone);

@@ -35,6 +35,7 @@ Future<AppUsage?> readAppUsage() async {
       systemCpu: _number(got['systemCpu']),
       cores: (got['cores'] as num?)?.toInt() ?? Platform.numberOfProcessors,
       memoryMb: _number(got['memoryMb']),
+      privateRamMb: _number(got['privateRamMb']),
       gpuMemoryMb: _number(got['gpuMemoryMb']),
       gpu: [
         for (final e in (got['gpu'] as List<Object?>?) ?? const [])

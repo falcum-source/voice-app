@@ -2461,8 +2461,10 @@ class _Frame extends CustomPainter {
 
   /// [text] in [color], [size] high, centred on [at].
   static void _glyph(Canvas canvas, String text, Color color, double size, Offset at) {
-    if (_glyphs.length > 300) _glyphs.clear();
     final key = (text, color.toARGB32(), (size * 4).round() / 4);
+    if (_glyphs.length >= 300 && !_glyphs.containsKey(key)) {
+      _glyphs.remove(_glyphs.keys.first)!.dispose();
+    }
     final painter = _glyphs[key] ??= TextPainter(
       text: TextSpan(
         text: text,

@@ -26,6 +26,8 @@ class Banners {
   final _loading = <String, Future<Uint8List?>>{};
   Api? _api;
 
+  void forgetPictures() => _pictures.clear();
+
   static String _key(String userId, String version) => '$userId@$version';
 
   // Pictures come from the server the app's signed in to, the same one profile pictures come from; a new server (or

@@ -361,7 +361,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
-    _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    // Keep delivering hover events, but don't unlock the monitor's full refresh rate behind a game.
+    if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
+      _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
+    }
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }

@@ -21,6 +21,17 @@ class VoicePlayer extends ChangeNotifier {
   // Voice messages heard or sent lately, so playing one again doesn't download it again.
   final _kept = <String, Uint8List>{};
 
+  // A single 15-minute WAV can approach 30 MiB. Count bytes as well as messages.
+  int _keptBytes = 0;
+
+  @visibleForTesting
+  int get keptBytes => _keptBytes;
+
+  void forgetDownloads() {
+    _kept.clear();
+    _keptBytes = 0;
+  }
+
   /// The voice message playing (or paused, or loading), if any.
   String? current;
   bool playing = false;
@@ -32,10 +43,11 @@ class VoicePlayer extends ChangeNotifier {
 
   /// Keeps a voice message's bytes (one you just sent, say), so it plays without downloading it.
   void keep(String id, Uint8List bytes) {
-    _kept.remove(id);
+    _keptBytes -= _kept.remove(id)?.length ?? 0;
     _kept[id] = bytes;
-    while (_kept.length > 20) {
-      _kept.remove(_kept.keys.first);
+    _keptBytes += bytes.length;
+    while (_kept.length > 20 || _keptBytes > (32 << 20)) {
+      _keptBytes -= _kept.remove(_kept.keys.first)!.length;
     }
   }
 

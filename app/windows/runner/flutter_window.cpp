@@ -298,6 +298,7 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("systemCpu"), flutter::EncodableValue(usage.system_cpu_percent)},
               {flutter::EncodableValue("cores"), flutter::EncodableValue(usage.cores)},
               {flutter::EncodableValue("memoryMb"), flutter::EncodableValue(usage.memory_mb)},
+              {flutter::EncodableValue("privateRamMb"), flutter::EncodableValue(usage.private_ram_mb)},
               {flutter::EncodableValue("gpuMemoryMb"), flutter::EncodableValue(usage.gpu_memory_mb)},
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
