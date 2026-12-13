@@ -23,6 +23,7 @@ class Desktop {
   static void Function()? _onTrayQuit;
   static void Function()? _onTrayCheckUpdates;
   static void Function(String target)? _onBannerClicked;
+  static void Function(List<String> paths)? _onFilesDropped;
 
   /// The in-game chat's window asked to close (Alt+F4 in it).
   static void Function()? onGameChatCloseAsked;
@@ -36,6 +37,9 @@ class Desktop {
     if (call.method == 'trayCheckUpdates') _onTrayCheckUpdates?.call();
     if (call.method == 'bannerClicked' && call.arguments is String) _onBannerClicked?.call(call.arguments as String);
     if (call.method == 'gameChatCloseAsked') onGameChatCloseAsked?.call();
+    if (call.method == 'filesDropped' && call.arguments is List) {
+      _onFilesDropped?.call([for (final path in call.arguments as List) if (path is String) path]);
+    }
   });
 
   static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
@@ -78,6 +82,18 @@ class Desktop {
 
   /// Flashes the taskbar button until the window is opened (not while it's in front).
   static Future<void> flash() => _call('flash');
+
+  /// Files dropped on the window while the app runs as administrator, which Windows keeps from desktop_drop (see
+  /// AcceptDropsAsAdministrator in windows/runner/flutter_window.cpp): [onDrop] gets their paths.
+  static void listenForDrops(void Function(List<String> paths) onDrop) {
+    if (!available) return;
+    _onFilesDropped = onDrop;
+    _listen();
+  }
+
+  /// Brings the window in front with the keyboard, even from the app that had it (Explorer, after dropping files
+  /// from it), so Enter goes to the message box.
+  static Future<void> comeForward() => _call('comeForward');
 
   /// Whether the window is in front (null where that can't be told).
   static Future<bool?> focused() => _call<bool>('focused');

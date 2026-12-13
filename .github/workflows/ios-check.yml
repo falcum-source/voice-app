@@ -53,11 +53,18 @@ jobs:
           log="$RUNNER_TEMP/ios-compile.log"
           if ! flutter build ios --release --no-codesign 2>&1 | tee "$log"; then
             # Flutter wraps Xcode errors, so GitHub's built-in problem matcher misses them.
-            awk 'tolower($0) ~ /error:|error \(xcode\)|fatal error|could not build|failed to build|^\[!\]/ {
-              gsub(/%/, "%25"); gsub(/\r/, "")
-              print "::error title=iPhone compile::" substr($0, 1, 500)
-              if (++count == 8) exit
-            }' "$log"
+            awk '
+              /Failed to build iOS app/ { failed = 1; next }
+              failed && NF && ++lines <= 12 { context = context $0 "\n" }
+              tolower($0) ~ /error:|\(xcode\):|fatal error|could not build|^\[!\]/ {
+                if (++count <= 8) issues = issues $0 "\n"
+              }
+              END {
+                message = count ? issues : context
+                if (!length(message)) exit
+                gsub(/%/, "%25", message); gsub(/\r/, "", message); gsub(/\n/, "%0A", message)
+                print "::error title=iPhone compile::" substr(message, 1, 3000)
+              }' "$log"
             exit 1
           fi
       - name: App size

@@ -72,7 +72,7 @@ class WmfH265Decoder : public VideoDecoder {
   HRESULT Feed(const uint8_t* data, size_t size, int64_t sample_time, bool key);
   // Takes out one decoded picture and hands it on. MF_E_TRANSFORM_NEED_MORE_INPUT when there is none.
   HRESULT Drain();
-  void DeliverPicture(IMFSample* sample);
+  bool DeliverPicture(IMFSample* sample);
   // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on.
   int32_t Fail(HRESULT hr, const char* where);
 
@@ -83,6 +83,7 @@ class WmfH265Decoder : public VideoDecoder {
   bool started_ = false;
   bool gpu_ = false;           // the decoder has the graphics card
   bool gpu_failed_ = false;    // it didn't work there: on the processor from now on
+  bool wmf_failed_ = false;  // use the bundled HEVC decoder for this stream
   bool need_key_frame_ = true;
   int errors_ = 0;
   int frames_without_picture_ = 0;

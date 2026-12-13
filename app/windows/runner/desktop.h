@@ -24,6 +24,11 @@ void Flash(HWND window);
 // Whether the window is the one in front, taking the keyboard.
 bool IsFocused(HWND window);
 
+// Brings [to] in front with the keyboard, even when another app has it (a game, or Explorer right after dropping files
+// from it). Windows only lets the app in front (or the one that had the last input) do that: joining that app's input
+// for a moment lets it, else a tap of Alt counts as input of ours.
+void TakeForeground(HWND to);
+
 // The push-to-talk key: a virtual-key code (VK_*; 4, 5 and 6 are the middle and side mouse buttons), or 0 for none.
 // [on_change] hears it go down (true) and up (false), from anywhere in Windows.
 void SetPushToTalkKey(int key, std::function<void(bool)> on_change);

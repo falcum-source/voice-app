@@ -63,6 +63,9 @@ post_install do |installer|
     target.build_configurations.each do |config|
       config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)']
       config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] << 'PERMISSION_MICROPHONE=1'
+      # Xcode 26.6's Swift 6.3.3 optimizer crashes on HaishinKit 1.9.9 (CopyPropagation in MixerNode.init(format:),
+      # "leaked owned value"). Built without Swift optimizations, it compiles; the encoding itself is VideoToolbox's.
+      config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone' if target.name == 'HaishinKit'
     end
   end
 end
