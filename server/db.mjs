@@ -881,6 +881,35 @@ export function openDatabase(dataDir) {
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
+  // Growth charts in Statistics (see growth.mjs): every few minutes, how many were online and in voice (average and
+  // most over those minutes); who used Destinova (and who joined voice) on each Belgian day, kept only 31 days to count
+  // people over a week and a month; and those counts per day (numbers only), kept about a year.
+  db.exec(`CREATE TABLE IF NOT EXISTS stats_samples (
+    at INTEGER PRIMARY KEY,
+    minutes REAL NOT NULL,
+    online_avg REAL NOT NULL,
+    online_peak INTEGER NOT NULL,
+    voice_avg REAL,
+    voice_peak INTEGER,
+    rooms_peak INTEGER
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS stats_active (
+    day TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    voice INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, user_id)
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS stats_active_by_user ON stats_active(user_id)');
+  db.exec(`CREATE TABLE IF NOT EXISTS stats_days (
+    day TEXT PRIMARY KEY,
+    active INTEGER NOT NULL,
+    voice_users INTEGER NOT NULL,
+    active_week INTEGER NOT NULL,
+    active_month INTEGER NOT NULL
+  )`);
+  // Messages and sign-ups counted per hour or day for those charts.
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_time ON messages(created_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS users_by_created ON users(created_at)');
   return db;
 }
 
