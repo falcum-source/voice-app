@@ -706,7 +706,7 @@ final class StreamPicture {
     }
 
     // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
-    private static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
+    static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
 
     private func drawFrame(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
