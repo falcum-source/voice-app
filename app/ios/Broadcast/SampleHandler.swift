@@ -558,8 +558,13 @@ final class StreamOut: NSObject {
         let line = String(format: "%@ | %@ | in %d fps | sent %d fps | draw %.1f ms, worst %.1f | %.1f Mbit/s | memory %.0f MB | heat %@\n",
                           time, state, s.framesIn / 2, s.framesOut / 2, s.drawAverage, s.drawWorst,
                           Double(stream.info.currentBytesPerSecond) * 8 / 1e6, StreamOut.memoryMB(), heat)
+        var cameraText = ""
+        for (i, camera) in picture.cameras.enumerated() {
+            cameraText += " | camera\(picture.cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report())"
+        }
+        let full = cameraText.isEmpty ? line : String(line.dropLast()) + cameraText + "\n"
         handle.seekToEndOfFile()
-        handle.write(Data(line.utf8))
+        handle.write(Data(full.utf8))
     }
 
     /// The extension's own memory, as iOS counts it against its limit.
@@ -812,7 +817,11 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     private var peerUUID: String?
     private var peerSession: String?
     private var track: RTCVideoTrack?
+    private var channel: RTCDataChannel?
     private var stopped = false
+    // For the stream's stats (stream_stats.txt): how far the camera got.
+    private(set) var status = "connecting"
+    private var frames = 0
     private var asked = 0.0
     private var timer: DispatchSourceTimer?
     private var nv12Pool: CVPixelBufferPool?
@@ -908,6 +917,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
             connect()
             return
         }
+        if peer == nil && status == "connecting" { status = "waiting for the camera (is VDO.Ninja open on it?)" }
         // No picture yet, and nothing connected: ask again.
         let state = peer?.connectionState
         if peer == nil || state == .failed || state == .closed || state == .disconnected {
@@ -930,6 +940,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
                     }
                     self.receive(on: socket)
                 case .failure:
+                    self.status = "can't reach VDO.Ninja"
                     self.socket = nil
                 }
             }
@@ -1004,6 +1015,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         if message["description"] != nil {
             guard let description = opened(message, key: "description") as? [String: Any],
                   description["type"] as? String == "offer", let sdp = description["sdp"] as? String, let uuid = uuid else { return }
+            status = "camera found, connecting"
             answer(offer: sdp, uuid: uuid, session: message["session"] as? String)
         } else if message["candidates"] != nil || message["candidate"] != nil {
             guard uuid == nil || uuid == peerUUID else { return }
@@ -1074,6 +1086,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     private func closePeer() {
         track?.remove(self)
         track = nil
+        channel = nil
         peer?.close()
         peer = nil
         peerUUID = nil
@@ -1084,6 +1097,8 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         guard let video = track as? RTCVideoTrack else { return }
         queue.async {
             guard self.track !== video else { return }
+            self.status = "video arriving"
+
             self.track?.remove(self)
             self.track = video
             video.add(self)
@@ -1105,12 +1120,29 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
             if let mid = candidate.sdpMid { c["sdpMid"] = mid }
             var message: [String: Any] = ["candidates": [c], "UUID": uuid, "type": "remote"]
             if let session = self.peerSession { message["session"] = session }
-            self.send(self.sealed(message, key: "candidates"))
+            if let channel = self.channel, channel.readyState == .open {
+                self.sendOver(channel, message)
+            } else {
+                self.send(self.sealed(message, key: "candidates"))
+            }
         }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         dataChannel.delegate = self
+        queue.async { if peerConnection === self.peer { self.channel = dataChannel } }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+        queue.async {
+            guard peerConnection === self.peer else { return }
+            switch newState {
+            case .connected: self.status = self.frames > 0 ? "playing" : "connected, waiting for video"
+            case .failed: self.status = "connection failed (network)"
+            case .disconnected: self.status = "disconnected"
+            default: break
+            }
+        }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
@@ -1120,17 +1152,43 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 
-    // VDO.Ninja's own messages once connected: only video, please; and answering its "ping".
+    // VDO.Ninja's first offer only opens this channel: asked over it for video (not sound), the camera then sends a
+    // second offer over it with the video, answered over it too. Also answers its "ping".
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         guard dataChannel.readyState == .open else { return }
         sendOver(dataChannel, ["audio": false, "video": true])
+        sendOver(dataChannel, ["bitrate": 6000])
     }
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard let message = (try? JSONSerialization.jsonObject(with: buffer.data)) as? [String: Any] else { return }
         if let ping = message["ping"] { sendOver(dataChannel, ["pong": ping]) }
         queue.async {
-            if message["candidates"] != nil || message["candidate"] != nil {
+            if message["description"] != nil {
+                guard let peer = self.peer, let description = self.opened(message, key: "description") as? [String: Any],
+                      let sdp = description["sdp"] as? String else { return }
+                let type = description["type"] as? String
+                if type == "offer" {
+                    self.status = "camera found, getting video"
+                    peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] error in
+                        guard error == nil else { self?.queue.async { self?.status = "camera's video offer refused" }; return }
+                        let wanted = RTCMediaConstraints(mandatoryConstraints: ["OfferToReceiveVideo": "true", "OfferToReceiveAudio": "false"],
+                                                         optionalConstraints: nil)
+                        peer.answer(for: wanted) { answer, _ in
+                            guard let answer = answer else { return }
+                            peer.setLocalDescription(answer) { error in
+                                guard error == nil else { return }
+                                var reply: [String: Any] = ["description": ["type": "answer", "sdp": StreamCamera.preferH264(answer.sdp)]]
+                                if let uuid = message["UUID"] { reply["UUID"] = uuid }
+                                if let session = message["session"] { reply["session"] = session }
+                                self?.sendOver(dataChannel, reply)
+                            }
+                        }
+                    }
+                } else if type == "answer" {
+                    peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { _ in }
+                }
+            } else if message["candidates"] != nil || message["candidate"] != nil {
                 let value = self.opened(message, key: message["candidates"] != nil ? "candidates" : "candidate")
                 let list = value as? [[String: Any]] ?? (value as? [String: Any]).map { [$0] } ?? []
                 for c in list { self.addCandidate(c) }
@@ -1164,7 +1222,23 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         }
         frameLock.lock()
         latest = picture
+        frames += 1
         frameLock.unlock()
+    }
+
+    /// For the stream's stats: what the camera is doing, and the frames it sent since the last time.
+    func report() -> String {
+        frameLock.lock()
+        let n = frames
+        frames = 0
+        let size = latest?.extent.size
+        frameLock.unlock()
+        var text = queue.sync { status }
+        if n > 0 {
+            text = "playing \(n / 2) fps"
+            if let size = size { text += " \(Int(size.width))x\(Int(size.height))" }
+        }
+        return text
     }
 
     /// A software-decoded frame (VP8, VP9) copied into the 4:2:0 frames Core Image reads.
