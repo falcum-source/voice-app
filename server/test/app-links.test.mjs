@@ -56,7 +56,7 @@ test('assetlinks.json is empty without a key, and reads the one the Android buil
     // Written by a new app build while the server runs: picked up at once.
     writeFileSync(join(webDir, 'downloads', 'android-cert-sha256.txt'), CERT.replace(/:/g, '') + '\n');
     const body = await (await fetch(`${base}/.well-known/assetlinks.json`)).json();
-    assert.equal(body.length, 2);
+    assert.equal(body.length, 4);
     assert.deepEqual(body[0].target.sha256_cert_fingerprints, [CERT_UPPER]);
   } finally {
     rmSync(webDir, { recursive: true, force: true });
