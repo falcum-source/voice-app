@@ -124,9 +124,10 @@ class ChannelChat extends ChangeNotifier {
     final rows = messages;
     var count = 0;
     ChatMessage? first;
-    for (var i = 0; i < rows.length; i++) {
+    for (var i = _after(read); i < rows.length; i++) {
       final m = rows[i];
-      if (m.seq <= read || m.seq > newest || m.mine || m.deleted) continue;
+      if (m.seq == 0 || m.seq > newest) break;
+      if (m.mine || m.deleted) continue;
       first ??= m;
       count++;
     }
@@ -147,38 +148,38 @@ class ChannelChat extends ChangeNotifier {
   int get unreadCount => unread.count;
   ChatMessage? get firstUnread => unread.first;
 
-  List<ChatMessage> _mergePage(List<ChatMessage> incoming) {
-    if (messages.isEmpty) return [for (final m in incoming) if (!m.deleted) m];
-    final order = _pageOrder(incoming);
-    if (order != null) {
-      return [for (final i in order) i < messages.length ? messages[i] : incoming[i - messages.length]];
+  // Confirmed rows are ordered by sequence, followed by pending sends (0).
+  // Find the first later row or the pending tail without walking the history.
+  int _after(int seq) {
+    var lo = 0, hi = messages.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      final n = messages[mid].seq;
+      if (n > 0 && n <= seq) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
-    final oldest = incoming.firstOrNull?.seq;
-    return [
-      if (loaded && oldest != null) ...messages.where((m) => m.seq > 0 && m.seq < oldest),
-      ...incoming.where((m) => !m.deleted),
-      ...messages.where((m) => m.seq == 0),
-    ];
+    return lo;
   }
 
-  // Pack directly into the bridge's wire format. Never round a sequence
-  // number when comparing old and incoming messages.
-  Uint32List? _pageOrder(List<ChatMessage> incoming) {
-    if (!coreAvailable) return null;
-    final input = Float64List(2 + messages.length + 2 * incoming.length);
-    input[0] = loaded ? 1 : 0;
-    input[1] = messages.length.toDouble();
-    var i = 2;
-    for (final m in messages) {
-      if (m.seq.abs() > 9007199254740991) return null;
-      input[i++] = m.seq.toDouble();
+  List<ChatMessage> _mergePage(List<ChatMessage> incoming) {
+    final fresh = [for (final m in incoming) if (!m.deleted) m];
+    if (messages.isEmpty) return fresh;
+    final keep = loaded && incoming.isNotEmpty ? _after(incoming.first.seq - 1) : 0;
+    var pending = messages.length;
+    while (pending > keep && messages[pending - 1].seq == 0) {
+      pending--;
     }
-    for (final m in incoming) {
-      if (m.seq.abs() > 9007199254740991) return null;
-      input[i++] = m.seq.toDouble();
-      input[i++] = m.deleted ? 1 : 0;
-    }
-    return CoreOp.page.numbers(input);
+    if (keep == 0 && pending == messages.length) return fresh;
+    // Keep a new list for the timeline, copying references in bulk without
+    // packing every old sequence into the native bridge on each refresh.
+    final length = keep + fresh.length + (messages.length - pending);
+    return List<ChatMessage>.filled(length, messages.first, growable: true)
+      ..setRange(0, keep, messages)
+      ..setRange(keep, keep + fresh.length, fresh)
+      ..setRange(keep + fresh.length, length, messages, pending);
   }
 
   Uint32List? _deliveryOrder(ChatMessage temp, ChatMessage saved) {

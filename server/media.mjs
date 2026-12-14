@@ -78,7 +78,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       const out = createWriteStream(part);
       let size = 0, done = false;
       const sha = createHash('sha256');
-      const heads = [];
+      // Keep just the signature, even when the first network chunk is large.
+      const head = Buffer.alloc(64);
       let headSize = 0;
       const fail = error => {
         if (done) return;
@@ -90,13 +91,11 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
         reject(error);
       };
       req.on('data', chunk => {
+        if (done) return;
         size += chunk.length;
+        if (size > limit) return fail(tooBig());
         sha.update(chunk);
-        if (headSize < 64) {
-          heads.push(chunk);
-          headSize += chunk.length;
-        }
-        if (size > limit) fail(tooBig());
+        if (headSize < head.length) headSize += chunk.copy(head, headSize, 0, head.length - headSize);
       });
       req.on('aborted', () => fail(new Error('The upload stopped.')));
       req.on('error', fail);
@@ -110,7 +109,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
           rmSync(part, { force: true });
           return reject(error);
         }
-        resolve({ name, size, head: Buffer.concat(heads).subarray(0, 64), hash: sha.digest('hex') });
+        resolve({ name, size, head: head.subarray(0, headSize), hash: sha.digest('hex') });
       });
       req.pipe(out);
     });

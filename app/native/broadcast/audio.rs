@@ -117,6 +117,17 @@ pub unsafe extern "C" fn broadcast_write(
     let mut t = *phase;
     // Keep the original one-sample delay, including across chunk boundaries.
     let mut previous = *last;
+    // At 48 kHz with no fractional carry, each integer sample maps directly
+    // to the next output. Leave float input on the original IEEE arithmetic path.
+    if step == 1.0 && t == 0.0 && pcm.floating == 0 && previous.is_finite() {
+        for i in 0..pcm.frames {
+            ring.add((written % RING) as usize).write(previous);
+            written = written.wrapping_add(1);
+            previous = pcm.mono(i);
+        }
+        *last = previous;
+        return written;
+    }
     for i in 0..pcm.frames {
         let current = pcm.mono(i);
         while t < (i + 1) as f64 {
@@ -150,6 +161,17 @@ pub unsafe extern "C" fn broadcast_mic(
 ) -> usize {
     let mut count = 0;
     let mut t = *position;
+    // appendMic can split a packet at the ring boundary. Resume at the
+    // caller's exact frame, and keep interpolating for fractional positions.
+    let start = t as usize;
+    if step == 1.0 && pcm.floating == 0 && t == start as f64 && start < pcm.frames {
+        count = capacity.min(pcm.frames - start);
+        for i in 0..count {
+            output.add(i).write(pcm.mono(start + i));
+        }
+        *position = (start + count) as f64;
+        return count;
+    }
     while count < capacity && t < pcm.frames as f64 {
         let i = t as usize;
         let f = (t - i as f64) as f32;

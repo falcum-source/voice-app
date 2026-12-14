@@ -86,6 +86,15 @@ test('a poll: made in a channel, voted on, changed, ended', async () => {
   const picked = (await api('PUT', `/api/messages/${multi.id}/vote`, { token: cy.token, body: { options: [0, 2] } })).body.message.poll;
   assert.deepEqual(picked.options.map(o => [o.votes, o.mine]), [[1, true], [0, false], [1, true]]);
   assert.equal(picked.voters, 1);
+  // The same voter on adjacent polls counts once on each, including
+  // when the second ballot contributes multiple choices.
+  await api('PUT', `/api/messages/${multi.id}/vote`, { token: ben.token, body: { options: [0, 1] } });
+  const page = (await api('GET', `/api/channels/${general}/messages`, { token: ben.token })).body.messages;
+  assert.equal(page.find(m => m.id === poll.id).poll.voters, 1);
+  const second = page.find(m => m.id === multi.id).poll;
+  assert.equal(second.voters, 2);
+  assert.deepEqual(second.options.map(o => [o.votes, o.mine]), [[2, true], [1, true], [1, false]]);
+  await api('PUT', `/api/messages/${multi.id}/vote`, { token: ben.token, body: { options: [] } });
   // Others see the counts, not as theirs.
   const seen = (await api('GET', `/api/channels/${general}/messages`, { token: ana.token })).body.messages.find(m => m.id === multi.id).poll;
   assert.deepEqual(seen.options.map(o => [o.votes, o.mine]), [[1, false], [0, false], [1, false]]);

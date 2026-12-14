@@ -202,6 +202,29 @@ void main() {
     },
   );
 
+  test('refresh preserves an ordered prefix, gaps and pending sends across empty and deleted pages', () async {
+    final history = [for (var i = 1; i <= 5000; i++) _message(i * 3)];
+    api.messagePage = _page(history, read: 14994);
+    await watch.refresh();
+    final a = _message(0, mine: true), b = _message(0, mine: true);
+    chat.messages.addAll([a, b]);
+    final old = chat.messages;
+    final replacement = _message(15000);
+    api.messagePage = _page([_message(14997, deleted: true), replacement, _message(15003)]);
+    await watch.refresh();
+    expect(chat.messages[4997], same(history[4997]));
+    expect(chat.messages.skip(4998).map((m) => m.seq), [15000, 15003, 0, 0]);
+    expect(chat.unread, (count: 1, first: replacement));
+    expect(old[4998], same(history[4998]));
+    api.messagePage = _page([]);
+    await watch.refresh();
+    expect(chat.messages, [a, b]);
+    expect(chat.unreadCount, 0);
+    api.messagePage = _page([_message(15006)]);
+    await watch.refresh();
+    expect(chat.messages.map((m) => m.seq), [15006, 0, 0]);
+  });
+
   test('partial history counts loaded messages and waits for the real first unread', () async {
     final six = _message(6);
     api.messagePage = _page([six, _message(7)], read: 2, more: true);

@@ -521,16 +521,17 @@ class StreamOverlay extends ChangeNotifier {
       for (final i in items)
         if (i.visible) OverlayItem.fromJson(i.toJson())!,
     ];
+    final screen = items.where((i) => i.isScreen && !(i.visible && isFull(i))).firstOrNull;
+    final screenRect = screen == null ? null : screen.visible ? screen.rect(width, height) : const [0, 0, 0, 0];
     if (refresh) await refreshWeb(sources);
     final layer = await _render(sources, width, height);
     // Where the screen goes, in pixels from the top left; [0, 0, 0, 0] when it's hidden. Left out when it fills the
     // stream (or a scene doesn't have it): the stream then draws the screen as it always has.
-    final screen = items.where((i) => i.isScreen && !(i.visible && isFull(i))).firstOrNull;
     return {
       if (layer != null) 'overlay': layer.png,
       if (layer != null) 'overlayRect': layer.rect,
       'cameras': _cameras(sources, width, height),
-      if (screen != null) 'screenRect': screen.visible ? screen.rect(width, height) : const [0, 0, 0, 0],
+      'screenRect': ?screenRect,
     };
   }
 
@@ -538,45 +539,57 @@ class StreamOverlay extends ChangeNotifier {
   /// ([x, y, width, height] in pixels from the top left). Null when the layout is empty.
   Future<({Uint8List png, List<int> rect})?> _render(List<OverlayItem> items, int width, int height) async {
     if (items.every((i) => i.drawnLive)) return null;
-    final dir = await folder();
     final images = <String, ui.Image>{};
-    for (final i in items.where((i) => i.isImage)) {
-      try {
-        images[i.id] = await _decode(await File('${dir.path}/${i.file}').readAsBytes());
-      } catch (_) {}
-    }
-    // Each item's place in pixels.
     final placed = <(OverlayItem, Rect, TextPainter?)>[];
-    for (final i in items) {
-      final at = Offset(i.x * width, i.y * height);
-      if (i.drawnLive) continue; // drawn live by the stream (the screen, cameras, alerts and chat)
-      if (i.isImage) {
-        if (!images.containsKey(i.id)) continue;
+    try {
+      final canvasRect = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+      Directory? dir;
+      for (final i in items) {
+        if (i.drawnLive) continue;
+        final at = Offset(i.x * width, i.y * height);
         final h = i.size * height;
-        placed.add((i, at & Size(h * i.aspect, h), null));
-      } else {
-        if (i.text.trim().isEmpty) continue;
-        final painter = TextPainter(
-          text: TextSpan(text: i.text, style: i.textStyle(height.toDouble())),
-          textDirection: TextDirection.ltr,
-        )..layout();
-        // Room for the shadow.
-        final pad = i.size * height * 0.25;
-        placed.add((i, (at & painter.size).inflate(pad), painter));
+        if (i.isImage) {
+          final rect = at & Size(h * i.aspect, h);
+          if (!rect.overlaps(canvasRect)) continue;
+          if (!images.containsKey(i.file)) {
+            dir ??= await folder();
+            try {
+              images[i.file] = await _decode(await File('${dir.path}/${i.file}').readAsBytes());
+            } catch (_) {
+              continue;
+            }
+          }
+          placed.add((i, rect, null));
+        } else if (i.text.trim().isNotEmpty) {
+          final painter = TextPainter(
+            text: TextSpan(text: i.text, style: i.textStyle(height.toDouble())),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          placed.add((i, (at & painter.size).inflate(h * 0.25), painter));
+        }
+      }
+      return await _draw(placed, images, canvasRect);
+    } finally {
+      for (final im in images.values) {
+        im.dispose();
+      }
+      for (final (_, _, painter) in placed) {
+        painter?.dispose();
       }
     }
-    final canvasRect = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+  }
+
+  Future<({Uint8List png, List<int> rect})?> _draw(
+    List<(OverlayItem, Rect, TextPainter?)> placed,
+    Map<String, ui.Image> images,
+    Rect canvasRect,
+  ) async {
     Rect? bounds;
     for (final (_, r, _) in placed) {
       bounds = bounds == null ? r : bounds.expandToInclude(r);
     }
     bounds = bounds?.intersect(canvasRect);
-    if (bounds == null || bounds.width < 1 || bounds.height < 1) {
-      for (final im in images.values) {
-        im.dispose();
-      }
-      return null;
-    }
+    if (bounds == null || bounds.width < 1 || bounds.height < 1) return null;
     final cut = Rect.fromLTRB(
       bounds.left.floorToDouble(),
       bounds.top.floorToDouble(),
@@ -590,21 +603,14 @@ class StreamOverlay extends ChangeNotifier {
       ..isAntiAlias = true;
     for (final (i, r, painter) in placed) {
       if (painter != null) {
-        final pad = i.size * height * 0.25;
+        final pad = i.size * canvasRect.height * 0.25;
         painter.paint(canvas, r.topLeft + Offset(pad, pad));
       } else {
-        final im = images[i.id]!;
+        final im = images[i.file]!;
         canvas.drawImageRect(im, Rect.fromLTWH(0, 0, im.width.toDouble(), im.height.toDouble()), r, paint);
       }
     }
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(cut.width.toInt(), cut.height.toInt());
-    picture.dispose();
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
-    for (final im in images.values) {
-      im.dispose();
-    }
+    final data = await drawingBytes(recorder, cut.width.toInt(), cut.height.toInt());
     if (data == null) return null;
     return (
       png: data.buffer.asUint8List(),
@@ -616,15 +622,17 @@ class StreamOverlay extends ChangeNotifier {
   /// stream shows for a few seconds every five minutes, sliding in with a shine (StreamPicture in
   /// ios/Broadcast/SampleHandler.swift): a PNG and where it goes, at the bottom right.
   static Future<({Uint8List png, List<int> rect})?> renderBadge(int width, int height) async {
+    ui.Image? icon;
+    TextPainter? top, name;
     try {
       final data = await rootBundle.load('assets/icon/icon.png');
-      final icon = await _decode(data.buffer.asUint8List());
+      icon = await _decode(data.buffer.asUint8List());
       const accent = Color(0xFFC9F569);
       final h = (math.min(width, height) * 0.082).roundToDouble();
       final pad = (h * 0.2).roundToDouble();
       final shadow = (h * 0.3).roundToDouble(); // room for the soft shadow around the card
       final iconSize = h - pad * 2;
-      final top = TextPainter(
+      top = TextPainter(
         text: TextSpan(
           text: 'POWERED BY',
           style: TextStyle(
@@ -638,7 +646,7 @@ class StreamOverlay extends ChangeNotifier {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      final name = TextPainter(
+      name = TextPainter(
         text: TextSpan(
           text: 'Destinova',
           style: TextStyle(
@@ -704,12 +712,7 @@ class StreamOverlay extends ChangeNotifier {
       final textTop = card.top + (h - top.height - gap - name.height) / 2;
       top.paint(canvas, Offset(textX, textTop));
       name.paint(canvas, Offset(textX, textTop + top.height + gap));
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(w.ceil(), fullH.ceil());
-      picture.dispose();
-      icon.dispose();
-      final png = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
+      final png = await drawingBytes(recorder, w.ceil(), fullH.ceil());
       if (png == null) return null;
       final margin = (math.min(width, height) * 0.035).round();
       return (
@@ -723,6 +726,10 @@ class StreamOverlay extends ChangeNotifier {
       );
     } catch (_) {
       return null;
+    } finally {
+      icon?.dispose();
+      top?.dispose();
+      name?.dispose();
     }
   }
 

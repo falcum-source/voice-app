@@ -55,6 +55,9 @@ test('DMs, group chats, profile cards', async () => {
 
   // Blocking stops the DM.
   await api('POST', `/api/blocks/${ana.id}`, { token: ben.token });
+  const blocked = (await api('GET', '/api/dms', { token: ben.token })).body.dms.find(d => d.id === dm.id);
+  assert.equal(blocked.last, null);
+  assert.equal(blocked.unread, 0);
   assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { text: 'hello?' } })).status, 403);
   await api('DELETE', `/api/blocks/${ana.id}`, { token: ben.token });
   await befriend(ana, ben);
@@ -75,6 +78,16 @@ test('DMs, group chats, profile cards', async () => {
 
   // In a group chat the owner can't delete other people's messages for everyone (only in a server).
   const benSays = (await api('POST', `/api/channels/${chat.channelId}/messages`, { token: ben.token, body: { text: 'gg' } })).body.message;
+  const inbox = (await api('GET', '/api/dms', { token: ana.token })).body.dms;
+  const summaries = [dm, chat].map(group => inbox.find(d => d.id === group.id));
+  assert.deepEqual(summaries.map(d => [d.channelId, d.unread, d.last.text, d.last.mine]),
+    [[dm.channelId, 0, 'hey', true], [chat.channelId, 1, 'gg', false]]);
+  for (const summary of summaries) {
+    assert.equal(summary.last.deleted, false);
+    const single = (await api('GET', `/api/dms/${summary.id}`, { token: ana.token })).body.dm;
+    assert.deepEqual(summary.members, single.members);
+    assert.deepEqual(summary.last, single.last);
+  }
   assert.equal((await api('DELETE', `/api/messages/${benSays.id}`, { token: ana.token })).status, 403);
 
   // The owner leaves: the chat goes to whoever has been in it longest.

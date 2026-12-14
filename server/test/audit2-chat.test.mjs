@@ -41,6 +41,10 @@ test('a reply doesn’t quote a message from someone you blocked, or one you del
   const { channel } = await server3(ana, ben, cy);
   const secret = (await api('POST', `/api/channels/${channel}/messages`, { token: cy.token, body: { text: 'the secret' } })).body.message;
   await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'ha', replyTo: secret.id } });
+  const visible = (await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'public' } })).body.message;
+  for (const replyTo of [secret.id, visible.id]) {
+    await api('POST', `/api/channels/${channel}/messages`, { token: ben.token, body: { text: 'again', replyTo } });
+  }
   const quoteFor = async who => (await page(channel, who)).messages.find(m => m.text === 'ha').replyTo;
 
   assert.equal((await quoteFor(ana)).text, 'the secret');
@@ -50,6 +54,10 @@ test('a reply doesn’t quote a message from someone you blocked, or one you del
   assert.equal(blocked.id, secret.id);
   assert.equal(shownName(typeof blocked.username), 'string');
   assert.equal(blocked.deleted, undefined);
+  const again = (await page(channel, ana)).messages.filter(m => m.text === 'again');
+  assert.equal(again.length, 2);
+  assert.deepEqual(again.find(m => m.replyTo.id === secret.id).replyTo, blocked);
+  assert.equal(again.find(m => m.replyTo.id === visible.id).replyTo.text, 'public');
   assert.equal((await quoteFor(ben)).text, 'the secret'); // others still see it
   await api('DELETE', `/api/blocks/${cy.id}`, { token: ana.token });
   assert.equal((await quoteFor(ana)).text, 'the secret');

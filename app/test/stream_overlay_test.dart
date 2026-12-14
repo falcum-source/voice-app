@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:destinova/stream_overlay.dart';
+import 'package:destinova/stream_out.dart';
 import 'package:destinova/ui/stream_overlay_editor.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,8 +84,59 @@ void main() {
     await overlay.deleteActive();
     expect(saved.existsSync(), isTrue);
     expect((await overlay.output(1280, 720))['overlayRect'], [64, 36, 180, 180]);
+    final other = OverlayItem(id: 'copy', kind: 'image', file: image.file, x: .5, size: .25);
+    overlay.items.add(other);
+    expect((await overlay.output(1280, 720))['overlayRect'], [64, 36, 756, 180]);
+    other.x = 2;
+    expect((await overlay.output(1280, 720))['overlayRect'], [64, 36, 180, 180]);
+    await overlay.remove(other);
     await overlay.remove(image);
     expect(saved.existsSync(), isFalse);
+  });
+
+  test('text and broadcast badge produce cropped PNGs', () async {
+    final overlay = StreamOverlay.forTest();
+    await overlay.load();
+    overlay.addText('Live');
+    final layer = await overlay.output(1280, 720);
+    expect((layer['overlay'] as Uint8List).take(4), [137, 80, 78, 71]);
+    final badge = await StreamOverlay.renderBadge(1280, 720);
+    expect(badge!.png.take(4), [137, 80, 78, 71]);
+    expect(badge.rect[2], lessThan(1280));
+    expect(badge.rect[3], lessThan(720));
+  });
+
+  test('a delayed web snapshot uses the same scene as the screen and camera', () async {
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const stream = MethodChannel('destinova/stream');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final started = Completer<void>(), finish = Completer<void>();
+    messenger.setMockMethodCallHandler(paths, (_) async => dir.path);
+    messenger.setMockMethodCallHandler(stream, (call) async {
+      started.complete();
+      await finish.future;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(stream, null);
+      messenger.setMockMethodCallHandler(paths, null);
+    });
+    final overlay = StreamOverlay.forTest();
+    await overlay.load();
+    overlay.source('screen')!.visible = false;
+    overlay.addCamera(VdoNinjaLink.parse('vdo.ninja/?view=front')!);
+    overlay.items.add(OverlayItem(id: 'web', kind: 'web', file: 'missing.png', url: 'https://example.test'));
+    final output = overlay.output(1280, 720);
+    await started.future;
+    await overlay.create('Other');
+    finish.complete();
+    final frozen = await output;
+    expect(frozen['screenRect'], [0, 0, 0, 0]);
+    expect(frozen['cameras'], hasLength(1));
+    expect(frozen.containsKey('overlay'), isFalse);
+    expect((await overlay.output(1280, 720)).containsKey('screenRect'), isFalse);
   });
 
   testWidgets('webcam guide validates the link and creates a selectable source on a narrow phone', (tester) async {
@@ -101,6 +154,13 @@ void main() {
     });
     await tester.pumpWidget(const MaterialApp(home: StreamOverlayEditor()));
     await tester.pumpAndSettle();
+    final sceneTitle = tester.widget(find.text('Scene 1'));
+    final out = StreamOut.instance;
+    final previous = out.voiceLevel;
+    await out.setLevels(voice: .75);
+    await tester.pump();
+    expect(tester.widget(find.text('Scene 1')), same(sceneTitle));
+    await out.setLevels(voice: previous);
     await tester.tap(find.text('Webcam'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Add your Camera to OBS'), findsOneWidget);

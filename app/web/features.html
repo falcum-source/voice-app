@@ -997,8 +997,17 @@
   <script>
     // The how-to videos play only while on screen (and not at all for reduced motion: the poster stays).
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: .3 });
-      document.querySelectorAll('video.howto').forEach(v => { v.preload = 'auto'; io.observe(v); });
+      const visible = new Set();
+      const syncVideo = v => visible.has(v) && !document.hidden ? v.play().catch(() => {}) : v.pause();
+      const io = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) visible.add(entry.target);
+          else visible.delete(entry.target);
+          syncVideo(entry.target);
+        }
+      });
+      document.querySelectorAll('video.howto').forEach(v => io.observe(v));
+      document.addEventListener('visibilitychange', () => visible.forEach(syncVideo));
     }
   </script>
   <dialog id="how-dialog" aria-labelledby="how-title"><button class="how-x" aria-label="Close">×</button><div id="how-body"></div></dialog>

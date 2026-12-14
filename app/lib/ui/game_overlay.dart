@@ -51,6 +51,19 @@ enum OverlaySize {
   final double scale;
 }
 
+@visibleForTesting
+bool sameOverlayMembers(List<VoiceMember> previous, List<VoiceMember> next) {
+  if (previous.length != next.length) return false;
+  for (var i = 0; i < next.length; i++) {
+    final a = previous[i], b = next[i];
+    if (a.name != b.name || a.speaking != b.speaking || a.muted != b.muted ||
+        a.deafened != b.deafened || a.isYou != b.isYou) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class GameOverlay extends ChangeNotifier {
   GameOverlay._() {
     Desktop.onOverlayPlaced = (x, y) => unawaited(_placed(x, y));
@@ -132,7 +145,7 @@ class GameOverlay extends ChangeNotifier {
     _prefs = prefs;
     _voice = voice;
     void refresh() {
-      if (on) _push();
+      if (on) _push(voiceUpdate: true);
     }
     voice.addListener(refresh);
     voice.speakers.addListener(refresh);
@@ -151,18 +164,25 @@ class GameOverlay extends ChangeNotifier {
     unawaited(Desktop.shareCapture(sharing));
   }
 
-  String? _sent; // what the overlay was last told, so the same isn't sent again on every speaker change
+  List<VoiceMember> _lastMembers = const [];
+  String? _lastTitle;
   final _pictureKeys = <String>{}; // current members with an uploaded bitmap
   final _watched = <String, (ValueListenable<Uint8List?>, VoidCallback)>{};
 
-  void _push() {
+  void _push({bool voiceUpdate = false}) {
     final voice = _voice;
     if (voice == null) return;
-    final members = on && voice.connected ? voice.members : const <VoiceMember>[];
+    final members = on && voice.connected ? voice.overlayMembers : const <VoiceMember>[];
     final inCall = on && members.isNotEmpty;
     // Being placed outside a call: a few made-up people, so there's something to drag.
     final sample = on && moving && !inCall;
     final active = inCall || sample;
+    final title = inCall ? voice.roomName ?? '' : (sample ? 'Voice channel' : '');
+    // Preferences, placement and picture callbacks always send their own
+    // changes. Ignore unrelated voice events before building any payload.
+    if (voiceUpdate && title == _lastTitle && sameOverlayMembers(_lastMembers, members)) return;
+    _lastMembers = members;
+    _lastTitle = title;
     _watchPictures(inCall ? members : const []);
     final rows = [
       if (inCall)
@@ -200,12 +220,9 @@ class GameOverlay extends ChangeNotifier {
       'placeX': placeX,
       'placeY': placeY,
       'moving': moving && !asWindow,
-      'title': inCall ? voice.roomName ?? '' : (sample ? 'Voice channel' : ''),
+      'title': title,
       'members': rows,
     };
-    final said = args.toString();
-    if (said == _sent) return;
-    _sent = said;
     unawaited(Desktop.updateOverlay(args));
   }
 
@@ -245,7 +262,6 @@ class GameOverlay extends ChangeNotifier {
       // Replace the same bitmap when someone changes their avatar.
       await Desktop.overlayPicture(name, width, height, pixels);
       if (!current() || !_pictureKeys.add(name)) return;
-      _sent = null; // the rows name the new picture
       _push();
     } catch (e) {
       debugPrint('Overlay picture for $name: $e');

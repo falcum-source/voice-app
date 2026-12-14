@@ -2025,7 +2025,13 @@ class VoiceController extends ChangeNotifier {
     return p != null && !p.isMuted && (p.isSpeaking || _talking.contains(id));
   }
 
-  List<VoiceMember> get members {
+  List<VoiceMember> get members => _members(includeVideo: true);
+
+  /// Speaker changes need names and audio state only. Don't enumerate
+  /// camera or screen tracks, or keep video tracks alive in the overlay.
+  List<VoiceMember> get overlayMembers => _members(includeVideo: false);
+
+  List<VoiceMember> _members({required bool includeVideo}) {
     final room = _room;
     if (room == null) return [];
     final local = room.localParticipant;
@@ -2038,8 +2044,8 @@ class VoiceController extends ChangeNotifier {
           muted: !sending,
           isYou: true,
           deafened: deafened,
-          sharing: sharingScreen,
-          camera: _cameraOf(local),
+          sharing: includeVideo && sharingScreen,
+          camera: includeVideo ? _cameraOf(local) : null,
           mirrorCamera: frontCamera,
         ),
       for (final p in room.remoteParticipants.values)
@@ -2054,8 +2060,8 @@ class VoiceController extends ChangeNotifier {
           },
           isYou: false,
           deafened: _peerStates[p.identity]?.deafened ?? false,
-          sharing: p.videoTrackPublications.any((t) => t.source == TrackSource.screenShareVideo),
-          camera: _blocked.contains(p.identity) ? null : _cameraOf(p),
+          sharing: includeVideo && p.videoTrackPublications.any((t) => t.source == TrackSource.screenShareVideo),
+          camera: !includeVideo || _blocked.contains(p.identity) ? null : _cameraOf(p),
         ),
     ];
   }

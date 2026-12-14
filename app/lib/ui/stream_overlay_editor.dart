@@ -40,6 +40,21 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   late final overlay = widget.scene ?? StreamOverlay.instance;
   OverlayItem? selected;
   String? folder;
+  late (String, bool, ReplayLayout) _lastStream;
+
+  // Only these fields affect the live controls. Repainting the whole
+  // scene for bitrate and replay counters can interrupt editing.
+  (String, bool, ReplayLayout) get _streamControls {
+    final out = StreamOut.instance;
+    return (out.state, out.localOnly, out.layout);
+  }
+
+  void _streamChanged() {
+    final next = _streamControls;
+    if (next == _lastStream) return;
+    _lastStream = next;
+    _changed();
+  }
 
   static const colors = [
     0xFFFFFFFF, 0xFF000000, 0xFFFF4D4D, 0xFFFFB020, 0xFFFFE14D, 0xFF4DE07A, 0xFF4DC3FF, 0xFF9B6BFF, 0xFFFF6BD5, //
@@ -50,7 +65,8 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     super.initState();
     StreamAlerts.instance.addListener(_changed);
     TwitchAccount.instance.addListener(_changed);
-    StreamOut.instance.addListener(_changed);
+    _lastStream = _streamControls;
+    StreamOut.instance.addListener(_streamChanged);
     overlay.addListener(_changed);
     () async {
       await overlay.load();
@@ -64,7 +80,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   void dispose() {
     StreamAlerts.instance.removeListener(_changed);
     TwitchAccount.instance.removeListener(_changed);
-    StreamOut.instance.removeListener(_changed);
+    StreamOut.instance.removeListener(_streamChanged);
     overlay.removeListener(_changed);
     super.dispose();
   }
