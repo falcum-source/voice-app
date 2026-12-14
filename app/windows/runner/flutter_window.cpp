@@ -187,7 +187,8 @@ bool FlutterWindow::OnCreate() {
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
         if (method == "badge") {
-          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")))));
+          result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")),
+                                                                      BoolArgument(args, "inCall"))));
         } else if (method == "foregroundOurs") {
           // Whether the window in front is one of the app's own (a file picker or a dialog counts).
           DWORD process = 0;
@@ -272,6 +273,10 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("formFactor"), flutter::EncodableValue(kind.form_factor)},
               {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(kind.name.c_str()))},
           }));
+        } else if (method == "screenSharpen") {
+          // The desktop capturer in libwebrtc reads this before handing off each frame.
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", BoolArgument(args, "on") ? L"1" : nullptr);
+          result->Success();
         } else if (method == "screenSoundDevice") {
           // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.
           const std::wstring id = WideArgument(args, "id");
@@ -432,6 +437,23 @@ bool FlutterWindow::OnCreate() {
           content.picture_width = static_cast<int>(IntArgument(args, "width"));
           content.picture_height = static_cast<int>(IntArgument(args, "height"));
           content.color = static_cast<uint32_t>(IntArgument(args, "color"));
+          // Custom emojis' pictures, in the order of the U+FFFCs in the text.
+          const auto emojis = args.find(flutter::EncodableValue("emojis"));
+          const auto* emoji_list = emojis == args.end() ? nullptr : std::get_if<flutter::EncodableList>(&emojis->second);
+          if (emoji_list) {
+            for (const auto& item : *emoji_list) {
+              banner::Content::Emoji emoji;
+              if (const auto* one = std::get_if<flutter::EncodableMap>(&item)) {
+                const auto rgba = one->find(flutter::EncodableValue("pixels"));
+                if (rgba != one->end()) {
+                  if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&rgba->second)) emoji.rgba = *bytes;
+                }
+                emoji.width = static_cast<int>(IntArgument(*one, "width"));
+                emoji.height = static_cast<int>(IntArgument(*one, "height"));
+              }
+              content.emojis.push_back(std::move(emoji));
+            }
+          }
           banner::Show(content, [this](const std::string& target) {
             if (desktop_channel_) {
               desktop_channel_->InvokeMethod("bannerClicked", std::make_unique<flutter::EncodableValue>(target));

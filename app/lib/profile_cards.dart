@@ -1,0 +1,120 @@
+import 'dart:async';
+
+import 'api.dart';
+import 'banners.dart';
+
+typedef _CardKey = (String, String?);
+
+/// Short-lived snapshots for one signed-in viewer. Server join dates and
+/// mutuals must never carry over to another context.
+class ProfileCards {
+  ProfileCards(this.api, this._viewer);
+
+  final Api api;
+  final (String?, bool) Function() _viewer;
+  final _recent = <_CardKey, (DateTime, Profile)>{};
+  final _loading = <_CardKey, Future<Profile>>{};
+  Object? _scope;
+
+  ProfileLook? _myLook;
+  ProfileLook? get myLook {
+    _checkSession();
+    return _myLook;
+  }
+
+  // Settings sync includes the look even when only a notification or
+  // layout setting changed. Keep the full card and any fetch in progress.
+  void syncLook(ProfileLook look) {
+    final old = myLook;
+    if (old != null &&
+        old.bio == look.bio &&
+        old.banner == look.banner &&
+        old.bannerColor == look.bannerColor &&
+        old.cardStyle == look.cardStyle) {
+      return;
+    }
+    myLook = look;
+  }
+
+  set myLook(ProfileLook look) {
+    _checkSession();
+    _myLook = look;
+    final id = _viewer().$1;
+    _recent.removeWhere((key, _) => key.$1 == id);
+    _loading.removeWhere((key, _) => key.$1 == id);
+  }
+
+  void clear() {
+    _myLook = null;
+    _scope = null;
+    invalidate();
+  }
+
+  void invalidate() {
+    _recent.clear();
+    _loading.clear();
+  }
+
+  Object get _session => (api.baseUrl, api.token, _viewer());
+
+  void _checkSession() {
+    if (_scope != _session) {
+      clear();
+      _scope = _session;
+    }
+  }
+
+  Profile? peek(String id, String? server) {
+    _checkSession();
+    final key = (id, server);
+    final entry = _recent.remove(key);
+    if (entry == null || DateTime.now().difference(entry.$1) > const Duration(minutes: 1)) return null;
+    _recent[key] = entry;
+    return entry.$2;
+  }
+
+  // A cancelled gesture should neither surface an error nor leave a spinner.
+  void prepare(String id, String? server) {
+    if (peek(id, server) == null) load(id, server).ignore();
+  }
+
+  Future<Profile> load(String id, String? server, {bool force = false}) {
+    _checkSession();
+    final key = (id, server);
+    if (!force) {
+      final pending = _loading[key];
+      if (pending != null) return pending;
+      final entry = _recent[key];
+      // A press can finish fetching before the route builds.
+      if (entry != null && DateTime.now().difference(entry.$1) < const Duration(seconds: 2)) {
+        return Future.value(entry.$2);
+      }
+    }
+    late final Future<Profile> request;
+    request = api
+        .profile(id, serverId: server)
+        .then(
+          (card) {
+            if (_loading[key] == request && _scope == _session) {
+              if (id == _viewer().$1) _myLook = card.look;
+              _recent.remove(key);
+              _recent[key] = (DateTime.now(), card);
+              if (_recent.length > 32) _recent.remove(_recent.keys.first);
+              if (card.look.banner case final version?) unawaited(Banners.instance.of(id, version));
+            }
+            return card;
+          },
+          onError: (Object error, StackTrace stack) {
+            if (_loading[key] == request && denied(error)) _recent.remove(key);
+            Error.throwWithStackTrace(error, stack);
+          },
+        )
+        .whenComplete(() {
+          if (_loading[key] == request) _loading.remove(key);
+        });
+    _loading[key] = request;
+    return request;
+  }
+
+  static bool denied(Object error) => error is ApiException && const {401, 403, 404}.contains(error.status);
+}

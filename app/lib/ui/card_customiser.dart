@@ -55,20 +55,32 @@ class _CardCustomiserState extends State<_CardCustomiser> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(child: _Preview(style: parts.style, banner: widget.banner)),
+            Center(
+              child: SizedBox(
+                height: MediaQuery.sizeOf(context).height < 720 ? 90 : 140,
+                child: FittedBox(
+                  child: _Preview(style: parts.style, banner: widget.banner),
+                ),
+              ),
+            ),
             const SizedBox(height: 14),
             SegmentedButton<int>(
               showSelectedIcon: false,
               segments: [
                 for (final (i, name) in _steps.indexed)
-                  ButtonSegment(value: i, label: Text('${i + 1}. $name', overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(
+                    value: i,
+                    label: Text('${i + 1}. $name', overflow: TextOverflow.ellipsis),
+                  ),
               ],
               selected: {step},
               onSelectionChanged: (s) => setState(() => step = s.first),
             ),
             const SizedBox(height: 12),
+            _palette(),
             Flexible(
               child: SingleChildScrollView(
+                key: ValueKey(step),
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: switch (step) {
@@ -107,7 +119,8 @@ class _CardCustomiserState extends State<_CardCustomiser> {
 
   /// A choice as a small card: [style] is the card with it picked; [locked]: only in the shop for you.
   Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap, {bool locked = false}) {
-    final sample = CardStyleSample(style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
+    // Show just the part being compared. The full combination plays above.
+    final sample = CardStyleSample(still: true, style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
     if (!locked) return sample;
     return Stack(
       children: [
@@ -117,7 +130,10 @@ class _CardCustomiserState extends State<_CardCustomiser> {
           right: 4,
           child: DecoratedBox(
             decoration: BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
-            child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.lock_rounded, size: 12, color: Colors.white)),
+            child: Padding(
+              padding: EdgeInsets.all(3),
+              child: Icon(Icons.lock_rounded, size: 12, color: Colors.white),
+            ),
           ),
         ),
       ],
@@ -140,10 +156,91 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     ],
   );
 
+  // Keep the controls next to the live preview, even for designs selected
+  // near the bottom of the scrolling list.
+  Widget _palette() {
+    final variants = step == 1 ? CardParts.frameVariants(parts.frameFamily) : const <String>[];
+    final effect = step == 2 && parts.decor.defaultTint != null;
+    if (!effect && (step != 1 || variants.isEmpty)) return const SizedBox.shrink();
+    final selected = parts.tint ?? parts.decor.defaultTint;
+    final frames = [for (final id in variants) CardParts.frames.firstWhere((s) => s.id == id)];
+    final name = effect
+        ? parts.decor.label
+        : switch (parts.frameFamily) {
+            'darkedge' => 'Dark flames',
+            'copper' => 'Polished',
+            _ => 'Soft glow',
+          };
+    return Column(
+      children: [
+        Text('$name colour', style: _heading),
+        const SizedBox(height: 4),
+        Wrap(
+          alignment: WrapAlignment.center,
+          children: [
+            if (effect)
+              for (final tint in CardTint.values)
+                _swatch(
+                  tint.label,
+                  [parts.decor == CardDecor.darkflame ? tint.flame : tint.color],
+                  selected == tint,
+                  () => setState(() => parts = parts.copyWith(tint: tint)),
+                )
+            else
+              for (final (i, frame) in frames.indexed)
+                _swatch(
+                  parts.frameFamily == 'copper' ? frame.name : CardTint.values[i].label,
+                  frame.frame!,
+                  parts.frame == frame.id,
+                  () => setState(() => parts = parts.copyWith(frame: frame.id)),
+                ),
+          ],
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _swatch(String label, List<Color> colors, bool selected, VoidCallback onTap) {
+    final ink = colors.first.computeLuminance() > .36 ? Colors.black : Colors.white;
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: label,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: InkResponse(
+          onTap: onTap,
+          radius: 20,
+          child: Container(
+            width: 40,
+            height: 40,
+            padding: const EdgeInsets.all(4),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: selected ? accent : Colors.transparent, width: 2),
+              ),
+              child: Container(
+                margin: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: colors.first,
+                  gradient: colors.length < 2 ? null : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+                ),
+                child: selected ? Icon(Icons.check_rounded, size: 17, color: ink) : null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _colours() {
     final g = parts.gradient ?? defaultCardGradient;
-    void gradient(int top, int bottom) =>
-        setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
+    void gradient(int top, int bottom) => setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
     return _sections(
       [
         for (final (title, picks) in CardParts.colourGroups)
@@ -152,10 +249,15 @@ class _CardCustomiserState extends State<_CardCustomiser> {
             [
               for (final c in picks)
                 if (c.id == CardParts.customColours)
-                  _option(c.name, parts.copyWith(colours: c.id).style, parts.custom, () => gradient(g.$1, g.$2))
+                  _option(c.name, CardParts(colours: c.id, gradient: g).style, parts.custom, () => gradient(g.$1, g.$2))
                 else
-                  _option(c.name, parts.copyWith(colours: c.id).style, !parts.custom && parts.colours == c.id,
-                      () => setState(() => parts = parts.copyWith(colours: c.id)), locked: !(_shop?.usable(c.id) ?? true)),
+                  _option(
+                    c.name,
+                    CardParts(colours: c.id, gradient: g).style,
+                    !parts.custom && parts.colours == c.id,
+                    () => setState(() => parts = parts.copyWith(colours: c.id)),
+                    locked: !(_shop?.usable(c.id) ?? true),
+                  ),
             ],
           ),
       ],
@@ -166,7 +268,10 @@ class _CardCustomiserState extends State<_CardCustomiser> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 14),
-                const Text('Your gradient', style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600)),
+                const Text(
+                  'Your gradient',
+                  style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 10,
@@ -180,9 +285,13 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(child: GradientEnd(label: 'Top', color: g.$1, onPicked: (c) => gradient(c, g.$2))),
+                    Expanded(
+                      child: GradientEnd(label: 'Top', color: g.$1, onPicked: (c) => gradient(c, g.$2)),
+                    ),
                     IconButton(tooltip: 'Swap', onPressed: () => gradient(g.$2, g.$1), icon: const Icon(Icons.swap_vert)),
-                    Expanded(child: GradientEnd(label: 'Bottom', color: g.$2, onPicked: (c) => gradient(g.$1, c))),
+                    Expanded(
+                      child: GradientEnd(label: 'Bottom', color: g.$2, onPicked: (c) => gradient(g.$1, c)),
+                    ),
                   ],
                 ),
               ],
@@ -190,20 +299,22 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     );
   }
 
+  Widget _frameChoice(CardPick pick) {
+    final none = pick.id == CardParts.noFrame;
+    final selected = none ? parts.frame == null : parts.frameFamily == pick.id;
+    final id = selected ? parts.frame : pick.id;
+    final next = parts.copyWith(frame: id, noFrame: none);
+    return _option(
+      pick.name,
+      next.copyWith(decor: CardDecor.none).style,
+      selected,
+      () => setState(() => parts = next),
+      locked: !none && !(_shop?.usable(id!) ?? true),
+    );
+  }
+
   Widget _frames() => _sections([
-    for (final (title, picks) in CardParts.frameGroups)
-      (
-        title,
-        [
-          for (final f in picks)
-            if (f.id == CardParts.noFrame)
-              _option(f.name, parts.copyWith(noFrame: true).style, parts.frame == null,
-                  () => setState(() => parts = parts.copyWith(noFrame: true)))
-            else
-              _option(f.name, parts.copyWith(frame: f.id).style, parts.frame == f.id,
-                  () => setState(() => parts = parts.copyWith(frame: f.id)), locked: !(_shop?.usable(f.id) ?? true)),
-        ],
-      ),
+    for (final (title, picks) in CardParts.frameGroups) (title, [for (final pick in picks) _frameChoice(pick)]),
   ]);
 
   Widget _effects() => _sections([
@@ -212,8 +323,13 @@ class _CardCustomiserState extends State<_CardCustomiser> {
         title,
         [
           for (final d in effects)
-            _option(d.label, parts.copyWith(decor: d).style, parts.decor == d,
-                () => setState(() => parts = parts.copyWith(decor: d)), locked: !shopAllowsEffect(_shop, d)),
+            _option(
+              d.label,
+              parts.copyWith(noFrame: true, decor: d).style,
+              parts.decor == d,
+              () => setState(() => parts = parts.copyWith(decor: d)),
+              locked: !shopAllowsEffect(_shop, d),
+            ),
         ],
       ),
   ]);
@@ -230,7 +346,10 @@ class _Preview extends StatelessWidget {
     width: 240,
     height: 140,
     clipBehavior: Clip.none,
-    decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white12)),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: Colors.white12),
+    ),
     child: StyledCard(
       // A new card for each effect, so one that plays when the card opens (the die, the reels) plays again.
       key: ValueKey(style.decor),

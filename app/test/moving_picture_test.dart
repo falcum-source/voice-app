@@ -1,10 +1,123 @@
+import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:destinova/core/core.dart';
+import 'package:destinova/core/gif.dart';
 import 'package:destinova/moving_picture.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  test('shared GIF output matches the package through LZW resets, transparency and short delays', () {
+    final random = Random(53);
+    final frames = List.generate(4, (i) {
+      final image = img.Image(width: 191, height: 93, numChannels: 4)..frameDuration = [0, 10, 20, 2670][i];
+      for (final p in image) {
+        final gray = i.isEven ? random.nextInt(256) : 11;
+        p.setRgba(gray, gray, gray, p.x == i ? 0 : 255);
+      }
+      return image;
+    });
+    final q = img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
+    final palette = img.PaletteUint8(256, 4);
+    for (var i = 0; i < 255; i++) {
+      palette.setRgba(i, q.palette.getRed(i), q.palette.getGreen(i), q.palette.getBlue(i), 255);
+    }
+    final mapper = GifMapper(palette, q);
+    final encoder = img.GifEncoder();
+    for (final frame in frames) {
+      final image = img.Image(width: frame.width, height: frame.height, numChannels: 1, palette: palette);
+      mapper.map(frame, image.toUint8List());
+      encoder.addFrame(image, duration: frame.frameDuration < 20 ? 10 : frame.frameDuration ~/ 10);
+    }
+    final bytes = encodeMappedGif(frames, mapper);
+    expect(bytes, encoder.finish());
+    expect(img.decodeGif(bytes)!.numFrames, frames.length);
+  });
+
+  test('local GIF palettes preserve transparent pixels and the surrounding canvas', () {
+    final canvas = img.Image(width: 102, height: 83, numChannels: 4);
+    final original = canvas.toUint8List()..fillRange(0, 102 * 83 * 4, 51);
+    final expected = Uint8List.fromList(original);
+    final compositor = GifCompositor();
+    for (final red in [100, 207]) {
+      final palette = img.PaletteUint8(256, 4)
+        ..setRgba(0, 14, 21, 33, 0)
+        ..setRgba(1, red, 64, 128, 255);
+      final frame = img.Image(width: 83, height: 61, numChannels: 1, palette: palette);
+      final indices = frame.toUint8List();
+      for (var i = 0; i < indices.length; i += 3) {
+        indices[i] = 1;
+        if (coreAvailable) expected.setAll(4 * ((i ~/ 83 + 4) * 102 + i % 83 + 7), [red, 64, 128, 255]);
+      }
+      expect(compositor.draw(canvas, frame, 7, 4), coreAvailable);
+      expect(original, expected);
+      expect(compositor.draw(canvas, frame, 30, 4), isFalse);
+    }
+  });
+
+  test('GIF compression samples the same RGB even under transparent pixels', () {
+    final frames = List.generate(35, (i) {
+      final image = img.Image(width: 11, height: 7, numChannels: i.isEven ? 3 : 4);
+      for (final pixel in image) {
+        pixel.setRgba(pixel.x, pixel.y, i, 0);
+      }
+      return image;
+    });
+    final sample = gifSample(frames);
+    expect(sample.height, 7 * 12);
+    for (final pixel in sample) {
+      expect((pixel.r, pixel.g, pixel.b), (pixel.x, pixel.y % 7, (pixel.y ~/ 7) * 3));
+    }
+  });
+
+  test('cropping and downsampling repeated RGBA frames matches image byte for byte', () {
+    final random = Random(21);
+    final src = img.Image(width: 149, height: 139, numChannels: 4);
+    for (final (x, y, w, h, dw, dh) in [
+      (0, 3, 149, 122, 64, 55),
+      (5, 6, 123, 123, 41, 41),
+      (4, 2, 143, 127, 123, 101),
+    ]) {
+      final crop = GifCrop(x, y, w, h, dw, dh);
+      for (var i = 0; i < 2; i++) {
+        final raw = src.toUint8List();
+        for (var j = 0; j < raw.length; j++) {
+          raw[j] = random.nextInt(256);
+        }
+        final area = img.copyCrop(src, x: x, y: y, width: w, height: h);
+        final expected = img.copyResize(area, width: dw, height: dh, interpolation: img.Interpolation.average);
+        expect(crop.resize(src).toUint8List(), expected.toUint8List());
+      }
+    }
+  });
+
+  test('shared GIF palette matches the Dart encoder for RGB, alpha, ties and odd frame sizes', () {
+    final random = Random(87);
+    final sample = img.Image(width: 71, height: 63, numChannels: 3);
+    for (final p in sample) {
+      p.setRgb(random.nextInt(256), random.nextInt(8) * 32, random.nextInt(256));
+    }
+    final q = img.NeuralQuantizer(sample, numberOfColors: 255);
+    final palette = img.PaletteUint8(256, 4);
+    for (var i = 0; i < 255; i++) {
+      palette.setRgba(i, q.palette.getRed(i), q.palette.getGreen(i), q.palette.getBlue(i), 255);
+    }
+    final mapper = GifMapper(palette, q);
+    for (final channels in [3, 4, 4]) {
+      final frame = img.Image(width: 101, height: 103, numChannels: channels);
+      final expected = Uint8List(frame.width * frame.height);
+      for (final p in frame) {
+        p.setRgba(random.nextInt(256), random.nextInt(256), random.nextInt(256), p.x.isEven ? 127 : 128);
+        expected[p.y * frame.width + p.x] = p.a < 128 ? 255 : q.getColorIndexRgb(p.r.toInt(), p.g.toInt(), p.b.toInt());
+      }
+      final actual = Uint8List(expected.length);
+      mapper.map(frame, actual);
+      expect(actual, expected);
+    }
+  });
+
   test('a moving picture is cropped every frame and keeps moving', () async {
     // 3 frames, 300×100: red on the left, blue on the right; a different green dot in each frame.
     final gif = img.Image(width: 300, height: 100, numChannels: 4);

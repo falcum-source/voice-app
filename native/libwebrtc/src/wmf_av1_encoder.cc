@@ -314,15 +314,13 @@ uint32_t WmfAv1Encoder::CapLimit(uint32_t wanted_bps) const {
   return static_cast<uint32_t>(limit);
 }
 
-// Asks the encoder for [percent] of the bitrate WebRTC wants (less while more goes out than may, see wmf_rate_cap.h).
-void WmfAv1Encoder::AskEncoderFor(int percent) {
-  if (percent == asked_percent_ || !encoder_) return;
-  asked_percent_ = percent;
+void WmfAv1Encoder::UpdateEncoderRate() {
+  const uint32_t bps = std::max<uint32_t>(cap_.EncoderRate(target_bitrate_bps_), 100000);
+  if (bps == asked_bps_ || !encoder_) return;
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
-                  std::max<uint32_t>(static_cast<uint32_t>(static_cast<uint64_t>(target_bitrate_bps_) * percent / 100),
-                                     100000));
+    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
+    asked_bps_ = bps;
   }
 }
 
@@ -344,8 +342,8 @@ int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
   cap_.Reset();
-  cap_.SetLimit(CapLimit(target_bitrate_bps_));
-  asked_percent_ = 100;
+  cap_.SetLimit(CapLimit(target_bitrate_bps_), target_bitrate_bps_);
+  asked_bps_ = std::max<uint32_t>(target_bitrate_bps_, 100000);
   key_frame_owed_ = false;
   cap_note_.clear();
   cap_noted_ = 0;
@@ -605,7 +603,7 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
     structure.resolutions = {RenderResolution(width_, height_)};
     info.template_structure = structure;
   }
-  cap_.Sent(image.size());
+  cap_.Sent(image.size(), is_keyframe);
   callback_->OnEncodedImage(image, &info);
 }
 
@@ -669,7 +667,7 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
   // frame that goes in. What the limit did shows in the encoder's name, brought up to date every half minute.
   const int64_t now_ms = webrtc::TimeMillis();
   const bool room = cap_.Allow(now_ms);
-  AskEncoderFor(cap_.Percent(now_ms));
+  UpdateEncoderRate();
   if (cap_.Count() != cap_noted_ && now_ms - cap_noted_ms_ >= 30000) {
     cap_noted_ = cap_.Count();
     cap_noted_ms_ = now_ms;
@@ -732,14 +730,10 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
   if (bps == 0) return;  // the layer is paused
   // The limit follows what WebRTC wants to go out (before it corrects for an encoder that makes too much).
   const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
-  cap_.SetLimit(CapLimit(wanted > 0 ? wanted : bps));
-  if (bps == target_bitrate_bps_) return;
+  const uint32_t requested = wanted > 0 ? wanted : bps;
+  cap_.SetLimit(CapLimit(requested), requested);
   target_bitrate_bps_ = bps;
-  Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate,
-                  std::max<uint32_t>(static_cast<uint32_t>(static_cast<uint64_t>(bps) * asked_percent_ / 100), 100000));
-  }
+  UpdateEncoderRate();
 }
 
 VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {

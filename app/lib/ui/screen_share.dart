@@ -38,7 +38,7 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
   }
   // The phone records the screen for one thing at a time: not while it streams to Twitch or YouTube.
   if (StreamOut.instance.on) {
-    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: the screen is recorded for one at a time.');
+    showMessage(context, 'Stop the current capture before sharing your screen.');
     return;
   }
   // The iPhone: the system's "Start Broadcast" sheet.
@@ -75,6 +75,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
     ),
   );
   return showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(Rect.fromLTWH(at.left, top, at.width, 0), Offset.zero & overlay.size),
     items: [
@@ -90,6 +91,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
+  if (choice.sharpen case final on?) await voice.setSharpenScreen(on);
   final live = voice.liveSource;
   if (!kIsWeb &&
       live != null &&
@@ -119,12 +121,14 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
+    this.sharpen,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
+  final bool? sharpen;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
@@ -177,6 +181,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
+  late bool _sharpen = widget.voice.sharpenScreen;
   bool _canBetter = false;
   bool _canAv1 = false;
   bool _canH265 = false;
@@ -316,6 +321,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
+          sharpen: Desktop.available ? _sharpen : null,
         );
     }
   }
@@ -466,21 +472,39 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ],
             if (_kind != _ShareKind.camera) ...[
               const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                value: _sound,
-                onChanged: (on) => setState(() => _sound = on ?? true),
-                title: const Text('Share sound'),
-                subtitle: Text(
-                  kIsWeb
-                      ? 'Your browser may also ask whether to share the sound.'
-                      : _kind == _ShareKind.window
-                      ? "The window's own sound."
-                      : 'Everything you hear except this app.',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      dense: true,
+                      value: _sound,
+                      onChanged: (on) => setState(() => _sound = on ?? true),
+                      title: const Text('Share sound'),
+                      subtitle: Text(
+                        kIsWeb
+                            ? 'Your browser may also ask whether to share the sound.'
+                            : _kind == _ShareKind.window
+                            ? "The window's own sound."
+                            : 'Everything you hear except this app.',
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                    ),
+                  ),
+                  if (Desktop.available)
+                    Expanded(
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        dense: true,
+                        value: _sharpen,
+                        onChanged: (on) => setState(() => _sharpen = on ?? false),
+                        title: const Text('Sharpen shared screens'),
+                        subtitle: const Text('Clearer edges, extra CPU use.', style: TextStyle(color: mutedText, fontSize: 12)),
+                      ),
+                    ),
+                ],
               ),
             ] else
               const SizedBox(height: 16),
@@ -794,6 +818,7 @@ class _LiveQualityButton extends StatelessWidget {
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'Stream quality',
       onSelected: (picked) => switch (picked) {
         ScreenQuality q => voice.setLiveScreenQuality(q),
@@ -1191,14 +1216,17 @@ class _HevcHintState extends State<_HevcHint> {
 }
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.
-void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) => openVideo(
-  context,
-  voice,
-  screen.track,
-  _screenTitle(screen),
-  stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
-  stream: screen.isYou ? null : screen,
-);
+void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) {
+  if (!screen.isYou) voice.preferScreen(screen.id);
+  openVideo(
+    context,
+    voice,
+    screen.track,
+    _screenTitle(screen),
+    stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
+    stream: screen.isYou ? null : screen,
+  );
+}
 
 /// Right-click (or press and hold) on someone's shared screen: mute its sound, set how loud it plays for you
 /// (apart from their voice), or watch a smaller copy that's lighter on the processor.
@@ -1206,6 +1234,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
   final id = screen.id;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [

@@ -6,9 +6,24 @@
 const BLOCK = 128;
 const DELAY = 4; // blocks, about 11 ms at 48 kHz
 
+// Loaded before voice-worklet.js in the same AudioWorkletGlobalScope.
+// Each processor has its own memory. No allocations in the render loop.
+globalThis.destinovaAudio = bytes => {
+  if (!bytes) return null;
+  try {
+    const wasm = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+    const state = wasm.create(sampleRate);
+    const samples = new Float32Array(wasm.memory.buffer, wasm.buffer(state), 640);
+    return { wasm, state, samples };
+  } catch {
+    return null;
+  }
+};
+
 class DestinovaGate extends AudioWorkletProcessor {
   constructor(options) {
     super();
+    this.rust = globalThis.destinovaAudio(options.processorOptions.audioWasm);
     this.ring = new Float32Array(BLOCK * (DELAY + 1));
     this.write = 0;
     this.above = 0;
@@ -32,6 +47,10 @@ class DestinovaGate extends AudioWorkletProcessor {
       this.warmUntil = currentTime + warmMs / 1000;
       this.warmOpen = level(warmDb);
     }
+    if (this.rust) {
+      const { wasm, state } = this.rust;
+      wasm.thresholds(state, this.open, this.close, this.need, this.holdBlocks, this.warmUntil, this.warmOpen);
+    }
   }
 
   process(inputs, outputs) {
@@ -39,6 +58,16 @@ class DestinovaGate extends AudioWorkletProcessor {
     const output = outputs[0];
     if (!output?.[0]) return true;
     const n = output[0].length;
+
+    if (this.rust && n <= this.rust.samples.length) {
+      const { wasm, state, samples } = this.rust;
+      if (input) samples.set(input);
+      else samples.fill(0, 0, n);
+      wasm.gate(state, n, currentTime);
+      for (let i = 0; i < n; i++) output[0][i] = samples[i];
+      for (let c = 1; c < output.length; c++) output[c].set(output[0]);
+      return true;
+    }
 
     let sum = 0;
     if (input) for (let i = 0; i < n; i++) sum += input[i] * input[i];

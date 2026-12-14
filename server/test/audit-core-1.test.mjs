@@ -81,3 +81,21 @@ test('someone removed from a group chat is taken out of its call', async () => {
   assert.equal((await api('DELETE', `/api/dms/${dm.id}/members/${c.user.id}`, { token: c.token })).status, 200);
   assert.deepEqual(removed, [['call_' + dm.id, c.user.id]]);
 });
+
+test('a group chat owner can disconnect someone from its call, and they stay in the chat', async () => {
+  const [a, b, c] = await Promise.all(['dcowner', 'dcb', 'dcc'].map(signup));
+  for (const friend of [b, c]) {
+    await api('POST', '/api/friends', { token: a.token, body: { username: friend.user.username } });
+    assert.equal((await api('POST', `/api/friends/${a.user.id}/accept`, { token: friend.token })).status, 200);
+  }
+  const { dm } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.user.id, c.user.id] } })).body;
+  removed.length = 0;
+  // Only the owner, and not themselves.
+  assert.equal((await api('POST', `/api/dms/${dm.id}/members/${c.user.id}/disconnect`, { token: b.token })).status, 403);
+  assert.equal((await api('POST', `/api/dms/${dm.id}/members/${a.user.id}/disconnect`, { token: a.token })).status, 400);
+  assert.deepEqual(removed, []);
+  assert.equal((await api('POST', `/api/dms/${dm.id}/members/${b.user.id}/disconnect`, { token: a.token })).status, 200);
+  assert.deepEqual(removed, [['call_' + dm.id, b.user.id]]);
+  const list = await api('GET', '/api/dms', { token: b.token });
+  assert.ok(list.body.dms.some(d => d.id === dm.id));
+});

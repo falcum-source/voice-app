@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'core/core.dart';
+
 /// How much is kept, and for how long: a picture not shown for [_unusedFor] is deleted, and past [_keepBytes] the
 /// ones shown longest ago go too, so the app doesn't grow big on the device. Checked when the app starts and every
 /// [_tidyEvery] pictures kept.
@@ -43,6 +45,17 @@ Future<void> _tidy(Directory folder) async {
     }
     var total = files.fold(0, (sum, f) => sum + f.$2.size);
     if (total <= _keepBytes) return;
+    final evict = CoreOp.evict.numbers([
+      _keepBytes,
+      for (final (_, stat) in files) ...[stat.modified.microsecondsSinceEpoch, stat.size],
+    ]);
+    if (evict != null) {
+      for (final index in evict) {
+        final file = files[index].$1;
+        await file.delete().catchError((Object _) => file);
+      }
+      return;
+    }
     files.sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
     for (final (file, stat) in files) {
       if (total <= _keepBytes) break;

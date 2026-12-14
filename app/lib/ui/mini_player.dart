@@ -38,7 +38,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
           ? voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList()
           : const <Never>[];
       if (watched.isEmpty) return const SizedBox.shrink();
-      final screen = watched[_shown % watched.length];
+      final index = isPhone
+          ? watched.indexWhere((s) => s.id == voice.preferredScreen)
+          : _shown % watched.length;
+      final screen = watched[index < 0 ? 0 : index];
       return LayoutBuilder(
         builder: (context, space) {
           final width = (isPhone || space.maxWidth < 600 ? 200.0 : 320.0).clamp(0.0, space.maxWidth - 16);
@@ -131,7 +134,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     _Button(
                                       Icons.swap_horiz_rounded,
                                       'Next stream (${watched.length})',
-                                      () => setState(() => _shown = (_shown + 1) % watched.length),
+                                      () {
+                                        setState(() => _shown = (watched.indexOf(screen) + 1) % watched.length);
+                                        voice.preferScreen(watched[_shown].id);
+                                      },
                                     ),
                                   _Button(Icons.open_in_full_rounded, 'Back to the call', widget.onOpen),
                                   _Button(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),

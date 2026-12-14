@@ -17,6 +17,8 @@ import 'font_choices.dart';
 import 'glass_window.dart';
 import 'window_active.dart' show WhileActive;
 
+export 'motion.dart';
+
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
 /// title bar.
 const isTestApp = bool.fromEnvironment('TEST_APP');
@@ -801,6 +803,9 @@ Future<T?> showAppDialog<T>({
   Color? barrierColor,
 }) => showDialog<T>(
   context: context,
+  animationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(duration: Duration(milliseconds: 180), curve: Curves.easeOutCubic, reverseCurve: Curves.easeInQuad),
   barrierDismissible: barrierDismissible,
   barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
@@ -1680,7 +1685,9 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    final curve = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : controller.drive(CurveTween(curve: Curves.easeOutCubic));
     final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
@@ -1808,11 +1815,12 @@ class _SoftTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final curve = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final curve = animation.drive(CurveTween(curve: Curves.easeOutCubic));
     return FadeTransition(
       opacity: curve,
       child: SlideTransition(
-        position: Tween(begin: const Offset(.04, 0), end: Offset.zero).animate(curve),
+        position: Tween(begin: const Offset(.015, 0), end: Offset.zero).animate(curve),
         child: child,
       ),
     );

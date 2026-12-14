@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync, statfsSync, readdirSync, readlinkSync } fr
 import { cpus, freemem, totalmem, uptime as machineUptime, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { readCounters } from './core.mjs';
 import { getHeapStatistics } from 'node:v8';
 
 const TB = 1e12;
@@ -18,14 +19,7 @@ export function readNetCounters(text) {
   if (text == null) {
     try { text = readFileSync('/proc/net/dev', 'utf8'); } catch { return null; }
   }
-  let rx = 0, tx = 0;
-  for (const line of text.split('\n').slice(2)) {
-    const [name, rest] = line.split(':');
-    if (!rest || name.trim() === 'lo') continue;
-    const f = rest.trim().split(/\s+/).map(Number);
-    rx += f[0] || 0;
-    tx += f[8] || 0;
-  }
+  const [rx, tx] = readCounters(text, true);
   return { rx, tx };
 }
 
@@ -53,10 +47,10 @@ export function readCpuTimes(text) {
   if (text == null) {
     try { text = readFileSync('/proc/stat', 'utf8'); } catch {}
   }
-  const line = text?.split('\n').find(l => l.startsWith('cpu '));
-  if (line) {
-    const [user, nice, system, idle, iowait = 0, irq = 0, softirq = 0, steal = 0] = line.trim().split(/\s+/).slice(1).map(Number);
-    return { busy: user + system + irq + softirq + steal, background: nice, all: user + nice + system + idle + iowait + irq + softirq + steal };
+  const counters = text != null && readCounters(text, false);
+  if (counters) {
+    const [busy, background, all] = counters;
+    return { busy, background, all };
   }
   return cpus().reduce((t, c) => {
     const { user, nice, sys, idle, irq } = c.times;

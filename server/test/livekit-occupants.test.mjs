@@ -28,3 +28,22 @@ test('occupants asks every running room, even one listed with 0 people', async (
     lk_.close();
   }
 });
+
+// The live and test sites share one LiveKit: each counts only its own rooms as in voice.
+test('inVoice counts only the rooms it is told are ours', async () => {
+  const lk_ = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      rooms: [{ name: 'room_ours', num_participants: 2 }, { name: 'room_theirs', num_participants: 12 }, { name: 'call_ours', num_participants: 1 }],
+    })));
+  });
+  await new Promise(resolve => lk_.listen(0, '127.0.0.1', resolve));
+  try {
+    const lk = liveKit({ url: `ws://127.0.0.1:${lk_.address().port}`, apiKey: 'k', apiSecret: 's' });
+    assert.deepEqual(await lk.inVoice(name => name.endsWith('_ours')), { people: 3, rooms: 2 });
+    assert.deepEqual(await lk.inVoice(), { people: 15, rooms: 3 });
+  } finally {
+    lk_.closeAllConnections();
+    lk_.close();
+  }
+});

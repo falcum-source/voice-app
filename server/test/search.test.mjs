@@ -141,3 +141,34 @@ test('encrypted messages are skipped, and the answer says some were', async () =
   found = (await api('GET', `/api/groups/${dm.id}/search?q=banana`, { token: eve.token })).body;
   assert.equal(found.messages[0].channelId, dm.channelId);
 });
+
+test('DM content filters work alone, with words and sender, and across mixed albums', async () => {
+  const [a, b, outsider] = [await person('filtera'), await person('filterb'), await person('filterc')];
+  await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });
+  await api('POST', `/api/friends/${a.id}/accept`, { token: b.token });
+  const { channelId } = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.id] } })).body.dm;
+  const find = (params, who = b) => api('GET', `/api/channels/${channelId}/search?${query(params)}`, { token: who.token });
+  const texts = async (has, params = {}) => (await find({ has, ...params })).body.messages.map(m => m.text);
+  const add = (text, picture = null, more = null) => {
+    db.prepare('INSERT INTO messages (id, channel_id, user_id, text, created_at, picture_id, more_pictures) VALUES (?,?,?,?,?,?,?)')
+      .run(randomUUID(), channelId, a.id, text, Date.now(), picture, more);
+  };
+  for (const [id, video, kind] of [['photo', 0, null], ['clip', 1, null], ['doc', 0, 'file'], ['audio', 0, 'voice']]) {
+    db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, kind) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(id, channelId, a.id, Buffer.from('data'), 'image/png', 1, 1, Date.now(), video, kind);
+  }
+  add('Summer trip', 'photo', '["clip"]');
+  add('report', 'doc');
+  add('hello', 'audio');
+  add('https alone');
+  add('See HTTPS://example.org');
+  assert.deepEqual(await texts('image'), ['Summer trip']);
+  assert.deepEqual(await texts('video', { q: 'TRIP summer', from: a.id }), ['Summer trip']);
+  assert.deepEqual(await texts('image', { q: 'winter' }), []);
+  assert.deepEqual(await texts('file'), ['report']);
+  assert.deepEqual(await texts('voice'), ['hello']);
+  assert.deepEqual(await texts('link'), ['See HTTPS://example.org']);
+  assert.deepEqual(await texts('link', { from: b.id }), []);
+  assert.equal((await find({ has: 'link' }, outsider)).status, 404);
+  assert.equal((await find({ has: 'bogus' })).status, 400);
+});

@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../stream_overlay.dart';
+import 'scene_canvas.dart';
 import 'theme.dart';
 
 /// The layout on a page of its own.
@@ -31,7 +32,6 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   final overlay = StreamOverlay.instance;
   OverlayItem? selected;
   String? folder;
-  double _startSize = 0;
 
   static const colors = [
     0xFFFFFFFF, 0xFF000000, 0xFFFF4D4D, 0xFFFFB020, 0xFFFFE14D, 0xFF4DE07A, 0xFF4DC3FF, 0xFF9B6BFF, 0xFFFF6BD5, //
@@ -161,7 +161,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     }
   }
 
-  Widget _item(OverlayItem item, double w, double h) {
+  Widget _item(OverlayItem item, double h) {
     final Widget child;
     if (item.isImage) {
       final height = item.size * h;
@@ -199,32 +199,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     } else {
       child = Text(item.text, style: item.textStyle(h));
     }
-    final isSelected = identical(item, selected);
-    return Positioned(
-      left: item.x * w,
-      top: item.y * h,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => selected = item),
-        onScaleStart: (_) {
-          _startSize = item.size;
-          setState(() => selected = item);
-        },
-        onScaleUpdate: (d) => setState(() {
-          item.x = (item.x + d.focalPointDelta.dx / w).clamp(-0.5, 1.0);
-          item.y = (item.y + d.focalPointDelta.dy / h).clamp(-0.5, 1.0);
-          if (d.pointerCount > 1) item.size = (_startSize * d.scale).clamp(0.02, 1.0);
-        }),
-        onScaleEnd: (_) => overlay.save(),
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            border: Border.all(color: isSelected ? Colors.lightBlueAccent : Colors.transparent, width: 2),
-          ),
-          child: child,
-        ),
-      ),
-    );
+    return child;
   }
 
   @override
@@ -237,34 +212,39 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             aspectRatio: 16 / 9,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final w = box.maxWidth, h = box.maxHeight;
-                  return Stack(
-                    children: [
-                      Positioned.fill(
-                        child: GestureDetector(
-                          onTap: () => setState(() => selected = null),
-                          child: const DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)]),
-                            ),
-                            child: Center(
-                              child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18)),
-                            ),
-                          ),
-                        ),
-                      ),
-                      for (final i in overlay.items) _item(i, w, h),
-                    ],
-                  );
-                },
+              child: SceneCanvas(
+                items: overlay.items,
+                selected: item,
+                onSelect: (layer) => setState(() => selected = layer),
+                onSave: overlay.save,
+                buildLayer: _item,
+                background: const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)]),
+                  ),
+                  child: Center(child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18))),
+                ),
               ),
             ),
           ),
+          if (overlay.items.length > 1)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                for (final (index, layer) in overlay.items.indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6, top: 8),
+                    child: ChoiceChip(
+                      selected: item == layer,
+                      label: Text('${index + 1} · ${layer.isCamera ? "Camera" : layer.isWeb ? "Web" : layer.isImage ? "Picture" : "Text"}'),
+                      onSelected: (value) => setState(() => selected = value ? layer : null),
+                    ),
+                  ),
+              ]),
+            ),
           const SizedBox(height: 8),
           Text(
-            'Drag to move. Pinch or use the slider to resize. This is how it looks on the stream (16:9).',
+            'Drag anywhere on an item to move it. Pinch or use the slider to resize.',
             style: TextStyle(color: mutedText, fontSize: 12),
           ),
           const SizedBox(height: 16),
@@ -301,10 +281,21 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             const SizedBox(height: 20),
             Row(
               children: [
-                const Icon(Icons.photo_size_select_large_rounded, size: 20),
+                if (item.isBox)
+                  IconButton(
+                    tooltip: 'Center on screen',
+                    icon: const Icon(Icons.center_focus_strong_rounded),
+                    onPressed: () {
+                      item.x = (1 - item.size * item.aspect * 9 / 16) / 2;
+                      item.y = (1 - item.size) / 2;
+                      overlay.save();
+                    },
+                  )
+                else
+                  const Icon(Icons.photo_size_select_large_rounded, size: 20),
                 Expanded(
                   child: Slider(
-                    value: item.size.clamp(0.02, 1.0),
+                    value: item.size.clamp(0.02, item.isBox ? 1.0 : 0.3),
                     min: 0.02,
                     max: item.isBox ? 1.0 : 0.3,
                     onChanged: (v) => setState(() => item.size = v),

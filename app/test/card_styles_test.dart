@@ -1,6 +1,7 @@
 // Settings → Profile shows thirty-odd moving card samples: ones scrolled out of sight must not keep redrawing.
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,8 +52,129 @@ void main() {
     }
   });
 
+  test('legacy colours keep their exact IDs and every new tint round trips', () {
+    for (final (id, effect, tint) in [
+      ('glowpurple', CardDecor.glow, CardTint.purple),
+      ('glowblue', CardDecor.glow, CardTint.blue),
+      ('glowgreen', CardDecor.glow, CardTint.green),
+      ('glowpink', CardDecor.glow, CardTint.pink),
+      ('glowgold', CardDecor.glow, CardTint.gold),
+      ('darkflame', CardDecor.darkflame, CardTint.white),
+      ('darkflameblue', CardDecor.darkflame, CardTint.blue),
+      ('darkflamered', CardDecor.darkflame, CardTint.red),
+      ('darkflamepurple', CardDecor.darkflame, CardTint.purple),
+      ('waterdragon', CardDecor.dragon, CardTint.blue),
+      ('firedragon', CardDecor.dragon, CardTint.orange),
+      ('thunderdragon', CardDecor.dragon, CardTint.purple),
+    ]) {
+      final saved = 'mix_midnight_darkedge-purple_$id';
+      final parts = CardParts.of(saved).listed;
+      expect((parts.decor, parts.tint, parts.id), (effect, tint, saved));
+      expect(parts.copyWith(colours: 'forest').id, 'mix_forest_darkedge-purple_$id');
+    }
+
+    for (final effect in CardDecor.values.where((d) => d.defaultTint != null)) {
+      for (final tint in CardTint.values) {
+        final parts = CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'glowedge-purple', decor: effect, tint: tint);
+        expect(parts.id, matches(RegExp(r'^[a-z0-9_-]{1,64}$')));
+        final back = cardStyleOf(parts.id);
+        expect((back.decor, back.tint), (effect, tint), reason: parts.id);
+      }
+    }
+    for (final family in ['glowedge-purple', 'darkedge', 'copper']) {
+      for (final id in CardParts.frameVariants(family)) {
+        final saved = 'mix_midnight_${id}_glowcyan';
+        final parts = CardParts.of(saved).listed;
+        expect((parts.frameFamily, parts.frame, parts.id), (family, id, saved));
+        expect(parts.style.frame, isNotNull);
+      }
+    }
+  });
+
+  testWidgets('frame and effect palettes save independently on a phone', (tester) async {
+    tester.view.physicalSize = const Size(390, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? saved = 'mix_midnight_darkedge-purple_glowgreen';
+    await tester.pumpWidget(
+      profileScope(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => saved = await customiseCard(context, start: saved, banner: const Color(0xFF336699)),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
+    await tap(find.text('open'));
+    await tap(find.text('Next'));
+    expect(find.text('Dark flames colour'), findsOneWidget);
+    await tap(find.bySemanticsLabel('Mint'));
+    await tap(find.text('Next'));
+    expect(find.text('Glow'), findsOneWidget);
+    expect(find.text('Glow colour'), findsOneWidget);
+    await tap(find.bySemanticsLabel('Rose'));
+    await tap(find.text('Save'));
+    expect(saved, 'mix_midnight_darkedge-mint_glowrose');
+  });
+
+  test('each menu choice survives saving within the server style limit', () {
+    final ids = cardStyles.map((style) => style.id).toSet();
+    expect(ids.length, cardStyles.length);
+    final valid = RegExp(r'^[a-z0-9_-]{1,64}$');
+    void check(CardParts parts) {
+      final id = parts.id!;
+      expect(id, matches(valid));
+      final saved = CardParts.of(id);
+      expect((saved.colours, saved.frame, saved.decor), (parts.colours, parts.frame, parts.decor), reason: id);
+    }
+
+    for (final (_, choices) in CardParts.colourGroups) {
+      for (final choice in choices) {
+        check(CardParts(colours: choice.id, frame: 'circuit', decor: CardDecor.borealis));
+      }
+    }
+    for (final (_, choices) in CardParts.frameGroups) {
+      for (final choice in choices) {
+        check(CardParts(colours: 'nebula', frame: choice.id == CardParts.noFrame ? null : choice.id, decor: CardDecor.stars));
+      }
+    }
+    for (final decor in CardDecor.values) {
+      check(CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'darkedge-purple', decor: decor));
+    }
+  });
+
+  testWidgets('picker stills paint every effect and frame without running the clock', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final styles = [for (final decor in CardDecor.values) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Wrap(
+            children: [
+              for (final style in styles) CardStyleSample(still: true, style: style, banner: Colors.blue, selected: false, onTap: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(CardStyleSample), findsNWidgets(styles.length));
+    expect(find.byType(StyledCard), findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
   testWidgets('samples move only on screen', (tester) async {
-    var rebuilds = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Material(
@@ -64,8 +186,7 @@ void main() {
                   const SizedBox(height: 3000),
                   Wrap(
                     children: [
-                      for (final s in cardStyles)
-                        CardStyleSample(style: s, banner: const Color(0xFF336699), selected: false, onTap: () {}),
+                      for (final s in cardStyles) CardStyleSample(style: s, banner: const Color(0xFF336699), selected: false, onTap: () {}),
                     ],
                   ),
                 ],
@@ -76,22 +197,12 @@ void main() {
       ),
     );
     await tester.pump(const Duration(seconds: 2));
-    debugOnRebuildDirtyWidget = (e, _) {
-      if (e.widget is AnimatedBuilder) rebuilds++;
-    };
-    for (var i = 0; i < 30; i++) {
-      await tester.pump(const Duration(milliseconds: 34));
-    }
-    final off = rebuilds;
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isFalse);
     await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -3000));
     await tester.pump(const Duration(seconds: 1));
-    rebuilds = 0;
-    for (var i = 0; i < 30; i++) {
-      await tester.pump(const Duration(milliseconds: 34));
-    }
-    debugOnRebuildDirtyWidget = null;
-    expect(off, 0);
-    expect(rebuilds, greaterThan(0));
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isTrue);
   });
 
   // An effect behind the card's text is drawn over the banner too. It was drawn over the whole card there, so the
@@ -149,41 +260,52 @@ void main() {
     }
   });
 
-  test('an effect drawn frame by frame stays on a frame until the next is due', () {
-    for (final decor in CardDecor.values) {
-      final steps = decor.steps;
-      if (steps == null) {
-        expect(decor.timeAt(.123), .123, reason: decor.name);
-        continue;
+  testWidgets('continuous effects and frames advance on consecutive 60 Hz ticks', (tester) async {
+    final styles = [
+      // Opening animations settle, and Shootout has pauses between shots.
+      for (final d in CardDecor.values)
+        if (d != CardDecor.none && d != CardDecor.bullets && d.opening == null) CardParts(colours: 'midnight', decor: d),
+      for (final frame in CardParts.frames)
+        if (frame.turning) CardParts(colours: 'midnight', frame: frame.id),
+    ];
+    for (final parts in styles) {
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: StyledCard(style: parts.style, banner: Colors.blue, blur: false, child: const SizedBox(width: 160, height: 190)),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      List<int>? previous;
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(microseconds: 16667));
+        final pixels = await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData();
+          image.dispose();
+          return data!.buffer.asUint8List();
+        });
+        expect(pixels, isNotNull);
+        if (previous != null) expect(listEquals(previous, pixels), isFalse, reason: parts.id);
+        previous = pixels;
       }
-      // The whole of a step gives one time, and that time is inside the step (so the effect picks that frame).
-      for (var step = 0; step < steps; step++) {
-        final from = decor.timeAt((step + .001) / steps), to = decor.timeAt((step + .999) / steps);
-        expect(from, to, reason: '${decor.name} $step');
-        expect((from * steps).floor(), step, reason: '${decor.name} $step');
-      }
-      expect(decor.timeAt(1), decor.timeAt(0), reason: decor.name);
     }
   });
 
-  test('frames drawn frame by frame hold each drawing for its whole step and loop round', () {
-    for (final kind in FrameKind.values) {
-      final steps = kind.steps;
-      if (steps == null) {
-        expect(kind.timeAt(.123), .123, reason: kind.name);
-        continue;
-      }
-      for (var step = 0; step < steps; step++) {
-        final from = kind.timeAt((step + .001) / steps), to = kind.timeAt((step + .999) / steps);
-        expect(from, to, reason: '${kind.name} $step');
-        expect((from * steps).floor(), step, reason: '${kind.name} $step');
-      }
-      expect(kind.timeAt(1), kind.timeAt(0), reason: kind.name);
-    }
+  test('all decorative frames are listed separately from backgrounds', () {
     // Every frame drawn like an effect is listed in the menu, and none of them is a background.
-    final listed = {for (final (_, picks) in CardParts.frameGroups) for (final p in picks) p.id};
+    final listed = {
+      for (final (_, picks) in CardParts.frameGroups)
+        for (final p in picks) p.id,
+    };
     for (final s in CardParts.frames.where((s) => s.edge != FrameKind.line && s.edge != FrameKind.pixel)) {
-      expect(listed, contains(s.id));
+      expect(listed, contains(CardParts(frame: s.id).frameFamily));
       expect(CardParts.backgrounds.map((b) => b.id), isNot(contains(s.id)));
     }
   });
@@ -223,7 +345,7 @@ void main() {
       expect(colourIds, contains(CardParts(colours: s.id).listed.colours), reason: s.id);
     }
     for (final s in CardParts.frames) {
-      expect(frameIds, contains(CardParts(frame: s.id).listed.frame), reason: s.id);
+      expect(frameIds, contains(CardParts(frame: s.id).listed.frameFamily), reason: s.id);
     }
     // The Christmas style's frame is the gold one: it's listed as Gold, once.
     expect(CardParts.of('christmas').listed.frame, 'gold');
@@ -235,16 +357,18 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     String? saved = 'nothing yet';
-    await tester.pumpWidget(profileScope(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => TextButton(
-            onPressed: () async => saved = await customiseCard(context, start: 'christmas', banner: const Color(0xFF336699)),
-            child: const Text('open'),
+    await tester.pumpWidget(
+      profileScope(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => saved = await customiseCard(context, start: 'christmas', banner: const Color(0xFF336699)),
+              child: const Text('open'),
+            ),
           ),
         ),
       ),
-    ));
+    );
     await tester.tap(find.text('open'));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('RED AND PURPLE'), findsOneWidget);
@@ -266,16 +390,18 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     String? saved = 'nothing yet';
-    await tester.pumpWidget(profileScope(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => TextButton(
-            onPressed: () async => saved = await customiseCard(context, start: 'neon', banner: const Color(0xFF336699)),
-            child: const Text('open'),
+    await tester.pumpWidget(
+      profileScope(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => saved = await customiseCard(context, start: 'neon', banner: const Color(0xFF336699)),
+              child: const Text('open'),
+            ),
           ),
         ),
       ),
-    ));
+    );
     await tester.tap(find.text('open'));
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.text('Custom gradient'));
@@ -318,10 +444,12 @@ void main() {
             style: customCardStyle(0xFFFFFF, 0xEEF0F4),
             banner: Colors.black,
             blur: false,
-            child: Builder(builder: (context) {
-              shown = DefaultTextStyle.of(context).style.color!;
-              return const Text('About me');
-            }),
+            child: Builder(
+              builder: (context) {
+                shown = DefaultTextStyle.of(context).style.color!;
+                return const Text('About me');
+              },
+            ),
           ),
         ),
       ),

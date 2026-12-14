@@ -119,3 +119,67 @@ test('an upload is only finished whole, and only by whoever started it', async (
   const probe = await fetch(base + '/api/probe');
   assert.equal((await probe.arrayBuffer()).byteLength, 48 * 1024);
 });
+
+test('resuming a large upload validates the contiguous prefix and revokes stale workers', async () => {
+  const ana = await person('pieceagain');
+  const ben = await person('piecealone');
+  const piece = 512 * 1024;
+  const bytes = gif(piece * 2 + 23);
+  const body = { size: bytes.length, resume: 'a'.repeat(64), piece };
+  const begin = async token => (await api('POST', '/api/uploads', { token, body })).body;
+  const put = async (id, at, data) => {
+    const response = await fetch(`${base}/api/uploads/${id}?at=${at}`, {
+      method: 'PUT', headers: { authorization: 'Bearer ' + ana.token }, body: data,
+    });
+    return { status: response.status, ...(await response.json()) };
+  };
+  const start = await begin(ana.token);
+  assert.equal(start.offset, 0);
+  assert.equal((await put(start.id, piece * 2, bytes.subarray(piece * 2))).offset, 0);
+  assert.equal((await put(start.id, 0, bytes.subarray(0, piece))).offset, piece);
+  assert.equal((await put(start.id, 0, bytes.subarray(0, piece))).offset, piece);
+  assert.equal((await put(start.id, 0, Buffer.alloc(piece))).status, 409);
+  assert.equal((await put(start.id, 1, bytes.subarray(0, piece))).status, 400);
+  const other = await begin(ben.token);
+  assert.equal(other.offset, 0);
+  const resumed = await begin(ana.token);
+  assert.notEqual(start.id, resumed.id);
+  assert.equal(resumed.offset, piece);
+  const { createHash } = await import('node:crypto');
+  const sha = b => createHash('sha256').update(b).digest();
+  assert.equal(resumed.proof, sha(sha(bytes.subarray(0, piece))).toString('hex'));
+  assert.equal((await put(start.id, piece, bytes.subarray(piece, piece * 2))).status, 404);
+  assert.equal((await put(resumed.id, piece, bytes.subarray(piece, piece * 2))).offset, piece * 2);
+  assert.equal((await put(resumed.id, piece * 2, bytes.subarray(piece * 2))).offset, bytes.length);
+  const finish = () => fetch(base + '/api/me/avatar', {
+    method: 'PUT', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'image/gif', 'x-upload': resumed.id },
+  });
+  assert.equal((await finish()).status, 200);
+  assert.equal((await finish()).status, 400);
+  const received = await fetch(base + '/api/avatars/' + encodeURIComponent(ana.username), { headers: { authorization: 'Bearer ' + ana.token } });
+  assert.deepEqual(Buffer.from(await received.arrayBuffer()), bytes);
+  assert.equal((await begin(ana.token)).offset, 0);
+});
+
+test('legacy piece overlap cannot fill a gap or overwrite an acknowledged block', async () => {
+  const { token } = await person('piecegap');
+  const start = await api('POST', '/api/uploads', { token, body: { size: 12 } });
+  const put = async at => (await fetch(`${base}/api/uploads/${start.body.id}?at=${at}`, {
+    method: 'PUT', headers: { authorization: 'Bearer ' + token }, body: Buffer.alloc(6),
+  })).status;
+  assert.equal(await put(4), 200);
+  assert.equal(await put(0), 409);
+  assert.equal(await put(5), 409);
+  assert.equal((await fetch(base + '/api/me/avatar', {
+    method: 'PUT', headers: { authorization: 'Bearer ' + token, 'x-upload': start.body.id },
+  })).status, 400);
+});
+
+test('logout discards the partial file for that sign-in immediately', async () => {
+  const { token } = await person('piecebye');
+  const start = await api('POST', '/api/uploads', { token, body: { size: 33 } });
+  const path = join(dir, 'uploads', `upload-${start.body.id}.part`);
+  assert.equal(readFileSync(path).length, 33);
+  await api('POST', '/api/logout', { token });
+  assert.throws(() => readFileSync(path), { code: 'ENOENT' });
+});
