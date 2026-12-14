@@ -905,6 +905,9 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
     // one of them moves (an effect behind the text draws itself, above).
     final moving = (style.turning && frame != null) || (decor != CardDecor.none && !behind);
+    // Keep one outline across animation ticks. A style, radius or visibility
+    // change rebuilds this closure and releases the previous geometry.
+    final geometry = _onScreen && frame != null && style.edge != FrameKind.line ? _EdgeGeometry() : null;
     // Its own layer: a moving card redraws only itself, not the whole page around it.
     return RepaintBoundary(
       child: AnimatedBuilder(
@@ -915,6 +918,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             style.turning ? style.edge.timeAt(_turn.value) : 0,
             glow: style.glow,
             edge: style.edge,
+            geometry: geometry,
             radius: widget.radius,
             decor: behind ? CardDecor.none : decor,
             time: behind ? 0 : decor.timeAt(_turn.value),
@@ -1106,12 +1110,20 @@ class _RenderEffectOver extends RenderBox {
 
 enum _DragonKind { water, fire, lightning }
 
+// A single card uses either perimeter samples or pixel blocks, never both.
+class _EdgeGeometry {
+  Size? size;
+  List<(Offset, Offset)>? points;
+  List<(Rect, int)>? blocks;
+}
+
 class _Frame extends CustomPainter {
   _Frame(
     this.colors,
     this.turn, {
     required this.glow,
     this.edge = FrameKind.line,
+    this.geometry,
     required this.radius,
     this.decor = CardDecor.none,
     this.time = 0,
@@ -1122,6 +1134,7 @@ class _Frame extends CustomPainter {
   final List<Color>? colors;
   final double turn;
   final bool glow;
+  final _EdgeGeometry? geometry;
   final FrameKind edge;
   final double radius;
   final CardDecor decor;
@@ -2834,6 +2847,8 @@ class _Frame extends CustomPainter {
 
   /// Points round the card's edge, [inset] in from it and about [step] apart, each with the way into the card.
   List<(Offset, Offset)> _edgePoints(Size size, double inset, double step) {
+    final cached = geometry?.points;
+    if (cached != null && geometry?.size == size) return cached;
     final path = Path()
       ..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(inset), Radius.circular(max(0, radius - inset))));
     final center = size.center(Offset.zero);
@@ -2849,15 +2864,17 @@ class _Frame extends CustomPainter {
         points.add((p, inward / max(inward.distance, 1e-6)));
       }
     }
+    geometry?.size = size;
+    geometry?.points = points;
     return points;
   }
 
   /// A flame shape standing on the edge at [base], reaching [length] towards [dir] (a unit vector), [width] wide at
   /// its foot, its tip swung sideways by [sway] (-1 to 1) and hooked like an anime flame.
-  static Path _tongue(Offset base, Offset dir, double length, double width, double sway) {
+  static void _addFlame(Path path, Offset base, Offset dir, double length, double width, double sway) {
     final side = Offset(-dir.dy, dir.dx);
     final tip = base + dir * length + side * sway * length * .35;
-    return Path()
+    path
       ..moveTo(base.dx - side.dx * width, base.dy - side.dy * width)
       ..cubicTo(
         base.dx - side.dx * width * .9 + dir.dx * length * .45,
@@ -2971,7 +2988,7 @@ class _Frame extends CustomPainter {
       final length = ((9 + 30 * low * low) * scale + 4) * flicker * (.7 + r.nextDouble() * .6);
       final width = (7 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 4 + phase) * 2 * pi);
-      flames.addPath(_tongue(p, _flameWay(inward, .9), length, width, sway), Offset.zero);
+      _addFlame(flames, p, _flameWay(inward, .9), length, width, sway);
     }
     canvas.drawPath(
       flames,
@@ -3103,7 +3120,7 @@ class _Frame extends CustomPainter {
       final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
       final way = _flameWay(inward, .8);
       for (final (k, f) in bands.indexed) {
-        layers[k].addPath(_tongue(p, way, length * f, width * (.35 + .65 * f), sway), Offset.zero);
+        _addFlame(layers[k], p, way, length * f, width * (.35 + .65 * f), sway);
       }
     }
     for (final (k, layer) in layers.indexed) {
@@ -3353,11 +3370,23 @@ class _Frame extends CustomPainter {
   /// The Pixel frame: two rows of blocks along the card's edge, stepping round its corners, with lights running
   /// round it like a marquee.
   void _pixelFrame(Canvas canvas, Size size, List<Color> colors) {
-    final p = max(2.0, (4 * _scale(size)).roundToDouble()); // one pixel of the art
     final paint = Paint()..isAntiAlias = false;
+    final outer = colors.first, inner = colors[1 % colors.length].withValues(alpha: .85), shine = colors.last;
+    final phase = (time * 24).floor() % 6;
+    for (final (rect, light) in _pixelBlocks(size)) {
+      paint.color = light < 0 ? inner : light == phase ? shine : outer;
+      canvas.drawRect(rect, paint);
+    }
+  }
+
+  /// Each outer block lights up in one of six phases. Inner blocks stay dim.
+  List<(Rect, int)> _pixelBlocks(Size size) {
+    final cached = geometry?.blocks;
+    if (cached != null && geometry?.size == size) return cached;
+    final blocks = <(Rect, int)>[];
+    final p = max(2.0, (4 * _scale(size)).roundToDouble());
     final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
     bool inside(double x, double y) => rrect.contains(Offset(x + p / 2, y + p / 2));
-    final outer = colors.first, inner = colors[1 % colors.length], shine = colors.last;
     final band = radius + 3 * p;
     final cols = (size.width / p).ceil(), rows = (size.height / p).ceil();
     for (var gy = 0; gy < rows; gy++) {
@@ -3372,18 +3401,13 @@ class _Frame extends CustomPainter {
         if (!inside(x, y)) continue;
         bool edge(double step) =>
             !inside(x - step, y) || !inside(x + step, y) || !inside(x, y - step) || !inside(x, y + step);
-        if (edge(p)) {
-          // A light block every few, running round the border like marquee lights.
-          final lit = ((gx + gy) - (time * 24).floor()) % 6 == 0;
-          paint.color = lit ? shine : outer;
-        } else if (edge(2 * p)) {
-          paint.color = inner.withValues(alpha: .85);
-        } else {
-          continue;
-        }
-        canvas.drawRect(Rect.fromLTWH(x, y, p, p), paint);
+        final light = edge(p) ? (gx + gy) % 6 : -1;
+        if (light >= 0 || edge(2 * p)) blocks.add((Rect.fromLTWH(x, y, p, p), light));
       }
     }
+    geometry?.size = size;
+    geometry?.blocks = blocks;
+    return blocks;
   }
 
   /// Bullets shot across the card in bursts from either side: a flash at the muzzle, a tracer streaking across, a
@@ -3555,6 +3579,7 @@ class _Frame extends CustomPainter {
 
   @override
   bool shouldRepaint(_Frame old) =>
+      old.radius != radius ||
       old.turn != turn ||
       old.time != time ||
       old.roll != roll ||

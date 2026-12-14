@@ -928,7 +928,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const isOwner = group.owner_id === viewerId;
     const mine = powers(group, viewerId);
     const roleIdsOf = new Map();
-    for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
+    for (const r of rq.memberRoles.all(group.id)) {
+      const roles = roleIdsOf.get(r.user_id);
+      if (roles) roles.push(r.role_id);
+      else roleIdsOf.set(r.user_id, [r.role_id]);
+    }
+    // Read one snapshot after the voice lookup. Single-user actions still
+    // check the current mute when the action is attempted.
+    const muted = new Map();
+    for (const row of mq.active.all(group.id, now())) muted.set(row.user_id, row.until);
     const levelsOn = Boolean(rq.settings.get(group.id)?.levels_on);
     const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
     const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
@@ -937,7 +945,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(rq.settings.get(group.id)?.everyone_mentions)) && { canMentionEveryone: true }),
       members: members.map(m => {
-        const until = mutedUntil(group.id, m.id);
+        const until = muted.get(m.id);
         return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
           ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }),
           // The name they go by in this server, if they set one (apps from before nicknames ignore it).
@@ -2060,6 +2068,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const MAX_MUTE_MINUTES = 28 * 24 * 60;
   const mq = {
     get: db.prepare('SELECT until FROM mutes WHERE group_id = ? AND user_id = ?'),
+    active: db.prepare('SELECT user_id, until FROM mutes WHERE group_id = ? AND until > ?'),
     put: db.prepare(`INSERT INTO mutes (group_id, user_id, until) VALUES (?, ?, ?)
       ON CONFLICT(group_id, user_id) DO UPDATE SET until = excluded.until`),
     drop: db.prepare('DELETE FROM mutes WHERE group_id = ? AND user_id = ?'),

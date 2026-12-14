@@ -97,6 +97,13 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(engine == 1 ? 0 : 1500));
         std::vector<float> out(in.begin(), in.begin() + len);
         for (int i = 0; i + block <= len; i += block) cleanup.Process(out.data() + i, block);
+#ifdef DESTINOVA_DFN
+        const int expected = engine == 0 ? 2 : engine == 2 ? 3 : 1;
+        if (cleanup.Running() != expected) {
+          std::fprintf(stderr, "%s did not activate at %d Hz (check model files)\n", engines[engine], rate);
+          bad = 1;
+        }
+#endif
         bool nan = false;
         for (float v : out) nan = nan || v != v;
         // Lined up with what went in (the clean-up holds the sound back).

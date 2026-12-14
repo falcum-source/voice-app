@@ -1211,7 +1211,8 @@ class _ProfileCardState extends State<_ProfileCard> {
   static const _maxAttached = 10;
   static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm)$', caseSensitive: false);
   final _attached = <OutgoingPicture>[];
-  bool _preparing = false;
+  int _preparations = 0;
+  bool get _preparing => _preparations > 0;
   void Function()? _stopBrowserPictures;
 
   /// Ctrl+V anywhere on the card, in the apps (copied words still paste as words).
@@ -1234,12 +1235,12 @@ class _ProfileCardState extends State<_ProfileCard> {
       final files = desktop ? await Pasteboard.files() : const <String>[];
       if (files.isNotEmpty) {
         final pictures = files.where(_pictureFile.hasMatch).toList();
-        return await _addPictures([for (final path in pictures) _read(XFile(path))], files.length - pictures.length);
+        return await _addPictures([for (final path in pictures) () => _read(XFile(path))], files.length - pictures.length);
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
       if (words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (image != null && image.isNotEmpty) await _addPictures([Future.value(image)], 0);
+      if (image != null && image.isNotEmpty) await _addPictures([() async => image], 0);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }
@@ -1252,12 +1253,12 @@ class _ProfileCardState extends State<_ProfileCard> {
   }
 
   /// Pasted pictures and videos, added to the message (up to [_maxAttached]); [others] is how many other files came.
-  Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
+  Future<void> _addPictures(List<Future<Uint8List> Function()> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0)) return;
     if (pictures.isEmpty) {
       return showMessage(context, 'Only pictures, GIFs and videos can be sent from here. Open the DM for other files.');
     }
-    setState(() => _preparing = true);
+    setState(() => _preparations++);
     var tooMany = false;
     for (final bytes in pictures) {
       if (_attached.length >= _maxAttached) {
@@ -1265,7 +1266,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         break;
       }
       try {
-        final read = await bytes;
+        final read = await bytes();
+        if (!mounted) return;
         final videoType = videoTypeOf(read);
         if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
         final (w, h) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
@@ -1277,11 +1279,12 @@ class _ProfileCardState extends State<_ProfileCard> {
         }
         setState(() => _attached.add(picture));
       } catch (e) {
-        if (mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
+        if (!mounted) return;
+        showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
     if (!mounted) return;
-    setState(() => _preparing = false);
+    setState(() => _preparations--);
     if (tooMany) {
       showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     } else if (others > 0) {

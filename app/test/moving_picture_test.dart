@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ui' show Rect;
 
 import 'package:destinova/moving_picture.dart';
@@ -24,5 +25,29 @@ void main() {
     expect(out.frames[1].frameDuration, 100);
     final corner = out.frames[0].getPixel(2, 2);
     expect((corner.r, corner.b), (0, 255), reason: 'blue: the right half');
+  });
+
+  test('cropping local palettes restores and clears just the visible part of each frame', () async {
+    // Six 16x10 frames with local palettes. A temporary patch on blue uses
+    // restore-previous, followed by a 7x5 patch with restore-background.
+    final input = base64Decode(
+      'R0lGODlhEAAKAIEAAAAA/wAAAAAAAAAAACH5BAQKAAAALAAAAAAQAAoAAAgXAAEIHEiwoMGDCBMqXMiwocOHECMeDAgAIfkE'
+      'DQwAAAAsAAAAABAACgCBAAAA/wAAAAAAAAAACB8AAQgcSLCgwYMGAygMgJDgQoYNBT6MSLGixYsYMQYEACH5BAkOAAAALAIA'
+      'AgAHAAUAgQAAAACAAAAAAAAAAAgSAAEIHEiwoMAACAMMTKjwYMKAACH5BAUQAAAALAAAAAAQAAoAgQAAAP//AAAAAAAAAAge'
+      'AAEIHEiwoMGDCBMqXMiwocOHBANIDMBwIsWFFgMCACH5BAUSAAAALAAAAAAQAAoAgQAAAIAAgAAAAAAAAAgfAAMIDACgoMGD'
+      'BQcSRMhQIcOHECNKnEixosWLGA0GBAAh+QQFFAAAACwAAAAACwAGAIEAAAD/wMsAAAAAAAAIFgABCBxIsKDBgwgJBlgY4CDD'
+      'hgYfBgQAOw==',
+    );
+    final bytes = await cropMoving(input, const Rect.fromLTWH(.25, .3, .5, .5), width: 16, height: 16);
+    final gif = img.GifDecoder()..startDecode(bytes);
+    expect(gif.numFrames(), 6);
+    expect(gif.info!.frames.map((f) => f.duration), [10, 12, 14, 16, 18, 20]);
+    expect(gif.decodeFrame(1)!.getPixel(0, 1).b, lessThan(128));
+    expect(gif.decodeFrame(2)!.getPixel(0, 1).b, 255);
+    final cleared = gif.decodeFrame(3)!;
+    expect(cleared.getPixel(4, 1).a, 0);
+    expect(cleared.getPixel(5, 1).a, 255);
+    expect(gif.decodeFrame(4)!.getPixel(4, 1).a, 0);
+    expect(gif.decodeFrame(5)!.getPixel(4, 1).a, 255);
   });
 }

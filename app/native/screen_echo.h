@@ -40,6 +40,8 @@ enum {
   SCREEN_ECHO_STEP = 12,        // the delay is looked for at 4 kHz
   SCREEN_ECHO_LOW = 1 << 15,    // 4 kHz samples of what's played kept (8 s), a power of two
   SCREEN_ECHO_WINDOW = 4096,    // 4 kHz samples compared (1 s)
+  SCREEN_ECHO_BATCH = 8,       // adjacent correlations in dfn/src/screen_echo.rs
+  SCREEN_ECHO_MIRROR = SCREEN_ECHO_WINDOW + SCREEN_ECHO_BATCH - 1,
   SCREEN_ECHO_LAGS = 6000,      // delays tried, 0.25 ms apart: up to 1.5 s
   SCREEN_ECHO_TAPS = 256,       // the filter, at 48 kHz
   SCREEN_ECHO_CENTER = 128,     // the tap the found delay sits on
@@ -68,12 +70,21 @@ typedef struct {
   int count;
 } ScreenEchoBand;
 
+// Shared with Learning in dfn/src/screen_echo.rs.
+typedef struct {
+  double learned;              // samples learned from since the delay was taken
+  double watchGain, watchPower; // change in power and guessed power over the last second of learning
+  double blockGuess, blockOut; // last block's guess and residual energy (-1 if unavailable)
+  float leftPower;             // residual power over the last 50 ms
+  int watchCount;
+} ScreenEchoLearning;
+
 typedef struct {
   ScreenEchoBiquad band[3];
 
   // What the call played (written on the thread that plays).
   float *played;                  // SCREEN_ECHO_PLAYED samples at 48 kHz, a ring
-  float *playedLow;               // 2 x SCREEN_ECHO_LOW: each 4 kHz sample twice, so any stretch is in one piece
+  float *playedLow;               // 4 kHz ring with a mirrored prefix for windows spanning the end
   _Atomic uint64_t playedCount;   // 48 kHz samples written so far (set after them)
   _Atomic uint64_t playedLoudAt;  // the count when something was last heard in it
   uint64_t playedWritten;
@@ -107,17 +118,13 @@ typedef struct {
   int64_t delay;       // in 48 kHz samples
   float share;         // of the phone's sound that is the call's (0 to 1), as last measured
   float h[SCREEN_ECHO_TAPS];
-  double learned;      // samples it has learned from since the delay was taken
-  float leftPower;     // how loud what's left is (the game, mostly), over the last 50 ms
-  double watchGain, watchPower; // over the last second it learned from: what taking the guess away changed, and the guess
-  int watchCount;
+  ScreenEchoLearning learning;
   int watchBad;
   float buf[SCREEN_ECHO_BLOCK + SCREEN_ECHO_TAPS];
 
   // Turning down what's left (steps 5 and 6).
   float gain;          // applied now (0 to 1), moves smoothly towards the target
   int emptyLooks;      // looks in a row that found nothing while voices were played
-  double blockGuess, blockOut; // the last piece: the filter's guess and what was left (sums of squares; -1: none)
 
   // For tests and the performance report: since the last screen_echo_take_stats.
   float *gains;              // tests only (NULL in the app): the turn-down of each sample cleaned is written here
@@ -155,7 +162,9 @@ static inline int screen_echo_band(const ScreenEchoBiquad *f, ScreenEchoBand *s,
   }
   if (++s->count < SCREEN_ECHO_STEP) return 0;
   s->count = 0;
-  *out = x;
+  // Only the delay detector uses this 4 kHz copy. Silence leaves subnormal
+  // filter tails that otherwise get multiplied thousands of times per scan.
+  *out = fabsf(x) < 1e-20f ? 0 : x;
   return 1;
 }
 
@@ -194,14 +203,14 @@ static void screen_echo_restart(ScreenEcho *e) {
   e->lastMatch = 0;
   e->locked = 0;
   e->delay = 0;
-  e->learned = 0;
-  e->leftPower = 0;
-  e->watchGain = e->watchPower = 0;
-  e->watchCount = e->watchBad = 0;
+  e->learning.learned = 0;
+  e->learning.leftPower = 0;
+  e->learning.watchGain = e->learning.watchPower = 0;
+  e->learning.watchCount = e->watchBad = 0;
   memset(e->h, 0, sizeof(e->h));
   e->gain = 1;
   e->emptyLooks = 0;
-  e->blockGuess = e->blockOut = -1;
+  e->learning.blockGuess = e->learning.blockOut = -1;
 }
 
 /// NULL if there's no memory for it.
@@ -209,7 +218,7 @@ static ScreenEcho *screen_echo_new(void) {
   ScreenEcho *e = (ScreenEcho *)calloc(1, sizeof(ScreenEcho));
   if (e == NULL) return NULL;
   e->played = (float *)calloc(SCREEN_ECHO_PLAYED, sizeof(float));
-  e->playedLow = (float *)calloc(2 * SCREEN_ECHO_LOW, sizeof(float));
+  e->playedLow = (float *)calloc(SCREEN_ECHO_LOW + SCREEN_ECHO_MIRROR, sizeof(float));
   if (e->played == NULL || e->playedLow == NULL) {
     free(e->played);
     free(e->playedLow);
@@ -250,7 +259,8 @@ static void screen_echo_played(ScreenEcho *e, const float *x, int n, int rate) {
     float low;
     if (screen_echo_band(e->band, &e->playedBand, v, &low)) {
       const uint64_t q = (w / SCREEN_ECHO_STEP) & (SCREEN_ECHO_LOW - 1);
-      e->playedLow[q] = e->playedLow[q + SCREEN_ECHO_LOW] = low;
+      e->playedLow[q] = low;
+      if (q < SCREEN_ECHO_MIRROR) e->playedLow[q + SCREEN_ECHO_LOW] = low;
       if (fabsf(low) > SCREEN_ECHO_QUIET) {
         loud = 1;
         loudAt = w;
@@ -284,12 +294,20 @@ static void screen_echo_found(ScreenEcho *e, int lag, float match) {
   e->emptyLooks = 0;
   e->delay = delay;
   e->share = share;
-  e->learned = 0;
-  e->watchGain = e->watchPower = 0;
-  e->watchCount = e->watchBad = 0;
+  e->learning.learned = 0;
+  e->learning.watchGain = e->learning.watchPower = 0;
+  e->learning.watchCount = e->watchBad = 0;
   memset(e->h, 0, sizeof(e->h));
   e->locks++;
 }
+
+#ifdef DESTINOVA_RUST_ECHO
+_Static_assert(SCREEN_ECHO_BATCH == 8 && SCREEN_ECHO_WINDOW == 4096, "Rust echo window layout");
+_Static_assert(SCREEN_ECHO_TAPS == 256 && sizeof(ScreenEchoLearning) == 48, "Rust echo filter layout");
+extern int screen_echo_adapt_rs(ScreenEchoLearning *state, float *h, const float *buf, float *samples,
+                                size_t n, float top, float bottom, float quiet);
+extern void screen_echo_dots_rs(const float *scan, const float *played, float *out);
+#endif
 
 // A few more delays of the look that's going on, or the start of a new one.
 static void screen_echo_look(ScreenEcho *e, uint64_t played, int n) {
@@ -319,6 +337,10 @@ static void screen_echo_look(ScreenEcho *e, uint64_t played, int n) {
   int todo = (int)e->scanBudget;
   e->scanBudget -= (float)todo;
   const int64_t have = (int64_t)(played / SCREEN_ECHO_STEP);
+#ifdef DESTINOVA_RUST_ECHO
+  float dots[SCREEN_ECHO_BATCH];
+  int batch = -SCREEN_ECHO_BATCH;
+#endif
   double energy = -1; // of what was played, over the stretch compared at this delay
   for (; todo > 0 && e->scanLag < SCREEN_ECHO_LAGS; todo--, e->scanLag++) {
     const int64_t first = e->scanFirst - e->scanLag;
@@ -337,7 +359,26 @@ static void screen_echo_look(ScreenEcho *e, uint64_t played, int n) {
       if (energy < 0) energy = 0;
     }
     if (energy < (double)SCREEN_ECHO_WINDOW * 30 * 30) continue; // nobody talked then
-    const float match = fabsf(screen_echo_dot(e->scan, p, SCREEN_ECHO_WINDOW)) / (float)sqrt(e->scanEnergy * energy);
+    float dot;
+#ifdef DESTINOVA_RUST_ECHO
+    // Delays increase as the playback offset decreases. Only read an entire
+    // batch if even the earliest window is within the retained history.
+    if (e->scanLag >= batch + SCREEN_ECHO_BATCH && todo >= SCREEN_ECHO_BATCH &&
+        e->scanLag + SCREEN_ECHO_BATCH <= SCREEN_ECHO_LAGS) {
+      const int64_t earliest = first - (SCREEN_ECHO_BATCH - 1);
+      if (earliest >= 0 && earliest >= have - (SCREEN_ECHO_LOW - 64)) {
+        batch = e->scanLag;
+        screen_echo_dots_rs(e->scan, e->playedLow + ((uint64_t)earliest & (SCREEN_ECHO_LOW - 1)), dots);
+      }
+    }
+    if (e->scanLag < batch + SCREEN_ECHO_BATCH) {
+      dot = dots[e->scanLag - batch];
+    } else
+#endif
+    {
+      dot = screen_echo_dot(e->scan, p, SCREEN_ECHO_WINDOW);
+    }
+    const float match = fabsf(dot) / (float)sqrt(e->scanEnergy * energy);
     if (match > e->scanBestMatch) {
       e->scanBestMatch = match;
       e->scanBest = e->scanLag;
@@ -358,9 +399,9 @@ static void screen_echo_look(ScreenEcho *e, uint64_t played, int n) {
 
 static void screen_echo_let_go(ScreenEcho *e) {
   e->locked = 0;
-  e->learned = 0;
-  e->watchGain = e->watchPower = 0;
-  e->watchCount = e->watchBad = 0;
+  e->learning.learned = 0;
+  e->learning.watchGain = e->learning.watchPower = 0;
+  e->learning.watchCount = e->watchBad = 0;
   memset(e->h, 0, sizeof(e->h));
   e->letGo++;
 }
@@ -371,7 +412,6 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
   const int64_t first = (int64_t)e->seen + e->anchor - e->delay - SCREEN_ECHO_CENTER;
   const int need = n + SCREEN_ECHO_TAPS;
   if (first < 0 || first + need > (int64_t)played || first < (int64_t)played - (SCREEN_ECHO_PLAYED - 4096)) return;
-  double guessSum = 0, outSum = 0;
   const uint64_t at = (uint64_t)first & (SCREEN_ECHO_PLAYED - 1);
   const int whole = (int)(SCREEN_ECHO_PLAYED - at) < need ? (int)(SCREEN_ECHO_PLAYED - at) : need;
   memcpy(e->buf, e->played + at, sizeof(float) * (size_t)whole);
@@ -379,11 +419,18 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
 
   const float *buf = e->buf;
   float *h = e->h;
-  float power = screen_echo_dot(buf, buf, SCREEN_ECHO_TAPS);
   const float quiet = SCREEN_ECHO_TAPS * SCREEN_ECHO_QUIET * SCREEN_ECHO_QUIET;
   // The steps: as large as the call's share of the phone's sound at first, smaller as it settles.
   const float top = fminf(0.3f, fmaxf(0.02f, e->share));
   const float bottom = fminf(0.001f, fmaxf(0.0003f, 0.006f * e->share));
+#ifdef DESTINOVA_RUST_ECHO
+  if (!screen_echo_adapt_rs(&e->learning, h, buf, x, (size_t)n, top, bottom, quiet)) {
+    screen_echo_let_go(e);
+    return;
+  }
+#else
+  double guessSum = 0, outSum = 0;
+  float power = screen_echo_dot(buf, buf, SCREEN_ECHO_TAPS);
   for (int i = 0; i < n; i++) {
     const float guess = screen_echo_dot(h, buf + i, SCREEN_ECHO_TAPS);
     const float in = x[i];
@@ -393,34 +440,35 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
       return;
     }
     if (power > quiet) {
-      const double settle = 2.0 * SCREEN_ECHO_TAPS / (e->learned + 1);
+      const double settle = 2.0 * SCREEN_ECHO_TAPS / (e->learning.learned + 1);
       const float mu = settle > top ? top : settle < bottom ? bottom : (float)settle;
       // Against how loud what was played is, and how loud the rest of the phone's sound is: quiet voices under a
       // loud game teach it little, or the game would shake the filter.
-      const float g = mu * out / (power + 2 * SCREEN_ECHO_TAPS * e->leftPower + quiet * 0.25f);
+      const float g = mu * out / (power + 2 * SCREEN_ECHO_TAPS * e->learning.leftPower + quiet * 0.25f);
       const float *b = buf + i;
       for (int t = 0; t < SCREEN_ECHO_TAPS; t++) h[t] += g * b[t];
-      e->learned += 1;
-      e->watchGain += (double)guess * (guess - 2 * in);
-      e->watchPower += (double)guess * guess;
-      e->watchCount++;
+      e->learning.learned += 1;
+      e->learning.watchGain += (double)guess * (guess - 2 * in);
+      e->learning.watchPower += (double)guess * guess;
+      e->learning.watchCount++;
     }
     x[i] = out;
     guessSum += (double)guess * guess;
     outSum += (double)out * out;
-    e->leftPower += (out * out - e->leftPower) * (1.0f / 2400);
+    e->learning.leftPower += (out * out - e->learning.leftPower) * (1.0f / 2400);
     power += buf[i + SCREEN_ECHO_TAPS] * buf[i + SCREEN_ECHO_TAPS] - buf[i] * buf[i];
     if (power < 0) power = 0;
   }
-  e->blockGuess = guessSum;
-  e->blockOut = outSum;
+  e->learning.blockGuess = guessSum;
+  e->learning.blockOut = outSum;
+#endif
 
-  if (e->watchCount < SCREEN_ECHO_RATE) return;
+  if (e->learning.watchCount < SCREEN_ECHO_RATE) return;
   // A second it learned from. Taking a right guess away leaves less sound (watchGain is minus the guess's power);
   // a guess that has nothing to do with the sound leaves more (plus its power).
-  const double gain = e->watchGain, guessed = e->watchPower;
-  e->watchGain = e->watchPower = 0;
-  e->watchCount = 0;
+  const double gain = e->learning.watchGain, guessed = e->learning.watchPower;
+  e->learning.watchGain = e->learning.watchPower = 0;
+  e->learning.watchCount = 0;
   if (guessed <= 0) return;
   if (gain > 0.5 * guessed || (gain > 0 && e->watchBad > 0)) {
     screen_echo_let_go(e);
@@ -428,7 +476,7 @@ static void screen_echo_take(ScreenEcho *e, uint64_t played, float *x, int n) {
   }
   e->watchBad = gain > 0;
   // The guess is well short of what's there (it comes back louder than it did): it learns in large steps again.
-  if (-gain > 1.6 * guessed) e->learned = 0;
+  if (-gain > 1.6 * guessed) e->learning.learned = 0;
   // What comes back has moved towards an end of the filter: the filter moves along.
   int peak = SCREEN_ECHO_CENTER;
   float most = 0;
@@ -461,10 +509,10 @@ static void screen_echo_turn_down(ScreenEcho *e, uint64_t played, float *x, int 
   const int voiced = loudAt != 0 && played <= loudAt + span;
   float target = 1;
   if (voiced) {
-    const int settled = e->locked && e->learned >= SCREEN_ECHO_RATE / 2;
-    if (settled && e->blockGuess >= 0) {
+    const int settled = e->locked && e->learning.learned >= SCREEN_ECHO_RATE / 2;
+    if (settled && e->learning.blockGuess >= 0) {
       // Large next to what's left: what's left is mostly the call's sound the filter didn't get.
-      const double left = e->blockOut, guess = SCREEN_ECHO_RESIDUAL * e->blockGuess;
+      const double left = e->learning.blockOut, guess = SCREEN_ECHO_RESIDUAL * e->learning.blockGuess;
       const double share = left + guess > 0 ? left / (left + guess) : 1;
       target = (float)(share * share);
     } else if (!e->locked && e->emptyLooks < SCREEN_ECHO_GIVE_UP) {
@@ -516,7 +564,7 @@ static void screen_echo_clean(ScreenEcho *e, float *x, int n) {
     }
     double before = 0;
     for (int i = 0; i < m; i++) before += (double)x[i] * x[i];
-    e->blockGuess = e->blockOut = -1;
+    e->learning.blockGuess = e->learning.blockOut = -1;
     if (e->locked) screen_echo_take(e, played, x, m);
     screen_echo_turn_down(e, played, x, m, before);
     e->seen += (uint64_t)m;

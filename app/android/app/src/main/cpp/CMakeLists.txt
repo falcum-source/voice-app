@@ -18,14 +18,18 @@ set_source_files_properties("${NATIVE}/rnnoise2_all.c" PROPERTIES COMPILE_OPTION
 target_compile_options(destinova_mic PRIVATE -O2)
 
 set(DFN_LIB "${NATIVE}/dfn/out/android/${ANDROID_ABI}/libdestinova_dfn.a")
+set(CHAIN_LIB "${NATIVE}/dfn/out/android/${ANDROID_ABI}/libmic_chain.a")
 if(EXISTS "${DFN_LIB}")
-  target_compile_definitions(destinova_mic PRIVATE DESTINOVA_DFN)
+  target_compile_definitions(destinova_mic PRIVATE DESTINOVA_DFN DESTINOVA_RUST_CHAIN)
   target_link_libraries(destinova_mic PRIVATE "${DFN_LIB}")
+elseif(EXISTS "${CHAIN_LIB}" AND ANDROID_ABI STREQUAL "armeabi-v7a")
+  target_compile_definitions(destinova_mic PRIVATE DESTINOVA_RUST_CHAIN)
+  target_link_libraries(destinova_mic PRIVATE "${CHAIN_LIB}")
 elseif(DEFINED ENV{DESTINOVA_REQUIRE_DFN} AND ANDROID_ABI STREQUAL "arm64-v8a")
   message(FATAL_ERROR "DeepFilterNet isn't built for ${ANDROID_ABI}: run native/dfn/build-apps.sh android first")
 endif()
 target_link_libraries(destinova_mic PRIVATE log dl m)
-# Only the Java_ functions are exported, so the linker drops whatever of the (large) Rust library they don't use; and
+# Only JNI and the attachment and GIF workers are exported, so the linker drops whatever of the (large) Rust library they don't use; and
 # 16 KB pages, which newer Android phones need.
 set_target_properties(destinova_mic PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
 target_compile_options(destinova_mic PRIVATE -ffunction-sections -fdata-sections)

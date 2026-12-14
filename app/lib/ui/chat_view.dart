@@ -47,6 +47,7 @@ import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
+import 'mention_suggestions.dart';
 import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
@@ -532,6 +533,38 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
+enum _RowKind { message, time, unread }
+
+// Chat replaces the message list when sending, deleting or loading a page. Between those changes
+// reuse just the row positions, never the message widgets or their callbacks.
+class _ChatLayout {
+  _ChatLayout(this.messages, this.firstUnread, GlobalKey unreadKey) {
+    // Index zero belongs to the typing indicator. The list grows upwards from the newest message.
+    void add(_RowKind kind, int index, Key key) {
+      rows.add((kind, index));
+      positions[key] = rows.length;
+    }
+
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final m = messages[i];
+      if (m.kind != null && m.deleted) continue;
+      if (myNewest == null && m.mine && !m.deleted && m.kind == null) myNewest = m;
+      add(_RowKind.message, i, ValueKey('row:${m.id}'));
+      final prev = i > 0 ? messages[i - 1] : null;
+      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) {
+        add(_RowKind.time, i, ValueKey('time:${m.id}'));
+      }
+      if (identical(m, firstUnread)) add(_RowKind.unread, i, unreadKey);
+    }
+  }
+
+  final List<ChatMessage> messages;
+  final ChatMessage? firstUnread;
+  ChatMessage? myNewest;
+  final rows = <(_RowKind, int)>[];
+  final positions = <Key, int>{};
+}
+
 class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final scroll = ScrollController();
   final input = TextEditingController();
@@ -588,7 +621,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
   final attached = <OutgoingPicture>[];
-  bool preparing = false;
+  int _preparations = 0;
+  bool get preparing => _preparations > 0;
 
   /// Files picked (or dropped, or pasted) to send with the next message, each as a message of its own.
   final attachedFiles = <OutgoingFile>[];
@@ -760,7 +794,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     scroll.addListener(_scrolled);
     input.addListener(() {
-      setState(_findMention);
+      _findMention();
       _keepDraftSoon();
     });
     focus.onKeyEvent = _key;
@@ -774,8 +808,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       wanted: () => _newest == this && (ModalRoute.of(context)?.isCurrent ?? true),
       onPictures: _addPictures,
       onDrop: () => setState(() => dropping = false),
-      onFiles: (files) =>
-          unawaited(_addFiles([for (final f in files) (name: f.name, size: f.size, read: () => f.bytes)])),
+      onFiles: (files) => unawaited(_addFiles(files)),
     );
     Desktop.listenForDrops(_droppedAsAdministrator);
     _focusSoon();
@@ -816,6 +849,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void didUpdateWidget(ChatView old) {
     super.didUpdateWidget(old);
     if (old.chat != widget.chat) {
+      _layout = null;
       _keepDraft(old.chat);
       _lit.clear();
       _dragEnd();
@@ -1286,7 +1320,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Files to send as they are (any kind, up to 25 MB each), added to the message box (up to [_maxFiles]).
   Future<void> _addFiles(List<({String name, int? size, Future<Uint8List> Function() read})> files) async {
     if (!mounted || files.isEmpty || !_canAttach()) return;
-    setState(() => preparing = true);
+    setState(() => _preparations++);
     try {
       for (final file in files) {
         if (attachedFiles.length >= _maxFiles) {
@@ -1297,15 +1331,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if ((file.size ?? 0) > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
           final bytes = await file.read();
           if (!mounted) return;
+          if (attachedFiles.length >= _maxFiles) {
+            showMessage(context, 'You can send up to $_maxFiles files at a time.');
+            break;
+          }
           if (bytes.length > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
           if (bytes.isEmpty) throw ApiException(400, '${file.name} is empty.');
           setState(() => attachedFiles.add(OutgoingFile(bytes, file.name)));
         } catch (e) {
-          if (mounted) showError(context, e is ApiException ? e : '${file.name} couldn’t be opened.');
+          if (!mounted) return;
+          showError(context, e is ApiException ? e : '${file.name} couldn’t be opened.');
         }
       }
     } finally {
-      if (mounted) setState(() => preparing = false);
+      if (mounted) setState(() => _preparations--);
     }
     focus.requestFocus();
   }
@@ -1365,7 +1404,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     if (files.isEmpty || !mounted) return;
-    await _addPictures([for (final file in files) _read(file)], 0);
+    await _addPictures([for (final file in files) () => _read(file)], 0);
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
@@ -1382,7 +1421,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Picked, pasted or dropped pictures, added to the message (up to [_maxAttached]); [others] is how many files that
   /// weren't pictures came with them.
-  Future<void> _addPictures(List<Future<Uint8List>> pictures, int others) async {
+  Future<void> _addPictures(List<Future<Uint8List> Function()> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
     if (pictures.isEmpty) {
       return showMessage(context, 'Only pictures and videos can be sent here (PNG, JPEG, WebP, GIF, BMP, MP4, MOV or WebM).');
@@ -1390,7 +1429,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (attached.length >= _maxAttached) {
       return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     }
-    setState(() => preparing = true);
+    setState(() => _preparations++);
     var tooMany = false;
     for (final bytes in pictures) {
       if (attached.length >= _maxAttached) {
@@ -1398,7 +1437,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         break;
       }
       try {
-        final read = await bytes;
+        final read = await bytes();
+        if (!mounted) return;
         // A video goes as it is (up to 250 MB; the server makes it smaller), with its size from its own header (else
         // wide, as most are).
         final videoType = videoTypeOf(read);
@@ -1414,11 +1454,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         }
         setState(() => attached.add(picture));
       } catch (e) {
-        if (mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
+        if (!mounted) return;
+        showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
     if (!mounted) return;
-    setState(() => preparing = false);
+    setState(() => _preparations--);
     if (tooMany) {
       showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     } else if (others > 0) {
@@ -1441,7 +1482,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       final otherFiles = files.where((path) => !_pictureFile.hasMatch(path)).toList();
       if (pictureFiles.isNotEmpty || otherFiles.isNotEmpty) {
-        if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) _read(XFile(path))], 0);
+        if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) () => _read(XFile(path))], 0);
         await _addFiles([
           for (final path in otherFiles) (name: XFile(path).name, size: null, read: () => _readFile(XFile(path))),
         ]);
@@ -1450,7 +1491,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
       if (words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (image != null && image.isNotEmpty) await _addPictures([Future.value(image)], 0);
+      if (image != null && image.isNotEmpty) await _addPictures([() async => image], 0);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }
@@ -1477,10 +1518,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// then comes in front with the message box ready, so Enter sends them (Explorer, where they came from, kept the
   /// keyboard).
   void _addDropped(List<XFile> files, int skipped) {
-    final pictures = files.where((f) => _pictureFile.hasMatch(f.name) || _pictureFile.hasMatch(f.path)).toList();
-    final others = files.where((f) => !pictures.contains(f)).toList();
+    final pictures = <XFile>[], others = <XFile>[];
+    for (final file in files) {
+      final media = _pictureFile.hasMatch(file.name) || _pictureFile.hasMatch(file.path);
+      (media ? pictures : others).add(file);
+    }
     if (pictures.isNotEmpty || skipped > 0) {
-      unawaited(_addPictures([for (final file in pictures) _read(file)], skipped));
+      unawaited(_addPictures([for (final file in pictures) () => _read(file)], skipped));
     }
     unawaited(_addFiles([for (final file in others) (name: file.name, size: null, read: () => _readFile(file))]));
     // Not from the in-game chat's own window: the main window would cover the game.
@@ -1492,7 +1536,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
   void _keyboardInserted(KeyboardInsertedContent content) {
     final bytes = content.data;
-    if (bytes != null && bytes.isNotEmpty) unawaited(_addPictures([Future.value(bytes)], 0));
+    if (bytes != null && bytes.isNotEmpty) unawaited(_addPictures([() async => bytes], 0));
   }
 
   // ---------- @mentions ----------
@@ -1502,16 +1546,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
         : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
-    return everyone.toList(); // yourself included: you can @mention yourself
+    return everyone; // yourself included: you can @mention yourself
   }
 
   static final _typedMention = RegExp(r'(?:^|\s)@([A-Za-z0-9_.]*)$');
-
-  /// Whether someone's username, display name or (in a server) nickname there starts with what's typed after the @.
-  bool _starts(User p, String typed) =>
-      p.handle.toLowerCase().startsWith(typed) ||
-      p.name.toLowerCase().startsWith(typed) ||
-      (_group?.nicknameOf(p.username)?.toLowerCase().startsWith(typed) ?? false);
 
   /// Looks for an @ being typed just before the cursor, and lists who it could be. The most likely come first: whoever
   /// is typing right now, then whoever sent a message here most recently (both before the roles), then everyone else.
@@ -1543,14 +1581,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // You're listed too, but don't jump to the top just because you talked here last.
     final me = _people.where((p) => p.id == chat.myId).firstOrNull;
     if (me != null) rank.remove(me.username.toLowerCase());
-    int order(User a, User b) {
-      final starts =
-          (_starts(b, typed) ? 1 : 0) - (_starts(a, typed) ? 1 : 0);
-      if (starts != 0) return starts;
-      final recent = (rank[a.username.toLowerCase()] ?? 1 << 30).compareTo(rank[b.username.toLowerCase()] ?? 1 << 30);
-      return recent != 0 ? recent : _nameOf(a.username).toLowerCase().compareTo(_nameOf(b.username).toLowerCase());
-    }
-
     // Roles anyone can @mention (all of them for those who can mention everyone), and @everyone / @here for those
     // allowed. A site admin can also @mention the platform roles (only theirs ping anyone).
     final group = _group;
@@ -1566,23 +1596,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               if (p.name.startsWith(typed)) p,
           ]
         : const <_PingAll>[];
-    final people = _people
-        .where(
-          (p) =>
-              p.handle.toLowerCase().contains(typed) ||
-              p.name.toLowerCase().contains(typed) ||
-              (_group?.nicknameOf(p.username)?.toLowerCase().contains(typed) ?? false),
-        )
-        .toList()
-      ..sort(order);
-    // Whoever is typing or talked here lately comes first, then @everyone / @here and the roles, then everyone else.
-    final active = [for (final p in people) if (rank.containsKey(p.username.toLowerCase())) p];
-    suggestions = [
-      ...active,
-      ...pingAll,
-      ...roles,
-      for (final p in people) if (!rank.containsKey(p.username.toLowerCase())) p,
-    ].take(6).toList();
+    suggestions = mentionSuggestions(
+      people: _people,
+      typed: typed,
+      recent: rank,
+      group: group,
+      pings: pingAll.cast<Object>().followedBy(roles),
+    );
     if (picked >= suggestions.length) picked = 0;
   }
 
@@ -1761,7 +1781,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// In a server where you're muted: until when, in place of "Message #channel".
   String? get _mutedHint {
-    final me = _group?.members.where((m) => m.id == chat.myId).firstOrNull;
+    final me = _group?.memberById(chat.myId);
     final until = me?.mutedUntil;
     if (me == null || until == null || !me.muted) return null;
     final today = DateUtils.isSameDay(until, DateTime.now());
@@ -2053,7 +2073,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   static bool _pickable(ChatMessage m) => m.kind == null && !m.deleted && !m.pending && !m.failed;
 
   /// The highlighted messages, oldest first.
-  List<ChatMessage> get _litMessages => [
+  List<ChatMessage> get _litMessages => _lit.isEmpty ? const [] : [
     for (final m in chat.messages)
       if (_lit.contains(m.id) && _pickable(m)) m,
   ];
@@ -2875,7 +2895,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           request,
                           onAnswered: () => setState(() {}),
                         ),
-                        _ => _composer(),
+                        // Keystrokes and cursor moves affect the composer and its suggestions only.
+                        _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
                       },
                     ),
                   ),
@@ -2899,125 +2920,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _isTickets =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
 
+  _ChatLayout? _layout;
+
   Widget _messageList() {
     _pruneLit();
     final messages = chat.messages;
-    // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
-    final myNewest = messages.where((m) => m.mine && !m.deleted && m.kind == null).lastOrNull;
     final firstUnread = chat.firstUnread;
-    // The bar at the top goes by itself when the line is already on screen (a few new messages).
+    final previous = _layout;
+    final layout = previous != null && identical(previous.messages, messages) && identical(previous.firstUnread, firstUnread)
+        ? previous
+        : (_layout = _ChatLayout(messages, firstUnread, _newLine));
     if (firstUnread != null && !_newSeen) WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
-    // Built from the bottom (newest) up.
-    final rows = <Widget>[];
-    for (var i = messages.length - 1; i >= 0; i--) {
-      final m = messages[i];
-      final prev = i > 0 ? messages[i - 1] : null;
-      final next = i < messages.length - 1 ? messages[i + 1] : null;
-      // Everything of the message below is in: the "New messages" line goes above it (and above its time).
-      if (next != null && identical(next, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
-      // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
-      bool joined(ChatMessage? a, ChatMessage? b) =>
-          a != null &&
-          b != null &&
-          a.kind == null &&
-          b.kind == null &&
-          a.userId == b.userId &&
-          b.at.difference(a.at) <= _timeGap &&
-          _sameDay(a.at, b.at);
-      final startsRun = !joined(prev, m);
-      final endsRun = !joined(m, next);
-      // A notice deleted for everyone (a level-up a moderator took away) leaves no empty line.
-      if (m.kind != null && m.deleted) continue;
-      if (m.kind != null) {
-        // Someone joined or left the server: a line of its own, not a message bubble.
-        rows.add(
-          m.kind == 'call'
-              ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
-              : m.kind == 'level' && _canManageMessages
-              // Whoever can manage messages can delete a level-up line: hold it, or right-click it.
-              ? GestureDetector(
-                  key: ValueKey(m.id),
-                  behavior: HitTestBehavior.opaque,
-                  onLongPress: () => _deleteNotice(m),
-                  onSecondaryTap: () => _deleteNotice(m),
-                  child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m))),
-                )
-              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m)), key: ValueKey(m.id)),
-        );
-        rows.last = _focusable(m, rows.last);
-        if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
-        continue;
-      }
-      rows.add(
-        _MessageRow(
-          key: ValueKey(m.id),
-          message: m,
-          chat: chat,
-          state: widget.state,
-          startsRun: startsRun,
-          endsRun: endsRun,
-          hidden: heldId == m.id,
-          rows: _rows,
-          picking: _picking,
-          picked: _lit.contains(m.id),
-          // Highlighted messages right next to each other share one band, rounded only at its outer corners.
-          pickedAbove: prev != null &&
-              prev.kind == null &&
-              _lit.contains(prev.id) &&
-              !identical(m, firstUnread) &&
-              m.at.difference(prev.at) <= _timeGap &&
-              _sameDay(prev.at, m.at),
-          pickedBelow: next != null &&
-              next.kind == null &&
-              _lit.contains(next.id) &&
-              !identical(next, firstUnread) &&
-              next.at.difference(m.at) <= _timeGap &&
-              _sameDay(m.at, next.at),
-          onPick: () => _pick(m),
-          receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
-          onHold: _hold,
-          onReply: () {
-            setState(() {
-              editing = null;
-              replyTo = m;
-            });
-            focus.requestFocus();
-          },
-          onReactions: () => _showReactions(m),
-          onReact: (emoji) => _react(m, emoji).catchError((Object e) {
-            if (mounted) showError(context, e);
-          }),
-          onEdit: _editable(m) ? () => _startEdit(m) : null,
-          onForward: () => _forward(m).catchError((Object e) {
-            if (mounted) showError(context, e);
-          }),
-          onDelete: () => _delete(m, _canDeleteForAll(m)).catchError((Object e) {
-            if (mounted) showError(context, e);
-          }),
-          onReport: () => _report(m).catchError((Object e) {
-            if (mounted) showError(context, e);
-          }),
-        ),
-      );
-      rows.last = _focusable(m, rows.last);
-      if (prev == null || m.at.difference(prev.at) > _timeGap || !_sameDay(prev.at, m.at)) rows.add(_TimeLine(m.at, key: ValueKey('time:${m.id}')));
-    }
-    if (messages.isNotEmpty && identical(messages.first, firstUnread)) rows.add(_NewMessagesLine(key: _newLine));
-    if (chat.more || chat.loadingOlder) {
-      rows.add(_OlderMessages(chat));
-    } else {
-      rows.add(_ChannelStart(chat));
-    }
     if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
       _scrolledTo = chat.focusTurn;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
-    }
-    // Each message's row is found by its key, not its place: a new message moves every row along one, and without
-    // this each row would be built afresh (a playing video started over, a voice message stopped).
-    final at = <Key, int>{};
-    for (var i = 0; i < rows.length; i++) {
-      final key = rows[i].key;
-      if (key != null) at[key] = i + 1;
     }
     // Dragging the mouse over the messages highlights them (see _dragDown).
     return Listener(
@@ -3036,11 +2952,106 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           controller: scroll,
           reverse: true,
           padding: const EdgeInsets.only(top: 8, bottom: 4),
-          itemCount: rows.length + 1,
-          itemBuilder: (context, index) => index == 0 ? _TypingRow(chat.typing, nameOf: _nameOf) : rows[index - 1],
-          findChildIndexCallback: (key) => at[key],
+          itemCount: layout.rows.length + 2,
+          itemBuilder: (context, index) {
+            if (index == 0) return _TypingRow(chat.typing, nameOf: _nameOf);
+            if (index > layout.rows.length) {
+              return chat.more || chat.loadingOlder ? _OlderMessages(chat) : _ChannelStart(chat);
+            }
+            final (kind, i) = layout.rows[index - 1];
+            final m = messages[i];
+            return switch (kind) {
+              _RowKind.unread => _NewMessagesLine(key: _newLine),
+              _RowKind.time => _TimeLine(m.at, key: ValueKey('time:${m.id}')),
+              _RowKind.message => _focusable(m, _buildMessage(layout, i)),
+            };
+          },
+          // Keep the same element when new messages move a playing video or voice message.
+          findChildIndexCallback: (key) => layout.positions[key],
         ),
       ),
+    );
+  }
+
+  Widget _buildMessage(_ChatLayout layout, int i) {
+    final messages = layout.messages;
+    final m = messages[i];
+    if (m.kind != null) {
+      return m.kind == 'call'
+        ? _CallNotice(m, widget.state, chat, key: ValueKey(m.id))
+        : m.kind == 'level' && _canManageMessages
+        // Whoever can manage messages can delete a level-up line: hold it, or right-click it.
+        ? GestureDetector(
+            key: ValueKey(m.id),
+            behavior: HitTestBehavior.opaque,
+            onLongPress: () => _deleteNotice(m),
+            onSecondaryTap: () => _deleteNotice(m),
+            child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m))),
+          )
+        : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m)), key: ValueKey(m.id));
+    }
+    final firstUnread = layout.firstUnread;
+    final prev = i > 0 ? messages[i - 1] : null;
+    final next = i < messages.length - 1 ? messages[i + 1] : null;
+    // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
+    bool joined(ChatMessage? a, ChatMessage? b) =>
+        a != null &&
+        b != null &&
+        a.kind == null &&
+        b.kind == null &&
+        a.userId == b.userId &&
+        b.at.difference(a.at) <= _timeGap &&
+        _sameDay(a.at, b.at);
+    final startsRun = !joined(prev, m);
+    final endsRun = !joined(m, next);
+    return _MessageRow(
+      key: ValueKey(m.id),
+      message: m,
+      chat: chat,
+      state: widget.state,
+      startsRun: startsRun,
+      endsRun: endsRun,
+      hidden: heldId == m.id,
+      rows: _rows,
+      picking: _picking,
+      picked: _lit.contains(m.id),
+      // Highlighted messages right next to each other share one band, rounded only at its outer corners.
+      pickedAbove: prev != null &&
+          prev.kind == null &&
+          _lit.contains(prev.id) &&
+          !identical(m, firstUnread) &&
+          m.at.difference(prev.at) <= _timeGap &&
+          _sameDay(prev.at, m.at),
+      pickedBelow: next != null &&
+          next.kind == null &&
+          _lit.contains(next.id) &&
+          !identical(next, firstUnread) &&
+          next.at.difference(m.at) <= _timeGap &&
+          _sameDay(m.at, next.at),
+      onPick: () => _pick(m),
+      receipt: identical(m, layout.myNewest) || m.failed ? chat.receiptFor(m) : null,
+      onHold: _hold,
+      onReply: () {
+        setState(() {
+          editing = null;
+          replyTo = m;
+        });
+        focus.requestFocus();
+      },
+      onReactions: () => _showReactions(m),
+      onReact: (emoji) => _react(m, emoji).catchError((Object e) {
+        if (mounted) showError(context, e);
+      }),
+      onEdit: _editable(m) ? () => _startEdit(m) : null,
+      onForward: () => _forward(m).catchError((Object e) {
+        if (mounted) showError(context, e);
+      }),
+      onDelete: () => _delete(m, _canDeleteForAll(m)).catchError((Object e) {
+        if (mounted) showError(context, e);
+      }),
+      onReport: () => _report(m).catchError((Object e) {
+        if (mounted) showError(context, e);
+      }),
     );
   }
 
@@ -3461,7 +3472,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// A phone (or as narrow a window): the composer's emoji and GIF buttons go into its + menu.
   bool _compact(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
 
-  Widget _composer() {
+  Widget _composer(BuildContext context) {
     final compact = _compact(context);
     // The message being replied to was deleted meanwhile (or changed): the reply bar goes (or shows it as it is now).
     if (replyTo != null) replyTo = _currentReply(replyTo!);

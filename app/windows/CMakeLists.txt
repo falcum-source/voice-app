@@ -57,6 +57,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# The screen audio capturer runs inside the WebRTC DLL. Local builds without
+# the standalone Rust object use the C++ mixer in loopback_buffer.h.
+set(LOOPBACK_MIX "${CMAKE_CURRENT_SOURCE_DIR}/../native/dfn/out/windows/loopback_mix.obj")
+if(TARGET flutter_webrtc_plugin AND EXISTS "${LOOPBACK_MIX}")
+  target_sources(flutter_webrtc_plugin PRIVATE "${LOOPBACK_MIX}")
+  target_compile_definitions(flutter_webrtc_plugin PRIVATE DESTINOVA_RUST_LOOPBACK)
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

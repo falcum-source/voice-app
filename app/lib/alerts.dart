@@ -20,6 +20,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'image_resources.dart';
 import 'ui/gif_picker.dart' show isLoneGifLink;
 import 'desktop.dart';
 import 'notification_picture.dart';
@@ -753,12 +754,14 @@ class Alerts extends ChangeNotifier {
         final still = await Avatars.instance.still(from);
         if (still != null) {
           final codec = await ui.instantiateImageCodec(still, targetWidth: 96, targetHeight: 96);
-          final image = (await codec.getNextFrame()).image;
-          final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-          (width, height) = (image.width, image.height);
-          image.dispose();
-          codec.dispose();
-          rgba = pixels?.buffer.asUint8List();
+          final image = await takeFirstFrame(codec);
+          try {
+            final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+            (width, height) = (image.width, image.height);
+            rgba = pixels == null ? null : Uint8List.sublistView(pixels);
+          } finally {
+            image.dispose();
+          }
         }
       } catch (_) {}
     }

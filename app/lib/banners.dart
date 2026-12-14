@@ -11,6 +11,7 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'image_resources.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -166,32 +167,33 @@ Future<Uint8List> widePicture(Uint8List bytes, {int width = 1920, int height = 1
       return ui.TargetImageSize(width: max(1, (w * scale).round()), height: max(1, (h * scale).round()));
     },
   );
-  final image = (await codec.getNextFrame()).image;
-  codec.dispose();
-  final Rect from;
-  if (area == null) {
-    final w = min(image.width.toDouble(), image.height * width / height);
-    final h = w * height / width;
-    from = Rect.fromLTWH((image.width - w) / 2, (image.height - h) / 2, w, h);
-  } else {
-    from = Rect.fromLTWH(
-      area.left * image.width,
-      area.top * image.height,
-      area.width * image.width,
-      area.height * image.height,
+  final image = await takeFirstFrame(codec);
+  final ByteData? rgba;
+  try {
+    final Rect from;
+    if (area == null) {
+      final w = min(image.width.toDouble(), image.height * width / height);
+      final h = w * height / width;
+      from = Rect.fromLTWH((image.width - w) / 2, (image.height - h) / 2, w, h);
+    } else {
+      from = Rect.fromLTWH(
+        area.left * image.width,
+        area.top * image.height,
+        area.width * image.width,
+        area.height * image.height,
+      );
+    }
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      from,
+      Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
+    rgba = await drawingBytes(recorder, width, height, format: ui.ImageByteFormat.rawRgba);
+  } finally {
+    image.dispose();
   }
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawImageRect(
-    image,
-    from,
-    Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-    ui.Paint()..filterQuality = ui.FilterQuality.high,
-  );
-  final picture = await recorder.endRecording().toImage(width, height);
-  image.dispose();
-  final rgba = await picture.toByteData(format: ui.ImageByteFormat.rawRgba);
-  picture.dispose();
   if (rgba == null) throw ApiException(0, 'That picture couldn’t be read.');
   return jpegOf(rgba.buffer.asUint8List(rgba.offsetInBytes, rgba.lengthInBytes), width, height);
 }

@@ -1,0 +1,5 @@
+module DestinovaBroadcastAudio {
+  header "broadcast_audio.h"
+  link "destinova_broadcast"
+  export *
+}

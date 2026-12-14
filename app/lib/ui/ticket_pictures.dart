@@ -34,7 +34,15 @@ class TicketPictureDraft extends ChangeNotifier {
   final _uploaded = <OutgoingPicture, String>{};
 
   /// Pictures are being got ready.
-  bool adding = false;
+  bool get adding => _pending > 0;
+  int _pending = 0;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   int get count => kept.length + added.length;
   int get videoCount => kept.where((p) => p.video).length + added.where((p) => p.video).length;
@@ -51,6 +59,7 @@ class TicketPictureDraft extends ChangeNotifier {
 
   void removeAdded(OutgoingPicture picture) {
     added.remove(picture);
+    _uploaded.remove(picture);
     notifyListeners();
   }
 
@@ -63,7 +72,7 @@ class TicketPictureDraft extends ChangeNotifier {
 
   /// Picked, pasted or dropped pictures (big photos made smaller) and videos (as they are), made ready to send, up to
   /// [maxTicketPictures] pictures and [maxTicketVideos] videos.
-  Future<void> add(BuildContext context, List<Future<Uint8List>> pictures, {int others = 0}) async {
+  Future<void> add(BuildContext context, List<Future<Uint8List> Function()> pictures, {int others = 0}) async {
     if (pictures.isEmpty) {
       if (others > 0) {
         showMessage(
@@ -73,7 +82,8 @@ class TicketPictureDraft extends ChangeNotifier {
       }
       return;
     }
-    adding = true;
+    if (_disposed) return;
+    _pending++;
     notifyListeners();
     var tooMany = false;
     for (final bytes in pictures) {
@@ -82,7 +92,8 @@ class TicketPictureDraft extends ChangeNotifier {
         break;
       }
       try {
-        final read = await bytes;
+        final read = await bytes();
+        if (_disposed) return;
         final videoType = videoTypeOf(read);
         if (videoType != null) {
           if (videoCount >= maxTicketVideos) {
@@ -98,14 +109,21 @@ class TicketPictureDraft extends ChangeNotifier {
             tooMany = true;
             continue;
           }
-          added.add(await preparePicture(read));
+          final picture = await preparePicture(read);
+          if (_disposed) return;
+          if (pictureCount >= maxTicketPictures) {
+            tooMany = true;
+            continue;
+          }
+          added.add(picture);
         }
         notifyListeners();
       } catch (e) {
+        if (_disposed) return;
         if (context.mounted) showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
-    adding = false;
+    _pending--;
     notifyListeners();
     if (!context.mounted) return;
     if (tooMany) {
@@ -133,7 +151,7 @@ class TicketPictureDraft extends ChangeNotifier {
       return;
     }
     if (files.isEmpty || !context.mounted) return;
-    await add(context, [for (final file in files) _read(file)]);
+    await add(context, [for (final file in files) () => _read(file)]);
   }
 
   /// A picked or pasted file's bytes; refused straight away when it's bigger than any video can be (so a long video
@@ -155,13 +173,13 @@ class TicketPictureDraft extends ChangeNotifier {
       final files = desktop ? await Pasteboard.files() : const <String>[];
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       if (pictureFiles.isNotEmpty) {
-        if (context.mounted) await add(context, [for (final path in pictureFiles) _read(XFile(path))]);
+        if (context.mounted) await add(context, [for (final path in pictureFiles) () => _read(XFile(path))]);
         return;
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
       if (words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (image != null && image.isNotEmpty && context.mounted) await add(context, [Future.value(image)]);
+      if (image != null && image.isNotEmpty && context.mounted) await add(context, [() async => image]);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }

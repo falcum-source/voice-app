@@ -1,16 +1,23 @@
 // Cropping a moving picture (a GIF or a moving WebP) to the part chosen in the framing dialog, every frame, so it
 // keeps moving: for moving profile pictures, banners and emojis.
 import 'dart:math';
+import 'dart:typed_data' show Uint32List;
 import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
+import 'gif_palette_stub.dart'
+    if (dart.library.ffi) 'gif_palette_io.dart'
+    if (dart.library.js_interop) 'gif_palette_web.dart';
+
 /// [bytes] cropped to [area] (fractions of the picture's width and height, as the framing dialog gives it) and made
 /// at most [width] x [height] (never bigger than the part kept), every frame: a GIF. Done away from the screen's
 /// thread where the platform allows, as a long GIF takes a moment.
-Future<Uint8List> cropMoving(Uint8List bytes, Rect area, {required int width, required int height}) =>
-    compute(_crop, (bytes, [area.left, area.top, area.width, area.height], width, height));
+Future<Uint8List> cropMoving(Uint8List bytes, Rect area, {required int width, required int height}) async {
+  if (kIsWeb) await prepareGifMapper();
+  return compute(_crop, (bytes, [area.left, area.top, area.width, area.height], width, height));
+}
 
 Uint8List _crop((Uint8List, List<double>, int, int) job) {
   final (bytes, a, width, height) = job;
@@ -24,12 +31,20 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
     final scale = min(1.0, min(width / cw, height / ch));
     final (sw, sh) = (max(1, (cw * scale).round()), max(1, (ch * scale).round()));
     final sized = <img.Image>[];
-    frames.each((canvas, duration) {
-      final cropped = img.copyCrop(canvas, x: x, y: y, width: cw, height: ch);
-      final frame = scale >= 1
-          ? cropped
-          : img.copyResize(cropped, width: sw, height: sh, interpolation: img.Interpolation.average);
-      sized.add(frame..frameDuration = duration);
+    withGifCanvas(cw, ch, sw, sh, (pixels, resize) {
+      final canvas = pixels == null ? img.Image(width: cw, height: ch, numChannels: 4) : null;
+      frames.each(x, y, cw, ch, pixels ?? canvas!.toUint8List(), (duration) {
+        final img.Image frame;
+        if (resize != null) {
+          frame = img.Image(width: sw, height: sh, numChannels: 4);
+          frame.toUint8List().setAll(0, resize());
+        } else if (sw == cw && sh == ch) {
+          frame = canvas!.clone();
+        } else {
+          frame = img.copyResize(canvas!, width: sw, height: sh, interpolation: img.Interpolation.average);
+        }
+        sized.add(frame..frameDuration = duration);
+      });
     });
     return _encodeShared(sized);
   }
@@ -91,44 +106,53 @@ class _GifFrames {
   int get width => info.width;
   int get height => info.height;
 
-  /// Calls [use] with each frame as shown (a full colour picture of the whole GIF, reused for the next frame: copy
-  /// what's kept) and how long it shows (ms). One frame at a time, so a long GIF doesn't need them all in memory.
-  void each(void Function(img.Image canvas, int duration) use) {
-    var canvas = img.Image(width: width, height: height, numChannels: 4); // clear: see-through
-    img.Image? before; // the picture before the last frame, for a frame that puts it back (disposal 3)
-    img.GifImageDesc? last;
+  /// Draw just the selected rectangle. GIF disposal and transparency affect
+  /// only the same pixel in the following frame, so pixels outside never enter.
+  void each(int left, int top, int w, int h, Uint8List rgba, void Function(int duration) use) {
+    final pixels = Uint32List.view(rgba.buffer, rgba.offsetInBytes, w * h);
+    final colors = Uint32List(256);
+    final bytes = Uint8List.view(colors.buffer);
     for (var i = 0; i < gif.numFrames(); i++) {
       final frame = gif.decodeFrame(i);
       if (frame == null) break;
       final desc = info.frames[i];
-      if (last?.disposal == 2) {
-        _clear(canvas, last!);
-      } else if (last?.disposal == 3 && before != null) {
-        canvas = before;
+      final x0 = max(left, desc.x);
+      final x1 = min(left + w, desc.x + frame.width);
+      final y0 = max(top, desc.y);
+      final y1 = min(top + h, desc.y + frame.height);
+      if (x1 <= x0 || y1 <= y0) {
+        use(desc.duration * 10);
+        continue;
       }
-      before = desc.disposal == 3 ? canvas.clone() : null;
+      final before = desc.disposal == 3 ? Uint32List.fromList(pixels) : null;
       final palette = frame.palette!;
-      final indices = frame.toUint8List();
-      for (var y = 0; y < frame.height; y++) {
-        final cy = y + desc.y;
-        if (cy >= height) break;
-        for (var x = 0; x < frame.width; x++) {
-          final cx = x + desc.x;
-          if (cx >= width) break;
-          final c = indices[y * frame.width + x];
-          if (c >= palette.numColors || palette.getAlpha(c) == 0) continue;
-          canvas.setPixelRgba(cx, cy, palette.getRed(c), palette.getGreen(c), palette.getBlue(c), 255);
+      for (var c = 0; c < palette.numColors; c++) {
+        if (palette.getAlpha(c) == 0) {
+          colors[c] = 0;
+        } else {
+          bytes[c * 4] = palette.getRed(c).toInt();
+          bytes[c * 4 + 1] = palette.getGreen(c).toInt();
+          bytes[c * 4 + 2] = palette.getBlue(c).toInt();
+          bytes[c * 4 + 3] = 255;
         }
       }
-      use(canvas, desc.duration * 10);
-      last = desc;
-    }
-  }
-
-  static void _clear(img.Image canvas, img.GifImageDesc frame) {
-    for (var y = frame.y; y < min(frame.y + frame.height, canvas.height); y++) {
-      for (var x = frame.x; x < min(frame.x + frame.width, canvas.width); x++) {
-        canvas.setPixelRgba(x, y, 0, 0, 0, 0);
+      final indices = frame.toUint8List();
+      for (var y = y0; y < y1; y++) {
+        var src = (y - desc.y) * frame.width + x0 - desc.x;
+        var dst = (y - top) * w + x0 - left;
+        for (var x = x0; x < x1; x++, dst++) {
+          final c = indices[src++];
+          if (c < palette.numColors && colors[c] != 0) pixels[dst] = colors[c];
+        }
+      }
+      use(desc.duration * 10);
+      if (before != null) {
+        pixels.setAll(0, before);
+      } else if (desc.disposal == 2) {
+        for (var y = y0; y < y1; y++) {
+          final start = (y - top) * w + x0 - left;
+          pixels.fillRange(start, start + x1 - x0, 0);
+        }
       }
     }
   }
@@ -153,20 +177,24 @@ Uint8List _encodeShared(List<img.Image> frames) {
     palette.setRgba(i, quantizer.palette.getRed(n), quantizer.palette.getGreen(n), quantizer.palette.getBlue(n), 255);
   }
   palette.setRgba(255, 0, 0, 0, 0);
-  final encoder = img.GifEncoder();
-  for (final frame in frames) {
-    final out = img.Image(width: w, height: h, numChannels: 1, palette: palette);
-    final indices = out.toUint8List();
-    for (final p in frame) {
-      indices[p.y * w + p.x] = p.a < 128
-          ? 255
-          : quantizer.getColorIndexRgb(p.r.toInt(), p.g.toInt(), p.b.toInt());
+  return withGifMapper(quantizer.palette.toUint8List(), (map) {
+    final encoder = img.GifEncoder();
+    for (final frame in frames) {
+      final out = img.Image(width: w, height: h, numChannels: 1, palette: palette);
+      final indices = out.toUint8List();
+      if (map != null && frame.format == img.Format.uint8 && (frame.numChannels == 3 || frame.numChannels == 4)) {
+        map(frame.toUint8List(), indices, frame.numChannels);
+      } else {
+        for (final p in frame) {
+          indices[p.y * w + p.x] = p.a < 128 ? 255 : quantizer.getColorIndexRgb(p.r.toInt(), p.g.toInt(), p.b.toInt());
+        }
+      }
+      // In hundredths of a second; one with none (or almost none) shows as browsers show it, at 10 frames a second.
+      final duration = frame.frameDuration ~/ 10;
+      encoder.addFrame(out, duration: duration < 2 ? 10 : duration);
     }
-    // In hundredths of a second; one with none (or almost none) shows as browsers show it, at 10 frames a second.
-    final duration = frame.frameDuration ~/ 10;
-    encoder.addFrame(out, duration: duration < 2 ? 10 : duration);
-  }
-  return encoder.finish()!;
+    return encoder.finish()!;
+  });
 }
 
 /// [rgba] pixels ([width] x [height]) as a JPEG: a wide photo is many times smaller than as a PNG, so banners load

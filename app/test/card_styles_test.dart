@@ -10,6 +10,52 @@ import 'package:destinova/ui/card_styles.dart';
 import 'profile_scope.dart';
 
 void main() {
+  testWidgets('sampled and pixel frames follow size and corner changes', (tester) async {
+    for (final edge in [FrameKind.tide, FrameKind.pixel]) {
+      final style = CardStyle('sample', 'Sample', edge: edge, frame: const [Color(0xFF443399), Color(0xFF22AADD)]);
+      Future<CustomPainter> painter(double radius) async {
+        await tester.pumpWidget(MaterialApp(
+          home: Center(
+            child: StyledCard(
+              style: style,
+              radius: radius,
+              blur: false,
+              banner: const Color(0xFF111111),
+              child: const SizedBox(width: 180, height: 110),
+            ),
+          ),
+        ));
+        return tester.widgetList<CustomPaint>(find.descendant(
+          of: find.byType(StyledCard),
+          matching: find.byType(CustomPaint),
+        )).firstWhere((paint) => paint.foregroundPainter != null).foregroundPainter!;
+      }
+
+      Future<List<int>> pixels(CustomPainter frame, int width) async {
+        final recorder = ui.PictureRecorder();
+        frame.paint(ui.Canvas(recorder), Size(width.toDouble(), 110));
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(width, 110);
+        final data = await image.toByteData();
+        image.dispose();
+        picture.dispose();
+        return data!.buffer.asUint8List();
+      }
+
+      final frame = await painter(8);
+      final reference = await painter(8);
+      final rounded = await painter(32);
+      expect(rounded.shouldRepaint(frame), isTrue);
+      await tester.runAsync(() async {
+        final first = await pixels(frame, 180);
+        final small = await pixels(frame, 103);
+        expect(await pixels(frame, 180), first);
+        expect(await pixels(reference, 103), small);
+        expect(await pixels(rounded, 180), isNot(first));
+      });
+    }
+  });
+
   testWidgets('samples move only on screen', (tester) async {
     var rebuilds = 0;
     await tester.pumpWidget(

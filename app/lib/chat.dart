@@ -102,8 +102,10 @@ class ChannelChat extends ChangeNotifier {
   bool _unseen(ChatMessage m) =>
       openedReadSeq != null && m.seq > openedReadSeq! && m.seq <= _openedNewestSeq && !m.mine && !m.deleted;
 
+  bool get _mayHaveUnread => openedReadSeq != null && _openedNewestSeq > openedReadSeq!;
+
   /// The unread messages loaded so far (your own never count).
-  int get unreadCount => messages.where(_unseen).length;
+  int get unreadCount => _mayHaveUnread ? messages.where(_unseen).length : 0;
 
   /// Whether every unread message is loaded, so [firstUnread] is really the first (else older pages are needed).
   bool get unreadAllLoaded {
@@ -113,7 +115,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   /// The first message you hadn't read when the chat opened, once it's loaded; null when there was none.
-  ChatMessage? get firstUnread => unreadAllLoaded ? messages.where(_unseen).firstOrNull : null;
+  ChatMessage? get firstUnread => _mayHaveUnread && unreadAllLoaded ? messages.where(_unseen).firstOrNull : null;
 
   String? _mark;
   String? _lastPage; // the newest page from the server as last applied
@@ -178,7 +180,7 @@ class ChannelChat extends ChangeNotifier {
     // The check every 25 seconds mostly finds nothing new: then nothing changes, nothing is saved and nothing is
     // redrawn (each redraw rebuilds the whole chat).
     if (!fromCache && page.raw != null) {
-      final text = jsonEncode(page.raw);
+      final text = page.serverText ?? jsonEncode(page.raw);
       if (loaded && text == _lastPage) {
         _mark = page.mark;
         return;
@@ -214,16 +216,15 @@ class ChannelChat extends ChangeNotifier {
     }
     // The newest page replaces what it covers; older pages already loaded above it stay.
     final oldest = page.messages.isEmpty ? null : page.messages.first.seq;
-    final kept = !loaded
-        ? <ChatMessage>[]
-        : [
-            for (final m in messages)
-              if (oldest != null && m.seq > 0 && m.seq < oldest) m,
-          ];
-    final pending = [
-      for (final m in messages)
-        if (m.seq == 0) m,
-    ];
+    final merged = <ChatMessage>[];
+    final pending = <ChatMessage>[];
+    for (final m in messages) {
+      if (m.seq == 0) {
+        pending.add(m);
+      } else if (loaded && oldest != null && m.seq > 0 && m.seq < oldest) {
+        merged.add(m);
+      }
+    }
     // A poll you're voting on keeps showing your picks until the vote is through.
     for (final m in page.messages) {
       final wanted = _wantedVotes[m.id];
@@ -232,7 +233,9 @@ class ChannelChat extends ChangeNotifier {
       _serverPolls[m.id] = poll;
       m.poll = _withPicks(poll, wanted);
     }
-    messages = [...kept, ...page.messages.where((m) => !m.deleted), ...pending];
+    messages = merged
+      ..addAll(page.messages.where((m) => !m.deleted))
+      ..addAll(pending);
     if (!loaded) more = page.more;
     loaded = true;
     notifyListeners();
@@ -242,7 +245,7 @@ class ChannelChat extends ChangeNotifier {
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
     if (!visible || _closed) return;
-    final newest = messages.where((m) => m.seq > 0).lastOrNull?.seq ?? 0;
+    final newest = messages.reversed.where((m) => m.seq > 0).firstOrNull?.seq ?? 0;
     if (newest <= _readSent) return;
     _readSent = newest;
     unawaited(api.markRead(channelId, newest).catchError((Object _) {}));
@@ -651,17 +654,18 @@ class ChannelChat extends ChangeNotifier {
   String? receiptFor(ChatMessage message) {
     if (message.pending) return 'Sending…';
     if (message.failed) return null;
-    final readers = [
-      for (final r in reads)
-        if (r.seq >= message.seq) r,
-    ];
-    final seen = [for (final r in readers) shownName(r.username)];
-    if (seen.isEmpty) return 'Sent';
-    if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';
-    // A DM: "Read" and when.
-    if (members == 2) return _readAt(readers.first.at);
-    // More than a few names don't fit under a message: a count instead.
-    if (seen.length > 3) return 'Seen by ${seen.length} people';
+    // Large channels show a count. Only resolve display names when they will be shown.
+    var count = 0;
+    final readers = <ReadMark>[];
+    for (final r in reads) {
+      if (r.seq < message.seq) continue;
+      if (members == 2) return _readAt(r.at);
+      if (++count <= 3) readers.add(r);
+    }
+    if (count == 0) return 'Sent';
+    if (members > 2 && count >= members - 1) return 'Seen by everyone';
+    if (count > 3) return 'Seen by $count people';
+    final seen = readers.map((r) => shownName(r.username));
     return 'Seen by ${seen.join(', ')}';
   }
 
@@ -728,12 +732,19 @@ class ChatCache {
         'more': page['more'] == true || messages.length > _messages,
         'typing': const <String>[],
       };
-      final order = [for (final id in p.getStringList('chatCache.order') ?? const <String>[]) if (id != channelId) id, channelId];
-      while (order.length > _chats) {
-        unawaited(p.remove('chatCache.${order.removeAt(0)}'));
+      // Preferences can rewrite the whole store for each setter. Most changes are in the same open chat.
+      final order = p.getStringList('chatCache.order') ?? <String>[];
+      if (order.lastOrNull != channelId || order.length > _chats) {
+        order.removeWhere((id) => id == channelId);
+        order.add(channelId);
+        while (order.length > _chats) {
+          unawaited(p.remove('chatCache.${order.removeAt(0)}'));
+        }
+        unawaited(p.setStringList('chatCache.order', order));
       }
-      unawaited(p.setStringList('chatCache.order', order));
-      unawaited(p.setString('chatCache.$channelId', jsonEncode(kept)));
+      final key = 'chatCache.$channelId';
+      final text = jsonEncode(kept);
+      if (p.getString(key) != text) unawaited(p.setString(key, text));
     });
   }
 

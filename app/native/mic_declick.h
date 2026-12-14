@@ -12,7 +12,7 @@
 //    during a word doesn't stick out and nothing of the word is cut.
 // A finger on the screen or a button just pressed (the caller says so) makes it quicker to call something a click.
 //
-// Plain C on 16-bit values held as floats (as the voice engine's); any rate from 8 to 96 kHz, any block size.
+// Operates on 16-bit values held as floats (as the voice engine's); any rate from 8 to 96 kHz, any block size.
 #pragma once
 
 #include <math.h>
@@ -23,11 +23,11 @@ extern "C" {
 #endif
 
 enum {
-  MIC_DECLICK_RING = 4096,   // a power of two, more than the hold-back plus 2 ms at 96 kHz
+  MIC_DECLICK_RING = 2048,   // a power of two, more than the hold-back plus 2 ms at 96 kHz
   MIC_DECLICK_AHEAD_MS = 15, // how long the sound is held back
   MIC_DECLICK_BEFORE = 20,   // ms looked back at: a click is much louder than anything in them
   MIC_DECLICK_WATCH = 12,    // ms watched after a sudden burst: it must die away and not come back
-  MIC_DECLICK_PAST = 64,     // ms of levels kept (a power of two)
+  MIC_DECLICK_PAST = 32,     // ms of levels kept (a power of two)
 };
 
 typedef struct {
@@ -81,6 +81,11 @@ static inline void mic_declick_init(MicDeclick *d, int rate) {
   for (int i = 0; i < MIC_DECLICK_RING; i++) d->target[i] = 1;
 }
 
+// Keep the C implementation as the reference and for builds without Rust.
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+void mic_declick_rs_process(MicDeclick *d, float *x, int n, int voice, int touch);
+#define mic_declick_process mic_declick_rs_process
+#else
 static inline double mic_declick_hp(MicDeclick *d, int stage, double x) {
   double *s = d->hp[stage];
   const double y = d->b0 * x + d->b1 * s[0] + d->b2 * s[1] - d->a1 * s[2] - d->a2 * s[3];
@@ -166,6 +171,14 @@ static inline void mic_declick_process(MicDeclick *d, float *x, int n, int voice
     d->fullSum += (double)in * in;
     if (++d->count == d->step) {
       mic_declick_level(d, d->sum / d->count, d->fullSum / d->count, voice, touch);
+      // Avoid subnormal arithmetic during long stretches of digital silence.
+      if (in == 0) {
+        int quiet = 1;
+        for (int j = 0; j < 2; j++)
+          for (int k = 0; k < 4; k++)
+            if (!(fabs(d->hp[j][k]) < 1e-100)) quiet = 0;
+        if (quiet) memset(d->hp, 0, sizeof(d->hp));
+      }
       d->sum = 0;
       d->fullSum = 0;
       d->count = 0;
@@ -174,9 +187,12 @@ static inline void mic_declick_process(MicDeclick *d, float *x, int n, int voice
     const unsigned r = (d->w - 1 - d->ahead) & mask;
     const float t = d->target[r];
     d->gain += (t - d->gain) * (t < d->gain ? d->down : d->up);
-    x[i] = d->w > (unsigned)d->ahead ? d->x[r] * d->gain : 0;
+    // The delay line starts zeroed. Checking w here would mute audio on unsigned wrap.
+    x[i] = d->x[r] * d->gain;
   }
 }
+
+#endif
 
 #ifdef __cplusplus
 }

@@ -18,7 +18,7 @@
 // It also picks which of the iPhone's microphones is used (pickMic, below).
 //
 // After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
-// from app/native/mic_chain.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
+// from app/native/mic_chain_rs.h, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
 //
 // Last, while you share your screen, its sound (ScreenSoundMixer below) is mixed in, with your voice silenced while
 // you're muted (the microphone stays on to carry it). The call's own sound is taken out of it first: iOS hands over
@@ -42,10 +42,14 @@
 #import <stdatomic.h>
 #import <string.h>
 
-#include "../../native/mic_chain.h"
+#include "../../native/mic_chain_rs.h"
+#include "../../native/gif_palette.h"
 #include "../../native/dfn/dfn.h"
+#define DESTINOVA_RUST_CHAIN 1
 #include "../../native/mic_declick.h"
+#include "../../native/mic_filters.h"
 #include "../../native/mic_denoise.h"
+#define DESTINOVA_RUST_ECHO 1
 #include "../../native/screen_echo.h"
 
 // Strong noise suppression also takes out clicks and taps (button presses, a nail or finger on the screen): the
@@ -71,7 +75,7 @@ static atomic_bool gCallMode;
 @implementation MicChainProcessor {
   os_unfair_lock _lock;
   MicChainSettings _settings;
-  MicChain _chain;
+  MicChainRs *_chain;
   BOOL _ready;
   BOOL _readyForCall; // set up for call mode (boost and limiter only)
 }
@@ -80,8 +84,13 @@ static atomic_bool gCallMode;
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
     _settings = mic_chain_defaults();
+    _chain = mic_chain_rs_new(48000, 32768, &_settings);
   }
   return self;
+}
+
+- (void)dealloc {
+  mic_chain_rs_free(_chain);
 }
 
 - (void)setSettings:(MicChainSettings)settings {
@@ -90,7 +99,7 @@ static atomic_bool gCallMode;
   if (_ready) {
     MicChainSettings used = _settings;
     if (_readyForCall) used.eq = used.level = used.comp = 0;
-    mic_chain_set(&_chain, &used);
+    mic_chain_rs_set(_chain, &used);
   }
   os_unfair_lock_unlock(&_lock);
 }
@@ -122,14 +131,14 @@ static atomic_bool gCallMode;
     os_unfair_lock_unlock(&_lock);
     return;
   }
-  if (!_ready || _chain.rate != rate || call != _readyForCall) {
+  if (!_ready || mic_chain_rs_rate(_chain) != rate || call != _readyForCall) {
     MicChainSettings used = _settings;
     if (call) used.eq = used.level = used.comp = 0;
-    mic_chain_init(&_chain, rate, 32768, &used);
+    mic_chain_rs_reset(_chain, rate, &used);
     _ready = YES;
     _readyForCall = call;
   }
-  mic_chain_process(&_chain, first, (int)frames);
+  mic_chain_rs_process(_chain, first, (int)frames);
   os_unfair_lock_unlock(&_lock);
   for (size_t c = 1; c < audioBuffer.channels; c++) {
     memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
@@ -144,7 +153,7 @@ static atomic_bool gCallMode;
 // held as floats (as the voice engine's). A phone's voice engine sends one recorded stream, so the screen's sound
 // goes out in the microphone's.
 enum { kScreenRate = 48000, kScreenRing = 48000 };
-static const float kScreenGain = 0.6f; // a little under the voice
+_Static_assert(kScreenRate == 48000 && kScreenRing == 48000, "Rust screen audio format");
 
 // iOS hands the screen extension everything the phone plays, and that includes the voices this app plays: sent on as
 // they came, everyone watching heard themselves (and each other twice). So what the call plays is kept (PlayedSound,
@@ -223,13 +232,14 @@ static void updatePlayBoost(void) {
   [self boost:audioBuffer];
   if (gScreenEcho == NULL) return;
   // One channel, as the screen extension makes of the phone's sound. Only read here: it's played as it is.
+  const float *first = [audioBuffer rawBufferForChannel:0];
   float mono[960];
-  memcpy(mono, [audioBuffer rawBufferForChannel:0], frames * sizeof(float));
   if (channels > 1) {
     const float *second = [audioBuffer rawBufferForChannel:1];
-    for (size_t i = 0; i < frames; i++) mono[i] = (mono[i] + second[i]) * 0.5f;
+    for (size_t i = 0; i < frames; i++) mono[i] = (first[i] + second[i]) * 0.5f;
+    first = mono;
   }
-  screen_echo_played(gScreenEcho, mono, (int)frames, (int)(frames * 100)); // blocks are 10 ms
+  screen_echo_played(gScreenEcho, first, (int)frames, (int)(frames * 100)); // blocks are 10 ms
 }
 
 @end
@@ -255,7 +265,6 @@ static void updatePlayBoost(void) {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
     self.voice = YES;
-    _clean = calloc(kScreenRing, sizeof(float));
   }
   return self;
 }
@@ -281,12 +290,18 @@ static void updatePlayBoost(void) {
       close(fd);
     }
   }
+  // Prepare storage off the audio thread. The lock protects both pointers
+  // for the whole mix, so the previous pair can be released after the swap.
+  float *clean = map != NULL && gScreenEcho != NULL ? calloc(kScreenRing, sizeof(float)) : NULL;
   os_unfair_lock_lock(&_lock);
   void *old = _map;
+  float *oldClean = _clean;
   _map = map;
+  _clean = clean;
   _readAt = -1;
   _cleanStarted = NO;
   os_unfair_lock_unlock(&_lock);
+  free(oldClean);
   if (old != NULL) munmap(old, sizeof(uint64_t) + kScreenRing * sizeof(float));
 }
 
@@ -297,7 +312,7 @@ static void updatePlayBoost(void) {
   const BOOL on = _map != NULL;
   uint64_t written = 0;
   if (on) written = atomic_load_explicit((_Atomic uint64_t *)_map, memory_order_acquire);
-  const BOOL have = on && gScreenEcho != NULL;
+  const BOOL have = on && gScreenEcho != NULL && _clean != NULL;
   ScreenEchoStats stats = {0};
   if (have) stats = screen_echo_take_stats(gScreenEcho);
   const uint64_t came = written >= _statusWritten ? written - _statusWritten : 0;
@@ -357,18 +372,8 @@ static void updatePlayBoost(void) {
   if (_readAt < 0 || _readAt > written || written - _readAt > kScreenRate / 5) {
     _readAt = written > kScreenRate / 20 ? written - kScreenRate / 20 : 0;
   }
-  const double step = (double)kScreenRate / (frames * 100); // blocks are 10 ms
   float *first = [audioBuffer rawBufferForChannel:0];
-  size_t mixed = 0;
-  for (; mixed < frames; mixed++) {
-    const uint64_t at = (uint64_t)_readAt;
-    if (at + 1 >= written) break; // nothing more yet
-    const float f = (float)(_readAt - at);
-    const float a = ring[at % kScreenRing], b = ring[(at + 1) % kScreenRing];
-    const float v = first[mixed] + (a + (b - a) * f) * kScreenGain;
-    first[mixed] = fmaxf(-32768.0f, fminf(32767.0f, v));
-    _readAt += step;
-  }
+  _readAt = screen_audio_mono_rs(ring, written, _readAt, first, (int)frames, (int)(frames * 100));
   os_unfair_lock_unlock(&_lock);
   for (size_t c = 1; c < audioBuffer.channels; c++) {
     memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
@@ -503,40 +508,6 @@ static const float kStrongCloseDb = -50;
 // How sure RNNoise must be that a block is voice before the gate opens, for each strength (light: not asked).
 static const float kVoiceChance[4] = {0, 0, 0.3f, 0.5f};
 static const float kVoiceShare = 0.4f; // of the sound's energy that must be in the voice's range to open
-
-typedef struct {
-  float b0, b1, b2, a1, a2;
-} Biquad;
-
-typedef struct {
-  float x1, x2, y1, y2;
-} BiquadState;
-
-static Biquad biquad(BOOL highPass, double hz, double rate) {
-  const double w = 2 * M_PI * hz / rate, cw = cos(w), alpha = sin(w) / (2 * M_SQRT1_2);
-  const double a0 = 1 + alpha;
-  Biquad f;
-  if (highPass) {
-    f.b0 = (1 + cw) / 2 / a0;
-    f.b1 = -(1 + cw) / a0;
-  } else {
-    f.b0 = (1 - cw) / 2 / a0;
-    f.b1 = (1 - cw) / a0;
-  }
-  f.b2 = f.b0;
-  f.a1 = -2 * cw / a0;
-  f.a2 = (1 - alpha) / a0;
-  return f;
-}
-
-static inline float run(const Biquad *f, BiquadState *s, float x) {
-  const float y = f->b0 * x + f->b1 * s->x1 + f->b2 * s->x2 - f->a1 * s->y1 - f->a2 * s->y2;
-  s->x2 = s->x1;
-  s->x1 = x;
-  s->y2 = s->y1;
-  s->y1 = y;
-  return y;
-}
 
 // Which built-in microphone is used. In game audio mode the audio session isn't in call mode (Apple's call processing
 // would turn the game down), and with sound from the phone's speaker iOS then records from the back microphone, the
@@ -727,9 +698,8 @@ enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
 
 @implementation PhoneFixes {
   size_t _rate;
-  Biquad _hiss;
-  BiquadState _hissState[kFixChannels][2];
-  float _ring[kFixChannels][kFixMaxBlock * (kFixDelayBlocks + 1)];
+  MicFilter _hiss[kFixChannels][2];
+  float _ring[kFixChannels][kFixMaxBlock * kFixDelayBlocks];
   size_t _write;
   float _gain, _step;
   BOOL _delaying;
@@ -756,8 +726,8 @@ enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
   const size_t rate = frames * 100; // blocks are 10 ms
   if (rate != _rate) {
     _rate = rate;
-    _hiss = biquad(NO, MIN(6500.0, rate * 0.45), rate);
-    memset(_hissState, 0, sizeof(_hissState));
+    const MicFilter filter = mic_filter_make(NO, MIN(6500.0, rate * 0.45), rate);
+    for (size_t c = 0; c < kFixChannels; c++) _hiss[c][0] = _hiss[c][1] = filter;
     memset(_ring, 0, sizeof(_ring));
     _write = 0;
     _gain = 1;
@@ -769,22 +739,16 @@ enum { kFixDelayBlocks = 5, kFixChannels = 2, kFixMaxBlock = 960 };
   }
   _delaying = hushing;
   const float target = hushing && uptimeNs() < atomic_load(&gHushUntil) ? 0 : 1;
-  const size_t size = frames * (kFixDelayBlocks + 1);
-  const size_t read = (_write + size - kFixDelayBlocks * frames) % size;
+  const size_t size = frames * kFixDelayBlocks;
   float gain = _gain;
   for (size_t c = 0; c < channels; c++) {
     float *x = [audioBuffer rawBufferForChannel:c];
-    gain = _gain;
-    for (size_t i = 0; i < frames; i++) {
-      float y = x[i];
-      if (hiss) y = run(&_hiss, &_hissState[c][1], run(&_hiss, &_hissState[c][0], y));
-      if (hushing) {
-        _ring[c][(_write + i) % size] = y;
-        gain += (target - gain) * _step;
-        y = _ring[c][(read + i) % size] * gain;
-      }
-      x[i] = y;
+    if (hiss) {
+      mic_filter_cut(&_hiss[c][0], x, frames);
+      mic_filter_cut(&_hiss[c][1], x, frames);
     }
+    // Each channel starts the same fade. Swap in place with the oldest 10 ms slot.
+    if (hushing) gain = mic_gate_rs_process(x, &_ring[c][_write], (int)frames, _gain, target, _step, _step);
   }
   _gain = hushing ? gain : 1;
   if (hushing) _write = (_write + frames) % size;
@@ -982,10 +946,7 @@ static void askForDfn(int engine) {
 static int dfnFilter(void *ctx, float *frame) {
   DfnUse *use = ctx;
   if (use->box == NULL || use->box->model != use->wanted) return 0;
-  for (int i = 0; i < 480; i++) frame[i] *= 1.0f / 32768;
-  const float snr = dfn_process(use->box->dfn, frame, frame);
-  for (int i = 0; i < 480; i++) frame[i] *= 32768;
-  return snr == snr; // NaN: it failed (the frame is as it was)
+  return dfn_process_mic(use->box->dfn, frame, 0);
 }
 
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
@@ -998,9 +959,8 @@ static int dfnFilter(void *ctx, float *frame) {
   int _usedStrength;    // what the gate and RNNoise were last set up for (on the audio thread)
   MicDenoise _denoise;
   size_t _rate;
-  Biquad _lowCut, _voiceLow, _voiceHigh;
-  BiquadState _lowCutState[kMaxChannels], _voiceLowState, _voiceHighState;
-  float _ring[kMaxChannels][kMaxBlock * (kDelayBlocks + 1)];
+  MicFilter _lowCut[kMaxChannels], _voiceLow, _voiceHigh;
+  float _ring[kMaxChannels][kMaxBlock * kDelayBlocks];
   size_t _write;
   int _above, _hold;
   BOOL _open;
@@ -1169,12 +1129,9 @@ static int dfnFilter(void *ctx, float *frame) {
 
 - (void)setUpForRate:(size_t)rate {
   _rate = rate;
-  _lowCut = biquad(YES, 120, rate);
-  _voiceLow = biquad(YES, 200, rate);
-  _voiceHigh = biquad(NO, 4000, rate);
-  memset(_lowCutState, 0, sizeof(_lowCutState));
-  memset(&_voiceLowState, 0, sizeof(_voiceLowState));
-  memset(&_voiceHighState, 0, sizeof(_voiceHighState));
+  for (size_t c = 0; c < kMaxChannels; c++) _lowCut[c] = mic_filter_make(YES, 120, rate);
+  _voiceLow = mic_filter_make(YES, 200, rate);
+  _voiceHigh = mic_filter_make(NO, 4000, rate);
   memset(_ring, 0, sizeof(_ring));
   _write = 0;
   _above = 0;
@@ -1282,8 +1239,7 @@ static int dfnFilter(void *ctx, float *frame) {
 
   // 1. The low cut.
   for (size_t c = 0; c < channels; c++) {
-    float *x = data[c];
-    for (size_t i = 0; i < frames; i++) x[i] = run(&_lowCut, &_lowCutState[c], x[i]);
+    mic_filter_cut(&_lowCut[c], data[c], frames);
   }
 
   // 1b. Strong: the declicker (clicks and taps), on the first channel.
@@ -1297,13 +1253,8 @@ static int dfnFilter(void *ctx, float *frame) {
   }
 
   // How much of what's left is in the voice's range (on the first channel).
-  double all = 0, voice = 0;
-  for (size_t i = 0; i < frames; i++) {
-    const float y = data[0][i];
-    const float v = run(&_voiceHigh, &_voiceHighState, run(&_voiceLow, &_voiceLowState, y));
-    all += (double)y * y;
-    voice += (double)v * v;
-  }
+  double all = 0;
+  const double voice = mic_filter_band(&_voiceLow, &_voiceHigh, data[0], frames, &all);
   const float voiceLevel = sqrtf((float)(voice / frames));
   const BOOL voiceLike = voiceLevel > _openLevel && all > 0 && voice / all > kVoiceShare &&
                          (!denoised || _denoise.vad >= kVoiceChance[_usedStrength]);
@@ -1322,22 +1273,13 @@ static int dfnFilter(void *ctx, float *frame) {
   }
 
   // 4. Into the delay line; out comes the block from 20 ms ago, faded in or out.
-  const size_t size = frames * (kDelayBlocks + 1);
-  const size_t read = (_write + size - kDelayBlocks * frames) % size;
   const float target = _open ? 1 : 0;
   float gain = _gain;
   for (size_t c = 0; c < channels; c++) {
-    float *x = data[c];
-    float *ring = _ring[c];
-    gain = _gain;
-    for (size_t i = 0; i < frames; i++) {
-      ring[(_write + i) % size] = x[i];
-      gain += (target - gain) * (target > gain ? _attack : _release);
-      x[i] = ring[(read + i) % size] * gain;
-    }
+    gain = mic_gate_rs_process(data[c], _ring[c] + _write, (int)frames, _gain, target, _attack, _release);
   }
   _gain = gain;
-  _write = (_write + frames) % size;
+  _write = (_write + frames) % (kDelayBlocks * frames);
   // A second channel the voice engine has but this doesn't clean: send it silent rather than raw.
   for (size_t c = channels; c < audioBuffer.channels; c++) {
     memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));

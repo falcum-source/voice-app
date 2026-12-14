@@ -23,6 +23,8 @@ class VisibleTimer {
   late bool _shown;
   Timer? _timer;
 
+  bool get running => _timer != null;
+
   set shown(bool value) {
     if (_shown == value) return;
     _shown = value;
@@ -42,5 +44,6 @@ class VisibleTimer {
   void dispose() {
     _active.removeListener(_sync);
     _timer?.cancel();
+    _timer = null;
   }
 }

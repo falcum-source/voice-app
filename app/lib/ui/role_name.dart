@@ -206,7 +206,7 @@ class MemberName extends StatelessWidget {
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
     // Their talking streak (3 days or more in a row): from the server's member list, else as last seen elsewhere.
-    final member = group?.members.where((m) => m.id == userId).firstOrNull;
+    final member = group?.memberById(userId);
     final streak = member != null && member.streak > 0 ? member.streak : AppScope.of(context).streakOf(userId);
     if (iconRole == null && streak <= 0) return text;
     final size = (style?.fontSize ?? 14) * 1.2;

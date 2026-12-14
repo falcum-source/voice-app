@@ -14,7 +14,7 @@ import java.util.Map;
 
 /**
  * Runs the app's own noise suppression ({@link MicCleanupNative}; the "destinova/mic" channel's "set" call, from
- * lib/audio_mode.dart) and then {@link MicChain} on the microphone, after the voice engine's own clean-up and before
+ * lib/audio_mode.dart) and then the Rust chain (or {@link MicChain} as a fallback) on the microphone, after the voice engine's own clean-up and before
  * it's sent (the channel's "chain" call, from lib/mic_chain.dart, sets the chain up and changes it). Then, while you share
  * your screen, mixes in its sound ({@link ScreenSound}; "screenSound"), with your voice silenced while you're muted
  * ("voice": the microphone stays on to carry the screen's sound).
@@ -24,6 +24,12 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private final Object lock = new Object();
   private MicChain.Settings settings = new MicChain.Settings();
   private MicChain chain;
+  private boolean restartChain = true;
+
+  private MicChainPlugin() {
+    MicCleanupNative.setChain(settings); // prepare the native chain before the first audio callback
+  }
+
   private float[] block = new float[960];
   private AudioProcessingController attachedTo;
   private final ScreenSound screenSound = new ScreenSound();
@@ -104,6 +110,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     s.compRatio = num(map, "compRatio", s.compRatio);
     synchronized (lock) {
       settings = s;
+      MicCleanupNative.setChain(s);
       if (chain != null) chain.set(s);
     }
   }
@@ -162,6 +169,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void initialize(int sampleRateHz, int numChannels) {
     synchronized (lock) {
       chain = null;
+      restartChain = true;
       settleLocked();
     }
   }
@@ -170,6 +178,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   public void reset(int newRate) {
     synchronized (lock) {
       chain = null;
+      restartChain = true;
       settleLocked();
     }
   }
@@ -188,15 +197,28 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       }
       lastSound = now;
       final float rate = numFrames * 100f; // blocks are 10 ms
-      if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
-      final FloatBuffer samples = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer();
-      if (samples.capacity() < numFrames) return;
+      if (buffer.remaining() < numFrames * 4 || buffer.isReadOnly()) return;
+      buffer.order(ByteOrder.nativeOrder());
+      int flags = MicCleanupNative.processDirect(buffer, numFrames, restartChain);
+      if (flags >= 0) {
+        restartChain = false;
+        if ((flags & MicCleanupNative.CLEANED) != 0) settling = false;
+        // The usual call needs neither a FloatBuffer view nor a round trip
+        // through a Java array. Check mute and capture after native processing.
+        if ((flags & MicCleanupNative.CHAINED) != 0 && !settling && voice
+            && !StreamSound.needsTap() && !screenSound.active()) return;
+      }
+      final FloatBuffer samples = buffer.asFloatBuffer();
       samples.get(block, 0, numFrames);
-      // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
-      // removal needs no learning, and its gate starts closed), so your voice isn't held back then.
-      final boolean cleaned = MicCleanupNative.clean(block, numFrames);
-      chain.process(block, numFrames);
-      if (cleaned) {
+      if (flags < 0) {
+        flags = MicCleanupNative.process(block, numFrames, restartChain);
+        restartChain = false;
+      }
+      if ((flags & MicCleanupNative.CHAINED) == 0) {
+        if (chain == null || chain.rate() != rate) chain = new MicChain(rate, 32768f, settings);
+        chain.process(block, numFrames);
+      }
+      if ((flags & MicCleanupNative.CLEANED) != 0) {
         settling = false;
       } else {
         settle(numFrames);

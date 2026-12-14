@@ -25,5 +25,6 @@ if ($theirs -notmatch 'class ApplicationLoopbackCapturer : public LoopbackCaptur
 }
 $ours = Join-Path $PSScriptRoot '..\native\flutter_webrtc'
 Copy-Item (Join-Path $ours 'application_loopback_capturer.h') $header -Force
+Copy-Item (Join-Path $ours 'loopback_buffer.h') (Join-Path $windows 'loopback_buffer.h') -Force
 Copy-Item (Join-Path $ours 'application_loopback_capturer.cc') (Join-Path $windows 'application_loopback_capturer.cc') -Force
 Write-Host "Screen sound: the apps on the call's output device (native/flutter_webrtc)."

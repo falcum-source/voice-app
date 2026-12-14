@@ -27,16 +27,9 @@ import java.util.Map;
 final class ScreenSound {
   private static final String TAG = "ScreenSound";
   private static final int RATE = 48000;
-  /** Shared screen sound is turned down a little under the voice. */
-  private static final float GAIN = 0.6f;
-
-  private final Object lock = new Object();
-  private final float[] ring = new float[RATE]; // 1 s, mono, 16-bit values held as floats (as the voice engine's)
-  private long written;
-  private double readAt;
+  private volatile ScreenAudioRing active;
   private AudioRecord record;
   private Thread thread;
-  private volatile boolean running;
 
   /** Starts recording the shared screen's sound; false where it can't (older Android, no projection, no permission). */
   boolean start(Context context) {
@@ -73,14 +66,11 @@ final class ScreenSound {
         made.release();
         return false;
       }
-      made.startRecording();
-      synchronized (lock) {
-        written = 0;
-        readAt = 0;
-      }
       record = made;
-      running = true;
-      thread = new Thread(this::readLoop, "ScreenSound");
+      made.startRecording();
+      final ScreenAudioRing session = new ScreenAudioRing();
+      active = session;
+      thread = new Thread(() -> readLoop(made, session), "ScreenSound");
       thread.setPriority(Thread.MAX_PRIORITY);
       thread.start();
       return true;
@@ -92,7 +82,15 @@ final class ScreenSound {
   }
 
   void stop() {
-    running = false;
+    active = null;
+    final AudioRecord r = record;
+    record = null;
+    if (r != null) {
+      try {
+        r.stop(); // unblock read before joining the capture thread
+      } catch (Exception ignored) {
+      }
+    }
     final Thread t = thread;
     thread = null;
     if (t != null) {
@@ -102,58 +100,23 @@ final class ScreenSound {
         Thread.currentThread().interrupt();
       }
     }
-    final AudioRecord r = record;
-    record = null;
-    if (r != null) {
-      try {
-        r.stop();
-      } catch (Exception ignored) {
-      }
-      r.release();
-    }
-    synchronized (lock) {
-      written = 0;
-      readAt = 0;
+    if (r != null) r.release();
+  }
+
+  private void readLoop(AudioRecord source, ScreenAudioRing session) {
+    final short[] buffer = new short[RATE / 100 * 2];
+    while (active == session) {
+      final int n = source.read(buffer, 0, buffer.length);
+      if (n < 0) break;
+      if (n > 0) session.write(buffer, n);
     }
   }
 
-  private void readLoop() {
-    final short[] buffer = new short[RATE / 100 * 2]; // 10 ms, stereo
-    while (running) {
-      final AudioRecord r = record;
-      if (r == null) break;
-      final int n = r.read(buffer, 0, buffer.length);
-      if (n <= 0) {
-        if (n < 0) break;
-        continue;
-      }
-      synchronized (lock) {
-        for (int i = 0; i + 1 < n; i += 2) {
-          ring[(int) (written % ring.length)] = (buffer[i] + buffer[i + 1]) * 0.5f;
-          written++;
-        }
-      }
-    }
-  }
+  boolean active() { return active != null; }
 
-  /** Adds the next 10 ms of the screen's sound (at the voice engine's [rate]) to [block]. */
   void mixInto(float[] block, int frames, int rate) {
-    if (!running) return;
-    synchronized (lock) {
-      // Kept about 50 ms behind what's recorded: enough to never run dry, little enough not to lag the picture.
-      if (readAt > written || written - readAt > RATE / 5) readAt = Math.max(0, written - RATE / 20);
-      final double step = (double) RATE / rate;
-      for (int i = 0; i < frames; i++) {
-        final long at = (long) readAt;
-        if (at + 1 >= written) break; // nothing more yet: the rest stays as it is
-        final float f = (float) (readAt - at);
-        final float a = ring[(int) (at % ring.length)];
-        final float b = ring[(int) ((at + 1) % ring.length)];
-        final float v = block[i] + (a + (b - a) * f) * GAIN;
-        block[i] = Math.max(-32768f, Math.min(32767f, v));
-        readAt += step;
-      }
-    }
+    final ScreenAudioRing session = active;
+    if (session != null) session.mixInto(block, frames, rate);
   }
 
   /**

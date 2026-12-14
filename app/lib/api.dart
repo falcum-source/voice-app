@@ -1373,7 +1373,7 @@ class Group {
   /// Where someone is: 0 for the owner, else their highest role's place in [roles] (+1); people with no role are last.
   int rankOf(String userId) {
     if (userId == ownerId) return 0;
-    final member = members.where((m) => m.id == userId).firstOrNull;
+    final member = memberById(userId);
     if (member == null) return 1 << 30;
     for (final (i, r) in roles.indexed) {
       if (member.roleIds.contains(r.id)) return i + 1;
@@ -1394,6 +1394,10 @@ class Group {
 
   /// Only the owner gets these.
   final ServerSettings? settings;
+
+  // Server updates replace the group. Build this index only for groups whose members are displayed.
+  late final _membersById = {for (final member in members) member.id: member};
+  User? memberById(String id) => _membersById[id];
 
   /// Nicknames by username, for members who set one.
   late final Map<String, String> _nicknames = {
@@ -1416,14 +1420,22 @@ class Group {
 
   /// The icon shown next to someone's name: their highest role that has one.
   Role? iconRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (r.hasIcon && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   /// Someone's highest role that colours names (not [Role.plain]), whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => !r.plain).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (!r.plain && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   final String id;
@@ -2004,6 +2016,7 @@ class ChannelPage {
     required this.members,
     this.chatId,
     this.raw,
+    this.serverText,
     this.readSeq,
     this.slowMode = 0,
     this.slowModeExempt = false,
@@ -2032,6 +2045,10 @@ class ChannelPage {
   /// The page as the server sent it, to keep on the device (see ChatCache).
   final Map<String, dynamic>? raw;
 
+  /// Original JSON for comparing server pages without serialising every message again.
+  /// Private chats must compare the decrypted contents instead.
+  final String? serverText;
+
   /// 'server' for a server's channel, 'dm' for a DM, 'group' for a group chat.
   final String kind;
   final List<ChatMessage> messages;
@@ -2040,7 +2057,8 @@ class ChannelPage {
   final List<String> typing;
   final List<ReadMark> reads;
   final int members;
-  factory ChannelPage.fromJson(Map<String, dynamic> json) => ChannelPage(
+  factory ChannelPage.fromJson(Map<String, dynamic> json, {String? serverText}) => ChannelPage(
+    serverText: serverText,
     name: (json['channel'] as Map<String, dynamic>)['name'] as String,
     kind: (json['channel'] as Map<String, dynamic>)['kind'] as String? ?? 'server',
     messages: [for (final m in json['messages'] as List) ChatMessage.fromJson(m as Map<String, dynamic>)],
@@ -2096,7 +2114,7 @@ class VoicePass {
 }
 
 class Api {
-  Api(this.baseUrl, {this.token, this.device = '', SharedPreferences? prefs}) : e2ee = E2ee(prefs) {
+  Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs}) : e2ee = E2ee(prefs) {
     e2ee.send = _send;
   }
 
@@ -2109,7 +2127,12 @@ class Api {
 
   /// The server address. In the browser version it's the site the page came from.
   String baseUrl;
-  String? token;
+  String? _token;
+  String? get token => _token;
+  set token(String? value) {
+    if (value != _token) _lastDms = null;
+    _token = value;
+  }
 
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
@@ -2120,6 +2143,7 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
+    void Function(String)? onText,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token;
@@ -2151,7 +2175,9 @@ class Api {
     }
     Map<String, dynamic> json = {};
     try {
-      json = jsonDecode(response.body) as Map<String, dynamic>;
+      final text = response.body;
+      json = jsonDecode(text) as Map<String, dynamic>;
+      onText?.call(text);
     } catch (_) {}
     if (response.statusCode >= 400) {
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
@@ -2631,10 +2657,17 @@ class Api {
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
+  // These polls compare the entire response. Preserve the decoded JSON for
+  // name updates and model construction, and reuse its original text.
+  Future<(Map<String, dynamic>, String)> _pollList(String path) async {
+    String? text;
+    final json = await _send('GET', path, null, const Duration(seconds: 15), null, (body) => text = body);
+    return (json, text ?? '{}');
+  }
+
   /// Your servers, and the answer as text (for the poll to tell whether anything changed).
   Future<(List<GroupSummary>, String)> groups() async {
-    final json = await _send('GET', '/api/groups');
-    final raw = jsonEncode(json);
+    final (json, raw) = await _pollList('/api/groups');
     return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
   }
   Future<Group> group(String id) async =>
@@ -3017,8 +3050,8 @@ class Api {
 
   /// Your friends and requests, and the answer as text (as for [groups]).
   Future<(Friends, String)> friends() async {
-    final json = await _send('GET', '/api/friends');
-    return (Friends.fromJson(json), jsonEncode(json));
+    final (json, raw) = await _pollList('/api/friends');
+    return (Friends.fromJson(json), raw);
   }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
@@ -3316,11 +3349,14 @@ class Api {
       if (before != null) 'before=$before',
       if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
     ].join('&');
+    String? text;
     final json = await _send(
       'GET',
       '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
       null,
       Duration(seconds: mark != null ? 45 : 15),
+      null,
+      (body) => text = body,
     );
     final channel = json['channel'] as Map<String, dynamic>;
     if (channel['kind'] != 'server' && channel['groupId'] is String) {
@@ -3329,7 +3365,7 @@ class Api {
       unawaited(e2ee.check(chatId));
       await e2ee.openMessages(chatId, json['messages'] as List? ?? const []);
     }
-    return ChannelPage.fromJson(json);
+    return ChannelPage.fromJson(json, serverText: channel['kind'] == 'server' && before == null ? text : null);
   }
 
   /// The key to lock a message or picture for [channelId] with: null for a server's channel, or a conversation that
@@ -3685,19 +3721,23 @@ class Api {
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
   /// them), and the answer as text before it's opened (as for [groups]).
   Future<(List<DmChat>, List<DmChat>, String)> dms() async {
-    final json = await _send('GET', '/api/dms');
-    final raw = jsonEncode(json);
+    final session = token;
+    final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
     // conversation's last message again.
     final last = _lastDms;
-    if (last != null && last.$3 == raw) return last;
+    if (session == token && last != null && last.$3 == raw) return last;
     final made = (
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
     );
     // One that couldn't be opened yet (its key comes later) is opened again next time.
-    _lastDms = [...made.$1, ...made.$2].any((d) => d.lastText == unreadableText) ? null : made;
+    if (session == token) {
+      final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
+          made.$2.any((d) => d.lastText == unreadableText);
+      _lastDms = unreadable ? null : made;
+    }
     return made;
   }
 

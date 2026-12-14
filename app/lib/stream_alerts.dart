@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'image_resources.dart';
 import 'state.dart' show builtInServer;
 
 /// One kind of alert: its key (as the extension names Streamlabs' events), where it comes from, and its text.
@@ -158,24 +159,21 @@ class StreamAlerts extends ChangeNotifier {
     }
     try {
       final codec = await ui.instantiateImageCodec(await File(path).readAsBytes());
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      final image = frame.image;
+      final image = await takeFirstFrame(codec);
+      final recorder = ui.PictureRecorder();
       final scale = math.min(1.0, 300 / math.max(image.width, image.height));
       final w = math.max(1, (image.width * scale).round()), h = math.max(1, (image.height * scale).round());
-      final recorder = ui.PictureRecorder();
-      ui.Canvas(recorder).drawImageRect(
-        image,
-        ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-        ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
-        ui.Paint()..filterQuality = ui.FilterQuality.high,
-      );
-      image.dispose();
-      final picture = recorder.endRecording();
-      final small = await picture.toImage(w, h);
-      picture.dispose();
-      final png = await small.toByteData(format: ui.ImageByteFormat.png);
-      small.dispose();
+      try {
+        ui.Canvas(recorder).drawImageRect(
+          image,
+          ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          ui.Paint()..filterQuality = ui.FilterQuality.high,
+        );
+      } finally {
+        image.dispose();
+      }
+      final png = await drawingBytes(recorder, w, h);
       if (png == null) return false;
       await file.writeAsBytes(png.buffer.asUint8List());
       hasPicture = true;

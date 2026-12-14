@@ -15,6 +15,26 @@
     .then(r => { if (!r.ok) throw new Error('RNNoise ' + r.status); return r.arrayBuffer(); })
     .catch(e => { wasm = undefined; throw e; });
 
+  // Compile alongside RNNoise. Never delay opening the mic for an optional accelerator.
+  let voiceModule, loadingVoice;
+  function prepareVoice() {
+    loadingVoice ??= fetch(new URL('mic-chain.wasm', here))
+      .then(r => { if (!r.ok) throw new Error('Voice ' + r.status); return r.arrayBuffer(); })
+      .then(bytes => WebAssembly.compile(bytes))
+      .then(module => { voiceModule = module; })
+      .catch(() => { loadingVoice = undefined; });
+  }
+
+  function voiceNode(context, settings) {
+    const create = processorOptions => new AudioWorkletNode(context, 'destinova-voice',
+      { processorOptions, channelCount: 1, channelCountMode: 'explicit' });
+    if (voiceModule) {
+      try { return create({ ...settings, rustModule: voiceModule }); }
+      catch (_) { /* Some engines cannot clone a WebAssembly.Module into the worklet. */ }
+    }
+    return create(settings);
+  }
+
   // The gate for each strength, in dB of the cleaned-up sound: it opens when you speak (for at least minBlocks × 2.7 ms,
   // so key presses don't open it) and closes holdMs after you stop.
   const GATES = {
@@ -47,6 +67,7 @@
   window.destinovaNoise = {
     /** Cleans up [track] (a microphone MediaStreamTrack); resolves to the track to send instead. */
     async start(track, settings) {
+      prepareVoice();
       const binary = await loadWasm();
       const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); // RNNoise works at 48 kHz
       try {
@@ -54,8 +75,7 @@
         await context.audioWorklet.addModule(new URL('gate-worklet.js', here));
         await context.audioWorklet.addModule(new URL('voice-worklet.js', here));
         const source = context.createMediaStreamSource(new MediaStream([track]));
-        const voice = new AudioWorkletNode(context, 'destinova-voice',
-          { processorOptions: settings?.chain ?? {}, channelCount: 1, channelCountMode: 'explicit' });
+        const voice = voiceNode(context, settings?.chain ?? {});
         const strength = strengthOf(settings);
         const gate = new AudioWorkletNode(context, 'destinova-gate',
           { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });

@@ -4008,7 +4008,7 @@ class VoiceController extends ChangeNotifier {
     final room = _room;
     if (room == null || _measuring) return;
     final timer = _phoneLevels;
-    bool stale() => _room != room || (isIOS && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
+    bool stale() => _room != room || (isPhone && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
     if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
@@ -4124,7 +4124,7 @@ class VoiceController extends ChangeNotifier {
     final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 250);
     final interval = Duration(milliseconds: every);
     void read() => unawaited(_measureLevels());
-    if (isIOS) {
+    if (isPhone) {
       _phoneLevels?.dispose();
       _phoneLevels = VisibleTimer(windowActive, interval, read, initialVisibility: _callViews > 0, onPause: () {
         _energy.clear();

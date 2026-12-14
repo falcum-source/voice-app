@@ -170,6 +170,51 @@ private extension SampleHandler {
     }
 }
 
+#if canImport(DestinovaBroadcastAudio)
+import DestinovaBroadcastAudio
+
+// Borrow ReplayKit's audio only while the list is valid. Other channel layouts
+// and incomplete buffers still go through the Swift reader.
+private func withBroadcastPCM(_ sample: CMSampleBuffer, _ use: (inout BroadcastPCM, Double) -> Void) -> Bool {
+    guard let description = CMSampleBufferGetFormatDescription(sample),
+          let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+          format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate >= 1, format.mSampleRate.isFinite,
+          format.mChannelsPerFrame == 1 || format.mChannelsPerFrame == 2 else { return false }
+    let frames = CMSampleBufferGetNumSamples(sample)
+    let flags = format.mFormatFlags
+    let floating = flags & kAudioFormatFlagIsFloat != 0
+    let planar = flags & kAudioFormatFlagIsNonInterleaved != 0
+    let stereo = format.mChannelsPerFrame == 2
+    let bytes = floating ? 4 : 2
+    let stride = stereo && !planar ? bytes * 2 : bytes
+    guard frames > 0, format.mBitsPerChannel == bytes * 8 else { return false }
+    var used = false
+    do {
+        try sample.withAudioBufferList { list, _ in
+            guard let first = list.first, let data = first.mData,
+                  frames <= Int(first.mDataByteSize) / stride else { return }
+            let left = data.assumingMemoryBound(to: UInt8.self)
+            var right: UnsafePointer<UInt8>?
+            if stereo {
+                if planar {
+                    guard list.count > 1, let other = list[1].mData,
+                          frames <= Int(list[1].mDataByteSize) / bytes else { return }
+                    right = UnsafePointer(other.assumingMemoryBound(to: UInt8.self))
+                } else {
+                    right = UnsafePointer(left + bytes)
+                }
+            }
+            var input = BroadcastPCM(left: UnsafePointer(left), right: right, stride: stride,
+                                     frames: frames, floating: floating ? 1 : 0,
+                                     bigEndian: flags & kAudioFormatFlagIsBigEndian != 0 ? 1 : 0)
+            use(&input, format.mSampleRate)
+            used = true
+        }
+    } catch { return used }
+    return used
+}
+#endif
+
 /// The sound of the apps on screen (games, videos, music), handed to the app to go out with the shared screen: in a
 /// file both map in the shared app group (read by ScreenSoundMixer in app/ios/Runner/MicCleanup.m). Its layout: the
 /// count of samples written so far (a 64-bit number, set after the samples), then a ring of `ring` samples: mono,
@@ -202,6 +247,14 @@ final class AppSound {
     }
 
     func write(_ sampleBuffer: CMSampleBuffer) {
+        #if canImport(DestinovaBroadcastAudio)
+        if withBroadcastPCM(sampleBuffer, { pcm, rate in
+            let ring = (map + MemoryLayout<UInt64>.size).assumingMemoryBound(to: Float.self)
+            written = broadcast_write(&pcm, ring, written, rate / AppSound.rate, &phase, &last)
+            OSMemoryBarrier()
+            map.storeBytes(of: written, as: UInt64.self)
+        }) { return }
+        #endif
         guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
               format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate > 0 else { return }
@@ -222,11 +275,13 @@ final class AppSound {
                 func sample(_ buffer: AudioBuffer, _ index: Int) -> Float {
                     guard let data = buffer.mData else { return 0 }
                     if isFloat {
-                        var raw = data.load(fromByteOffset: index * 4, as: UInt32.self)
+                        guard index < Int(buffer.mDataByteSize) / 4 else { return 0 }
+                        var raw = data.loadUnaligned(fromByteOffset: index * 4, as: UInt32.self)
                         if bigEndian { raw = raw.byteSwapped }
                         return Float(bitPattern: raw) * 32768
                     }
-                    var raw = data.load(fromByteOffset: index * 2, as: UInt16.self)
+                    guard index < Int(buffer.mDataByteSize) / 2 else { return 0 }
+                    var raw = data.loadUnaligned(fromByteOffset: index * 2, as: UInt16.self)
                     if bigEndian { raw = raw.byteSwapped }
                     return Float(Int16(bitPattern: raw))
                 }
@@ -1683,7 +1738,7 @@ final class StreamVoice {
     private var callSeenAt = 0.0
     private var callReadAt = -1.0
     // The extension's own microphone.
-    private var mic = [Float](repeating: 0, count: StreamVoice.ring)
+    private var mic: [Float] = []
     private var micWritten: UInt64 = 0
     private var micReadAt = -1.0
     // The volumes set in the app (0 to 2; stream_levels.json, read every two seconds while streaming).
@@ -1697,7 +1752,7 @@ final class StreamVoice {
         lock.unlock()
     }
     // Noise removal on the extension's microphone (out of voice): RNNoise on each 10 ms, collected here first.
-    private var pending: [Float] = []
+    private var pending = 0
     #if canImport(DestinovaStreamDenoise)
     private var denoise: OpaquePointer?
     #endif
@@ -1710,7 +1765,6 @@ final class StreamVoice {
         if clean {
             // One pass, as the app's own clean-up: two made the voice sound robotic.
             denoise = stream_denoise_create(1)
-            pending.reserveCapacity(480)
         }
         #endif
         let size = MemoryLayout<UInt64>.size + StreamVoice.ring * MemoryLayout<Float>.size
@@ -1732,23 +1786,32 @@ final class StreamVoice {
         #endif
     }
 
-    /// One 48 kHz sample of the extension's microphone into the ring, through the noise removal when it's on.
-    private func putMic(_ sample: Float) {
-        #if canImport(DestinovaStreamDenoise)
-        if let denoise = denoise {
-            pending.append(sample)
-            guard pending.count >= 480 else { return }
-            pending.withUnsafeMutableBufferPointer { stream_denoise_process(denoise, $0.baseAddress, 480) }
-            for cleaned in pending {
-                mic[Int(micWritten % UInt64(StreamVoice.ring))] = cleaned
-                micWritten += 1
+    // Fill the ring directly. With RNNoise, publish only complete, cleaned
+    // 10 ms blocks. The 48000-sample ring holds exactly 100 such blocks.
+    private func appendMic(_ fill: (UnsafeMutablePointer<Float>, Int) -> Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        if mic.isEmpty { mic = [Float](repeating: 0, count: StreamVoice.ring) }
+        mic.withUnsafeMutableBufferPointer { samples in
+            while true {
+                let start = Int(micWritten % UInt64(StreamVoice.ring))
+                let target = samples.baseAddress! + start
+                #if canImport(DestinovaStreamDenoise)
+                if let denoise = denoise {
+                    pending += fill(target + pending, 480 - pending)
+                    if pending < 480 { break }
+                    stream_denoise_process(denoise, target, 480)
+                    micWritten += 480
+                    pending = 0
+                    continue
+                }
+                #endif
+                let room = StreamVoice.ring - start
+                let count = fill(target, room)
+                micWritten += UInt64(count)
+                if count < room { break }
             }
-            pending.removeAll(keepingCapacity: true)
-            return
         }
-        #endif
-        mic[Int(micWritten % UInt64(StreamVoice.ring))] = sample
-        micWritten += 1
     }
 
     /// Sound as 16-bit values held as floats, one array per channel (at most two).
@@ -1800,63 +1863,91 @@ final class StreamVoice {
 
     /// The extension's own microphone: kept at 48 kHz, mono.
     func microphone(_ sampleBuffer: CMSampleBuffer) {
-        guard wanted, let got = StreamVoice.samples(sampleBuffer), let first = got.channels.first else { return }
+        guard wanted else { return }
+        var t = 0.0
+        #if canImport(DestinovaBroadcastAudio)
+        if withBroadcastPCM(sampleBuffer, { pcm, rate in
+            let step = rate / StreamVoice.rate
+            appendMic { broadcast_mic(&pcm, $0, $1, &t, step) }
+        }) { return }
+        #endif
+        guard let got = StreamVoice.samples(sampleBuffer), let first = got.channels.first else { return }
         let second = got.channels.count > 1 ? got.channels[1] : first
         let step = got.rate / StreamVoice.rate
+        appendMic { output, room in
+            var count = 0
+            while count < room && t < Double(first.count) {
+                let i = Int(t), f = Float(t - Double(i))
+                let j = min(i + 1, first.count - 1)
+                let a = (first[i] + second[i]) * 0.5, b = (first[j] + second[j]) * 0.5
+                output[count] = a + (b - a) * f
+                count += 1
+                t += step
+            }
+            return count
+        }
+    }
+
+    // Select the cleaned call when it has published samples within the last
+    // three seconds. Keep the chosen ring and its cursor under the same lock.
+    private func withVoice(_ use: (UnsafePointer<Float>?, UInt64, inout Double, Float, Float) -> Void) {
         lock.lock()
         defer { lock.unlock() }
-        // To 48 kHz with straight lines between samples (picking the nearest one roughened the voice).
-        var t = 0.0
-        let count = first.count
-        while t < Double(count) {
-            let i = Int(t), f = Float(t - Double(i))
-            let j = min(i + 1, count - 1)
-            let a = (first[i] + second[i]) * 0.5, b = (first[j] + second[j]) * 0.5
-            putMic(a + (b - a) * f)
-            t += step
+        if wanted, let map = map {
+            let now = ProcessInfo.processInfo.systemUptime
+            let written = map.load(as: UInt64.self)
+            if written != callSeen {
+                callSeen = written
+                callSeenAt = now
+            }
+            if callSeenAt > 0, now - callSeenAt < 3 {
+                let ring = (map + MemoryLayout<UInt64>.size).assumingMemoryBound(to: Float.self)
+                use(UnsafePointer(ring), written, &callReadAt, soundGain, voiceGain)
+                return
+            }
+        }
+        if wanted && micWritten > 0 {
+            mic.withUnsafeBufferPointer { use($0.baseAddress, micWritten, &micReadAt, soundGain, voiceGain) }
+        } else {
+            if wanted { micReadAt = 0 } // The original empty-ring read starts at zero.
+            var unused = -1.0
+            use(nil, 0, &unused, soundGain, voiceGain)
         }
     }
 
     /// The phone's sound in [sampleBuffer] with your voice added, as a new buffer for the same moment (16-bit stereo
     /// at the same rate); nil when it can't be read (the caller then sends it as it is).
     func mixed(into sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        #if canImport(DestinovaBroadcastAudio)
+        var result: CMSampleBuffer?
+        if withBroadcastPCM(sampleBuffer, { pcm, rate in
+            result = StreamVoice.buffer(frames: pcm.frames, rate: rate, at: time) { output in
+                withVoice { ring, written, cursor, sound, voice in
+                    cursor = broadcast_mix(&pcm, output, ring, written, cursor, StreamVoice.rate / rate, sound, voice)
+                }
+            }
+        }) { return result }
+        #endif
         guard let got = StreamVoice.samples(sampleBuffer), let left = got.channels.first else { return nil }
         let right = got.channels.count > 1 ? got.channels[1] : left
         let frames = left.count
         var voice = [Float](repeating: 0, count: frames)
-        lock.lock()
-        let voiceGain = self.voiceGain, soundGain = self.soundGain
-        lock.unlock()
-        if wanted {
-            lock.lock()
-            let step = StreamVoice.rate / got.rate
-            let now = ProcessInfo.processInfo.systemUptime
-            var fromCall = false
-            if let map = map {
-                let written = map.load(as: UInt64.self)
-                if written != callSeen {
-                    callSeen = written
-                    callSeenAt = now
-                }
-                // The call's voice while the app has written some in the last few seconds; else the microphone here.
-                if callSeenAt > 0, now - callSeenAt < 3 {
-                    fromCall = true
-                    let ring = (map + MemoryLayout<UInt64>.size).assumingMemoryBound(to: Float.self)
-                    StreamVoice.read(&voice, written: written, readAt: &callReadAt, step: step) { ring[$0] }
-                }
+        var soundGain: Float = 1, voiceGain: Float = 1
+        withVoice { ring, written, cursor, sound, gain in
+            soundGain = sound
+            voiceGain = gain
+            if let ring = ring {
+                StreamVoice.read(&voice, written: written, readAt: &cursor, step: StreamVoice.rate / got.rate) { ring[$0] }
             }
-            if !fromCall {
-                StreamVoice.read(&voice, written: micWritten, readAt: &micReadAt, step: step) { mic[$0] }
+        }
+        return StreamVoice.buffer(frames: frames, rate: got.rate, at: time) { mix in
+            for i in 0..<frames {
+                let l = left[i] * soundGain + voice[i] * voiceGain, r = right[i] * soundGain + voice[i] * voiceGain
+                mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
+                mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
             }
-            lock.unlock()
         }
-        var mix = [Int16](repeating: 0, count: frames * 2)
-        for i in 0..<frames {
-            let l = left[i] * soundGain + voice[i] * voiceGain, r = right[i] * soundGain + voice[i] * voiceGain
-            mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
-            mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
-        }
-        return StreamVoice.buffer(mix, frames: frames, rate: got.rate, at: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
     }
 
     /// The next samples of a ring written at 48 kHz, read about 60 ms behind what's written.
@@ -1872,7 +1963,8 @@ final class StreamVoice {
         }
     }
 
-    private static func buffer(_ samples: [Int16], frames: Int, rate: Double, at time: CMTime) -> CMSampleBuffer? {
+    private static func buffer(frames: Int, rate: Double, at time: CMTime,
+                               fill: (UnsafeMutablePointer<Int16>) -> Void) -> CMSampleBuffer? {
         var description = AudioStreamBasicDescription(
             mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
@@ -1888,11 +1980,23 @@ final class StreamVoice {
             allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes, blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil, offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &block) == kCMBlockBufferNoErr, let block = block else { return nil }
-        let copied = samples.withUnsafeBytes { raw -> OSStatus in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+        // A newly allocated block normally has one contiguous segment. Fill
+        // it in place, retaining a copy path for fragmented backing storage.
+        var data: UnsafeMutablePointer<Int8>?
+        var contiguous = 0
+        if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &contiguous,
+                                       totalLengthOut: nil, dataPointerOut: &data) == kCMBlockBufferNoErr,
+           let data = data, contiguous >= bytes, Int(bitPattern: data) % MemoryLayout<Int16>.alignment == 0 {
+            fill(UnsafeMutableRawPointer(data).assumingMemoryBound(to: Int16.self))
+        } else {
+            var samples = [Int16](repeating: 0, count: frames * 2)
+            samples.withUnsafeMutableBufferPointer { fill($0.baseAddress!) }
+            let copied = samples.withUnsafeBytes { raw in
+                CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block,
+                                              offsetIntoDestination: 0, dataLength: bytes)
+            }
+            guard copied == kCMBlockBufferNoErr else { return nil }
         }
-        guard copied == kCMBlockBufferNoErr else { return nil }
         var made: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: frames,

@@ -27,7 +27,8 @@ import com.pedro.encoder.input.sources.audio.AudioSource
 class StreamSound(private val context: Context, private val projection: MediaProjection?) : AudioSource() {
     @Volatile private var running = false
     private var threads = listOf<Thread>()
-    private val phone = Ring(2)
+    private val phone = PhoneRing()
+    private val voice = VoiceRing()
 
     override fun create(sampleRate: Int, isStereo: Boolean, echoCanceler: Boolean, noiseSuppressor: Boolean): Boolean {
         if (sampleRate != RATE || !isStereo) throw IllegalArgumentException("The stream's sound is 48 kHz stereo")
@@ -172,8 +173,9 @@ class StreamSound(private val context: Context, private val projection: MediaPro
 
     /// Every 10 ms by the clock: the phone's sound and your voice, handed to the stream's sound encoder.
     private fun mixLoop() {
-        val frames = RATE / 100
-        val mix = FloatArray(frames * 2)
+        val stereo = ShortArray(BLOCK * 2)
+        val mono = FloatArray(BLOCK)
+        var nativeMix = true
         var next = System.nanoTime()
         while (running) {
             next += 10_000_000L
@@ -187,24 +189,29 @@ class StreamSound(private val context: Context, private val projection: MediaPro
             } else if (wait < -200_000_000L) {
                 next = System.nanoTime() // far behind (the phone was busy): start again from now
             }
-            mix.fill(0f)
-            phone.addTo(mix, frames)
-            if (micOn) voice.addTo(mix, frames) else voice.clear()
-            val bytes = ByteArray(frames * 4)
-            for (i in mix.indices) {
-                val v = mix[i].coerceIn(-32768f, 32767f).toInt()
-                bytes[i * 2] = v.toByte()
-                bytes[i * 2 + 1] = (v shr 8).toByte()
+            phone.read(stereo)
+            if (micOn) voice.read(mono) else {
+                voice.clear()
+                mono.fill(0f)
+            }
+            // The encoder can retain the frame after this callback.
+            val bytes = ByteArray(BLOCK * 4)
+            if (nativeMix) nativeMix = MicCleanupNative.mixStream(stereo, mono, bytes)
+            if (!nativeMix) {
+                for (i in stereo.indices) {
+                    val v = (stereo[i] + mono[i / 2]).coerceIn(-32768f, 32767f).toInt()
+                    bytes[i * 2] = v.toByte()
+                    bytes[i * 2 + 1] = (v shr 8).toByte()
+                }
             }
             getMicrophoneData?.inputPCMData(Frame(bytes, 0, bytes.size, TimeUtils.getCurrentTimeMicro()))
         }
     }
 
-    /// Sound waiting to be mixed: [channels] interleaved, 48 kHz, 16-bit values held as floats. Read about 40 ms
-    /// behind what's written: enough not to run dry, little enough not to lag the picture.
-    private class Ring(private val channels: Int) {
-        private val data = FloatArray(RATE * channels) // 1 s
-        private var written = 0L // frames
+    // Each producer has its own lock. Copy the next 10 ms into the mixer's
+    // scratch arrays before mixing so neither producer waits for the encoder.
+    private abstract class Ring {
+        protected var written = 0L // frames
         private var readAt = -1L
 
         @Synchronized
@@ -213,46 +220,78 @@ class StreamSound(private val context: Context, private val projection: MediaPro
             readAt = -1
         }
 
+        // If the reader falls over 200 ms behind, resume 40 ms back.
+        protected inline fun readBlock(copy: (Int, Int, Int) -> Unit): Int {
+            if (written == 0L) return 0
+            if (readAt < 0 || written - readAt > CAPACITY) readAt = maxOf(0L, written - RATE / 25)
+            val count = minOf(BLOCK.toLong(), written - readAt).toInt()
+            val at = (readAt % CAPACITY).toInt()
+            val first = minOf(count, CAPACITY - at)
+            copy(at, 0, first)
+            if (first < count) copy(0, first, count - first)
+            readAt += count
+            return count
+        }
+    }
+
+    private class PhoneRing : Ring() {
+        private val data = ShortArray(CAPACITY * 2)
+
         @Synchronized
         fun write(samples: ShortArray, frames: Int) {
-            for (f in 0 until frames) {
-                val at = ((written % RATE) * channels).toInt()
-                for (c in 0 until channels) data[at + c] = samples[f * channels + c].toFloat()
-                written++
+            val at = (written % CAPACITY).toInt()
+            val first = minOf(frames, CAPACITY - at)
+            samples.copyInto(data, at * 2, 0, first * 2)
+            if (first < frames) samples.copyInto(data, 0, first * 2, frames * 2)
+            written += frames
+        }
+
+        @Synchronized
+        fun read(out: ShortArray) {
+            val count = readBlock { at, dest, n -> data.copyInto(out, dest * 2, at * 2, (at + n) * 2) }
+            if (count < BLOCK) out.fill(0, count * 2)
+        }
+    }
+
+    private class VoiceRing : Ring() {
+        private val data = FloatArray(CAPACITY)
+
+        @Synchronized
+        fun read(out: FloatArray) {
+            val count = readBlock { at, dest, n -> data.copyInto(out, dest, at, at + n) }
+            if (count < BLOCK) out.fill(0f, count)
+        }
+
+        @Synchronized
+        fun write(samples: ShortArray, frames: Int) {
+            var at = (written % CAPACITY).toInt()
+            for (i in 0 until frames) {
+                data[at++] = samples[i].toFloat()
+                if (at == CAPACITY) at = 0
             }
+            written += frames
         }
 
         /// Mono sound at [rate], brought to 48 kHz.
         @Synchronized
         fun writeMono(samples: FloatArray, frames: Int, rate: Int) {
-            if (channels != 1 || rate <= 0) return
+            if (rate <= 0) return
+            if (rate == RATE && frames <= CAPACITY) {
+                val at = (written % CAPACITY).toInt()
+                val first = minOf(frames, CAPACITY - at)
+                samples.copyInto(data, at, 0, first)
+                if (first < frames) samples.copyInto(data, 0, first, frames)
+                written += frames
+                return
+            }
             val out = frames.toLong() * RATE / rate
             for (j in 0 until out) {
                 val pos = j.toDouble() * rate / RATE
                 val i = pos.toInt().coerceAtMost(frames - 1)
                 val k = (i + 1).coerceAtMost(frames - 1)
                 val f = (pos - i).toFloat()
-                data[(written % RATE).toInt()] = samples[i] + (samples[k] - samples[i]) * f
+                data[(written % CAPACITY).toInt()] = samples[i] + (samples[k] - samples[i]) * f
                 written++
-            }
-        }
-
-        /// Adds the next [frames] to [out] (stereo, interleaved); what isn't there yet stays silent.
-        @Synchronized
-        fun addTo(out: FloatArray, frames: Int) {
-            if (written == 0L) return
-            if (readAt < 0 || written - readAt > RATE / 5) readAt = maxOf(0L, written - RATE / 25)
-            for (i in 0 until frames) {
-                if (readAt >= written) break
-                val at = ((readAt % RATE) * channels).toInt()
-                if (channels == 2) {
-                    out[i * 2] += data[at]
-                    out[i * 2 + 1] += data[at + 1]
-                } else {
-                    out[i * 2] += data[at]
-                    out[i * 2 + 1] += data[at]
-                }
-                readAt++
             }
         }
     }
@@ -260,8 +299,9 @@ class StreamSound(private val context: Context, private val projection: MediaPro
     companion object {
         private const val TAG = "StreamSound"
         const val RATE = 48000
+        private const val BLOCK = RATE / 100
+        private const val CAPACITY = RATE / 5
 
-        private val voice = Ring(1)
         @Volatile private var active: StreamSound? = null
 
         /// Whether you're in a voice room (MainActivity's "inVoice"): your voice then comes from the call.
@@ -270,11 +310,15 @@ class StreamSound(private val context: Context, private val projection: MediaPro
         /// Whether your voice goes on the stream (the stream's own mute).
         @Volatile @JvmStatic var micOn = true
 
+        @JvmStatic
+        fun needsTap(): Boolean = active != null && inVoice
+
         /// The call's microphone after its clean-up (MicChainPlugin.process): 10 ms, mono, at [rate].
         @JvmStatic
         fun tap(block: FloatArray, frames: Int, rate: Int) {
-            if (active == null || !inVoice) return
-            voice.writeMono(block, frames, rate)
+            val stream = active ?: return
+            if (!inVoice) return
+            stream.voice.writeMono(block, frames, rate)
         }
     }
 }

@@ -157,6 +157,15 @@ jobs:
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
       - run: flutter analyze
+      - name: Build and verify Rust audio and web modules
+        run: |
+          native/dfn/build-web.sh
+          node native/test/web_chain.cjs
+          bash native/test/run_rs.sh
+      - name: Compare native and web GIF colors with Dart
+        run: |
+          bash native/test/run_gif.sh
+          bash native/test/run_web_gif.sh
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
@@ -479,6 +488,9 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-android-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: Verify the Android microphone bridge and fallbacks
+        if: hashFiles('app/native/test/run_android_chain.sh') != ''
+        run: bash native/test/run_android_chain.sh
       - name: DeepFilterNet for Android
         if: hashFiles('app/native/dfn/build-apps.sh') != ''
         timeout-minutes: 30
@@ -993,6 +1005,8 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      - name: Compare broadcast PCM conversion with Swift
+        run: bash native/test/run_broadcast.sh
       - name: DeepFilterNet for the iPhone
         timeout-minutes: 30
         run: native/dfn/build-ios.sh
