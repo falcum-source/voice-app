@@ -51,6 +51,7 @@ import 'levels_view.dart';
 import 'link_card.dart';
 import 'poll_view.dart';
 import 'mention_suggestions.dart';
+import 'onboarding.dart' show showOnboarding;
 import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
@@ -3523,6 +3524,37 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (replyTo != null) replyTo = _currentReply(replyTo!);
     // A channel only some roles can write in: no message box, just why.
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
+    // Joined while the server has onboarding and haven't gone through it: a button to finish joining.
+    final onboardingGroup = _group;
+    if (here != null && !here.canSend && onboardingGroup != null && onboardingGroup.onboardingPending && onboardingGroup.hasOnboarding) {
+      final group = onboardingGroup;
+      return Container(
+        color: panelColor,
+        width: double.infinity,
+        child: BottomBarSafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Row(
+              children: [
+                const Icon(Icons.how_to_reg_outlined, size: 18, color: mutedText),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Read ${group.name}’s welcome and rules to start writing.',
+                    style: const TextStyle(color: mutedText),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => showOnboarding(context, AppScope.of(context), group),
+                  child: const Text('Finish joining'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (here != null && !here.canSend) {
       return Container(
         color: panelColor,

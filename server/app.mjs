@@ -975,6 +975,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId, snapshot) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
+      // The server's onboarding (apps from before ignore it).
+      ...onboardingOf(group, viewerId, mine.perms),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...soundboardOf(group.id),
       ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }),
@@ -1144,14 +1146,148 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const level = lq.of.get(group.id, user.id)?.level ?? 0;
     if (level > 0 && rq.settings.get(group.id)?.levels_on) giveLevelRoles(group.id, user.id, level);
     pq.grantMember.run(group.id, user.id);
+    // With onboarding on, they read the welcome, accept the rules and answer its questions before they can write.
+    if (oq.get.get(group.id)?.enabled) oq.start.run(group.id, user.id);
     const s = settingsJson(group.id);
     if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
   }
   function memberLeft(group, user) {
     rq.takeAll.run(group.id, user.id);
+    oq.forget.run(group.id, user.id);
     const s = settingsJson(group.id);
     if (s.goodbyeChannelId) chat.postNotice(s.goodbyeChannelId, user.id, 'leave', fill(s.goodbyeText, user, group));
   }
+
+  // ---------- Onboarding ----------
+  // What someone joining a server sees first (Server settings → Onboarding): a welcome (title, text, colour, the
+  // button's words), the rules to accept, and questions whose answers give roles (and so open the channels those roles
+  // see). While it's on, whoever joined and hasn't finished it can read but not write (see access in chat.mjs). They
+  // can go through it again later to change their answers.
+  const oq = {
+    get: db.prepare('SELECT * FROM onboarding WHERE group_id = ?'),
+    save: db.prepare(`INSERT INTO onboarding (group_id, enabled, title, text, color, button, rules, questions, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET enabled = excluded.enabled, title = excluded.title,
+      text = excluded.text, color = excluded.color, button = excluded.button, rules = excluded.rules,
+      questions = excluded.questions, updated_at = excluded.updated_at`),
+    member: db.prepare('SELECT * FROM onboarding_members WHERE group_id = ? AND user_id = ?'),
+    start: db.prepare(`INSERT INTO onboarding_members (group_id, user_id, done, answers) VALUES (?, ?, 0, '{}')
+      ON CONFLICT(group_id, user_id) DO UPDATE SET done = 0`),
+    finish: db.prepare(`INSERT INTO onboarding_members (group_id, user_id, done, answers) VALUES (?, ?, 1, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET done = 1, answers = excluded.answers`),
+    forget: db.prepare('DELETE FROM onboarding_members WHERE group_id = ? AND user_id = ?'),
+  };
+  const ONBOARDING = { rules: 20, questions: 10, options: 12, optionRoles: 5 };
+  const jsonList = value => { try { const list = JSON.parse(value); return Array.isArray(list) ? list : []; } catch { return []; } };
+  const onboardingId = value => (/^[A-Za-z0-9_-]{1,40}$/.test(String(value ?? '')) ? String(value) : randomUUID().slice(0, 8));
+  /// A server's onboarding as apps get it ({server} in the title and text is the server's name; the app fills it in).
+  /// Only roles that still exist.
+  function onboardingJson(groupId) {
+    const o = oq.get.get(groupId);
+    const roles = new Set(rq.roles.all(groupId).map(r => r.id));
+    return {
+      enabled: Boolean(o?.enabled), title: o?.title ?? '', text: o?.text ?? '', color: o?.color ?? null, button: o?.button ?? '',
+      rules: jsonList(o?.rules ?? '[]'),
+      questions: jsonList(o?.questions ?? '[]').map(qn => ({ ...qn,
+        options: qn.options.map(opt => ({ ...opt, roleIds: opt.roleIds.filter(id => roles.has(id)) })) })),
+    };
+  }
+  /// What groupDetail adds: the onboarding for its members while it's on (and always for those who can change it),
+  /// whether you still have to go through it, and your answers.
+  function onboardingOf(group, viewerId, perms) {
+    const o = oq.get.get(group.id);
+    if (!o?.enabled && !perms.has('manage_server')) return {};
+    const mine = o?.enabled ? oq.member.get(group.id, viewerId) : null;
+    return { onboarding: onboardingJson(group.id), ...(mine && mine.done === 0 && { onboardingPending: true }),
+      ...(mine?.done === 1 && { onboardingAnswers: JSON.parse(mine.answers || '{}') }) };
+  }
+  // Changing it (Manage server). Roles in answers also take Manage roles, have to be below your highest role, and
+  // can't carry permissions: anyone joining can pick them.
+  app.put('/api/groups/:groupId/onboarding', auth, route(async req => {
+    const group = allowedGroup(req, 'manage_server');
+    const body = req.body ?? {};
+    const before = onboardingJson(group.id);
+    const words = (value, max, name, min = 0) => {
+      const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
+      if (clean.length < min) fail(400, `${name} can’t be empty.`);
+      if (clean.length > max) fail(400, `${name} can be up to ${max} characters.`);
+      return clean;
+    };
+    const long = (value, max, name) => {
+      const clean = String(value ?? '').replace(/\r\n/g, '\n').trim();
+      if (clean.length > max) fail(400, `${name} can be up to ${max} characters.`);
+      return clean;
+    };
+    const color = body.color == null ? null : roleColor(body.color);
+    const rules = (Array.isArray(body.rules) ? body.rules : []).map(r => long(r, 300, 'A rule')).filter(Boolean);
+    if (rules.length > ONBOARDING.rules) fail(400, `Onboarding can have up to ${ONBOARDING.rules} rules.`);
+    const rawQuestions = Array.isArray(body.questions) ? body.questions : [];
+    if (rawQuestions.length > ONBOARDING.questions) fail(400, `Onboarding can have up to ${ONBOARDING.questions} questions.`);
+    const beforeRoles = new Set(before.questions.flatMap(qn => qn.options.flatMap(o => o.roleIds)));
+    const checked = new Set();
+    const me = powers(group, req.user.id);
+    const questions = rawQuestions.map(qn => {
+      const options = Array.isArray(qn?.options) ? qn.options : [];
+      if (!options.length) fail(400, 'Each question needs at least one answer.');
+      if (options.length > ONBOARDING.options) fail(400, `A question can have up to ${ONBOARDING.options} answers.`);
+      return {
+        id: onboardingId(qn.id), title: words(qn.title, 100, 'A question', 1), description: words(qn.description, 200, 'A question’s description'),
+        multiple: qn.multiple === true, required: qn.required === true,
+        options: options.map(opt => {
+          const roleIds = [...new Set((Array.isArray(opt?.roleIds) ? opt.roleIds : []).map(String))];
+          if (roleIds.length > ONBOARDING.optionRoles) fail(400, `An answer can give up to ${ONBOARDING.optionRoles} roles.`);
+          for (const id of roleIds) {
+            if (checked.has(id)) continue;
+            const role = rq.role.get(id);
+            if (!role || role.group_id !== group.id || role.platform) fail(404, 'That role was not found.');
+            if (!beforeRoles.has(id)) {
+              if (!me.perms.has('manage_roles')) fail(403, NOT_ALLOWED.manage_roles);
+              mustBeBelow(group, req, role);
+              if (permsOf(role).length) fail(400, `${role.name} has permissions, so it can’t be given by an answer anyone can pick.`);
+            }
+            checked.add(id);
+          }
+          return { id: onboardingId(opt.id), label: words(opt.label, 60, 'An answer', 1), description: words(opt.description, 120, 'An answer’s description'),
+            ...(opt.emoji && { emoji: words(opt.emoji, 16, 'An emoji') }), roleIds };
+        }),
+      };
+    });
+    const ids = questions.flatMap(qn => [qn.id, ...qn.options.map(o => `${qn.id}/${o.id}`)]);
+    if (new Set(ids).size !== ids.length) fail(400, 'Two questions or answers have the same id.');
+    const enabled = body.enabled === true;
+    oq.save.run(group.id, enabled ? 1 : 0, words(body.title, 100, 'The title'), long(body.text, 2000, 'The welcome text'), color,
+      words(body.button, 40, 'The button'), JSON.stringify(rules), JSON.stringify(questions), now());
+    if (enabled !== before.enabled) audit(group, req, `turned onboarding ${enabled ? 'on' : 'off'}`);
+    else audit(group, req, 'changed the onboarding');
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+  // Going through it: { rulesAccepted: true, answers: { questionId: [optionId, ...] } }. Gives the roles of the answers
+  // picked and takes those of the onboarding's other answers (so changing answers later works), except automatic roles.
+  app.post('/api/groups/:groupId/onboarding', auth, route(async req => {
+    const group = memberGroup(req);
+    const o = onboardingJson(group.id);
+    if (!o.enabled) fail(400, 'This server has no onboarding.');
+    if (o.rules.length && req.body?.rulesAccepted !== true) fail(400, 'Accept the rules to go on.');
+    const given = req.body?.answers && typeof req.body.answers === 'object' ? req.body.answers : {};
+    const answers = {};
+    for (const qn of o.questions) {
+      const picked = [...new Set((Array.isArray(given[qn.id]) ? given[qn.id] : []).map(String))].filter(id => qn.options.some(opt => opt.id === id));
+      if (qn.required && !picked.length) fail(400, `Answer “${qn.title}” to go on.`);
+      if (!qn.multiple && picked.length > 1) fail(400, `Pick one answer for “${qn.title}”.`);
+      if (picked.length) answers[qn.id] = picked;
+    }
+    const wanted = new Set(o.questions.flatMap(qn => qn.options.filter(opt => answers[qn.id]?.includes(opt.id)).flatMap(opt => opt.roleIds)));
+    const all = new Set(o.questions.flatMap(qn => qn.options.flatMap(opt => opt.roleIds)));
+    const auto = new Set(rq.autoRoles.all(group.id).map(r => r.id));
+    transaction(() => {
+      for (const id of all) if (!wanted.has(id) && !auto.has(id)) rq.take.run(id, req.user.id);
+      for (const id of wanted) rq.give.run(id, group.id, req.user.id);
+      oq.finish.run(group.id, req.user.id, JSON.stringify(answers));
+    });
+    groupChanged(group.id);
+    return { group: await groupDetail(group, req.user.id) };
+  }));
+
   const roleColor = value => {
     const n = Number(value);
     return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : 0x99aab5;

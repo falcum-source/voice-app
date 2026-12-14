@@ -293,6 +293,28 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // A server's onboarding (Server settings → Onboarding): what someone who joins sees first. A welcome (title, text,
+  // colour, button), rules to accept, and questions whose answers give roles (rules and questions are JSON). While it's
+  // on, whoever joined and hasn't finished it (onboarding_members, done 0) can read but not write; their answers are kept
+  // there so they can change them later.
+  db.exec(`CREATE TABLE IF NOT EXISTS onboarding (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    color INTEGER,
+    button TEXT NOT NULL DEFAULT '',
+    rules TEXT NOT NULL DEFAULT '[]',
+    questions TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS onboarding_members (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    done INTEGER NOT NULL DEFAULT 0,
+    answers TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (group_id, user_id)
+  )`);
   // A server's own emojis, used in messages and reactions as :name: (unique in the server), and its icon.
   db.exec(`CREATE TABLE IF NOT EXISTS group_emojis (
     id TEXT PRIMARY KEY,

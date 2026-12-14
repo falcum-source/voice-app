@@ -126,6 +126,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setAccess: db.prepare('UPDATE channels SET view_roles = ?, send_roles = ? WHERE id = ?'),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
     myRoles: db.prepare('SELECT role_id FROM member_roles WHERE group_id = ? AND user_id = ?'),
+    // Joined while the server's onboarding is on and hasn't finished it yet: reads, but doesn't write.
+    onboarding: db.prepare(`SELECT 1 FROM onboarding_members p JOIN onboarding o ON o.group_id = p.group_id AND o.enabled = 1
+      WHERE p.group_id = ? AND p.user_id = ? AND p.done = 0`),
     categoryRoles: db.prepare('SELECT view_roles FROM categories WHERE id = ?'),
     roleIds: db.prepare('SELECT id FROM roles WHERE group_id = ?'),
     renameChannel: db.prepare('UPDATE channels SET name = ? WHERE id = ?'),
@@ -605,6 +608,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }
     if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
     if (channel.kind === 'rules') send &&= manager;
+    if (send && !manager && (snapshot.onboarding ??= Boolean(q.onboarding.get(group.id, userId)))) send = false;
     return { view, send };
   }
   /// Whether someone can see a server's voice room or category ([place]: its row, with view_roles and, for a room,
@@ -677,7 +681,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = memberGroup(req, channel.group_id);
     const allowed = access(channel, group, req.user.id);
     if (!allowed.view) fail(404, 'That channel was not found.');
-    if (send && !allowed.send) fail(403, `You can’t send messages in #${channel.name}.`);
+    if (send && !allowed.send) {
+      if (q.onboarding.get(group.id, req.user.id)) fail(403, `Finish joining ${group.name} first: read its welcome and rules.`);
+      fail(403, `You can’t send messages in #${channel.name}.`);
+    }
     return { channel, group };
   }
   function messageFor(req) {

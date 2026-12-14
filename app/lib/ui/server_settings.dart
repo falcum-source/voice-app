@@ -16,6 +16,7 @@ import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
+import 'onboarding.dart' show OnboardingSettings;
 import 'picture_framer.dart';
 import 'my_emojis.dart' show pickEmojiPicture;
 import 'profile_card.dart' show actOnMember, memberActions;
@@ -70,6 +71,8 @@ class ServerSettingsScreen extends StatelessWidget {
               title: 'Welcome & goodbye',
               onTap: () => open(const _NoticeSettings()),
             ),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.how_to_reg_outlined, title: 'Onboarding', onTap: () => open(const OnboardingSettings())),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.military_tech_outlined, title: 'Levels', onTap: () => open(const _LevelSettings())),
           if (group.can(ServerPermission.manageServer))

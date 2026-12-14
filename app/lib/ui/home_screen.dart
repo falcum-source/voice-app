@@ -30,6 +30,7 @@ import 'inbox_view.dart';
 import 'font_choices.dart' show nameStyleOf;
 import 'levels_view.dart';
 import 'loading.dart';
+import 'onboarding.dart' show offerOnboarding, showOnboarding;
 import 'message_search.dart' show showMessageSearch, isFindKey, SearchShortcut, SearchResults, TwoThumbSwipeDown;
 import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, memberActions, moveToRoom;
@@ -158,6 +159,8 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, _) {
         final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
         state.wideLayout = wide;
+        // Joined a server with onboarding and not gone through it yet: it opens (once).
+        offerOnboarding(context, state);
         return wide ? _WideLayout(state) : _PhoneLayout(state);
       },
     );
@@ -3121,6 +3124,8 @@ class GroupMenu extends StatelessWidget {
               openServerSettings(context);
             case 'levels':
               await showLeaderboard(context, state, group);
+            case 'onboarding':
+              await showOnboarding(context, state, group);
             case final String updates when updates.startsWith('updates:'):
               final channel = group.channels.firstWhere((c) => c.id == updates.substring(8));
               final follow = channel.follow != true;
@@ -3180,6 +3185,15 @@ class GroupMenu extends StatelessWidget {
               ? const ListTile(leading: Icon(Icons.notifications_active_outlined), title: Text('Unmute server'))
               : const ListTile(leading: Icon(Icons.notifications_off_outlined), title: Text('Mute server')),
         ),
+        if (group.hasOnboarding)
+          PopupMenuItem(
+            value: 'onboarding',
+            child: ListTile(
+              leading: const Icon(Icons.how_to_reg_outlined),
+              title: Text(group.onboardingPending ? 'Finish joining' : 'Onboarding'),
+              subtitle: group.onboardingPending ? null : const Text('See the rules, change your answers'),
+            ),
+          ),
         if (group.levels)
           const PopupMenuItem(
             value: 'levels',

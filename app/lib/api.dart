@@ -563,6 +563,113 @@ class VoiceMove {
   );
 }
 
+/// A server's onboarding: what someone joining sees first (a welcome, rules to accept and questions whose answers give
+/// roles). `{server}` in [title] and [text] is the server's name ([filled]).
+class Onboarding {
+  const Onboarding({
+    this.enabled = false,
+    this.title = '',
+    this.text = '',
+    this.color,
+    this.button = '',
+    this.rules = const [],
+    this.questions = const [],
+  });
+  final bool enabled;
+  final String title;
+  final String text;
+
+  /// The welcome's colour (0xRRGGBB); null: the app's accent.
+  final int? color;
+
+  /// The last button's words ('' : "Finish").
+  final String button;
+  final List<String> rules;
+  final List<OnboardingQuestion> questions;
+
+  static String filled(String words, String server) => words.replaceAll('{server}', server);
+
+  factory Onboarding.fromJson(Map<String, dynamic> json) => Onboarding(
+    enabled: json['enabled'] == true,
+    title: json['title'] as String? ?? '',
+    text: json['text'] as String? ?? '',
+    color: (json['color'] as num?)?.toInt(),
+    button: json['button'] as String? ?? '',
+    rules: (json['rules'] as List?)?.cast<String>() ?? const [],
+    questions: [for (final q in json['questions'] as List? ?? []) OnboardingQuestion.fromJson(q as Map<String, dynamic>)],
+  );
+  Map<String, Object?> toJson() => {
+    'enabled': enabled,
+    'title': title,
+    'text': text,
+    'color': color,
+    'button': button,
+    'rules': rules,
+    'questions': [for (final q in questions) q.toJson()],
+  };
+}
+
+class OnboardingQuestion {
+  const OnboardingQuestion({
+    required this.id,
+    this.title = '',
+    this.description = '',
+    this.multiple = false,
+    this.required = false,
+    this.options = const [],
+  });
+  final String id;
+  final String title;
+  final String description;
+
+  /// Whether more than one answer can be picked.
+  final bool multiple;
+
+  /// Whether it has to be answered to finish.
+  final bool required;
+  final List<OnboardingOption> options;
+  factory OnboardingQuestion.fromJson(Map<String, dynamic> json) => OnboardingQuestion(
+    id: json['id'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    multiple: json['multiple'] == true,
+    required: json['required'] == true,
+    options: [for (final o in json['options'] as List? ?? []) OnboardingOption.fromJson(o as Map<String, dynamic>)],
+  );
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    'description': description,
+    'multiple': multiple,
+    'required': required,
+    'options': [for (final o in options) o.toJson()],
+  };
+}
+
+/// One answer to an onboarding question: picking it gives [roleIds] (and so the channels those roles see).
+class OnboardingOption {
+  const OnboardingOption({required this.id, this.label = '', this.description = '', this.emoji, this.roleIds = const []});
+  final String id;
+  final String label;
+  final String description;
+  final String? emoji;
+  final List<String> roleIds;
+  factory OnboardingOption.fromJson(Map<String, dynamic> json) => OnboardingOption(
+    id: json['id'] as String? ?? '',
+    label: json['label'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    emoji: json['emoji'] as String?,
+    roleIds: (json['roleIds'] as List?)?.cast<String>() ?? const [],
+  );
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label,
+    'description': description,
+    if (emoji != null && emoji!.isNotEmpty) 'emoji': emoji,
+    'roleIds': roleIds,
+  };
+}
+
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
@@ -1329,7 +1436,22 @@ class Group {
     this.levels = false,
     this.categories = const [],
     this.canMentionEveryone = false,
+    this.onboarding,
+    this.onboardingPending = false,
+    this.onboardingAnswers = const {},
   });
+
+  /// The server's onboarding: there for its members while it's on, and always for those who can change it.
+  final Onboarding? onboarding;
+
+  /// Whether you joined while onboarding was on and haven't gone through it yet (you can read but not write).
+  final bool onboardingPending;
+
+  /// Your answers from going through it (question id → answer ids), to change them later.
+  final Map<String, List<String>> onboardingAnswers;
+
+  /// Whether you can see the onboarding as a member (it's on).
+  bool get hasOnboarding => onboarding?.enabled == true;
 
   /// Whether you can use @everyone and @here, and mention roles that don't let just anyone (your roles allow it, or
   /// the server lets everyone).
@@ -1461,6 +1583,12 @@ class Group {
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
     canMentionEveryone: json['canMentionEveryone'] == true,
+    onboarding: json['onboarding'] is Map<String, dynamic> ? Onboarding.fromJson(json['onboarding'] as Map<String, dynamic>) : null,
+    onboardingPending: json['onboardingPending'] == true,
+    onboardingAnswers: {
+      for (final e in (json['onboardingAnswers'] as Map<String, dynamic>? ?? const {}).entries)
+        e.key: (e.value as List).cast<String>(),
+    },
   );
 }
 
@@ -2893,6 +3021,14 @@ class Api {
   /// Puts the roles in this order, highest first.
   Future<Group> orderRoles(String groupId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/roles/order', {'roleIds': roleIds}));
+
+  /// Changes the server's onboarding (all of it).
+  Future<Group> saveOnboarding(String groupId, Onboarding onboarding) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/onboarding', onboarding.toJson()));
+
+  /// Goes through the server's onboarding: rules accepted and the answers picked (question id → answer ids).
+  Future<Group> finishOnboarding(String groupId, Map<String, List<String>> answers) =>
+      _groupFrom(_send('POST', '/api/groups/$groupId/onboarding', {'rulesAccepted': true, 'answers': answers}));
 
   /// Changes the join and leave messages. Pass a channel id of '' to turn one off.
   Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) =>
