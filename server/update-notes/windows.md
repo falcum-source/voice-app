@@ -1,12 +1,14 @@
-<!-- id: 2026-12-13-windows-screen-player -->
+<!-- id: 2026-12-14-release -->
 ## Added
-- Drag the in-game overlay wherever you want.
-- Automatic screen sharing now tries AV1, then H.265, then H.264.
-- Hold mute or deafen to pick your microphone or speakers.
-- Profile badges are smaller. Tap or hover to see their names.
-- Added a Supporter badge.
-- Moderators can move people into private voice rooms.
+- Search inside a DM by words, links or file type.
+- Group chat owners can disconnect people from the chat's call.
+- More profile card designs and colours. Frame effects can now reach past the card.
+- Notifications show emojis.
+- The taskbar icon shows when you're in a voice channel.
+
+## Changed
+- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
 
 ## Fixed
-- Fixed the speaking indicator and reduced animation work in covered windows.
-- Screen sharing stops immediately.
+- Voice connects faster and the app uses less memory.
+- Faster chat and navigation. Messages that fail to send are retried.

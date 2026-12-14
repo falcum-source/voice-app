@@ -1,12 +1,13 @@
-<!-- id: 2026-12-13-ios-screen-player -->
+<!-- id: 2026-12-14-release -->
 ## Added
-- Keep watching a screen share in picture-in-picture when you switch apps.
-- Hold mute or deafen to pick your microphone or speakers.
-- Profile badges are smaller. Tap or hover to see their names.
-- Added a Supporter badge.
-- Moderators can move people into private voice rooms.
+- Stream your screen to Twitch or YouTube, with your own layout, alerts and camera.
+- Save a replay of the last few minutes, or a full recording, with or without streaming.
+- Search inside a DM by words, links or file type.
+- Group chat owners can disconnect people from the chat's call.
+- More profile card designs and colours. Frame effects can now reach past the card.
+
+## Changed
+- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
 
 ## Fixed
-- Clearer calls on speaker and louder calls on Bluetooth headsets.
-- The iPad keyboard no longer covers chat while watching a stream.
-- Screen sharing stops immediately.
+- Faster chat and navigation. Messages that fail to send are retried.

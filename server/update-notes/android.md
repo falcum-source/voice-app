@@ -1,15 +1,12 @@
-<!-- id: 2026-12-13-android-screen-player -->
+<!-- id: 2026-12-14-release -->
 ## Added
-- Keep watching a screen share in picture-in-picture when you switch apps.
-- The new app can help you remove the old copy.
-- Home search opens from the search bar.
-- Hold mute or deafen to pick your microphone or speakers.
-- Profile badges are smaller. Tap or hover to see their names.
-- Added a Supporter badge.
-- Moderators can move people into private voice rooms.
+- Stream your screen to Twitch or YouTube.
+- Search inside a DM by words, links or file type.
+- Group chat owners can disconnect people from the chat's call.
+- More profile card designs and colours. Frame effects can now reach past the card.
+
+## Changed
+- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
 
 ## Fixed
-- The chosen microphone stays selected.
-- Fixed profile banner sizing and round avatars.
-- Reduced background work in the DM list.
-- Screen sharing stops immediately.
+- Faster chat and navigation. Messages that fail to send are retried.
