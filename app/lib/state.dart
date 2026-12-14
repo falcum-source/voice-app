@@ -1526,6 +1526,10 @@ class AppState extends ChangeNotifier {
   int _dmsAsked = 0;
   int _dmsShown = 0;
 
+  /// A DM or group chat you just left after reading it, with the last DM list asked for by then: a list asked for
+  /// earlier (still on its way) may still count what you read there, so that count isn't shown.
+  final Map<String, int> _dmReadTicket = {};
+
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
   Future<void> loadDms({bool poll = false}) async {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
@@ -1548,7 +1552,11 @@ class AppState extends ChangeNotifier {
       alerts.dmsLoaded(loaded);
       return;
     }
-    dms = loaded;
+    _dmReadTicket.removeWhere((_, asked) => asked < ticket);
+    // (A new list: api.dms keeps the one it gave for the next same answer.)
+    dms = _dmReadTicket.isEmpty
+        ? loaded
+        : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : d];
     dmRequests = requests;
     alerts.dmsLoaded(dms);
     _noteStatuses([for (final d in dms) ...d.members]);
@@ -1758,8 +1766,18 @@ class AppState extends ChangeNotifier {
   void _leaveChat() {
     final open = chat;
     if (open == null) return;
+    // What arrived while you were looking is read: the server hears it now (not only at the chat's next page)...
+    open.markRead();
+    final seen = open.visible;
     open.dispose();
-    if (!open.isServer) return;
+    if (!open.isServer) {
+      // ...and the DM's count in the list goes at once instead of flashing until the list's next check.
+      if (seen) {
+        _dmReadTicket[open.channelId] = _dmsAsked;
+        dms = [for (final d in dms) d.channelId == open.channelId && d.unread > 0 ? d.read() : d];
+      }
+      return;
+    }
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
       if (i >= 0) g.channels[i] = g.channels[i].read();
