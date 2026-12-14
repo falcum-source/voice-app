@@ -49,6 +49,8 @@ jobs:
           /tmp/wmf_rate_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_sharpen_test.cc -o /tmp/screen_sharpen_test
           /tmp/screen_sharpen_test
+          g++ -std=c++17 -Wall -Wextra -Werror -DDESTINOVA_NO_AVX2 native/libwebrtc/tests/screen_sharpen_test.cc -o /tmp/screen_sse2_test
+          /tmp/screen_sse2_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_fit_test.cc -o /tmp/screen_fit_test
           /tmp/screen_fit_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/wmf_frame_headers_test.cc -o /tmp/wmf_headers

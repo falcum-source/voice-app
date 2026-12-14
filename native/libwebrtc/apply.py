@@ -28,6 +28,31 @@ def replace_once(path, old, new):
         f.write(text.replace(old, new))
 
 
+# Flutter reads a full-size, unrotated texture for a Windows screen. Rotate(0)
+# and ScaleFrom at 1:1 each allocate and copy the whole I420 image. Hold a
+# reference to the source during conversion and keep the original fallback.
+replace_once(os.path.join(lib, 'src', 'rtc_video_frame_impl.cc'),
+             """  webrtc::scoped_refptr<webrtc::I420Buffer> i420 =
+      webrtc::I420Buffer::Rotate(*buffer_.get(), rotation_);
+
+  webrtc::scoped_refptr<webrtc::I420Buffer> dest =
+      webrtc::I420Buffer::Create(dest_width, dest_height);
+
+  dest->ScaleFrom(*i420.get());
+""", """  webrtc::scoped_refptr<webrtc::I420BufferInterface> dest;
+  if (rotation_ == webrtc::kVideoRotation_0 &&
+      dest_width == buffer_->width() && dest_height == buffer_->height() &&
+      buffer_->type() == webrtc::VideoFrameBuffer::Type::kI420) {
+    dest = buffer_->ToI420();
+  }
+  if (!dest) {
+    auto rotated = webrtc::I420Buffer::Rotate(*buffer_.get(), rotation_);
+    auto scaled = webrtc::I420Buffer::Create(dest_width, dest_height);
+    scaled->ScaleFrom(*rotated.get());
+    dest = scaled;
+  }
+""")
+
 # Built with the Windows Media Foundation H.265 files (Windows, without the Intel Media SDK).
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n',
