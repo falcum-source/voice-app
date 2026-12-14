@@ -163,7 +163,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const loose = Math.max(1, attemptsPerMinute / 10, (messagesPer10s ?? 0) / 6);
   // Everything one address asks for, signed in or not: far above a house or school full of people using the app, far
   // below what it takes to slow the server down for everyone else.
-  app.use(limiter(6000 * loose, 60e3));
+  app.use(limiter(12000 * loose, 60e3));
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -812,9 +812,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // keep it as well. Checked right after the sign-in, before any upload is read.
   const mine = req => req.user.id;
   const each = (limit, windowMs) => limiter(Math.round(limit * loose), windowMs, mine);
-  const everything = each(1500, 60e3);
+  const everything = each(3000, 60e3);
   const changes = each(240, 60e3);
-  const pieceBudget = each(4000, 60e3);
+  const pieceBudget = each(6000, 60e3);
   const manage = each(120, 600e3); // setting a server up: channels, rooms, roles, settings (one budget for all of them)
   const moderate = each(40, 60e3); // kick, ban, mute, move, disconnect
   const voiceMoves = each(40, 60e3);
