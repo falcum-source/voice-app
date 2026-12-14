@@ -2641,6 +2641,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
+  /// Whether you can write in this channel (a reply to a join line needs it).
+  bool get _canWriteHere {
+    if (chat.error == 'This channel was deleted.') return false;
+    final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
+    return here == null || here.canSend;
+  }
+
+  /// Answers a join line: the message box replies to it, and the reply's ping (ON/OFF beside it) tags whoever joined.
+  void _replyToNotice(ChatMessage m) {
+    setState(() {
+      editing = null;
+      replyTo = m;
+    });
+    focus.requestFocus();
+  }
+
   void _noticePerson(ChatMessage m) {
     if (m.userId.isEmpty) return;
     personMenu(
@@ -3006,7 +3022,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   onSecondaryTap: () => _deleteNotice(m),
                   child: _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m))),
                 )
-              : _Notice(m, api: chat.api, group: _group, onPerson: _noticePerson, onPins: () => unawaited(_openPinned(m)), key: ValueKey(m.id)),
+              : _Notice(
+                  m,
+                  api: chat.api,
+                  group: _group,
+                  onPerson: _noticePerson,
+                  onPins: () => unawaited(_openPinned(m)),
+                  // A join line can be answered like a message; with the reply's ping on, it tags whoever joined.
+                  onReply: m.kind == 'join' && _canWriteHere && !m.pending ? () => _replyToNotice(m) : null,
+                  key: ValueKey(m.id),
+                ),
         );
       }
       return _focusable(
@@ -4148,9 +4173,12 @@ class _UpdatePostState extends State<_UpdatePost> {
 /// A server's notice that someone joined (green arrow in), left (grey arrow out), was muted (red) or pinned or
 /// unpinned a message (pushpin), or a line of the audit log.
 class _Notice extends StatelessWidget {
-  const _Notice(this.message, {required this.api, this.group, this.onPerson, this.onPins, super.key});
+  const _Notice(this.message, {required this.api, this.group, this.onPerson, this.onPins, this.onReply, super.key});
   final ChatMessage message;
   final Api api;
+
+  /// Replies to the line (only join lines): a small reply button after its time.
+  final VoidCallback? onReply;
 
   /// Goes to the message the pin line is about (or opens the pinned messages): "pinned" in a pin line can be tapped.
   final VoidCallback? onPins;
@@ -4192,6 +4220,18 @@ class _Notice extends StatelessWidget {
             TimeOfDay.fromDateTime(message.at).format(context),
             style: const TextStyle(fontSize: 11, color: mutedText),
           ),
+          if (onReply != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Reply',
+              onPressed: onReply,
+              icon: const Icon(Icons.reply_rounded, size: 18),
+              color: mutedText,
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            ),
+          ],
         ],
       ),
     );

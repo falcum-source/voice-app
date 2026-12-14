@@ -161,6 +161,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     addSupporter: db.prepare(`UPDATE users SET supporter = 1, badges = CASE WHEN supporter = 1 THEN badges
       WHEN badges IS NULL OR badges = '' THEN 'supporter' ELSE badges || ',supporter' END WHERE id = ?`),
     removeSupporter: db.prepare('UPDATE users SET supporter = 0 WHERE id = ?'),
+    developers: db.prepare("SELECT id, username FROM users WHERE developer = 1 AND id != 'deleted' ORDER BY username"),
+    addDeveloper: db.prepare(`UPDATE users SET developer = 1, badges = CASE WHEN developer = 1 THEN badges
+      WHEN badges IS NULL OR badges = '' THEN 'developer' ELSE badges || ',developer' END WHERE id = ?`),
+    removeDeveloper: db.prepare('UPDATE users SET developer = 0 WHERE id = ?'),
   };
   // The app's testers: everyone whose account is from before Destinova went public (testersBefore; not guests or the
   // app review accounts), and whoever an admin adds. users.app_tester: 1 added by an admin, -1 taken off by one, 0 as
@@ -169,6 +173,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     && !/(\.invalid|@guest\.test)$/i.test(String(user.email ?? '')));
   // Supporters: whoever an admin gives the Supporter badge (users.supporter).
   const isSupporter = user => user?.supporter === 1;
+  // Developers: whoever an owner gives the Developer badge (users.developer).
+  const isDeveloper = user => user?.developer === 1;
   const allAdminEmails = () => [...new Set([...adminEmails, ...adminQ.made.all().map(u => u.email.toLowerCase())])];
   const appeal = contactEmail ? ` If you think this is a mistake, email ${contactEmail}.` : '';
   // What someone suspended is told (when they try to sign in), or null when they aren't.
@@ -312,6 +318,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       testers: adminQ.testers.all(testersBefore).map(u => ({ id: u.id, username: u.username })),
       // Supporters (see isSupporter): any admin gives or takes the Supporter badge.
       supporters: adminQ.supporters.all().map(u => ({ id: u.id, username: u.username })),
+      // Developers (see isDeveloper): only an owner gives or takes the Developer badge.
+      developers: adminQ.developers.all().map(u => ({ id: u.id, username: u.username })),
     });
     // Someone by name: name#1234, or just the name while only one person has it.
     const byName = input => {
@@ -360,6 +368,14 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
     app.delete('/api/admin/supporters/:userId', auth, admin, route(req => {
       adminQ.removeSupporter.run(req.params.userId);
+      return adminList(req);
+    }));
+    app.post('/api/admin/developers', auth, owner, route(req => {
+      adminQ.addDeveloper.run(byName(req.body?.name).id);
+      return adminList(req);
+    }));
+    app.delete('/api/admin/developers/:userId', auth, owner, route(req => {
+      adminQ.removeDeveloper.run(req.params.userId);
       return adminList(req);
     }));
 
@@ -690,5 +706,5 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
   }
 
-  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter, isDeveloper };
 }

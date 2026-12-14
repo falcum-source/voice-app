@@ -336,7 +336,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, supporter, badges, created_at FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
@@ -1860,9 +1860,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
   // admins) and 'tester' for the app's testers (everyone from before it went public, and whoever an admin adds in
-  // Settings → Admins), and 'supporter' for those an admin gave it (Settings → Admins; it's turned on when given). Each
+  // Settings → Admins), 'supporter' for those an admin gave it and 'developer' for those an owner gave it (Settings →
+  // Admins; each is turned on when given). Each
   // shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
-  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isTester(row) ? ['tester'] : []),
+  const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isDeveloper(row) ? ['developer'] : []),
+    ...(moderation.isTester(row) ? ['tester'] : []),
     ...(moderation.isSupporter(row) ? ['supporter'] : [])];
   const shownBadges = row => {
     const chosen = String(row.badges ?? '').split(',');

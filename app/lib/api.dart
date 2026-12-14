@@ -2630,7 +2630,10 @@ class Api {
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
 
   /// The shop (see shop_view.dart), or null when it doesn't show for you (it's hidden from all but admins for now).
-  Future<ShopInfo?> shop() async => ShopInfo.maybe(await _send('GET', '/api/shop'));
+  Future<ShopInfo?> shop() async => ShopInfo.maybe(await shopJson());
+
+  /// GET /api/shop as it comes: also says, when the shop doesn't show, whether you're a member ('noWatermark').
+  Future<Map<String, dynamic>> shopJson() => _send('GET', '/api/shop');
 
   /// Claims a seasonal card while its season lasts (free).
   Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
@@ -3373,6 +3376,13 @@ class Api {
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
   Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
   Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
+  /// Admins: memberships given without payment ({days: the lengths to pick, members: [{id, username, until}]}).
+  Future<Map<String, dynamic>> givenMemberships() => _send('GET', '/api/admin/memberships');
+  Future<Map<String, dynamic>> giveMembership(String name, int days) =>
+      _send('POST', '/api/admin/memberships', {'name': name, 'days': days});
+  Future<Map<String, dynamic>> endMembership(String userId) => _send('DELETE', '/api/admin/memberships/$userId');
+  Future<Map<String, dynamic>> addDeveloper(String name) => _send('POST', '/api/admin/developers', {'name': name});
+  Future<Map<String, dynamic>> removeDeveloper(String userId) => _send('DELETE', '/api/admin/developers/$userId');
   Future<Map<String, dynamic>> addSupporter(String name) => _send('POST', '/api/admin/supporters', {'name': name});
   Future<Map<String, dynamic>> removeSupporter(String userId) => _send('DELETE', '/api/admin/supporters/$userId');
 
@@ -4134,6 +4144,7 @@ class ShopInfo {
     required this.trialUntil,
     required this.memberUntil,
     required this.stream1440,
+    this.noWatermark = false,
     required this.styles,
     required this.bundles,
     required this.membershipPrice,
@@ -4149,6 +4160,7 @@ class ShopInfo {
   final DateTime? trialUntil;
   final DateTime? memberUntil;
   final bool stream1440;
+  final bool noWatermark; // a member: no "Powered by Destinova" on what they stream and record
   final List<ShopStyle> styles;
   final List<ShopBundle> bundles;
   final int membershipPrice;
@@ -4168,6 +4180,7 @@ class ShopInfo {
       trialUntil: at(j['trialUntil']),
       memberUntil: at(j['memberUntil']),
       stream1440: j['stream1440'] != false,
+      noWatermark: j['noWatermark'] == true,
       styles: [for (final s in (j['styles'] as List?) ?? const []) ShopStyle.fromJson(s as Map<String, dynamic>)],
       bundles: [for (final b in (j['bundles'] as List?) ?? const []) ShopBundle.fromJson(b as Map<String, dynamic>)],
       membershipPrice: (membership['price'] as num?)?.toInt() ?? 0,
@@ -4277,8 +4290,8 @@ class Profile {
   /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
   final List<AppSeen>? apps;
 
-  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'tester' (one of the app's testers) and
-  /// 'supporter' (given by an admin).
+  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'developer' (given by an owner), 'tester'
+  /// (one of the app's testers) and 'supporter' (given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 

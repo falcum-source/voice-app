@@ -37,8 +37,9 @@ import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
-/// The colours of the Destinova Admin, Tester and Supporter badges (on the card, and their switches in Settings → Profile).
+/// The colours of the Destinova Admin, Developer, Tester and Supporter badges (on the card, and their switches in Settings → Profile).
 const adminBadgeColor = Color(0xFFE5A50A);
+const developerBadgeColor = Color(0xFF8B7CF6);
 const testerBadgeColor = Color(0xFF2EC4B6);
 const supporterBadgeColor = Color(0xFFE8508A);
 
@@ -817,13 +818,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                       },
                       child: Text(person.username, style: TextStyle(color: _muted, fontSize: 13)),
                     ),
-                  // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers, a supporter.
+                  // Badges they chose to show: one of Destinova's admins (not a server's), a developer, one of the app's
+                  // testers, a supporter.
                   if (p != null && p.badges.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     // Small icons only; the badge's name shows on hover (computer) or tap / long press (phone).
                     Wrap(runSpacing: 4, children: [
                       if (p.badges.contains('admin'))
                         const _BadgeIcon('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
+                      if (p.badges.contains('developer'))
+                        const _BadgeIcon('Developer', icon: Icons.code_rounded, color: developerBadgeColor),
                       if (p.badges.contains('tester'))
                         const _BadgeIcon('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
                       if (p.badges.contains('supporter'))

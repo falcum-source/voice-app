@@ -43,7 +43,7 @@ import 'notification_settings.dart';
 import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
-import 'profile_card.dart' show adminBadgeColor, supporterBadgeColor, testerBadgeColor;
+import 'profile_card.dart' show adminBadgeColor, developerBadgeColor, supporterBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
 import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
@@ -2252,7 +2252,7 @@ class _ProfileState extends State<_Profile> {
                   child: Text(saving ? 'Saving…' : 'Save bio'),
                 ),
               ),
-              // Only for Destinova's admins, the app's testers and supporters: a badge next to their name on their card.
+              // Only for Destinova's admins, developers, the app's testers and supporters: a badge next to their name on their card.
               if (badges case final b? when b.available.isNotEmpty) ...[
                 const SizedBox(height: 24),
                 const Text('BADGES', style: _label),
@@ -2268,6 +2268,14 @@ class _ProfileState extends State<_Profile> {
                     title: const Text('Destinova Admin'),
                     value: b.shown.contains('admin'),
                     onChanged: (on) => _setBadge('admin', on),
+                  ),
+                if (b.available.contains('developer'))
+                  AppSwitchTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.code_rounded, color: developerBadgeColor),
+                    title: const Text('Developer'),
+                    value: b.shown.contains('developer'),
+                    onChanged: (on) => _setBadge('developer', on),
                   ),
                 if (b.available.contains('tester'))
                   AppSwitchTile(

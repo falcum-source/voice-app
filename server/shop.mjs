@@ -10,6 +10,10 @@
 // appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
 // given, no money changes hands). Stripe (Windows, Android, website) comes next and records its purchases the same
 // way, with its own `source`.
+//
+// The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
+// give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
+// shop or not: it's the same as a paid one.
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 
 /** The App Store product id of a style, a bundle, or the membership ('member'). */
@@ -18,6 +22,10 @@ export const appleProductId = (kind, item) =>
 
 export const TRIAL_MS = 7 * 864e5;
 export const MEMBERSHIP_MS = 30 * 864e5;
+/** A given membership with no end runs until then. */
+export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
+/** How long an admin can give a membership for, in days (0: no end). */
+export const GIFT_DAYS = [30, 90, 365, 0];
 
 /** Prices in euro cents. */
 export const PRICES = { style: 99, bundle: 299, membership: 399 };
@@ -110,7 +118,15 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     userExists: db.prepare('SELECT 1 FROM users WHERE id = ?'),
     preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
     setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
+    gifts: db.prepare(`SELECT s.user_id AS id, u.username, max(s.until) AS until FROM shop_items s JOIN users u ON u.id = s.user_id
+      WHERE s.kind = 'membership' AND s.source = 'gift' AND s.until > ? GROUP BY s.user_id ORDER BY u.username`),
+    endGift: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND source = 'gift' AND until > ?"),
   };
+
+  /** Whether they have a membership now (bought or given), whether the shop shows for them or not. */
+  const isMember = user => Boolean(user) && (q.member.get(user.id)?.until ?? 0) > now();
+  /** Members' streams and recordings have no "Powered by Destinova" (the iPhone draws it). */
+  const noWatermark = isMember;
 
   /** Whether the shop shows for this person at all. */
   // The app review accounts see it too when `review` is on (SHOP_REVIEW=1: Apple reviews the in-app purchases), held to
@@ -177,6 +193,7 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       trialUntil: s && !s.tester ? s.trialUntil : null,
       memberUntil: s?.memberUntil ?? null,
       stream1440: allOpen(s) || Boolean(s.memberUntil),
+      noWatermark: noWatermark(user),
       prices: PRICES,
       currency: 'EUR',
       styles: [
@@ -188,7 +205,8 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       ],
       bundles: BUNDLES.map(b => ({ ...b, price: PRICES.bundle, owned: b.styles.every(id => s?.owned.has(id)),
         apple: appleProductId('bundle', b.id) })),
-      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s'],
+      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
+        'No "Powered by Destinova" on your streams and replays'],
         apple: appleProductId('membership') },
     };
   }
@@ -247,7 +265,7 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       return req.user;
     };
     const limit = limiter(120, 3600e3, req => req.user.id);
-    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user) : { shown: false })));
+    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user) : { shown: false, noWatermark: noWatermark(req.user) })));
     // Claims a seasonal card while its season lasts (free; kept for good).
     app.post('/api/shop/claim', auth, limit, route(req => {
       const user = shopUser(req);
@@ -304,6 +322,43 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       if (data.signedTransactionInfo) applyApple(verifyApple(data.signedTransactionInfo));
       return { ok: true };
     }));
+    // Admins: memberships given without payment (for now, while people can't pay everywhere). Any admin gives ({ name:
+    // name#1234 or a name only one person has, days: one of GIFT_DAYS, 0 for no end }) or ends them; a paid one stays.
+    const admin = req => {
+      if (!isAdmin(req.user)) fail(403, 'Admins only.');
+    };
+    const gifts = () => ({ days: GIFT_DAYS, members: q.gifts.all(now()).map(g => ({ id: g.id, username: g.username,
+      until: g.until >= GIFT_FOREVER ? null : g.until })) });
+    const byName = input => {
+      const name = String(input ?? '').trim().replace(/^@/, '');
+      if (!name) fail(400, 'Type their name.');
+      let user = db.prepare("SELECT id, username FROM users WHERE username = ? AND id != 'deleted'").get(name);
+      if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
+        const named = db.prepare("SELECT id, username FROM users WHERE username LIKE ? ESCAPE '\\' AND id != 'deleted' LIMIT 2")
+          .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
+        if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
+        user = named[0];
+      }
+      if (!user) fail(404, `Nobody is called ${name}.`);
+      return user;
+    };
+    app.get('/api/admin/memberships', auth, route(req => {
+      admin(req);
+      return gifts();
+    }));
+    app.post('/api/admin/memberships', auth, limit, route(req => {
+      admin(req);
+      const days = Number(req.body?.days);
+      if (!GIFT_DAYS.includes(days)) fail(400, 'Pick how long.');
+      const user = byName(req.body?.name);
+      q.add.run(user.id, 'membership', 'member', 'gift', now(), days === 0 ? GIFT_FOREVER : now() + days * 864e5);
+      return gifts();
+    }));
+    app.delete('/api/admin/memberships/:userId', auth, limit, route(req => {
+      admin(req);
+      q.endGift.run(now(), req.params.userId, now());
+      return gifts();
+    }));
     // Admins: whom they see the shop as ('me', 'trial': a new account's trial starting now, 'expired').
     app.put('/api/shop/preview', auth, limit, route(req => {
       const user = shopUser(req);
@@ -315,5 +370,5 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     }));
   }
 
-  return { routes, shown, standing, cardStyleAllowed, shape, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, shown, standing, cardStyleAllowed, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }
