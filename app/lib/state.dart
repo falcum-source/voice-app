@@ -41,12 +41,25 @@ class AppState extends ChangeNotifier {
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
     api.onSignedOut = () => unawaited(_forget());
-    // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
-    voice.onJoined = (roomId, initial) => unawaited(
-      (voice.dmCall ? api.joinedCall(roomId) : api.joinedVoice(roomId, initial: initial))
-          .catchError((Object _) {})
-          .then((_) => loadDms(poll: true).catchError((Object _) {})),
-    );
+    voice.onJoined = (roomId, initial) async {
+      final session = api.token;
+      final since = voice.since;
+      try {
+        if (voice.dmCall) {
+          await api.joinedCall(roomId);
+        } else {
+          await api.joinedVoice(roomId, initial: initial);
+        }
+      } catch (_) {
+        // If a combined request was lost, restore the separate state
+        // update, using the current mute settings for this same call.
+        if (initial != null && session == api.token && voice.connected &&
+            voice.roomId == roomId && voice.since == since && !voice.dmCall) {
+          voice.onAnnounce?.call(roomId, micOff: !voice.micOn || voice.serverMuted, deafened: voice.deafened);
+        }
+      }
+      if (session == api.token) await loadDms(poll: true).catchError((Object _) {});
+    };
     // A room picked and left again (or swapped for another) before its connection was up: the server is told, so
     // you don't stay listed in it next to the room you're really in.
     voice.onJoinDropped = (roomId, {required dmCall}) => unawaited(

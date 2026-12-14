@@ -3742,6 +3742,7 @@ class VoiceController extends ChangeNotifier {
       if (connected || connecting || !windowActive.value) return;
       await Future.wait([
         _readPlays(),
+        Desktop.dontDuckOtherSounds(),
         setMicChain(processing),
         setAppMicCleanup(processing.noiseStrength, _noiseEngine, localOnly: true),
       ]);
@@ -3914,21 +3915,23 @@ class VoiceController extends ChangeNotifier {
       // On Windows the sound chain is independent of the RTC offer.
       // Keep capture behind both the handshake and processing setup.
       final windows = Desktop.available;
+      final permission = isPhone ? Permission.microphone.request() : null;
       final mode = applyAudioMode(gameAudio: gameAudio);
+      final checkRoute = !windows || processing.echoCancellation != windowsEcho;
       final micReady = Future.wait([
         setAppMicCleanup(processing.noiseStrength, _noiseEngine),
         setMicChain(processing),
       ]).then((_) => timing.mark('microphone processing ready'));
       if (windows) micReady.ignore();
       final results = await Future.wait<Object?>([
-        if (isPhone) Permission.microphone.request(),
+        ?permission,
         mode.then((_) => null),
         if (!windows) micReady.then((_) => null),
         if (inputId == null) _refreshWindowsMic().then((_) => null),
         // A phone may have changed routes while closing its previous call.
         // Reuse a browser scan in progress. Requesting another would queue a
         // second scan, and either can stall while the tab is hidden.
-        if (!windows || processing.echoCancellation != windowsEcho)
+        if (checkRoute)
           (kIsWeb
                 ? (_headphonesCheck ?? checkHeadphones()).timeout(const Duration(seconds: 2), onTimeout: () {})
                 : isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones())
@@ -4115,7 +4118,7 @@ class VoiceController extends ChangeNotifier {
         final connection = room.connect(pass.url, pass.token, connectOptions: options);
         // Windows echo cancellation follows its own setting. Device labels
         // can be refreshed while the signalling socket is opening.
-        if (windows && _headphonesCheck == null) unawaited(checkHeadphones());
+        if (!checkRoute && _headphonesCheck == null) unawaited(checkHeadphones());
         await connection;
         // A successful dual connection here means the SDK handled a 404.
         // ignore: invalid_use_of_internal_member
