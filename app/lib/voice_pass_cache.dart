@@ -5,6 +5,10 @@ import 'api.dart';
 /// Share an in-flight warm-up with a join. Removing the entry before awaiting
 /// consumes it exactly once. A late response cannot refill an invalidated room.
 class VoicePassCache {
+  VoicePassCache({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
+  static const _ttl = Duration(minutes: 10);
   final _entries = <String, (Future<VoicePass>, DateTime)>{};
   (String, String?, String)? _session;
 
@@ -14,8 +18,6 @@ class VoicePassCache {
       _entries.clear();
       _session = session;
     }
-    final now = DateTime.now();
-    _entries.removeWhere((_, entry) => now.difference(entry.$2) >= const Duration(minutes: 10));
   }
 
   void drop(String id) => _entries.remove(id);
@@ -23,6 +25,10 @@ class VoicePassCache {
   Future<VoicePass?> warm(Api api, Iterable<String> rooms) async {
     _scope(api);
     final session = _session;
+    // Prune other rooms during background preparation. A join only needs
+    // to check the pass for the selected room.
+    final now = _now();
+    _entries.removeWhere((_, entry) => now.difference(entry.$2) >= _ttl);
     final ids = rooms.toSet();
     if (ids.isEmpty) return null;
     // All rooms share the voice endpoint. Prepare it as soon as one pass
@@ -30,7 +36,7 @@ class VoicePassCache {
     final first = Completer<VoicePass?>();
     var remaining = ids.length;
     for (final id in ids) {
-      final entry = _entries.putIfAbsent(id, () => (Future.sync(() => api.voicePass(id)), DateTime.now()));
+      final entry = _entries.putIfAbsent(id, () => (Future.sync(() => api.voicePass(id)), now));
       entry.$1
           .then(
             (pass) {
@@ -54,7 +60,7 @@ class VoicePassCache {
   Future<VoicePass> take(Api api, String id, {bool Function()? canRetry}) async {
     _scope(api);
     final entry = _entries.remove(id);
-    if (entry == null) return api.voicePass(id);
+    if (entry == null || _now().difference(entry.$2) >= _ttl) return api.voicePass(id);
     final session = _session;
     try {
       return await entry.$1;

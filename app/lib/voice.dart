@@ -1278,7 +1278,7 @@ class VoiceController extends ChangeNotifier {
   /// Called once you've hung up (the app tells the server, so others see you gone sooner). [switching]: you're going
   /// straight into another room (a click or a move), so the server isn't told: its "this device left voice" would
   /// take you out of the new room too if you got into it first.
-  void Function({required bool switching})? onLeft;
+  void Function(String roomId, {required bool switching, required bool dmCall})? onLeft;
 
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
   void Function(String roomId)? onJoined;
@@ -3767,6 +3767,13 @@ class VoiceController extends ChangeNotifier {
     ),
   );
 
+  // Windows test builds can start gathering network candidates as soon
+  // as LiveKit creates the peers, while it negotiates media. Keep all
+  // server-provided relays, network-change handling and timeout values.
+  static final _windowsConnectOptions = _connectOptions.copyWith(
+    rtcConfiguration: const RTCConfiguration(iceCandidatePoolSize: 1),
+  );
+
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
     final roomOptions = RoomOptions(
@@ -3875,9 +3882,10 @@ class VoiceController extends ChangeNotifier {
         setMicChain(processing).then((_) => null),
         if (inputId == null) _refreshWindowsMic().then((_) => null),
         // A phone may have changed routes while closing its previous call.
-        // Browser device enumeration can wait until the tab becomes visible.
+        // Reuse a browser scan in progress. Requesting another would queue a
+        // second scan, and either can stall while the tab is hidden.
         (kIsWeb
-                ? checkHeadphones().timeout(const Duration(seconds: 2), onTimeout: () {})
+                ? (_headphonesCheck ?? checkHeadphones()).timeout(const Duration(seconds: 2), onTimeout: () {})
                 : isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones())
             .then((_) => null),
         Desktop.dontDuckOtherSounds().then((_) => null),
@@ -4045,9 +4053,12 @@ class VoiceController extends ChangeNotifier {
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
       unawaited(_readPlays());
       opened = true;
+      final pool = _testApp && Desktop.available;
+      final stopObserving = timing.observeHandshake(room);
+      if (pool) timing.mark('early ICE gathering enabled');
       timing.mark('connecting to voice server');
       try {
-        await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
+        await room.connect(pass.url, pass.token, connectOptions: pool ? _windowsConnectOptions : _connectOptions);
       } on ConnectException catch (e) {
         // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
         // gets through. Not when the pass was refused or you've left meanwhile.
@@ -4055,6 +4066,8 @@ class VoiceController extends ChangeNotifier {
         timing.mark('connection timed out, retrying');
         debugPrint('Joining voice timed out; trying once more: $e');
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
+      } finally {
+        stopObserving?.call();
       }
       if (attempt != _joins) {
         // Left or switched rooms while this one was connecting.
@@ -4164,7 +4177,12 @@ class VoiceController extends ChangeNotifier {
   Future<void> leave({bool switching = false}) async {
     _joins++; // a join still connecting is overtaken
     final room = _room;
-    final wasIn = room != null || connecting;
+    // An idle join has no tracks, timers or platform services to tear down.
+    if (switching && room == null && !connecting && roomId == null) return;
+    final previous = roomId;
+    final wasCall = dmCall;
+    final record = onJoinTiming;
+    final clock = record == null ? null : (Stopwatch()..start());
     _room = null;
     if (roomId != null) {
       _leftRoom = roomId;
@@ -4180,9 +4198,18 @@ class VoiceController extends ChangeNotifier {
       try {
         await room.disconnect();
       } catch (_) {}
-      unawaited(room.dispose());
+      // LiveKit delivers the final disconnect event asynchronously. Let
+      // its own listeners finish before disposing their ChangeNotifier.
+      unawaited(Future<void>.delayed(Duration.zero, () async {
+        await room.dispose();
+      }).catchError((Object e) => debugPrint('Disposing voice room: $e')));
     }
-    if (wasIn) onLeft?.call(switching: switching);
+    // A cancelled connection has its own cleanup in _closeDropped. It
+    // may never have reached the server. Never evict a same-room rejoin.
+    if (room != null && previous != null) {
+      record?.call('Voice leave +${clock!.elapsedMilliseconds} ms: room disconnected');
+      if (roomId != previous) onLeft?.call(previous, switching: switching, dmCall: wasCall);
+    }
   }
 
   void _cleanUp() {

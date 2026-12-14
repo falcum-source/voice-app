@@ -91,3 +91,41 @@ function SetupProcessId(Param: String): String;
 begin
   Result := IntToStr(CurrentSetupPid());
 end;
+
+#ifdef TestApp
+// A slot such as "trial" can hold a different library after an update.
+// Keep an opt-in only when its release name and build commit still match.
+var
+  TrialNameFile: String;
+  PreviousTrial: AnsiString;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ChoiceFile, Slot: String;
+  Choice, NewTrial: AnsiString;
+  I: Integer;
+begin
+  ChoiceFile := ExpandConstant('{app}\webrtc-library.txt');
+  if CurStep = ssInstall then
+  begin
+    if not LoadStringFromFile(ChoiceFile, Choice) then Exit;
+    Slot := Trim(String(Choice));
+    if Pos('trial', Slot) <> 1 then Exit;
+    TrialNameFile := ExpandConstant('{app}\webrtc-trial\name.txt');
+    if Slot <> 'trial' then
+    begin
+      TrialNameFile := '';
+      for I := 2 to 9 do
+        if Slot = 'trial-' + IntToStr(I) then
+          TrialNameFile := ExpandConstant('{app}\webrtc-') + Slot + '\name.txt';
+    end;
+    if (TrialNameFile = '') or not LoadStringFromFile(TrialNameFile, PreviousTrial) then
+      DeleteFile(ChoiceFile);
+  end
+  else if (CurStep = ssPostInstall) and (TrialNameFile <> '') then
+  begin
+    if not LoadStringFromFile(TrialNameFile, NewTrial) or (PreviousTrial <> NewTrial) then
+      DeleteFile(ChoiceFile);
+  end;
+end;
+#endif

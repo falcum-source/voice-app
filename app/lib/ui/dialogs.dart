@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
+import '../voice_library.dart';
 import 'password_field.dart';
 import 'profile_card.dart';
 import 'theme.dart';
@@ -88,6 +91,13 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
 /// "Join [roomName]?" before joining a voice room, with "Don't ask again" (which turns
 /// [AppState.askBeforeJoining] off; Voice & audio settings turns it back on).
 Future<bool> confirmJoinVoice(BuildContext context, AppState state, String roomName) async {
+  // Once the confirmation is visible, use the decision time to load
+  // Windows plugins. No room is joined and no microphone is opened.
+  if (!VoiceLibrary.loaded) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) unawaited(VoiceLibrary.load());
+    });
+  }
   var dontAsk = false;
   final sure = await showAppDialog<bool>(
     context: context,

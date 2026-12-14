@@ -26,6 +26,9 @@ class VoiceLibrary {
 
   /// Starts it if it isn't yet, and finishes once it's there with the voice engine set up.
   static Future<void> load() {
+    // A user can confirm while the plugins are loaded but the engine is
+    // still starting. Both callers must wait for the same initialization.
+    if (_starting != null) return _starting!;
     if (loaded) return Future.value();
     return _starting ??= () async {
       try {

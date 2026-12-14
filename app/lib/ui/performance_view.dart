@@ -120,9 +120,15 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           style: const TextStyle(color: mutedText),
         ),
       ),
-      option(WebRtcLibrary.usual, 'Usual', _withTest('The one the app uses now', WebRtcLibrary.usualTest)),
+      option(WebRtcLibrary.usual, 'Usual', _withTest('Default library', WebRtcLibrary.usualTest)),
       for (var i = 0; i < trials.length; i++)
-        option(trials[i].id, trials.length == 1 ? 'Trial' : 'Trial ${i + 1}', _withTest(trials[i].name, trials[i].test)),
+        option(
+          trials[i].id,
+          trials[i].name.split(' ').first == 'webrtc-win-motion-1440'
+              ? 'Trial · Motion 1440p'
+              : trials.length == 1 ? 'Trial' : 'Trial ${i + 1}',
+          _withTest(trials[i].name, trials[i].test),
+        ),
       if (WebRtcLibrary.fellBack)
         const ListTile(
           dense: true,
