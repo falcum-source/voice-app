@@ -325,7 +325,16 @@ class _PhoneViewState extends State<_PhoneView> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (link.phoneScreen)
+            if (link.phoneScreen && link.texture != null)
+              Center(
+                child: link.videoHeight == 0
+                    ? const CircularProgressIndicator()
+                    : AspectRatio(
+                        aspectRatio: link.videoWidth / link.videoHeight,
+                        child: Texture(textureId: link.texture!, filterQuality: FilterQuality.low),
+                      ),
+              )
+            else if (link.phoneScreen)
               ValueListenableBuilder(
                 valueListenable: link.frame,
                 builder: (context, image, _) => image == null
@@ -364,6 +373,15 @@ class _PhoneViewState extends State<_PhoneView> {
                         '${link.other?.name ?? 'Your phone'} · ${link.route == 'cable' ? 'cable' : 'Wi-Fi'}',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
+                      if (link.phoneScreen && link.videoHeight > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 12),
+                          child: Text(
+                            '${link.texture == null ? 'JPEG' : 'H.264'} · ${link.videoWidth}×${link.videoHeight} · '
+                            '${link.decodedFps} fps decoded',
+                            style: const TextStyle(color: mutedText),
+                          ),
+                        ),
                       if (link.phoneSound && outputs.isNotEmpty) ...[
                         const SizedBox(width: 12),
                         SizedBox(width: 220, child: _OutputPicker(link: link, outputs: outputs)),

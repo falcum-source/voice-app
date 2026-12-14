@@ -127,7 +127,9 @@ class _AirPlaySectionState extends State<AirPlaySection> {
         ListTile(
           title: const Text('Requested resolution'),
           subtitle: Text(
-            active ? 'Stop AirPlay to change resolution.' : 'Try 1440p for blocky motion. Auto requests 2160p with hardware HEVC. Without it, all modes use 1080p. The iPad chooses the final format.',
+            active ? 'Stop AirPlay to change resolution.' : 'Auto starts at 1440p with hardware HEVC. '
+                'It requests 1080p on reconnect if fast motion had too little data per frame. '
+                'Without hardware HEVC, all modes request 1080p. Your device chooses the final format.',
           ),
           trailing: DropdownButton<int>(
             value: height,
