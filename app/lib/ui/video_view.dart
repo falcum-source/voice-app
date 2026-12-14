@@ -239,9 +239,16 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   Widget build(BuildContext context) {
     super.build(context);
     final outgoing = widget.message?.outgoing, sent = widget.sent;
-    final width = (outgoing?.width ?? sent?.width ?? 16).toDouble();
-    final height = (outgoing?.height ?? sent?.height ?? 9).toDouble();
     final player = this.player;
+    // Once it plays, the player's own size (turned the way it's shown) wins: the size from the header can be missing
+    // (then it's taken as wide), which put tall videos such as iPhone screen recordings in a wide box.
+    final played = player != null && player.value.isInitialized ? player.value.size : Size.zero;
+    final width = played.width > 0 && played.height > 0
+        ? played.width
+        : (outgoing?.width ?? sent?.width ?? 16).toDouble();
+    final height = played.width > 0 && played.height > 0
+        ? played.height
+        : (outgoing?.height ?? sent?.height ?? 9).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 400.0);
