@@ -63,18 +63,22 @@ class _ServerBannerState extends State<ServerBanner> {
             // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). A moving banner only
             // moves while the app is the window you're using: each of its frames redraws the whole window, which
             // kept the app drawing ~40 frames a second behind a game.
+            // Painted on a layer of its own (a moving banner's frames don't repaint what's around it), at a width
+            // rounded up to a step of 32 so dragging an edge doesn't decode it anew, and restart it, at every pixel.
             builder: (context, constraints) => WhileActive(
-              child: Image.memory(
-                bytes,
-                cacheWidth: constraints.maxWidth.isFinite
-                    ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
-                    : null,
-                width: double.infinity,
-                height: double.infinity,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-                errorBuilder: (_, _, _) => widget.placeholder ?? const SizedBox(),
+              child: RepaintBoundary(
+                child: Image.memory(
+                  bytes,
+                  cacheWidth: constraints.maxWidth.isFinite
+                      ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context) / 32).ceil() * 32
+                      : null,
+                  width: double.infinity,
+                  height: double.infinity,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => widget.placeholder ?? const SizedBox(),
+                ),
               ),
             ),
           );
