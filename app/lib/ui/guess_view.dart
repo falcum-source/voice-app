@@ -74,8 +74,8 @@ class _GuessViewState extends State<GuessView> {
   /// The clip being played (stays on screen after guessing, to see the answer, until "Next clip").
   String? _currentId;
 
-  /// The clips list: also the ones you've guessed (and your own), not only those still to guess.
-  bool showAll = false;
+  /// Which clips the Clips tab shows: 'open' (not guessed yet), 'all', or 'mine' (the ones you posted).
+  String filter = 'open';
 
   /// Clips skipped for now in this visit (they come back after the rest).
   final _skipped = <String>[];
@@ -186,6 +186,7 @@ class _GuessViewState extends State<GuessView> {
             : 'Clip posted. Others can guess it now.',
       );
       await _load();
+      if (mounted) _showMine();
     }
   }
 
@@ -215,6 +216,12 @@ class _GuessViewState extends State<GuessView> {
       if (mounted) showError(context, e);
     }
   }
+
+  /// The Clips tab, showing the clips you posted.
+  void _showMine() => setState(() {
+    tab = 'clips';
+    filter = 'mine';
+  });
 
   Future<void> _open(GuessClip clip) => Navigator.push(
     context,
@@ -350,6 +357,12 @@ class _GuessViewState extends State<GuessView> {
                       icon: const Icon(Icons.upload_rounded, size: 18),
                       label: const Text('Post a clip'),
                     ),
+                  if (list.clips.any((c) => c.mine))
+                    OutlinedButton.icon(
+                      onPressed: _showMine,
+                      icon: const Icon(Icons.video_library_outlined, size: 18),
+                      label: const Text('Your clips'),
+                    ),
                   if (list.board.isNotEmpty)
                     OutlinedButton.icon(
                       onPressed: () => setState(() => tab = 'board'),
@@ -400,28 +413,32 @@ class _GuessViewState extends State<GuessView> {
         child: Text('No clips yet.', style: TextStyle(color: mutedText)),
       );
     }
-    // By default only the clips you haven't guessed yet (not your own).
+    // By default only the clips you haven't guessed yet (not your own); your own under "Yours".
     final open = list.clips.where((c) => !c.mine && !c.revealed).toList();
-    final shown = showAll ? list.clips : open;
+    final yours = list.clips.where((c) => c.mine).toList();
+    final shown = switch (filter) {
+      'all' => list.clips,
+      'mine' => yours,
+      _ => open,
+    };
     final done = list.clips.length - open.length;
+    Widget chip(String id, String label) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(label: Text(label), selected: filter == id, onSelected: (_) => setState(() => filter = id)),
+    );
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: Text('Not guessed yet (${open.length})'),
-                selected: !showAll,
-                onSelected: (_) => setState(() => showAll = false),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: Text('All (${list.clips.length})'),
-                selected: showAll,
-                onSelected: (_) => setState(() => showAll = true),
-              ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                chip('open', 'Not guessed yet (${open.length})'),
+                chip('mine', 'Yours (${yours.length})'),
+                chip('all', 'All (${list.clips.length})'),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -433,11 +450,13 @@ class _GuessViewState extends State<GuessView> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          'You’ve guessed every clip.',
+                          filter == 'mine' ? 'You haven’t posted a clip yet.' : 'You’ve guessed every clip.',
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                         ),
-                        if (done > 0)
-                          TextButton(onPressed: () => setState(() => showAll = true), child: Text('See all $done')),
+                        if (filter == 'mine' && list.canPost)
+                          TextButton(onPressed: _post, child: const Text('Post a clip'))
+                        else if (filter != 'mine' && done > 0)
+                          TextButton(onPressed: () => setState(() => filter = 'all'), child: Text('See all $done')),
                       ],
                     ),
                   ),
