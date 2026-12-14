@@ -1,7 +1,42 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend } from './rolling-live.mjs';
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed } from './rolling-live.mjs';
+
+test('retry limited to the tested releases and original primary', () => {
+  const old = '58196939b331f92a1a821231095de7a543327565';
+  const candidate = '8c4c2e57d8cdc8412d1b93080e94cb7f67e0e45f';
+  const ios = 'e907301d5531cdb8283e1598081b65de2e8c4f7c';
+  assert.ok(retryAllowed(old,candidate) && retryAllowed(old,ios) && retryAllowed(ios,ios));
+  assert.ok(!retryAllowed(ios,candidate));
+  assert.ok(!retryAllowed(old,old) && !retryAllowed(old,'unknown') && !retryAllowed('unknown',ios));
+});
+for (const fault of ['none','voice','unknown','bridge','etag','conflict','changed','port']) {
+  test('refresh proxy pool, condition ' + fault, async () => {
+    let writes = 0, checks = 0;
+    const body = JSON.stringify({servers:{proxy:{dial:fault === 'port' ? '127.0.0.1:8081' : '127.0.0.1:8080'}}});
+    const request = async (url,opt) => {
+      assert.equal(url,'http://127.0.0.1:2019/config/apps/http');
+      assert.equal(opt.redirect,'error');
+      assert.equal(opt.headers.Origin,'http://127.0.0.1:2019');
+      if (!opt.method) return new Response(body,{headers:fault === 'etag' ? {} :
+        {etag:writes && fault === 'changed' ? '"new"' : '"existing"'}});
+      assert.equal(opt.method,'PATCH');
+      assert.equal(opt.headers['If-Match'],'"existing"');
+      assert.equal(opt.headers['Cache-Control'],'must-revalidate');
+      assert.equal(opt.body,body);
+      writes++;
+      return new Response(null,{status:fault === 'conflict' ? 412 : 200});
+    };
+    const result = refreshPool(() => {
+      if (fault === 'unknown') throw Error('unavailable');
+      return fault !== 'voice';
+    },() => { checks++; if (fault === 'bridge') throw Error('bridge down'); },request);
+    if (fault === 'none') { await result; assert.equal(checks,2); }
+    else await assert.rejects(result);
+    assert.equal(writes,['none','conflict','changed'].includes(fault) ? 1 : 0);
+  });
+}
 
 test('models, schema and dependencies require review, web releases stay static', () => {
   for (const file of ['package-lock.json','package.json','picture-check/model/a','db.mjs'])

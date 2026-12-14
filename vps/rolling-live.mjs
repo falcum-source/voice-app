@@ -66,13 +66,54 @@ async function healthy(port, expected = '', asCaddy = false, tries = 30) {
 function connections(port) {
   return run('/usr/bin/ss', '-Htn', 'state', 'established', 'sport = :' + port).split('\n').filter(Boolean).length;
 }
-async function drain(port, verify, seconds = 90) {
+// A busy upstream pool can reuse old sockets indefinitely, even after new
+// connections have switched ports. Reload only an unchanged HTTP config, with
+// no LiveKit rooms (including test), TURN TLS or RTC TCP connections.
+function voiceIdle() {
+  try {
+    const result = run('/usr/sbin/runuser','-u','destinova','--','/usr/bin/node',
+      '--env-file=/etc/destinova/live.env','--input-type=module','-e',`
+        import {liveKit} from './livekit.mjs';
+        const lk = liveKit({url:'ws://127.0.0.1:7880', apiKey:process.env.LIVEKIT_API_KEY?.trim(),
+          apiSecret:process.env.LIVEKIT_API_SECRET?.trim()});
+        if (lk.ready && await lk.status() === 'ok' && (await lk.rooms()).length === 0)
+          console.log('idle');
+      `);
+    return result === 'idle' && !connections(5349) && !connections(7881);
+  } catch { return false; }
+}
+export async function refreshPool(idle, verify, request = fetch) {
+  const origin = 'http://127.0.0.1:2019';
+  const endpoint = origin + '/config/apps/http';
+  const readConfig = async () => {
+    const r = await request(endpoint,{headers:{Origin:origin},redirect:'error',signal:AbortSignal.timeout(4000)});
+    check(r.ok && r.headers.get('etag'), 'Caddy HTTP config unavailable');
+    const body = await r.text();
+    check(JSON.parse(body)?.servers && body.includes('"127.0.0.1:8080"'), 'unexpected proxy configuration');
+    return {body, tag:r.headers.get('etag')};
+  };
+  const {body,tag} = await readConfig();
+  verify();
+  check(idle(), 'voice active or idle status unknown, leaving proxy alone');
+  const response = await request(endpoint, {method:'PATCH', redirect:'error', body,
+    headers:{Origin:origin,'Content-Type':'application/json','If-Match':tag,'Cache-Control':'must-revalidate'},
+    signal:AbortSignal.timeout(90000)});
+  check(response.ok, 'proxy refresh refused, HTTP ' + response.status);
+  check((await readConfig()).tag === tag, 'proxy configuration changed during handoff');
+  verify();
+}
+async function drain(port, verify, seconds = 90, refresh) {
   const end = Date.now() + seconds * 1000;
   let empty = 0;
+  const refreshAt = Date.now() + 12000;
   while (Date.now() < end) {
     verify();
     empty = connections(port) ? 0 : empty + 1;
     if (empty === 3) return;
+    if (refresh && !empty && Date.now() >= refreshAt) {
+      await refresh();
+      return drain(port, verify, seconds);
+    }
     await sleep(1000);
   }
   throw Error('port ' + port + ' still busy, refusing to stop its service');
@@ -179,7 +220,11 @@ async function rollout(from, to) {
       log('new proxy connections are reaching the standby');
     },
     drain: async () => {
-      await drain(8080, checkBridge);
+      await drain(8080, checkBridge, 90, async () => {
+        log('checking voice before refreshing persistent proxy connections');
+        await refreshPool(voiceIdle, checkBridge);
+        log('proxy refreshed with unchanged settings');
+      });
       check(pid(service) === before && !connections(8080), 'old API changed or acquired a connection');
     },
     activate: () => { checkBridge(); activate(to); },
@@ -198,7 +243,9 @@ async function rollout(from, to) {
       rmSync(journal + '/transition', { force:true });
     },
   });
-  log('active ' + id + ', bridge drained');
+  check(git('rev-parse','HEAD') === to && state(service) === 'active' && state(bridge) === 'inactive'
+    && !diverted() && probe(8080,true) === '', 'check primary after handoff');
+  log('active ' + id + ', bridge drained, PID ' + pid(service));
 }
 
 const unit = `[Unit]
@@ -248,7 +295,26 @@ async function install() {
   log('READY ' + createHash('sha256').update(source).digest('hex').slice(0,12) + ' PID '+old+' unchanged');
 }
 
-async function update() {
+const original = '58196939b331f92a1a821231095de7a543327565';
+const tested = ['8c4c2e57d8cdc8412d1b93080e94cb7f67e0e45f','e907301d5531cdb8283e1598081b65de2e8c4f7c'];
+export function retryAllowed(from, to) {
+  return tested.includes(to) && (from === original || (tested.includes(from) && tested.indexOf(from) <= tested.indexOf(to)));
+}
+async function upgrade(from,to) {
+  check(retryAllowed(from,to), 'release changed, check revision before retrying');
+  validateHost();
+  check(state(bridge) === 'inactive' && state(service) === 'active' && state('caddy') === 'active'
+    && state('livekit') === 'active', 'services not in normal state');
+  check(state('destinova-update.timer') === 'active' && read(drop) === override
+    && read('/etc/systemd/system/'+bridge) === unit, 'rollout units changed');
+  const current = read(installed), source = read(fileURLToPath(import.meta.url));
+  check(current === source || createHash('sha256').update(current).digest('hex') ===
+    '478aff3612099e34e48dc12135255a7330cf9391d81ad6716b8c20815252dbf0', 'installed updater changed');
+  await healthy(8080,'',true);
+  if (current !== source) atomic(installed,source);
+  log('guarded updater installed, primary ' + from.slice(0,12));
+}
+async function update(retry = false) {
   if (existsSync(journal + '/transition')) {
     // A previous invocation was interrupted. Only return to a healthy primary.
     await healthy(8080);
@@ -262,26 +328,36 @@ async function update() {
   check(!diverted(), 'unexpected handoff rule');
   git('fetch','-q','--depth','1','origin','deploy');
   const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
-  if (from === to) return;
+  if (retry) await upgrade(from,to);
+  if (from === to) {
+    if (retry) log('already active ' + to.slice(0,12));
+    return;
+  }
   validateHost();
   const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
   check(type !== 'review', 'schema, model or dependency update needs compatibility review');
-  check(!existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
+  check(retry || !existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
   await healthy(8080,'',true);
-  if (type === 'static') git('checkout','-q','--detach',to);
+  if (type === 'static') {
+    git('checkout','-q','--detach',to);
+    log('active ' + to.slice(0,12) + ', static update');
+  }
   else {
+    check(voiceIdle(), 'voice active or idle status unknown, deferring backend update');
     try { await rollout(from,to); }
     catch (error) {
       atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
       throw error;
     }
   }
+  if (retry) rmSync(journal+'/failed-'+to, {force:true});
 }
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     if (process.argv[2] === 'install') await install();
     else if (process.argv[2] === 'update') await update();
-    else throw Error('expected install or update');
+    else if (process.argv[2] === 'retry') await update(true);
+    else throw Error('expected install, retry or update');
   } catch (e) {
     console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);
     process.exitCode = 1;
