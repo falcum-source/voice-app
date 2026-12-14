@@ -234,9 +234,12 @@ class PerformanceRecorder extends ChangeNotifier {
 
   static final instance = PerformanceRecorder._();
 
-  /// Whether reports are sent to us. Not from the App Store iPhone app (only from its test app), so it collects no
-  /// diagnostics; there a report can still be copied or saved.
-  static bool get sends => !(isIOS && !isTestApp);
+  // The live iPhone app keeps recordings local unless this account opts in.
+  static bool get sendsByDefault => !(isIOS && !isTestApp);
+  static String sharingKey(String account) => 'performance.share.$account';
+
+  static bool canSend({required bool optedIn, required String? session, required String? current}) =>
+      optedIn && session != null && session.isNotEmpty && session == current;
 
   /// Readings kept while recording: two hours' worth.
   static const maxSamples = 3600;
@@ -268,6 +271,7 @@ class PerformanceRecorder extends ChangeNotifier {
   // ---------- Sending the report to us ----------
   static const sendEvery = Duration(minutes: 1);
   Api? _api;
+  String? _session;
   Timer? _sendTimer;
   String? _reportId;
   bool _sending = false;
@@ -290,9 +294,10 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   /// Starts recording; with [api], the report is sent to us every minute and when it stops.
-  void start(VoiceController voice, {Api? api}) {
+  void start(VoiceController voice, {Api? api, bool? share}) {
     _voice = voice;
-    _api = api;
+    _api = (share ?? sendsByDefault) ? api : null;
+    _session = _api?.token;
     final id = _reportId = _newId();
     voice.onJoinTiming = (phase) {
       if (recording && _reportId == id) _event(DateTime.now(), phase);
@@ -300,7 +305,7 @@ class PerformanceRecorder extends ChangeNotifier {
     sentAt = null;
     sendError = null;
     _sendTimer?.cancel();
-    _sendTimer = api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
+    _sendTimer = _api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
     samples.clear();
     events.clear();
     _lastEncoder.clear();
@@ -414,8 +419,9 @@ class PerformanceRecorder extends ChangeNotifier {
   /// goes after it, so the last one sent is always the newest.
   Future<void> _send({required bool done}) async {
     final api = _api, voice = _voice, id = _reportId;
-    if (!sends) return;
     if (api == null || voice == null || id == null || samples.isEmpty) return;
+    bool allowed() => _reportId == id && canSend(optedIn: _api != null, session: _session, current: api.token);
+    if (!allowed()) return;
     if (_sending) {
       _sendAgain = true;
       return;
@@ -423,6 +429,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _sending = true;
     try {
       await StreamOut.instance.loadStats();
+      if (!allowed()) return;
       await api.sendPerformanceReport(id, report(voice), done: done, version: appVersion);
       if (_reportId != id) return; // a new recording started meanwhile
       sentAt = DateTime.now();
