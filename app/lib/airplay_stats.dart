@@ -10,6 +10,16 @@ class AirPlayStats {
   static final _recent = Queue<AirPlayStats>();
   static AirPlayStats? get active => _recent.isEmpty || _recent.last.stopped ? null : _recent.last;
 
+  // AirPlay negotiates dimensions at connection time. Never interrupt an
+  // active stream. Only consider sustained motion, ignoring idle/paused video.
+  static int get autoHeight => _recent.isEmpty ? 1440 : _recent.last.nextHeight;
+  int _motionSeconds = 0, _motionBytes = 0, _motionFrames = 0;
+  int get nextHeight {
+    if (_motionSeconds < 5) return 1440;
+    // At 60 fps this is ~16 Mbps. Below it, request fewer pixels per frame.
+    return _motionBytes * 8 < _motionFrames * 270000 ? 1080 : 1440;
+  }
+
   void register() {
     if (_recent.length >= 8) _recent.removeFirst();
     _recent.add(this);
@@ -81,6 +91,11 @@ class AirPlayStats {
       for (var i = elapsed - _seconds > 60 ? elapsed - 60 : _seconds; i < elapsed; i++) {
         if (_history.length == 60) _history.removeFirst();
         _history.add(i == _seconds ? '${_mbps(_pending)}/$_pendingFrames' : '0/0');
+      }
+      if (_pendingFrames >= 45) {
+        _motionSeconds++;
+        _motionFrames += _pendingFrames;
+        _motionBytes += _pending;
       }
       _frames += _pendingFrames;
       if (_pendingFrames > _peakFrames) _peakFrames = _pendingFrames;

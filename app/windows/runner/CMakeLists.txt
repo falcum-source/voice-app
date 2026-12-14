@@ -21,6 +21,7 @@ add_executable(${BINARY_NAME} WIN32
   "mic_chain_windows.cpp"
   "overlay.cpp"
   "perf_graph.cpp"
+  "phone_video.cpp"
   "tray.cpp"
   "usage.cpp"
   "utils.cpp"

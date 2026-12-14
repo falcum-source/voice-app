@@ -76,19 +76,19 @@ class LinkConnection {
 /// Connects to the phone that's waiting with [key] on [port]: first through a USB cable (Apple's device service,
 /// which the Apple Devices app or iTunes puts on the PC), then at each of its Wi-Fi addresses [ips]. Null when none
 /// answered with the key.
-Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key) async {
+Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key, {bool video = false}) async {
   if (Platform.isWindows || Platform.isMacOS) {
     for (final id in (await _usbDevices() ?? const <int>[])) {
       final socket = await _usbConnect(id, port);
       if (socket == null) continue;
-      final link = await _hello(socket, 0, key, 'cable');
+      final link = await _hello(socket, video ? 2 : 0, key, 'cable');
       if (link != null) return link;
     }
   }
   for (final ip in ips) {
     try {
       final socket = await Socket.connect(ip, port, timeout: const Duration(seconds: 3));
-      final link = await _hello(socket, 1, key, 'wifi');
+      final link = await _hello(socket, video ? 3 : 1, key, 'wifi');
       if (link != null) return link;
     } catch (_) {}
   }

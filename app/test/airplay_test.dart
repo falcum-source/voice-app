@@ -27,7 +27,7 @@ void main() {
         containsAllInOrder(['-vp', 'identity name=destvideo silent=false signal-handoffs=false ! h264parse']),
       );
       expect(args.contains('-h265'), hevc);
-      expect(args, contains(hevc ? '3840x2160@60' : '1920x1080@60'));
+      expect(args, contains(hevc ? '2560x1440@60' : '1920x1080@60'));
       expect(args.where((arg) => arg.startsWith('-pin') || arg == '-pw' || arg == '-reg' || arg == '-fs'), isEmpty);
       expect(
         args,
@@ -101,6 +101,23 @@ void main() {
       expect(args, contains('${height * 16 ~/ 9}x$height@60'));
       expect(receiverArguments(hevc: false, height: height), contains('1920x1080@60'));
     }
+  });
+
+  test('Auto steps down on sustained low bitrate motion, never on a pause', () {
+    int height(int fps, int bytes, int seconds) {
+      final run = AirPlayStats('test');
+      for (var second = 0; second <= seconds; second++) {
+        for (var i = 0; i < fps; i++) {
+          run.readEvent('0:00:0$second.100000000 TRACE chain  ******* (destvideo:sink) ($bytes bytes, dts: none)');
+        }
+      }
+      return run.nextHeight;
+    }
+
+    expect(height(60, 20000, 4), 1440);
+    expect(height(60, 20000, 5), 1080);
+    expect(height(60, 45000, 5), 1440);
+    expect(height(12, 1000, 5), 1440);
   });
 
   test('a 30 fps restart preserves the 60 fps run and separate measured rates', () {

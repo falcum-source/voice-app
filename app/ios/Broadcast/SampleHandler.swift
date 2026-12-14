@@ -389,10 +389,14 @@ private final class LinkVideoEncoder {
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             kCVPixelBufferMetalCompatibilityKey as String: true
         ]
+        var spec: CFDictionary?
+        if #available(iOS 17.4, *) {
+            spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true] as CFDictionary
+        }
         var made: VTCompressionSession?
         let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
             width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil, imageBufferAttributes: attributes as CFDictionary,
+            encoderSpecification: spec, imageBufferAttributes: attributes as CFDictionary,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made)
         guard status == noErr, let made else { return false }
         let settings: [String: Any] = [
@@ -419,7 +423,8 @@ private final class LinkVideoEncoder {
         // Preserve the full screen. A 4:3 iPad becomes 1440x1080, a 16:9 screen 1920x1080.
         let size = image.extent.size
         guard size.width > 0, size.height > 0 else { output(nil); return }
-        let scale = min(1, 1920 / max(size.width, size.height), 1080 / min(size.width, size.height))
+        // Wider phones keep 1080 on the short side without cropping the game.
+        let scale = min(1, 2560 / max(size.width, size.height), 1080 / min(size.width, size.height))
         let w = max(2, Int(size.width * scale / 2) * 2)
         let h = max(2, Int(size.height * scale / 2) * 2)
         guard prepare(w, h, cable: cable), let session,
