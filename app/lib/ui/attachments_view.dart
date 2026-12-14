@@ -142,14 +142,53 @@ class _ChatFileCardState extends State<ChatFileCard> {
 
 /// A voice message in a chat: play or pause, its waveform filling in as it plays (tap or drag along it to skip), and
 /// how long it is (how far it's got, while it plays).
-class ChatVoiceBubble extends StatelessWidget {
+class ChatVoiceBubble extends StatefulWidget {
   const ChatVoiceBubble(this.message, {super.key, required this.api});
   final ChatMessage message;
   final Api api;
 
+  @override
+  State<ChatVoiceBubble> createState() => _ChatVoiceBubbleState();
+}
+
+class _ChatVoiceBubbleState extends State<ChatVoiceBubble> {
+  final player = VoicePlayer.instance;
+  (int, int, bool, bool)? _shown;
+
+  @override
+  void initState() {
+    super.initState();
+    player.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    player.removeListener(_changed);
+    super.dispose();
+  }
+
+  // Only the active bubble and the one that just stopped need refreshing.
+  (int, int, bool, bool)? _display() {
+    final voice = widget.message.voice;
+    if (voice == null || player.current != voice.id) return null;
+    final whole = player.length ?? voice.duration;
+    final time = player.position > Duration.zero ? player.position : whole;
+    final bars = voice.wave.isEmpty ? defaultVoiceBars : voice.wave.length;
+    return (
+      playedVoiceBars(bars, player.position.inMilliseconds, whole.inMilliseconds),
+      time.inSeconds,
+      player.playing,
+      player.loading,
+    );
+  }
+
+  void _changed() {
+    if (_shown != _display()) setState(() {});
+  }
+
   Future<void> _toggle(BuildContext context, ChatVoice voice) async {
     try {
-      await VoicePlayer.instance.toggle(api, voice);
+      await player.toggle(widget.api, voice);
     } catch (e) {
       if (context.mounted) showError(context, e is ApiException ? e : 'That voice message couldn’t be played.');
     }
@@ -157,66 +196,57 @@ class ChatVoiceBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final message = widget.message;
     final voice = message.voice;
     final outgoing = message.outgoingFile;
     final wave = voice?.wave ?? outgoing?.wave ?? const <int>[];
     final length = voice?.duration ?? outgoing?.duration ?? Duration.zero;
-    final player = VoicePlayer.instance;
-    return ListenableBuilder(
-      listenable: player,
-      builder: (context, _) {
-        final current = voice != null && player.current == voice.id;
-        final whole = current ? player.length ?? length : length;
-        final progress = current && whole > Duration.zero
-            ? (player.position.inMilliseconds / whole.inMilliseconds).clamp(0.0, 1.0)
-            : 0.0;
-        void seekTo(double dx, double width) {
-          if (voice != null && current) unawaited(player.seek(voice, dx / width));
-        }
+    _shown = _display();
+    final current = _shown != null;
+    final whole = current ? player.length ?? length : length;
+    final played = _shown?.$1 ?? 0;
+    void seekTo(double dx, double width) {
+      if (voice != null && current) unawaited(player.seek(voice, dx / width));
+    }
 
-        return SizedBox(
-          width: 250,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
-            child: Row(
-              children: [
-                SizedBox.square(
-                  dimension: 40,
-                  child: current && player.loading
-                      ? const Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2))
-                      : IconButton.filled(
-                          tooltip: current && player.playing ? 'Pause' : 'Play',
-                          style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
-                          icon: Icon(current && player.playing ? Icons.pause : Icons.play_arrow, size: 22),
-                          onPressed: voice == null ? null : () => _toggle(context, voice),
-                        ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, box) => DragsItself(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                        onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                        child: SizedBox(
-                          height: 30,
-                          child: CustomPaint(painter: _WavePainter(wave, progress, accent)),
-                        ),
-                      ),
+    return SizedBox(
+      width: 250,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
+        child: Row(
+          children: [
+            SizedBox.square(
+              dimension: 40,
+              child: current && player.loading
+                  ? const Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2))
+                  : IconButton.filled(
+                      tooltip: current && player.playing ? 'Pause' : 'Play',
+                      style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
+                      icon: Icon(current && player.playing ? Icons.pause : Icons.play_arrow, size: 22),
+                      onPressed: voice == null ? null : () => _toggle(context, voice),
                     ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, box) => DragsItself(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                    onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
+                    child: SizedBox(height: 30, child: CustomPaint(painter: _WavePainter(wave, played, accent))),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  durationText(current && player.position > Duration.zero ? player.position : whole),
-                  style: const TextStyle(color: mutedText, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
-                ),
-              ],
+              ),
             ),
-          ),
-        );
-      },
+            const SizedBox(width: 8),
+            Text(
+              durationText(current && player.position > Duration.zero ? player.position : whole),
+              style: const TextStyle(color: mutedText, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -224,23 +254,25 @@ class ChatVoiceBubble extends StatelessWidget {
 /// A voice message's waveform: a bar per moment (0-9 loud), the played part in the accent colour. Without bars (an
 /// app that couldn't measure them), an even line.
 class _WavePainter extends CustomPainter {
-  _WavePainter(this.wave, this.progress, this.color);
+  _WavePainter(this.wave, this.played, this.color);
+  static final _empty = List.filled(defaultVoiceBars, 2);
   final List<int> wave;
-  final double progress;
+  final int? played; // null while recording, when every bar is highlighted
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final levels = wave.isEmpty ? List.filled(40, 2) : wave;
+    final levels = wave.isEmpty ? _empty : wave;
     final step = size.width / levels.length;
     final width = (step * .6).clamp(1.5, 4.0);
+    final paint = Paint()
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round;
+    final remaining = Colors.white.withValues(alpha: .35);
     for (var i = 0; i < levels.length; i++) {
       final height = (size.height * (.15 + .85 * levels[i] / 9)).clamp(3.0, size.height);
       final x = i * step + step / 2;
-      final paint = Paint()
-        ..color = (i + .5) / levels.length <= progress ? color : Colors.white.withValues(alpha: .35)
-        ..strokeWidth = width
-        ..strokeCap = StrokeCap.round;
+      paint.color = i < (played ?? levels.length) ? color : remaining;
       canvas.drawLine(
         Offset(x, (size.height - height) / 2 + width / 2),
         Offset(x, (size.height + height) / 2 - width / 2),
@@ -250,7 +282,7 @@ class _WavePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_WavePainter old) => old.progress != progress || old.wave != wave || old.color != color;
+  bool shouldRepaint(_WavePainter old) => old.played != played || old.wave != wave || old.color != color;
 }
 
 /// A file waiting in the message box to be sent, with a button to take it out.
@@ -400,7 +432,7 @@ class VoiceRecordingBar extends StatelessWidget {
                 : SizedBox(
                     height: 26,
                     child: CustomPaint(
-                      painter: _WavePainter([for (final l in levels) (l * 9).round()], 1, accent),
+                      painter: _WavePainter([for (final l in levels) (l * 9).round()], null, accent),
                     ),
                   ),
           ),

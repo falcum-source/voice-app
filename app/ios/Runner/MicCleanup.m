@@ -46,6 +46,7 @@
 #include "../../native/mic_cleanup_rs.h"
 #include "../../native/screen_echo.h"
 #include "../../native/app_core.h"
+#include "../../native/gif_palette.h"
 
 // Strong noise suppression also takes out clicks and taps (button presses, a nail or finger on the screen): the
 // declicker (native/dfn/src/declick.rs) runs first, before RNNoise, and the sound is held back 15 ms more for it. A finger on
@@ -128,8 +129,8 @@ static atomic_bool gCallMode;
   if (!_ready || mic_chain_rs_rate(_chain) != rate || call != _readyForCall) {
     MicChainSettings used = _settings;
     if (call) used.eq = used.level = used.comp = 0;
-    mic_chain_rs_free(_chain);
-    _chain = mic_chain_rs_new(rate, 32768, &used);
+    if (_chain) mic_chain_rs_reset(_chain, rate, &used);
+    else _chain = mic_chain_rs_new(rate, 32768, &used);
     _ready = YES;
     _readyForCall = call;
   }

@@ -6,6 +6,7 @@
 // device, each with its own process loopback, mixed together.
 
 #include "application_loopback_capturer.h"
+#include "loopback_buffer.h"
 
 #include <audiopolicy.h>
 #include <avrt.h>
@@ -204,14 +205,7 @@ struct ApplicationLoopbackCapturer::Source {
   std::thread thread;
 
   std::mutex ring_mutex;
-  std::vector<int16_t> ring = std::vector<int16_t>(50 * kFramesPer10ms * kChannelsIn, 0);  // 500 ms
-  // In frames (one sample per channel).
-  size_t write = 0;
-  size_t read = 0;
-  size_t avail = 0;
-  // Held back until enough is buffered to ride out Windows' capture hiccups (up to about 70 ms), again after running
-  // dry. The numbers match .github/shorter-screen-sound-delay.ps1's.
-  bool prebuffering = true;
+  LoopbackBuffer ring;
 
   ~Source() {
     running = false;
@@ -254,18 +248,7 @@ struct ApplicationLoopbackCapturer::Source {
         const int16_t* in = reinterpret_cast<const int16_t*>(data);
         {
           std::lock_guard<std::mutex> lock(ring_mutex);
-          const size_t capacity = ring.size() / kChannelsIn;
-          for (UINT32 f = 0; f < frames; ++f) {
-            if (avail >= capacity) {
-              read = (read + 1) % capacity;
-              --avail;
-            }
-            for (int c = 0; c < kChannelsIn; ++c) {
-              ring[write * kChannelsIn + c] = silent ? 0 : in[f * kChannelsIn + c];
-            }
-            write = (write + 1) % capacity;
-            ++avail;
-          }
+          ring.Write(silent ? nullptr : in, frames);
         }
         capture->ReleaseBuffer(frames);
       }
@@ -711,22 +694,6 @@ void ApplicationLoopbackCapturer::FeederThread() {
   std::vector<int32_t> mix(frames_per_10ms * kChannelsIn, 0);
   std::vector<int16_t> feed(frames_per_10ms * kChannelsIn, 0);
 
-  // Resolve once, outside the audio loop. Older runners use the local loops.
-  using Add = void (*)(int32_t*, const int16_t*, size_t);
-  using Finish = void (*)(int16_t*, const int32_t*, size_t);
-  const auto runner = GetModuleHandleW(nullptr);
-  auto add_proc = GetProcAddress(runner, "destinova_stereo_add_v1");
-  auto finish_proc = GetProcAddress(runner, "destinova_stereo_finish_v1");
-  Add add = nullptr;
-  Finish finish = nullptr;
-  static_assert(sizeof(add) == sizeof(add_proc) && sizeof(finish) == sizeof(finish_proc));
-  std::memcpy(&add, &add_proc, sizeof(add));
-  std::memcpy(&finish, &finish_proc, sizeof(finish));
-  auto accumulate = [add](int32_t* dst, const int16_t* src, size_t n) {
-    if (add) return add(dst, src, n);
-    for (size_t i = 0; i < n; ++i) dst[i] += src[i];
-  };
-
   HANDLE timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
   LARGE_INTEGER due = {};
   due.QuadPart = -100000LL;
@@ -737,6 +704,7 @@ void ApplicationLoopbackCapturer::FeederThread() {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
   int64_t delivered = 0;
+  static_assert(kChannelsIn == 2 && max_buffered <= LoopbackBuffer::kCapacity);
 
   std::vector<std::shared_ptr<Source>> sources;
   while (running_) {
@@ -752,38 +720,14 @@ void ApplicationLoopbackCapturer::FeederThread() {
     std::fill(mix.begin(), mix.end(), 0);
     for (auto& s : sources) {
       std::lock_guard<std::mutex> lock(s->ring_mutex);
-      const size_t capacity = s->ring.size() / kChannelsIn;
-      if (s->avail > max_buffered) {
-        const size_t drop = s->avail - max_buffered;
-        s->read = (s->read + drop) % capacity;
-        s->avail -= drop;
-      }
-      if (s->prebuffering) {
-        if (s->avail < target_prebuf) continue;
-        s->prebuffering = false;
-      }
-      const size_t take = (std::min)(s->avail, frames_per_10ms);
-      const auto first = (std::min)(take, capacity - s->read);
-      if (first) accumulate(mix.data(), s->ring.data() + s->read * kChannelsIn, first * kChannelsIn);
-      if (take > first) {
-        accumulate(mix.data() + first * kChannelsIn, s->ring.data(), (take - first) * kChannelsIn);
-      }
-      s->read = (s->read + take) % capacity;
-      s->avail -= take;
-      if (s->avail == 0) s->prebuffering = true;
+      s->ring.Mix(mix.data(), frames_per_10ms, target_prebuf, max_buffered);
     }
-    if (finish) {
-      finish(feed.data(), mix.data(), mix.size());
-    } else {
-      for (size_t i = 0; i < mix.size(); ++i) {
-        feed[i] = static_cast<int16_t>(std::clamp<int32_t>(mix[i], -32768, 32767));
-      }
-    }
+    loopback_finish(mix.data(), feed.data(), mix.size());
     if (source_) {
       source_->CaptureFrame(feed.data(), 16, kSampleRate, kChannelsIn, frames_per_10ms);
       delivered += static_cast<int64_t>(frames_per_10ms);
     }
-    sources.clear();  // Release processes promptly and keep the vector capacity.
+    sources.clear();  // Release outside the lock and reuse the storage next tick.
   }
 
   CancelWaitableTimer(timer);

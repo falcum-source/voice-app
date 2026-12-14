@@ -26,12 +26,10 @@ import java.util.Map;
  */
 final class ScreenSound {
   private static final String TAG = "ScreenSound";
-  private static final int RATE = ScreenMixer.RATE;
-  private final Object lock = new Object();
-  private ScreenMixer mixer;
+  private static final int RATE = 48000;
+  private volatile ScreenAudioRing active;
   private AudioRecord record;
   private Thread thread;
-  private volatile boolean running;
 
   /** Starts recording the shared screen's sound; false where it can't (older Android, no projection, no permission). */
   boolean start(Context context) {
@@ -68,14 +66,11 @@ final class ScreenSound {
         made.release();
         return false;
       }
-      made.startRecording();
-      synchronized (lock) {
-        if (mixer == null) mixer = new ScreenMixer(ScreenMixer.supported());
-        mixer.reset();
-      }
       record = made;
-      running = true;
-      thread = new Thread(this::readLoop, "ScreenSound");
+      made.startRecording();
+      final ScreenAudioRing session = new ScreenAudioRing();
+      active = session;
+      thread = new Thread(() -> readLoop(made, session), "ScreenSound");
       thread.setPriority(Thread.MAX_PRIORITY);
       thread.start();
       return true;
@@ -87,7 +82,15 @@ final class ScreenSound {
   }
 
   void stop() {
-    running = false;
+    active = null;
+    final AudioRecord r = record;
+    record = null;
+    if (r != null) {
+      try {
+        r.stop(); // unblock read before joining the capture thread
+      } catch (Exception ignored) {
+      }
+    }
     final Thread t = thread;
     thread = null;
     if (t != null) {
@@ -97,42 +100,23 @@ final class ScreenSound {
         Thread.currentThread().interrupt();
       }
     }
-    final AudioRecord r = record;
-    record = null;
-    if (r != null) {
-      try {
-        r.stop();
-      } catch (Exception ignored) {
-      }
-      r.release();
-    }
-    synchronized (lock) {
-      if (mixer != null) mixer.reset();
+    if (r != null) r.release();
+  }
+
+  private void readLoop(AudioRecord source, ScreenAudioRing session) {
+    final short[] buffer = new short[RATE / 100 * 2];
+    while (active == session) {
+      final int n = source.read(buffer, 0, buffer.length);
+      if (n < 0) break;
+      if (n > 0) session.write(buffer, n);
     }
   }
 
-  private void readLoop() {
-    final short[] buffer = new short[RATE / 100 * 2]; // 10 ms, stereo
-    while (running) {
-      final AudioRecord r = record;
-      if (r == null) break;
-      final int n = r.read(buffer, 0, buffer.length);
-      if (n <= 0) {
-        if (n < 0) break;
-        continue;
-      }
-      synchronized (lock) {
-        mixer.push(buffer, n);
-      }
-    }
-  }
+  boolean active() { return active != null; }
 
-  /** Adds the next 10 ms of the screen's sound (at the voice engine's [rate]) to [block]. */
   void mixInto(float[] block, int frames, int rate) {
-    if (!running) return;
-    synchronized (lock) {
-      mixer.mixInto(block, frames, rate);
-    }
+    final ScreenAudioRing session = active;
+    if (session != null) session.mixInto(block, frames, rate);
   }
 
   /**

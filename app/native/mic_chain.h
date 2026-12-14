@@ -8,9 +8,9 @@
 //   4. Compressor (when on): evens out loud and quiet words.
 //   5. Limiter (always): nothing goes over -1 dB, so a boost or a shout never clips.
 //
-// The Rust chain in dfn/src/mic_chain.rs uses the settings below. This C
-// implementation remains the reference and the Windows fallback. Android
-// and web also keep Java and JS fallbacks. See native/test for parity checks.
+// These settings are shared with the Rust processor (mic_chain_rs.h). The C implementation is
+// the reference and the Windows fallback. Android and web have Java and JavaScript fallbacks.
+// Keep changes in sync across all implementations (native/test checks their output).
 //
 // Plain C (C99) and C++. Not thread safe: the caller keeps settings changes and processing apart.
 #ifndef DESTINOVA_MIC_CHAIN_H
