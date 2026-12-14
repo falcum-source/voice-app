@@ -3498,7 +3498,7 @@ class VoiceController extends ChangeNotifier {
       // Safari 17 shares at a low resolution when given one (as LiveKit does there).
       'video': kIsWeb && lkBrowser() == BrowserType.safari && lkBrowserVersion().major == 17
           ? true
-          : options.toMediaConstraintsMap(),
+          : {...options.toMediaConstraintsMap(), if (Desktop.available) 'cursor': 'never'},
       // Game and video sound as it is: the microphone's clean-up would take it for echo or noise.
       'audio': withSound
           ? {

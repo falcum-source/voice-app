@@ -548,6 +548,19 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
+# The SDK already honours showCursor for whole screens, but always draws
+# a second cursor over window captures, even when WGC omitted it.
+replace_once(capturer,
+             '      capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(\n'
+             '          webrtc::DesktopCapturer::CreateWindowCapturer(options_), options_);\n',
+             '      options_.set_prefer_cursor_embedded(false);\n'
+             '      auto window = webrtc::DesktopCapturer::CreateWindowCapturer(options_);\n'
+             '      if (showCursor) {\n'
+             '        capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(std::move(window), options_);\n'
+             '      } else {\n'
+             '        capturer_ = webrtc::DesktopAndCursorComposer::CreateWithoutMouseCursorMonitor(std::move(window));\n'
+             '      }\n')
+
 # Both desktop capture paths deliver I420 here, before scaling and codec selection.
 replace_once(capturer, '#include "rtc_desktop_capturer_impl.h"\n',
              '#include "rtc_desktop_capturer_impl.h"\n'
@@ -562,9 +575,12 @@ static void ApplyScreenFilter(webrtc::I420Buffer* frame) {
   }
 }
 ''')
+# Timestamp the acquired frame before conversion and sharpening. CPU time
+# spent on a particular frame must not change its presentation interval.
 for indent in ('    ', '  '):
     handoff = '\n' + indent + 'OnFrame(webrtc::VideoFrame(i420_buffer_, 0, webrtc::TimeMillis(),'
-    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_.get());' + handoff)
+    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_.get());' +
+                 handoff.replace('webrtc::TimeMillis()', 'captured_ms'))
 
 # Captured frames, as OBS does it:
 # - On a steady clock: the capturer waited a whole frame time *after* each capture, so the time a capture takes came
@@ -599,12 +615,14 @@ replace_once(capturer,
              '        i420_buffer_->width() * i420_buffer_->height() != width * height) {\n'
              '      i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
              '    }\n',
+             '    const int64_t captured_ms = webrtc::TimeMillis();\n'
              '    i420_buffer_ = NewI420Buffer(width, height);\n')
 replace_once(capturer,
              '  if (!i420_buffer_ || i420_buffer_->width() != width ||\n'
              '      i420_buffer_->height() != height) {\n'
              '    i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
              '  }\n',
+             '  const int64_t captured_ms = webrtc::TimeMillis();\n'
              '  i420_buffer_ = NewI420Buffer(width, height);\n')
 replace_once(capturer,
              '    capturer_->CaptureFrame();\n'
@@ -619,8 +637,8 @@ replace_once(capturer,
              '                                  1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));\n'
              '    const int64_t interval_us = 1000000 / fps;\n'
              '    const int64_t now_us = webrtc::TimeMicros();\n'
-             '    // Starting, or far behind (the computer was busy): from now, without a burst to catch up.\n'
-             '    if (next_us == 0 || now_us - next_us > 2 * interval_us) next_us = now_us;\n'
+             '    // Allow small timer jitter, but never bunch captures together after a stall.\n'
+             '    if (next_us == 0 || now_us - next_us > interval_us / 2) next_us = now_us;\n'
              '    next_us += interval_us;\n'
              '    capturer_->CaptureFrame();\n'
              '    const int64_t wait_us =\n'
