@@ -1063,6 +1063,8 @@ export function openDatabase(dataDir) {
     active_month INTEGER NOT NULL
   )`);
   // Messages and sign-ups counted per hour or day for those charts.
+  // Include deleted sends in the rolling limits. No message bodies are read.
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_send_time ON messages(channel_id, user_id, created_at) WHERE kind IS NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_time ON messages(created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS users_by_created ON users(created_at)');
   return db;

@@ -107,7 +107,7 @@ export function viewerPlatform(req) {
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
-  hiddenFrom = () => false }) {
+  messagesPer10s, hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
@@ -273,6 +273,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setLinksOnly: db.prepare('UPDATE channels SET links_only = ? WHERE id = ?'),
     // When someone last wrote in a channel (their own messages, not lines the server writes for them; deleted ones
     // count, so deleting a message doesn't get around slow mode).
+    recentSends: db.prepare(`SELECT created_at FROM messages
+      WHERE channel_id = ? AND user_id = ? AND created_at > ? AND kind IS NULL
+      ORDER BY created_at DESC LIMIT ?`),
     lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
       ORDER BY seq DESC LIMIT 1`),
     blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
@@ -378,9 +381,24 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   const slowModeWords = seconds => (seconds < 60 ? `${seconds} seconds`
     : seconds < 3600 ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}` : '1 hour');
+  // Server-wide policy independent of slow-mode permissions. The same account
+  // shares one budget per conversation across sessions and server restarts.
+  // High-volume test fixtures can override the existing messagesPer10s option.
+  const burst = messagesPer10s ?? 6;
+  const minute = messagesPer10s == null ? 20 : messagesPer10s * 6;
+  function checkSendRate(channelId, userId) {
+    const time = now();
+    const sends = q.recentSends.all(channelId, userId, time - 60000, minute);
+    const wait = Math.max(
+      sends.length >= burst ? sends[burst - 1].created_at + 10000 - time : 0,
+      sends.length >= minute ? sends[minute - 1].created_at + 60000 - time : 0,
+    );
+    if (wait > 0) fail(429, `Too many messages. Try again in ${waitWords(wait)}.`, { retryAfter: Math.ceil(wait / 1000) });
+  }
   /// Refuses a message sent too soon in a slow-mode channel. The words say how long is left, so apps from before slow
   /// mode (which only show the error) still make sense of it.
   function notTooSoon(channel, group, userId) {
+    checkSendRate(channel.id, userId);
     const left = slowModeLeft(channel, group, userId);
     if (left > 0) fail(429, `Slow mode: you can send another message in ${waitWords(left)}.`);
   }
