@@ -95,8 +95,36 @@ const callAppleSession = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.voiceChat,
 );
 
-/// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
+/// iPhone: a Bluetooth headset's microphone is used (chosen, or by "Automatic"), so game audio keeps the headset on
+/// its call profile.
 bool iphoneBluetoothMic = false;
+
+/// iPhone: the microphone is on "Automatic" (phone_audio.dart): the headset's microphone when there is one, a
+/// Bluetooth headset's included. That puts a Bluetooth headset on its call profile (call-quality sound), so the call
+/// shows how to get full sound back: the phone's microphone (BluetoothMicTip, phone_audio_sheet.dart).
+bool iphoneMicAutomatic = true;
+
+/// iPhone: Bluetooth devices (by name) that listed no microphone on their call profile (a speaker): "Automatic"
+/// leaves them in full sound, until the app is opened again.
+final _bluetoothWithoutMic = <String>{};
+
+void iphoneBluetoothHasNoMic(String name) => _bluetoothWithoutMic.add(name);
+
+/// iPhone: whether sound plays on a Bluetooth headset now (either of its profiles), one "Automatic" uses the
+/// microphone of.
+Future<bool> iphoneSoundOnBluetooth() async {
+  try {
+    final map = await _mic.invokeMapMethod<String, Object?>('routes') ?? const {};
+    final outputs = map['outputs'];
+    if (outputs is! List) return false;
+    return outputs.whereType<Map<Object?, Object?>>().any(
+      (m) => '${m['type']}'.contains('Bluetooth') && !_bluetoothWithoutMic.contains('${m['name']}'),
+    );
+  } catch (error) {
+    debugPrint('Bluetooth check: $error');
+    return false;
+  }
+}
 
 /// iPhone: turns [iphoneBluetoothMic] on or off and, in game audio mode, sets the audio session up again for it.
 Future<void> setIphoneBluetoothMic(bool on) async {
@@ -233,6 +261,8 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
         _gameSince = DateTime.now();
       }
     }
+    // "Automatic" microphone: a Bluetooth headset's own, decided before the session is set up (not set up twice).
+    if (iphoneMicAutomatic) iphoneBluetoothMic = await iphoneSoundOnBluetooth();
     iphoneGameAudio.value = game;
     // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
     // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of
