@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -34,8 +34,13 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
+             '      "src/win/screen_fit.h",\n'
+             '      "src/win/game_cursor_composer.h",\n'
+             '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
              '      "src/win/wmf_rate_cap.h",\n'
+             '      "src/win/wmf_frame_headers.h",\n'
+             '      "src/win/wmf_video_io.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
              '      "src/win/wmf_h264_factory.h",\n'
              '      "src/win/wmf_av1_encoder.cc",\n'
@@ -72,6 +77,148 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
 # frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
 # made the picture blocky.
 h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
+replace_once(h265_encoder, '#include <wmcodecdsp.h>\n',
+             '#include <wmcodecdsp.h>\n#include "src/win/wmf_screen_gop.h"\n')
+replace_once(h265_encoder, '  codec_settings_ = *codec_settings;\n',
+             '  blocked_since_ms_ = -1;\n  key_frame_owed_ = false;\n'
+             '  gop_note_.clear();\n  codec_settings_ = *codec_settings;\n')
+# Write straight into the sample, avoiding a full NV12 copy per frame. Match
+# H.264 and AV1 when WebRTC delivers a different size during a live switch.
+hevc_header = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h')
+replace_once(hevc_header, '#include "api/video/video_frame.h"',
+             '#include "api/video/i420_buffer.h"\n#include "api/video/video_frame.h"')
+replace_once(hevc_header, '  std::vector<uint8_t> nv12_buffer_;',
+             '  scoped_refptr<I420Buffer> scaled_;')
+replace_once(h265_encoder, '''  // Pre-allocate NV12 conversion buffer
+  nv12_buffer_.resize(width_ * height_ * 3 / 2);
+''', '  scaled_ = nullptr;\n')
+replace_once(h265_encoder, '  int y_stride = i420_buffer->StrideY();', '''  if (!i420_buffer) return E_FAIL;
+  if (i420_buffer->width() != width_ || i420_buffer->height() != height_) {
+    if (!scaled_) scaled_ = I420Buffer::Create(width_, height_);
+    scaled_->ScaleFrom(*i420_buffer);
+    i420_buffer = scaled_;
+  }
+  int y_stride = i420_buffer->StrideY();''')
+replace_once(h265_encoder, '''  // Convert I420 to NV12 using pre-allocated buffer
+  libyuv::I420ToNV12(
+      i420_buffer->DataY(), y_stride, i420_buffer->DataU(), u_stride,
+      i420_buffer->DataV(), v_stride, nv12_buffer_.data(), width_,
+      nv12_buffer_.data() + width_ * height_, width_, width_, height_);
+
+''', '')
+replace_once(h265_encoder, '  memcpy(buffer_data, nv12_buffer_.data(), nv12_size);',
+             '''  if (libyuv::I420ToNV12(
+          i420_buffer->DataY(), y_stride, i420_buffer->DataU(), u_stride,
+          i420_buffer->DataV(), v_stride, buffer_data, width_,
+          buffer_data + width_ * height_, width_, width_, height_) != 0) {
+    buffer->Unlock();
+    return E_FAIL;
+  }''')
+# Recycle only caller-owned output storage, never the MFT's input samples.
+replace_once(hevc_header, '#include "api/video/i420_buffer.h"',
+             '#include "src/win/wmf_video_io.h"\n#include "api/video/i420_buffer.h"')
+replace_once(hevc_header, '  scoped_refptr<I420Buffer> scaled_;',
+             '  scoped_refptr<I420Buffer> scaled_;\n  WmfOutputBuffer output_buffer_;')
+replace_once(h265_encoder, '  event_generator_.Reset();\n',
+             '  event_generator_.Reset();\n  output_buffer_.Reset();\n  scaled_ = nullptr;\n')
+replace_once(h265_encoder, '    Microsoft::WRL::ComPtr<IMFMediaBuffer> output_buffer;\n', '')
+replace_once(h265_encoder,
+             '    hr = MFCreateMemoryBuffer(buffer_size, &output_buffer);\n'
+             '    if (FAILED(hr)) return hr;\n\n'
+             '    hr = output_sample->AddBuffer(output_buffer.Get());',
+             '    hr = output_buffer_.Attach(output_sample.Get(), buffer_size);')
+# Adopt the transform's sample immediately so an early return also releases it.
+replace_once(h265_encoder, '  hr = encoder_->ProcessOutput(0, 1, &output_data, &status);\n',
+             '  hr = encoder_->ProcessOutput(0, 1, &output_data, &status);\n'
+             '  if (provides_samples) output_sample.Attach(output_data.pSample);\n'
+             '  if (output_data.pEvents) output_data.pEvents->Release();\n'
+             '  output_data.pEvents = nullptr;\n')
+replace_once(h265_encoder, '  if (provides_samples && output_data.pSample) {\n'
+             '    output_data.pSample->Release();\n  }\n', '')
+# Identify IRAPs while collecting parameter sets, avoiding a second scan.
+replace_once(h265_encoder, '#include "src/win/wmf_screen_gop.h"',
+             '#include "src/win/wmf_screen_gop.h"\n#include "src/win/wmf_frame_headers.h"')
+replace_once(h265_encoder, """    // Determine frame type by scanning NALUs
+    bool is_keyframe = false;
+    uint8_t sc_length = 0;
+    size_t offset = 0;
+
+    while (offset < data_length) {
+      int nalu_pos =
+          NextNaluPosition(data + offset, data_length - offset, &sc_length);
+      if (nalu_pos < 0) break;
+
+      size_t nalu_start = offset + nalu_pos + sc_length;
+      if (nalu_start < data_length) {
+        // H.265 NALU type is in bits 1-6 of the first byte
+        uint8_t nalu_type = (data[nalu_start] >> 1) & 0x3F;
+        // IRAP VCL NALUs only: BLA_W_LP(16) through RSV_IRAP_VCL23(23)
+        // VPS(32)/SPS(33)/PPS(34) are non-VCL and should NOT mark keyframe
+        if (nalu_type >= 16 && nalu_type <= 23) {
+          is_keyframe = true;
+        }
+      }
+      offset = nalu_start + 1;
+    }
+
+""", '')
+# Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
+replace_once(h265_encoder,
+             '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n',
+             '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n'
+             '  SetScreenGop(codec_api.Get());\n'
+             '  gop_note_ = ScreenGopNote(codec_api.Get());\n')
+# Rewriting even an unchanged rate can start another GOP on some drivers.
+replace_once(h265_encoder,
+             '  target_bitrate_bps_ = parameters.bitrate.get_sum_bps();\n'
+             '  frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps);\n'
+             '  if (frame_rate_ == 0) frame_rate_ = 30;\n',
+             '  if (parameters.framerate_fps >= 1)\n'
+             '    frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);\n'
+             '  const uint32_t bps = parameters.bitrate.get_sum_bps();\n'
+             '  if (!bps || bps == target_bitrate_bps_) return;\n')
+replace_once(h265_encoder,
+             '    var.ulVal = target_bitrate_bps_;\n'
+             '    codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n',
+             '    var.ulVal = bps;\n'
+             '    if (SUCCEEDED(codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var)))\n'
+             '      target_bitrate_bps_ = bps;\n')
+# A busy HEVC transform must not block WebRTC's encoder queue. Service
+# ready events and retry on the next fresh capture, retaining IDR requests.
+replace_once(h265_encoder, '#include <algorithm>\n', '#include <algorithm>\n#include "rtc_base/time_utils.h"\n')
+replace_once(h265_encoder, '''  // Wait for the MFT to ask for input, servicing output it produces meanwhile.
+  while (pending_input_requests_ == 0) {
+    if (++serviced > kMaxEventsPerEncode) {
+      RTC_LOG(LS_ERROR) << "HEVC MFT never requested input; dropping frame.";
+      return MF_E_NOTACCEPTING;
+    }
+    HRESULT hr = PumpEvent(/*wait=*/true);
+    if (FAILED(hr)) {
+      RTC_LOG(LS_ERROR) << "Waiting for HEVC MFT input request failed: "
+                        << HrStr(hr);
+      return hr;
+    }
+  }
+''', '''  while (!pending_input_requests_ && ++serviced <= kMaxEventsPerEncode) {
+    HRESULT event = PumpEvent(/*wait=*/false);
+    if (event == MF_E_NO_EVENTS_AVAILABLE) break;
+    if (FAILED(event)) return event;
+  }
+  if (!pending_input_requests_) {
+    const int64_t now = webrtc::TimeMillis();
+    if (blocked_since_ms_ < 0) blocked_since_ms_ = now;
+    return now - blocked_since_ms_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
+  }
+  blocked_since_ms_ = -1;
+''')
+replace_once(h265_encoder, '  bool force_key_frame = false;\n',
+             '  bool force_key_frame = key_frame_owed_;\n  key_frame_owed_ = false;\n')
+replace_once(h265_encoder, '    HRESULT async_hr = EncodeAsync(input_image);\n',
+             '    HRESULT async_hr = EncodeAsync(input_image);\n'
+             '    if (async_hr == MF_E_NOTACCEPTING) {\n'
+             '      key_frame_owed_ = force_key_frame;\n'
+             '      return WEBRTC_VIDEO_CODEC_OK;\n'
+             '    }\n')
 # The level the encoder writes is set by the picture's size and rate further down. What the receiver is offered:
 # Main tier level 5.1 covers 1440p60 and up to 40 Mbps.
 replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
@@ -99,8 +246,7 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
-             '      var.ulVal = 2 * frame_rate_;  // recovery if the driver ignores an IDR request\n'
-             '      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);\n'
+             '      SetScreenGop(api.Get());\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
              '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'
@@ -124,6 +270,7 @@ replace_once(h265_encoder,
              '    EncodedImage encoded_image;\n'
              '    encoded_image.SetEncodedData(\n'
              '        EncodedImageBuffer::Create(data, data_length));\n',
+             '    bool is_keyframe = false;\n'
              '    // Destinova: parameter sets before every key frame (see apply.py).\n'
              '    const uint8_t* payload = data;\n'
              '    size_t payload_size = data_length;\n'
@@ -131,21 +278,10 @@ replace_once(h265_encoder,
              '      // Keeps the parameter sets found in `bytes`; says which were there.\n'
              '      auto keep_sets = [this](uint8_t* bytes, size_t byte_count, bool* vps_seen,\n'
              '                              bool* sps_seen, bool* pps_seen) {\n'
-             '        std::vector<size_t> code_at, nalu_at;\n'
-             '        size_t pos = 0;\n'
-             '        uint8_t code = 0;\n'
-             '        while (pos < byte_count) {\n'
-             '          int found = NextNaluPosition(bytes + pos, byte_count - pos, &code);\n'
-             '          if (found < 0) break;\n'
-             '          code_at.push_back(pos + found);\n'
-             '          nalu_at.push_back(pos + found + code);\n'
-             '          pos += found + code;\n'
-             '        }\n'
-             '        for (size_t i = 0; i < nalu_at.size(); i++) {\n'
-             '          const size_t first = nalu_at[i];\n'
-             '          const size_t last = i + 1 < nalu_at.size() ? code_at[i + 1] : byte_count;\n'
-             '          if (first >= last) continue;\n'
+             '        bool irap = false;\n'
+             '        wmf_headers::VisitNalus(bytes, byte_count, [&](size_t first, size_t last) {\n'
              '          const uint8_t kind = (bytes[first] >> 1) & 0x3F;\n'
+             '          if (kind >= 16 && kind <= 23) irap = true;\n'
              '          if (kind == 32) {\n'
              '            *vps_seen = true;\n'
              '            vps_.assign(bytes + first, bytes + last);\n'
@@ -156,10 +292,11 @@ replace_once(h265_encoder,
              '            *pps_seen = true;\n'
              '            pps_.assign(bytes + first, bytes + last);\n'
              '          }\n'
-             '        }\n'
+             '        });\n'
+             '        return irap;\n'
              '      };\n'
              '      bool has_vps = false, has_sps = false, has_pps = false;\n'
-             '      keep_sets(data, data_length, &has_vps, &has_sps, &has_pps);\n'
+             '      is_keyframe = keep_sets(data, data_length, &has_vps, &has_sps, &has_pps);\n'
              '      if (is_keyframe && has_vps && has_sps && has_pps) {\n'
              '        params_state_ = 1;\n'
              '      } else if (is_keyframe) {\n'
@@ -225,6 +362,7 @@ replace_once(h265_encoder,
              '    note(trouble_);\n'
              '  } else {\n'
              '    note(mft_name_);\n'
+             '    note(gop_note_);\n'
              '    note(params);\n'
              '    if (!trouble_.empty()) note("started after: " + trouble_);\n'
              '  }\n'
@@ -263,6 +401,8 @@ replace_once(h265_encoder,
              '    } else if (picture <= 8912896 && rate <= 1069547520) {\n'
              '      level = 156;  // 5.2\n'
              '    }\n'
+             '    // Main tier 4.1 and 5.0 stop at 20 and 25 Mbps respectively.\n'
+             '    if (max_bitrate_bps_ > 20000000) level = std::max<UINT32>(level, 153);\n'
              '    output_type_->SetUINT32(MF_MT_MPEG2_LEVEL, level);\n'
              '  }\n')
 replace_once(h265_encoder,
@@ -308,6 +448,9 @@ replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h'),
              '  void Trouble(const char* step, HRESULT hr);\n'
              '  UINT32 mft_index_ = 0;\n'
              '  UINT32 mft_count_ = 0;\n'
+             '  int64_t blocked_since_ms_ = -1;\n'
+             '  bool key_frame_owed_ = false;\n'
+             '  std::string gop_note_;\n'
              '  std::string mft_name_;\n'
              '  std::string trouble_;\n'
              '  bool dead_ = false;\n')
@@ -521,23 +664,74 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
+replace_once(capturer,
+             '        capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(\n'
+             '            webrtc::DesktopCapturer::CreateScreenCapturer(options_), options_);\n',
+             '        options_.set_prefer_cursor_embedded(false);\n'
+             '        capturer_ = std::make_unique<GameCursorComposer>(\n'
+             '            webrtc::DesktopCapturer::CreateScreenCapturer(options_), options_, nullptr);\n')
+
+# The SDK already honours showCursor for whole screens, but always draws
+# a second cursor over window captures, even when WGC omitted it.
+replace_once(capturer,
+             '      capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(\n'
+             '          webrtc::DesktopCapturer::CreateWindowCapturer(options_), options_);\n',
+             '      options_.set_prefer_cursor_embedded(false);\n'
+             '      auto window = webrtc::DesktopCapturer::CreateWindowCapturer(options_);\n'
+             '      if (showCursor) {\n'
+             '        capturer_ = std::make_unique<GameCursorComposer>(\n'
+             '            std::move(window), options_, reinterpret_cast<HWND>(source_id_));\n'
+             '      } else {\n'
+             '        capturer_ = webrtc::DesktopAndCursorComposer::CreateWithoutMouseCursorMonitor(std::move(window));\n'
+             '      }\n')
+
 # Both desktop capture paths deliver I420 here, before scaling and codec selection.
 replace_once(capturer, '#include "rtc_desktop_capturer_impl.h"\n',
              '#include "rtc_desktop_capturer_impl.h"\n'
              '#include <windows.h>\n'
-             '#include "src/win/screen_sharpen.h"\n')
+             '#include "src/win/game_cursor_composer.h"\n'
+             '#include "src/win/screen_fit.h"\n#include "src/win/screen_sharpen.h"\n')
 replace_once(capturer, 'namespace libwebrtc {\n', '''namespace libwebrtc {
 
-static void ApplyScreenFilter(webrtc::I420Buffer* frame) {
+static void ApplyScreenFilter(webrtc::scoped_refptr<webrtc::I420Buffer>& frame) {
   wchar_t enabled[2] = {};
-  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1 && enabled[0] == L'1') {
-    SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1) {
+    if (enabled[0] == L'2')
+      SharpenScreen<true>(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+    else if (enabled[0] == L'1')
+      SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
   }
+  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", enabled, 2) != 1 || enabled[0] != L'1') return;
+  const auto fit = FitScreen1440(frame->width(), frame->height());
+  if (fit.width == frame->width() && fit.height == frame->height()) return;
+  // Separate pool so alternating source and destination sizes do not evict each other.
+  static std::mutex* lock = new std::mutex();
+  static auto* pool = new webrtc::VideoFrameBufferPool(false, 6);
+  webrtc::scoped_refptr<webrtc::I420Buffer> dst;
+  {
+    std::lock_guard<std::mutex> hold(*lock);
+    dst = pool->CreateI420Buffer(fit.width, fit.height);
+  }
+  if (!dst) dst = webrtc::I420Buffer::Create(fit.width, fit.height);
+  const int x = ((fit.width - fit.content_width) / 2) & ~1;
+  const int y = ((fit.height - fit.content_height) / 2) & ~1;
+  if (fit.width != fit.content_width || fit.height != fit.content_height)
+    webrtc::I420Buffer::SetBlack(dst.get());
+  if (libyuv::I420Scale(frame->DataY(), frame->StrideY(), frame->DataU(), frame->StrideU(),
+                        frame->DataV(), frame->StrideV(), frame->width(), frame->height(),
+                        dst->MutableDataY() + y * dst->StrideY() + x, dst->StrideY(),
+                        dst->MutableDataU() + y / 2 * dst->StrideU() + x / 2, dst->StrideU(),
+                        dst->MutableDataV() + y / 2 * dst->StrideV() + x / 2, dst->StrideV(),
+                        fit.content_width, fit.content_height, libyuv::kFilterBilinear) == 0)
+    frame = std::move(dst);
 }
 ''')
+# Timestamp the acquired frame before conversion and sharpening. CPU time
+# spent on a particular frame must not change its presentation interval.
 for indent in ('    ', '  '):
     handoff = '\n' + indent + 'OnFrame(webrtc::VideoFrame(i420_buffer_, 0, webrtc::TimeMillis(),'
-    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_.get());' + handoff)
+    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_);' +
+                 handoff.replace('webrtc::TimeMillis()', 'captured_ms'))
 
 # Captured frames, as OBS does it:
 # - On a steady clock: the capturer waited a whole frame time *after* each capture, so the time a capture takes came
@@ -572,12 +766,14 @@ replace_once(capturer,
              '        i420_buffer_->width() * i420_buffer_->height() != width * height) {\n'
              '      i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
              '    }\n',
+             '    const int64_t captured_ms = webrtc::TimeMillis();\n'
              '    i420_buffer_ = NewI420Buffer(width, height);\n')
 replace_once(capturer,
              '  if (!i420_buffer_ || i420_buffer_->width() != width ||\n'
              '      i420_buffer_->height() != height) {\n'
              '    i420_buffer_ = webrtc::I420Buffer::Create(width, height);\n'
              '  }\n',
+             '  const int64_t captured_ms = webrtc::TimeMillis();\n'
              '  i420_buffer_ = NewI420Buffer(width, height);\n')
 replace_once(capturer,
              '    capturer_->CaptureFrame();\n'
@@ -592,8 +788,8 @@ replace_once(capturer,
              '                                  1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));\n'
              '    const int64_t interval_us = 1000000 / fps;\n'
              '    const int64_t now_us = webrtc::TimeMicros();\n'
-             '    // Starting, or far behind (the computer was busy): from now, without a burst to catch up.\n'
-             '    if (next_us == 0 || now_us - next_us > 2 * interval_us) next_us = now_us;\n'
+             '    // Allow small timer jitter, but never bunch captures together after a stall.\n'
+             '    if (next_us == 0 || now_us - next_us > interval_us / 2) next_us = now_us;\n'
              '    next_us += interval_us;\n'
              '    capturer_->CaptureFrame();\n'
              '    const int64_t wait_us =\n'

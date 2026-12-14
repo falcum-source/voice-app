@@ -49,6 +49,10 @@ jobs:
           /tmp/wmf_rate_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_sharpen_test.cc -o /tmp/screen_sharpen_test
           /tmp/screen_sharpen_test
+          g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_fit_test.cc -o /tmp/screen_fit_test
+          /tmp/screen_fit_test
+          g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/wmf_frame_headers_test.cc -o /tmp/wmf_headers
+          /tmp/wmf_headers
 
   build:
     needs: screen-share-tests
@@ -66,6 +70,12 @@ jobs:
         with: { repository: webrtc-sdk/webrtc-build, ref: '${{ env.WEBRTC_BUILD_REF }}', path: webrtc-build }
       - uses: actions/checkout@v5
         with: { repository: webrtc-sdk/libwebrtc, ref: '${{ env.LIBWEBRTC_COMMIT }}', path: libwebrtc }
+      - name: Check encoder backpressure and Media Foundation buffer reuse
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /std:c++17 /EHsc destinova\native\libwebrtc\tests\wmf_video_io_test.cpp mfplat.lib ole32.lib mfuuid.lib || exit /b 1
+          wmf_video_io_test.exe
       - name: Add the hardware H.264 encoder
         run: python destinova/native/libwebrtc/apply.py libwebrtc
       - name: Build

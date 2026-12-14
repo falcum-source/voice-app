@@ -89,9 +89,9 @@ std::wstring Lower(std::wstring s) {
 // you told it is a game, under HKCU\System\GameConfigStore\Children, with the program in MatchedExeFullPath. Read
 // again at most once a minute.
 const std::set<std::wstring>& WindowsGames() {
-  static std::set<std::wstring> games;
-  static std::chrono::steady_clock::time_point read_at;
-  static bool read = false;
+  static thread_local std::set<std::wstring> games;
+  static thread_local std::chrono::steady_clock::time_point read_at;
+  static thread_local bool read = false;
   const auto now = std::chrono::steady_clock::now();
   if (read && now - read_at < std::chrono::minutes(1)) return games;
   read = true;
@@ -198,6 +198,36 @@ HICON WindowIcon(const std::wstring& path) {
 }
 
 }  // namespace
+
+// Called by the desktop capture thread. Never change the local Windows cursor.
+// Game Bar covers borderless games. DirectX can also report exclusive full screen.
+extern "C" __declspec(dllexport) BOOL destinova_hide_game_cursor_v1(HWND shared_window) {
+  const HWND front = GetForegroundWindow();
+  if (!front || (shared_window && front != shared_window)) return FALSE;
+  POINT cursor;
+  if (!GetCursorPos(&cursor) ||
+      MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) != MonitorFromWindow(front, MONITOR_DEFAULTTONULL)) {
+    return FALSE;
+  }
+  static thread_local HWND last_window = nullptr;
+  static thread_local ULONGLONG next_check = 0;
+  static thread_local bool hide = false;
+  const auto now = GetTickCount64();
+  if (front != last_window || now >= next_check) {
+    last_window = front;
+    next_check = now + 200;
+    hide = false;
+    if (CoversScreen(front) && !IsIconic(front)) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(front, &pid);
+      QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+      hide = pid != GetCurrentProcessId() &&
+             ((SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN) ||
+              WindowsGames().count(Lower(ExePath(pid))) != 0);
+    }
+  }
+  return hide ? TRUE : FALSE;
+}
 
 std::vector<RunningApp> RunningApps() {
   Found found{GetForegroundWindow(), GetCurrentProcessId(), {}};
