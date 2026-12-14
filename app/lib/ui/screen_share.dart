@@ -156,9 +156,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   /// The chosen window's size, checked when it's picked (see [_checkWindow]).
   ({String id, double short})? _window;
 
-  /// In the Windows app, nothing bigger than what you share is offered: for a screen your biggest screen's size, for
-  /// a window that window's (a 1080p screen or window can't go out at 1440p). A camera goes out at most at its own
-  /// size once live (see VoiceController._sentAt).
+  double? get _heightLimit => widget.voice.canUpscaleScreen && _kind != _ShareKind.camera ? null : _screenHeight;
+
+  /// Keep the native size for the explanation even when an admin can upscale.
   double? get _screenHeight => switch (_kind) {
     _ShareKind.screen => VoiceController.biggestScreen,
     _ShareKind.window => _window?.id == _selected ? _window?.short : null,
@@ -169,6 +169,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   String _sizeNote() {
     final h = _screenHeight;
     if (h == null || h + 8 >= _quality.height) return '';
+    if (_heightLimit == null && _quality == ScreenQuality.p1440fps60) {
+      return ' Upscaled from ${h.round()}p to 1440p. This uses extra processing.';
+    }
     return ' Goes out at ${h.round()}p, the size of ${_kind == _ShareKind.window ? 'this window' : 'your screen'}.';
   }
 
@@ -181,7 +184,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     setState(() => _window = (id: id, short: math.min(size.width, size.height).toDouble()));
   }
 
-  ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
+  ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _heightLimit);
   late bool _sound = widget.voice.shareScreenSound;
   late bool _sharpen = widget.voice.sharpenScreen;
   bool _canBetter = false;
@@ -407,10 +410,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                     value: q,
                     label: Text(q.label),
                     icon: _lockedFor(context, q) ? const Icon(Icons.lock_outline_rounded, size: 16) : null,
-                    enabled: !VoiceController.tallerThan(q, _screenHeight) && !_lockedFor(context, q),
+                    enabled: !VoiceController.tallerThan(q, _heightLimit) && !_lockedFor(context, q),
                     tooltip: _lockedFor(context, q)
                         ? 'For members (Settings → Shop)'
-                        : VoiceController.tallerThan(q, _screenHeight)
+                        : VoiceController.tallerThan(q, _heightLimit)
                         ? 'Bigger than ${_kind == _ShareKind.window ? 'this window' : 'your screen'}'
                         : null,
                   ),
@@ -820,7 +823,7 @@ class _LiveQualityButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = voice.liveScreenQuality;
-    final source = voice.liveSourceHeight;
+    final source = voice.canUpscaleScreen && voice.liveSource?.cameraId == null ? null : voice.liveSourceHeight;
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
@@ -1513,7 +1516,7 @@ class _FullScreen extends StatelessWidget {
                   child: InteractiveViewer(
                     minScale: 1,
                     maxScale: 5,
-                    child: AtChosenCopy(
+                    child: RepaintBoundary(child: AtChosenCopy(
                       voice,
                       stream == null || stream!.isYou ? null : stream!.id,
                       VideoTrackRenderer(
@@ -1521,7 +1524,7 @@ class _FullScreen extends StatelessWidget {
                         fit: VideoViewFit.contain,
                         mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
                       ),
-                    ),
+                    )),
                   ),
                 ),
               ),
@@ -2095,7 +2098,8 @@ class ScreensOnView extends StatefulWidget {
   /// Whether a page fully covers this one (a stream opened full screen): its streams and cameras then let go of their
   /// pictures, so the same stream isn't drawn twice (each copy holds its own frames, tens of MB at 1440p).
   static bool hidden(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_Hidden>()?.notifier?.value ?? false;
+      (Desktop.available && !TickerMode.valuesOf(context).enabled) ||
+      (context.dependOnInheritedWidgetOfExactType<_Hidden>()?.notifier?.value ?? false);
 
   @override
   State<ScreensOnView> createState() => _ScreensOnViewState();
@@ -2203,7 +2207,10 @@ class _SmoothVolumeSliderState extends State<SmoothVolumeSlider> {
 
 /// Whether 1440p streaming is open to you: the shop holds it back for those it applies to (for now only admins looking
 /// at it as a new account) unless they're members or in their trial.
-bool _members1440(BuildContext context) => AppScope.of(context).shop?.stream1440 ?? true;
+bool _members1440(BuildContext context) {
+  final state = AppScope.of(context);
+  return state.voice.canUpscaleScreen || (state.shop?.stream1440 ?? true);
+}
 
 /// Whether [q] is only for members, for you.
 bool _lockedFor(BuildContext context, ScreenQuality q) => q == ScreenQuality.p1440fps60 && !_members1440(context);

@@ -618,7 +618,7 @@ class VoiceSettings extends StatelessWidget {
                 AppSwitchTile(
                   secondary: const Icon(Icons.speed_rounded),
                   title: const Text('Higher bitrate for motion'),
-                  subtitle: const Text('Uses up to 20 Mbit/s at 1080p or 30 Mbit/s at 1440p for the full picture '
+                  subtitle: const Text('Uses up to 28 Mbit/s at 1080p or 40 Mbit/s at 1440p for the full picture '
                       'when yours is the only screen shared. Turn off for slower connections.'),
                   value: state.voice.highMotionScreen,
                   onChanged: state.voice.setHighMotionScreen,
@@ -630,6 +630,14 @@ class VoiceSettings extends StatelessWidget {
                   subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
                   value: state.voice.sharpenScreen,
                   onChanged: state.voice.setSharpenScreen,
+                ),
+              if (Desktop.available && isTestApp && state.voice.sharpenScreen)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.blur_on_rounded),
+                  title: const Text('Gentle sharpening'),
+                  subtitle: const Text('Halves the sharpening strength for softer edges in games.'),
+                  value: state.voice.gentleSharpen,
+                  onChanged: state.voice.setGentleSharpen,
                 ),
               if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
@@ -648,7 +656,13 @@ class VoiceSettings extends StatelessWidget {
                       SegmentedButton<ScreenQuality>(
                         showSelectedIcon: false,
                         segments: [
-                          for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label)),
+                          for (final q in ScreenQuality.values)
+                            ButtonSegment(
+                              value: q,
+                              label: Text(q.label),
+                              enabled: q != ScreenQuality.p1440fps60 || state.voice.canUpscaleScreen ||
+                                  ((state.shop?.stream1440 ?? true) && !VoiceController.tallerThan(q, VoiceController.biggestScreen)),
+                            ),
                         ],
                         selected: {state.voice.screenQuality},
                         onSelectionChanged: (picked) => state.voice.setScreenQuality(picked.first),

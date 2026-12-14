@@ -1075,7 +1075,7 @@ class PerformanceRecorder extends ChangeNotifier {
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
           : 'codec chosen by the app',
       if (Desktop.available && isTestApp) 'higher bitrate for motion ${voice.highMotionScreen ? "on" : "off"}',
-      if (Desktop.available) 'sharpening ${voice.sharpenScreen ? "on" : "off"}',
+      if (Desktop.available) 'sharpening ${!voice.sharpenScreen ? "off" : voice.gentleSharpen ? "gentle" : "on"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }

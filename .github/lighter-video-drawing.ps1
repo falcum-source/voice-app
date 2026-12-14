@@ -17,7 +17,46 @@ if (-not (Test-Path $source) -or -not (Test-Path $header)) {
 
 $code = Get-Content $source -Raw
 $h = Get-Content $header -Raw
+# The CI cache may already have the frame counters. Apply the same incremental
+# change to that version and to a clean plugin after the base patch below.
+function Update-TextureNotifications {
+  if ($h.Contains('unread_frames_')) { return }
+  $fields = '  mutable std::mutex mutex_;'
+  $read = '  scoped_refptr<RTCVideoFrame> frame = frame_;'
+  $write = '  frame_ = frame;'
+  $wake = '  registrar_->MarkTextureFrameAvailable(texture_id_);'
+  if (-not ($h.Contains($fields) -and $code.Contains($read) -and $code.Contains($write) -and $code.Contains($wake))) {
+    throw 'Unexpected Windows texture notification code'
+  }
+  $members = @'
+  mutable std::mutex mutex_;
+  mutable unsigned unread_frames_ = 0;
+  std::chrono::steady_clock::time_point last_retry_{};
+'@
+  $arrival = @'
+  frame_ = frame;
+  // Covered textures still receive every frame. Keep the latest picture, but
+  // stop waking Flutter at video rate after six consecutive unread frames.
+  // Any read restores normal delivery immediately. Retry even for static video.
+  bool wake = unread_frames_ < 6;
+  if (wake) {
+    ++unread_frames_;
+  } else {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_retry_ >= std::chrono::milliseconds(100)) {
+      last_retry_ = now;
+      wake = true;
+    }
+  }
+'@
+  $updated = $code.Replace($read, "$read`n  unread_frames_ = 0;").Replace($write, $arrival).Replace($wake, '  if (wake) registrar_->MarkTextureFrameAvailable(texture_id_);')
+  Set-Content $source $updated -NoNewline
+  Set-Content $header ("#include <chrono>`n" + $h.Replace($fields, $members)) -NoNewline
+  Write-Host 'Video drawing: coalescing redraws for unread textures.'
+}
+
 if ($h.Contains('EncodableMap TextureCounts() const')) {
+  Update-TextureNotifications
   Write-Host 'Video drawing already patched.'
   exit 0
 }
@@ -133,6 +172,5 @@ if (-not $methods.Contains('destinovaTextureCounts') -and $methods.Contains($dis
 if (-not $h.Contains('EncodableMap TextureCounts() const') -or -not $code.Contains('++received_;') -or -not $code.Contains('++copied_;')) {
   throw 'Video frame counters missing from Windows renderer'
 }
-Set-Content $source $code -NoNewline
-Set-Content $header $h -NoNewline
+Update-TextureNotifications
 Write-Host "Video drawing: frames converted outside the decoder's lock, once each."

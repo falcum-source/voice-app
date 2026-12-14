@@ -472,8 +472,8 @@ enum ScreenQuality {
   int screenRate(bool highMotion) => highMotion
       ? switch (this) {
           ScreenQuality.p720fps30 => kbps,
-          ScreenQuality.p1080fps60 => 20000,
-          ScreenQuality.p1440fps60 => 30000,
+          ScreenQuality.p1080fps60 => 28000,
+          ScreenQuality.p1440fps60 => 40000,
         }
       : kbps;
 
@@ -871,7 +871,8 @@ class VoiceController extends ChangeNotifier {
       if (Desktop.available) {
         if (_testApp) highMotionScreen = prefs.getBool('highMotionScreen') ?? true;
         sharpenScreen = prefs.getBool('screenSharpen') ?? false;
-        await Desktop.screenSharpen(sharpenScreen);
+        gentleSharpen = prefs.getBool('gentleSharpen') ?? false;
+        await Desktop.screenSharpen(sharpenScreen, gentle: gentleSharpen);
       }
       // The phone apps have no input mode setting for now (phoneInputMode): always voice activity.
       pushToTalk = (phoneInputMode || !isPhone) && (prefs.getBool('pttOn') ?? false);
@@ -2831,12 +2832,25 @@ class VoiceController extends ChangeNotifier {
 
   /// Windows desktop capture only. Changes apply to the next frame, including while live.
   bool sharpenScreen = false;
+  bool gentleSharpen = false;
+
+  Future<void> setGentleSharpen(bool gentle) async {
+    if (!Desktop.available || gentle == gentleSharpen) return;
+    gentleSharpen = gentle;
+    notifyListeners();
+    await Desktop.screenSharpen(sharpenScreen, gentle: gentle);
+    try {
+      await (await SharedPreferences.getInstance()).setBool('gentleSharpen', gentle);
+    } catch (e) {
+      debugPrint('Saving sharpening strength: $e');
+    }
+  }
 
   Future<void> setSharpenScreen(bool on) async {
     if (!Desktop.available || on == sharpenScreen) return;
     sharpenScreen = on;
     notifyListeners();
-    await Desktop.screenSharpen(on);
+    await Desktop.screenSharpen(on, gentle: gentleSharpen);
     try {
       await (await SharedPreferences.getInstance()).setBool('screenSharpen', on);
     } catch (e) {
@@ -2943,9 +2957,37 @@ class VoiceController extends ChangeNotifier {
       ? q
       : ScreenQuality.values.lastWhere((v) => v.index < q.index && !tallerThan(v, short), orElse: () => ScreenQuality.values.first);
 
+  // Only a fresh /api/me response grants the exception. Never use saved.admin.
+  bool _screenAdmin = false;
+  bool get canUpscaleScreen => mayUpscale(admin: _screenAdmin);
+
+  static bool mayUpscale({required bool admin, bool camera = false}) =>
+      Desktop.available && admin && !camera;
+
+  void setScreenAdmin(bool admin) {
+    if (_screenAdmin == admin) return;
+    _screenAdmin = admin;
+    if (!admin) unawaited(_setUpscale(false));
+    notifyListeners();
+  }
+
+  bool _upscaleFor(ScreenQuality quality, ScreenLimit limit, {required bool camera}) =>
+      quality == ScreenQuality.p1440fps60 && limit.height >= quality.height && mayUpscale(admin: _screenAdmin, camera: camera);
+
+  bool _upscaling = false;
+  Future<void> _setUpscale(bool on, {bool starting = false}) async {
+    if (!Desktop.available || (!starting && on == _upscaling)) return;
+    _upscaling = on;
+    // The encoder now sees a different source. Discard its old high-water mark.
+    _sourceSize = null;
+    _limitChanged = DateTime.now();
+    await Desktop.screenUpscale(on);
+  }
+
   bool _changingLiveQuality = false;
 
   void _forgetLiveQuality() {
+    unawaited(_setUpscale(false));
     _liveQuality = null;
     _capturedQuality = null;
     _liveSource = null;
@@ -3100,8 +3142,9 @@ class VoiceController extends ChangeNotifier {
     } else if (DateTime.now().difference(_limitChanged) > const Duration(seconds: 3)) {
       try {
         final topScale = top.scaleResolutionDownBy ?? 1;
+        final changed = _limitChanged;
         final stats = await track.getSenderStats();
-        if (reconnecting || !identical(transceiver, _limitedTransceiver)) return;
+        if (reconnecting || changed != _limitChanged || !identical(transceiver, _limitedTransceiver)) return;
         _judgeStream(stats, encodings, top.maxFramerate ?? _sharedAt.fps);
         for (final s in stats) {
           if (s.rid != null && s.rid != top.rid) continue;
@@ -3129,9 +3172,15 @@ class VoiceController extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    final limit = _pressure.cap(screenLimit);
+    // Avoid upscaling only to shrink the same frame again under a room or network limit.
+    final upscale = _upscaleFor(liveScreenQuality, limit, camera: _liveSource?.cameraId != null);
+    if (upscale != _upscaling && _liveSource != null) {
+      await _setUpscale(upscale);
+      if (reconnecting || !identical(transceiver, _limitedTransceiver)) return;
+    }
     final source = _sourceSize ?? _guessSourceSize(shared.height * base.scale);
     final sent = _sentAt;
-    final limit = _pressure.cap(screenLimit);
     final maxShort = min(sent.height, limit.height).toDouble();
     // A phone's one copy also keeps its long side within 1080p's (a phone's screen is often bigger, up to 1440x3200,
     // which made Android's encoder fall behind and the picture choppy). The iPhone's one copy keeps its
@@ -3283,6 +3332,7 @@ class VoiceController extends ChangeNotifier {
         codecTrouble.removeWhere((c, _) => !_codecGone.contains(c));
       }
       final q = screenQuality;
+      await _setUpscale(_upscaleFor(q, screenLimitIfLive, camera: cameraId != null), starting: true);
       // Probe Windows hardware while awaiting capture. Recheck viewer support
       // at publish time, since viewers may change during the picker.
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && _autoCodecs.isNotEmpty) {
@@ -3409,6 +3459,7 @@ class VoiceController extends ChangeNotifier {
         rethrow;
       }
     } catch (e) {
+      await _setUpscale(false);
       // Cancelling the browser's "choose what to share" (or Android's prompt) lands here too.
       debugPrint('Screen share: $e');
     } finally {

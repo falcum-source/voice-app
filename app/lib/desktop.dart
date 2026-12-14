@@ -314,7 +314,10 @@ class Desktop {
     }
   }
 
-  static Future<void> screenSharpen(bool on) => _call('screenSharpen', {'on': on});
+  static Future<void> screenSharpen(bool on, {required bool gentle}) =>
+      _call('screenSharpen', {'on': on, 'gentle': gentle});
+
+  static Future<void> screenUpscale(bool on) => _call('screenUpscale', {'on': on});
 
   /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as

@@ -317,9 +317,12 @@ class AppState extends ChangeNotifier {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
       // in), unlocked before the DMs are opened.
       final unlocking = api.e2ee.start().catchError((Object _) {});
+      final session = api.token;
       final (me, isAdmin) = await api.meAndAdmin();
+      if (api.token != session) return;
       user = me;
       admin = isAdmin;
+      voice.setScreenAdmin(admin);
       unawaited(settingsSync.start()); // your look and notification choices, from your account
       unawaited(loadShop());
       if (starting) notifyListeners();
@@ -779,7 +782,10 @@ class AppState extends ChangeNotifier {
     await _prefs.setString('token', token);
     unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
-    admin = await api.isAdmin().catchError((Object _) => false);
+    final confirmed = await api.isAdmin().catchError((Object _) => false);
+    if (api.token != token) return;
+    admin = confirmed;
+    voice.setScreenAdmin(admin);
     unawaited(loadShop());
     notifyListeners();
     final clearing = clearLeftoverVoice();
@@ -1023,6 +1029,7 @@ class AppState extends ChangeNotifier {
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
+    voice.setScreenAdmin(admin);
     shop = null;
     _stopPolls();
     dms = [];
