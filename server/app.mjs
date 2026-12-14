@@ -19,6 +19,7 @@ import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
+import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
@@ -116,7 +117,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -342,6 +343,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ?, show_channels = ? WHERE id = ?'),
     showsChannels: db.prepare('SELECT show_channels AS on_ FROM users WHERE id = ?'),
+    setSpotify: db.prepare('UPDATE users SET spotify_token = ?, spotify_name = ? WHERE id = ?'),
+    setSpotifyToken: db.prepare('UPDATE users SET spotify_token = ? WHERE id = ?'),
+    setShowSpotify: db.prepare('UPDATE users SET show_spotify = ? WHERE id = ?'),
+    showsSpotify: db.prepare('SELECT show_spotify AS on_ FROM users WHERE id = ?'),
     settingsOf: db.prepare('SELECT settings FROM users WHERE id = ?'),
     setSettings: db.prepare('UPDATE users SET settings = ? WHERE id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
@@ -560,14 +565,98 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       checkingLive = false;
     }
   }, liveTickMs).unref();
+  // ---------- Listening on Spotify (see spotify.mjs) ----------
+  // People who linked their Spotify account, by user id: { refresh, name, show, access, expiresAt, at: last asked,
+  // fails, notBefore, playing: what's on (see nowPlayingFrom) or null }. Asked every SPOTIFY_CHECK_MS while they're
+  // online and showing it. What's playing is kept only in memory, like `activities`; only the refresh token is kept.
+  const SPOTIFY_CHECK_MS = spotifyCheckMs;
+  const spotifyLinked = new Map();
+  for (const u of db.prepare('SELECT id, spotify_token, spotify_name, show_spotify FROM users WHERE spotify_token IS NOT NULL').all()) {
+    const refresh = spotify.open(u.spotify_token);
+    if (refresh) spotifyLinked.set(u.id, { refresh, name: u.spotify_name, show: u.show_spotify !== 0, at: 0, fails: 0, notBefore: 0, playing: null });
+  }
+  // What [userId] is listening to, for others: { title, artist, album, image, url, started, duration, kind }. A
+  // title, artist or album with swearing or slurs in it is left out (the rest still shows).
+  const listeningOf = (userId, chosen) => {
+    const linkedSpotify = spotifyLinked.get(userId);
+    const playing = linkedSpotify?.show && linkedSpotify.playing;
+    if (!playing || statusOf(userId, chosen) === 'offline') return null;
+    const { id: _id, ...shown } = playing;
+    for (const field of ['title', 'artist', 'album']) if (shown[field] && hasProfanity(shown[field])) delete shown[field];
+    return { on: 'spotify', ...shown };
+  };
+  // Unlinks [userId]'s Spotify (they asked, or Spotify no longer lets us in: they took the permission back).
+  const dropSpotify = userId => {
+    const had = spotifyLinked.get(userId);
+    spotifyLinked.delete(userId);
+    q.setSpotify.run(null, null, userId);
+    if (had?.playing && had.show) presenceChanged(userId);
+  };
+  async function checkSpotify(userId) {
+    const linkedSpotify = spotifyLinked.get(userId);
+    if (!linkedSpotify) return;
+    linkedSpotify.at = now();
+    const before = linkedSpotify.playing;
+    try {
+      if (!linkedSpotify.access || now() >= linkedSpotify.expiresAt) {
+        const got = await spotify.refresh(linkedSpotify.refresh);
+        if (spotifyLinked.get(userId) !== linkedSpotify) return; // unlinked meanwhile
+        Object.assign(linkedSpotify, { access: got.access, expiresAt: got.expiresAt });
+        if (got.refresh && got.refresh !== linkedSpotify.refresh) {
+          linkedSpotify.refresh = got.refresh;
+          q.setSpotifyToken.run(spotify.seal(got.refresh), userId);
+        }
+      }
+      const playing = await spotify.nowPlaying(linkedSpotify.access);
+      if (spotifyLinked.get(userId) !== linkedSpotify) return;
+      linkedSpotify.fails = 0;
+      // A song carries on (or was moved along a bit): only told again when another starts, or it's paused or played.
+      if (playing && before && playing.id === before.id && Math.abs(playing.started - before.started) < 5e3) return;
+      linkedSpotify.playing = playing;
+    } catch (error) {
+      if (spotifyLinked.get(userId) !== linkedSpotify) return;
+      // The permission was taken back (or the account isn't allowed to use the app any more): unlinked.
+      if (error.code === 'invalid_grant') return dropSpotify(userId);
+      if (error.status === 401) linkedSpotify.access = null; // a new access token next time
+      if (error.status === 429) linkedSpotify.notBefore = now() + Math.min(error.retryAfterMs ?? 60e3, 10 * 60e3);
+      if (++linkedSpotify.fails >= 3) linkedSpotify.playing = null; // couldn't tell: what was known stays for a few tries
+      if (linkedSpotify.fails === 3) console.error('Spotify:', error.message);
+    }
+    // Only another song (or play and pause) is told to everyone at once; a jump within a song shows at their next look.
+    const after = linkedSpotify.playing;
+    if (linkedSpotify.show && (before?.id !== after?.id || Boolean(before) !== Boolean(after))) presenceChanged(userId);
+  }
+  let checkingSpotify = false;
+  setInterval(async () => {
+    if (checkingSpotify || !spotify.ready) return;
+    checkingSpotify = true;
+    try {
+      const due = [];
+      for (const [userId, linkedSpotify] of spotifyLinked) {
+        if (!linkedSpotify.show || now() < linkedSpotify.notBefore) continue;
+        if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || q.userById.get(userId)?.status === 'offline') {
+          if (linkedSpotify.playing) { linkedSpotify.playing = null; presenceChanged(userId); }
+          continue;
+        }
+        if (now() - linkedSpotify.at >= SPOTIFY_CHECK_MS) due.push(userId);
+      }
+      for (let i = 0; i < due.length; i += 8) await Promise.all(due.slice(i, i + 8).map(checkSpotify));
+    } catch (error) {
+      console.error('Spotify:', error);
+    } finally {
+      checkingSpotify = false;
+    }
+  }, spotifyTickMs).unref();
   // `activity` is only there while someone is playing, `streaming` while they share their screen in a call [viewerId]
-  // can get into, `live` while a channel they linked is live; apps from before ignore them. [chosen]: their chosen
-  // status, when the caller has it (otherwise read).
+  // can get into, `live` while a channel they linked is live, `listening` while their Spotify plays; apps from
+  // before ignore them. [chosen]: their chosen status, when the caller has it (otherwise read).
   const withActivity = (userId, chosen, viewerId) => {
-    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId)) return {};
+    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId) && !spotifyLinked.get(userId)?.playing) return {};
     const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
-    return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
+    const listening = listeningOf(userId, status);
+    return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }),
+      ...(listening && { listening }) };
   };
   // ---------- DM streaks ----------
   // Days in a row both people in a DM talked there (wrote or joined its call; see streaks.mjs), read once at the start
@@ -1598,6 +1687,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
+      spotifyLinked.delete(req.user.id);
     });
     forgetName(currentName);
     growth.removed(req.user.id);
@@ -1764,6 +1854,79 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const live = liveOf(id, req.user.status);
     if (JSON.stringify(live) !== wasLive) presenceChanged(id);
     return { channels: channelsOf(id), show, live };
+  }));
+  // Your Spotify account, for "Listening on Spotify" (see spotify.mjs and `spotifyLinked`): { ready: whether this
+  // server has Spotify set up, linked, name: the account's name, show: whether what you play shows, listening: what's
+  // playing now, as others see it }.
+  const mySpotify = (userId, status) => {
+    const linkedSpotify = spotifyLinked.get(userId);
+    const listening = linkedSpotify && listeningOf(userId, status);
+    return { ready: spotify.ready, linked: Boolean(linkedSpotify), ...(linkedSpotify?.name && { name: linkedSpotify.name }),
+      show: linkedSpotify?.show ?? q.showsSpotify.get(userId)?.on_ !== 0, ...(listening && { listening }) };
+  };
+  app.get('/api/me/spotify', auth, route(req => mySpotify(req.user.id, req.user.status)));
+  // Linking: the app opens { url } in the browser; Spotify sends it back to /spotify-auth with [state], which says
+  // whose account it's for (for 10 minutes, once).
+  const spotifyStates = new Map(); // state → { userId, at }
+  const spotifyRedirect = req => `${/^(localhost|127\.)/.test(req.get('host') ?? '') ? req.protocol : 'https'}://${req.get('host')}/spotify-auth`;
+  app.post('/api/me/spotify/link', auth, limiter(20, 600e3, req => req.user.id), route(req => {
+    if (!spotify.ready) fail(503, 'Spotify isn’t set up on this server yet.');
+    for (const [state, asked] of spotifyStates) if (now() - asked.at > 10 * 60e3) spotifyStates.delete(state);
+    if (spotifyStates.size > 5000) fail(429, 'Too many people are linking Spotify right now. Try again in a minute.');
+    const state = randomBytes(24).toString('base64url');
+    spotifyStates.set(state, { userId: req.user.id, at: now() });
+    return { url: spotify.authorizeUrl(state, spotifyRedirect(req)) };
+  }));
+  app.get('/spotify-auth', async (req, res) => {
+    const page = (title, text) => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
+      .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        + `<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">`
+        + `<h2>${title}</h2><p>${text}</p></body>`);
+    const state = String(req.query.state ?? '');
+    const asked = spotifyStates.get(state);
+    spotifyStates.delete(state);
+    if (!asked || now() - asked.at > 10 * 60e3) return page('That link has run out', 'Go back to Destinova and press Link again.');
+    if (req.query.error) return page('Spotify wasn’t linked', 'You can close this and go back to Destinova.');
+    const code = String(req.query.code ?? '');
+    if (!code || code.length > 2000 || !spotify.ready) return page('Spotify wasn’t linked', 'Go back to Destinova and try again.');
+    try {
+      const got = await spotify.exchange(code, spotifyRedirect(req));
+      const account = await spotify.profile(got.access);
+      if (!got.refresh) throw new Error('Spotify sign-in: no refresh token');
+      if (!q.userById.get(asked.userId)) return page('Spotify wasn’t linked', 'That Destinova account is gone.');
+      q.setSpotify.run(spotify.seal(got.refresh), account.name || null, asked.userId);
+      const show = q.showsSpotify.get(asked.userId)?.on_ !== 0;
+      spotifyLinked.set(asked.userId, { refresh: got.refresh, name: account.name || null, show, access: got.access,
+        expiresAt: got.expiresAt, at: 0, fails: 0, notBefore: 0, playing: null });
+      void checkSpotify(asked.userId); // shows at once if something's playing
+      return page('Spotify linked', `${account.name ? `Linked as ${account.name.replace(/[<>&"]/g, '')}. ` : ''}You can close this and go back to Destinova.`);
+    } catch (error) {
+      console.error('Spotify link:', error.message);
+      // An app in Spotify's development mode only lets in the accounts added to it in Spotify's dashboard.
+      if (error.status === 403) {
+        return page('This Spotify account can’t be linked yet', 'Destinova’s Spotify connection is still in testing, and only works for accounts that have been added to it. Ask Destinova’s team to add yours.');
+      }
+      return page('Spotify wasn’t linked', 'Spotify didn’t answer as expected. Go back to Destinova and try again.');
+    }
+  });
+  // { show }: whether what you play on Spotify shows to others.
+  app.put('/api/me/spotify', auth, limiter(30, 600e3, req => req.user.id), route(req => {
+    if (typeof req.body?.show !== 'boolean') fail(400, 'Say whether to show it.');
+    const linkedSpotify = spotifyLinked.get(req.user.id);
+    const was = Boolean(linkedSpotify?.show && linkedSpotify.playing);
+    q.setShowSpotify.run(req.body.show ? 1 : 0, req.user.id);
+    if (linkedSpotify) {
+      linkedSpotify.show = req.body.show;
+      if (!req.body.show) linkedSpotify.playing = null;
+      else linkedSpotify.at = 0; // looked at in the next few seconds
+    }
+    if (was && !req.body.show) presenceChanged(req.user.id);
+    return mySpotify(req.user.id, req.user.status);
+  }));
+  app.delete('/api/me/spotify', auth, route(req => {
+    if (spotifyLinked.has(req.user.id)) dropSpotify(req.user.id);
+    else q.setSpotify.run(null, null, req.user.id);
+    return mySpotify(req.user.id, req.user.status);
   }));
   // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
   app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {

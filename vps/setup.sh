@@ -223,6 +223,10 @@ COPS_API_KEY=
 # channels are live. Without them the channels' public pages are read.
 TWITCH_CLIENT_ID=
 TWITCH_CLIENT_SECRET=
+# A Spotify app's keys (developer.spotify.com/dashboard), for "Listening on Spotify". Its redirect URIs:
+# https://destinovacall.com/spotify-auth and https://test.destinovacall.com/spotify-auth.
+SPOTIFY_CLIENT_ID=
+SPOTIFY_CLIENT_SECRET=
 TICKETS_KEY=
 # iPhone push notifications: Apple's push key (.p8 copied to /etc/destinova/apns.p8, see vps/README.md).
 APNS_KEY_ID=
