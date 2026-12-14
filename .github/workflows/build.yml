@@ -1110,10 +1110,17 @@ jobs:
     # Only when "ios" is ticked: with a release, the live iPhone app; without, a test one (test server, TEST BUILD).
     # With the Apple keys set, either is uploaded to App Store Connect (TestFlight); without them it's only checked.
     if: github.event_name == 'workflow_dispatch' && inputs.ios
-    # GitHub's standard Apple Silicon Macs (Xcode 26; "intel_mac": the Intel ones). The Xcode 27 image (`xcode-27`) never
-    # started a job (Dec 2026); App Store Connect warns about the iOS 26 SDK until it's used, which doesn't block TestFlight.
-    # Go back to it once Xcode 27 is fully out on GitHub's Macs.
-    runs-on: ${{ inputs.intel_mac && 'macos-15-intel' || 'macos-latest' }}
+    # Waits for every kind of GitHub Mac with Xcode 26 at once (Apple Silicon and Intel; "intel_mac": only the Intel ones),
+    # since one kind can go without a free Mac for a long time (Dec 2026): the first that starts builds the app (the Claim
+    # step), the others end in seconds when they get a Mac. The Xcode 27 image (`xcode-27`) never started a job
+    # (Dec 2026); App Store Connect warns about the iOS 26 SDK until it's used, which doesn't block TestFlight. Add it
+    # once Xcode 27 is fully out on GitHub's Macs.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: ${{ fromJSON(inputs.intel_mac && '["macos-15-intel"]' || '["macos-latest", "macos-26", "macos-15", "macos-15-intel"]') }}
+    name: ios (${{ matrix.mac }})
+    runs-on: ${{ matrix.mac }}
     # A build that hangs stops here instead of using up Mac minutes (which count 10x) for hours.
     timeout-minutes: 120
     # To add the iPhone's update post to the deploy branch once the build is uploaded.
@@ -1130,11 +1137,40 @@ jobs:
       API_URL: ${{ (inputs.release || inputs.ios_live) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
       TEST_APP: ${{ (inputs.release || inputs.ios_live) && 'false' || 'true' }}
     steps:
+      # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
+      - name: Claim the build
+        id: claim
+        working-directory: .
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -uo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag="ios-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "won=true" >> "$GITHUB_OUTPUT"
+            echo "This Mac (${{ matrix.mac }}) builds the iPhone app."
+          elif gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Another Mac is already building the iPhone app: nothing to do here."
+            exit 0
+          else
+            echo "::error::Couldn't make the claim tag $tag."
+            exit 1
+          fi
+          # Tidy up the claim tags of runs that have finished.
+          for ref in $(gh api "repos/$repo/git/matching-refs/tags/ios-claim/" --jq '.[].ref' 2>/dev/null); do
+            run=${ref#refs/tags/ios-claim/}
+            run=${run%-*}
+            [ "$run" = "$GITHUB_RUN_ID" ] && continue
+            if [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status 2>/dev/null)" = completed ]; then
+              gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1 || true
+            fi
+          done
       - uses: actions/checkout@v4
+        if: steps.claim.outputs.won == 'true'
       # "ios_live": the app code of the newest release (what's live now), with the iPhone project (app/ios) and the
       # native code it builds (app/native) from main, which have the build fixes. Its version is that release's.
       - name: Live release's app code
-        if: ${{ inputs.ios_live && !inputs.release }}
+        if: ${{ steps.claim.outputs.won == 'true' && (inputs.ios_live && !inputs.release) }}
         working-directory: .
         env: { FROM_MAIN: '${{ inputs.ios_live_from_main }}' }
         run: |
@@ -1147,6 +1183,7 @@ jobs:
           for path in $FROM_MAIN; do echo "Also from main: $path"; git checkout HEAD -- "$path"; done
           echo "LIVE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Version
+        if: steps.claim.outputs.won == 'true'
         shell: bash
         run: |
           n=$(git ls-remote --tags "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" 'refs/tags/v0.1.*' | grep -vc '\^{}' || true)
@@ -1161,6 +1198,7 @@ jobs:
           echo "Version $v (build ${{ github.run_number }}, Apple version ${{ vars.IOS_VERSION || '0.1.3' }})"
       # The newest Xcode on the machine (Apple only takes uploads built with a recent one).
       - name: Newest Xcode
+        if: steps.claim.outputs.won == 'true'
         working-directory: .
         timeout-minutes: 15
         run: |
@@ -1176,6 +1214,7 @@ jobs:
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
       # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links: built first.
       - uses: actions/cache@v4
+        if: steps.claim.outputs.won == 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -1184,21 +1223,25 @@ jobs:
             app/native/dfn/vendor
           key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
       - name: Compare broadcast PCM conversion with Swift
+        if: steps.claim.outputs.won == 'true'
         run: bash native/test/run_broadcast.sh
       - name: DeepFilterNet for the iPhone
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 30
         run: native/dfn/build-ios.sh
       - uses: subosito/flutter-action@v2
+        if: steps.claim.outputs.won == 'true'
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
       - name: Use CocoaPods for the add-ons
-        if: ${{ !inputs.swift_packages }}
+        if: ${{ steps.claim.outputs.won == 'true' && (!inputs.swift_packages) }}
         run: flutter config --no-enable-swift-package-manager
       # A crash in flutter_webrtc when the app's screen is closed after a call (see the script).
       - name: Fix flutter_webrtc closing crash
+        if: steps.claim.outputs.won == 'true'
         run: flutter pub get && ../.github/ios-webrtc-detach-fix.sh
       - name: Check that it compiles (no Apple keys yet)
-        if: ${{ env.ASC_KEY_ID == '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID == '') }}
         run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
       # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
@@ -1207,7 +1250,7 @@ jobs:
       # Keeps the native build (CocoaPods downloads such as LiveKit's WebRTC, and the compiled plugins) between runs:
       # only what changed is built again. A new run saves a fresh copy; the newest one is used.
       - uses: actions/cache@v4
-        if: ${{ env.ASC_KEY_ID != '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         with:
           path: |
             ~/Library/Caches/CocoaPods
@@ -1219,7 +1262,7 @@ jobs:
             ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
             ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
       - name: Prepare the iPhone project
-        if: ${{ env.ASC_KEY_ID != '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 20
         run: |
           set -euo pipefail
@@ -1235,7 +1278,7 @@ jobs:
       # builds already uploaded aren't affected. (Xcode's automatic signing wanted a development profile, which needs a
       # registered test iPhone, and Apple wouldn't sign an unsigned build at upload.)
       - name: Get App Store signing files
-        if: ${{ env.ASC_KEY_ID != '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 10
         env:
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
@@ -1319,7 +1362,7 @@ jobs:
       # Faster: no code index (only Xcode's editor uses it), and test builds skip the crash symbol files (dSYM);
       # releases keep them so their crash reports can be read.
       - name: Build the app (the long part)
-        if: ${{ env.ASC_KEY_ID != '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 75
         run: |
           set -euo pipefail
@@ -1328,7 +1371,7 @@ jobs:
             -clonedSourcePackagesDirPath build/ios/SourcePackages -skipPackagePluginValidation -skipMacroValidation \
             COMPILER_INDEX_STORE_ENABLE=NO $([ "$TEST_APP" = true ] && echo DEBUG_INFORMATION_FORMAT=dwarf)
       - name: Sign and upload to App Store Connect
-        if: ${{ env.ASC_KEY_ID != '' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 30
         env:
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
@@ -1343,7 +1386,7 @@ jobs:
       # build, else the test site.
       # A failure here doesn't fail the build, which is already uploaded.
       - name: Post the update notes for iOS
-        if: ${{ env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         working-directory: .
         env: { IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
@@ -1372,7 +1415,7 @@ jobs:
           done
           exit 1
       - name: Revoke the build's signing certificate
-        if: ${{ always() && env.ASC_KEY_ID != '' }}
+        if: ${{ always() && steps.claim.outputs.won == 'true' && (always() && env.ASC_KEY_ID != '') }}
         env:
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APPSTORE_KEY_ID }}
@@ -1385,5 +1428,5 @@ jobs:
           done
           rm -f "$RUNNER_TEMP/cert_key"
       - name: Remove the Apple key
-        if: always()
+        if: ${{ always() && steps.claim.outputs.won == 'true' && (always()) }}
         run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
