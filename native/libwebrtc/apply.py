@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -39,6 +39,8 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
              '      "src/win/wmf_rate_cap.h",\n'
+             '      "src/win/wmf_frame_headers.h",\n'
+             '      "src/win/wmf_video_io.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
              '      "src/win/wmf_h264_factory.h",\n'
              '      "src/win/wmf_av1_encoder.cc",\n'
@@ -112,6 +114,54 @@ replace_once(h265_encoder, '  memcpy(buffer_data, nv12_buffer_.data(), nv12_size
     buffer->Unlock();
     return E_FAIL;
   }''')
+# Recycle only caller-owned output storage, never the MFT's input samples.
+replace_once(hevc_header, '#include "api/video/i420_buffer.h"',
+             '#include "src/win/wmf_video_io.h"\n#include "api/video/i420_buffer.h"')
+replace_once(hevc_header, '  scoped_refptr<I420Buffer> scaled_;',
+             '  scoped_refptr<I420Buffer> scaled_;\n  WmfOutputBuffer output_buffer_;')
+replace_once(h265_encoder, '  event_generator_.Reset();\n',
+             '  event_generator_.Reset();\n  output_buffer_.Reset();\n  scaled_ = nullptr;\n')
+replace_once(h265_encoder, '    Microsoft::WRL::ComPtr<IMFMediaBuffer> output_buffer;\n', '')
+replace_once(h265_encoder,
+             '    hr = MFCreateMemoryBuffer(buffer_size, &output_buffer);\n'
+             '    if (FAILED(hr)) return hr;\n\n'
+             '    hr = output_sample->AddBuffer(output_buffer.Get());',
+             '    hr = output_buffer_.Attach(output_sample.Get(), buffer_size);')
+# Adopt the transform's sample immediately so an early return also releases it.
+replace_once(h265_encoder, '  hr = encoder_->ProcessOutput(0, 1, &output_data, &status);\n',
+             '  hr = encoder_->ProcessOutput(0, 1, &output_data, &status);\n'
+             '  if (provides_samples) output_sample.Attach(output_data.pSample);\n'
+             '  if (output_data.pEvents) output_data.pEvents->Release();\n'
+             '  output_data.pEvents = nullptr;\n')
+replace_once(h265_encoder, '  if (provides_samples && output_data.pSample) {\n'
+             '    output_data.pSample->Release();\n  }\n', '')
+# Identify IRAPs while collecting parameter sets, avoiding a second scan.
+replace_once(h265_encoder, '#include "src/win/wmf_screen_gop.h"',
+             '#include "src/win/wmf_screen_gop.h"\n#include "src/win/wmf_frame_headers.h"')
+replace_once(h265_encoder, """    // Determine frame type by scanning NALUs
+    bool is_keyframe = false;
+    uint8_t sc_length = 0;
+    size_t offset = 0;
+
+    while (offset < data_length) {
+      int nalu_pos =
+          NextNaluPosition(data + offset, data_length - offset, &sc_length);
+      if (nalu_pos < 0) break;
+
+      size_t nalu_start = offset + nalu_pos + sc_length;
+      if (nalu_start < data_length) {
+        // H.265 NALU type is in bits 1-6 of the first byte
+        uint8_t nalu_type = (data[nalu_start] >> 1) & 0x3F;
+        // IRAP VCL NALUs only: BLA_W_LP(16) through RSV_IRAP_VCL23(23)
+        // VPS(32)/SPS(33)/PPS(34) are non-VCL and should NOT mark keyframe
+        if (nalu_type >= 16 && nalu_type <= 23) {
+          is_keyframe = true;
+        }
+      }
+      offset = nalu_start + 1;
+    }
+
+""", '')
 # Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
 replace_once(h265_encoder,
              '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n',
@@ -220,6 +270,7 @@ replace_once(h265_encoder,
              '    EncodedImage encoded_image;\n'
              '    encoded_image.SetEncodedData(\n'
              '        EncodedImageBuffer::Create(data, data_length));\n',
+             '    bool is_keyframe = false;\n'
              '    // Destinova: parameter sets before every key frame (see apply.py).\n'
              '    const uint8_t* payload = data;\n'
              '    size_t payload_size = data_length;\n'
@@ -227,21 +278,10 @@ replace_once(h265_encoder,
              '      // Keeps the parameter sets found in `bytes`; says which were there.\n'
              '      auto keep_sets = [this](uint8_t* bytes, size_t byte_count, bool* vps_seen,\n'
              '                              bool* sps_seen, bool* pps_seen) {\n'
-             '        std::vector<size_t> code_at, nalu_at;\n'
-             '        size_t pos = 0;\n'
-             '        uint8_t code = 0;\n'
-             '        while (pos < byte_count) {\n'
-             '          int found = NextNaluPosition(bytes + pos, byte_count - pos, &code);\n'
-             '          if (found < 0) break;\n'
-             '          code_at.push_back(pos + found);\n'
-             '          nalu_at.push_back(pos + found + code);\n'
-             '          pos += found + code;\n'
-             '        }\n'
-             '        for (size_t i = 0; i < nalu_at.size(); i++) {\n'
-             '          const size_t first = nalu_at[i];\n'
-             '          const size_t last = i + 1 < nalu_at.size() ? code_at[i + 1] : byte_count;\n'
-             '          if (first >= last) continue;\n'
+             '        bool irap = false;\n'
+             '        wmf_headers::VisitNalus(bytes, byte_count, [&](size_t first, size_t last) {\n'
              '          const uint8_t kind = (bytes[first] >> 1) & 0x3F;\n'
+             '          if (kind >= 16 && kind <= 23) irap = true;\n'
              '          if (kind == 32) {\n'
              '            *vps_seen = true;\n'
              '            vps_.assign(bytes + first, bytes + last);\n'
@@ -252,10 +292,11 @@ replace_once(h265_encoder,
              '            *pps_seen = true;\n'
              '            pps_.assign(bytes + first, bytes + last);\n'
              '          }\n'
-             '        }\n'
+             '        });\n'
+             '        return irap;\n'
              '      };\n'
              '      bool has_vps = false, has_sps = false, has_pps = false;\n'
-             '      keep_sets(data, data_length, &has_vps, &has_sps, &has_pps);\n'
+             '      is_keyframe = keep_sets(data, data_length, &has_vps, &has_sps, &has_pps);\n'
              '      if (is_keyframe && has_vps && has_sps && has_pps) {\n'
              '        params_state_ = 1;\n'
              '      } else if (is_keyframe) {\n'

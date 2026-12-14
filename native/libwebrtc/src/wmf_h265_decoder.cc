@@ -550,6 +550,9 @@ void WmfH265Decoder::Stop() {
     if (device_manager_) decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
     decoder_.Reset();
   }
+  output_buffer_.Reset();
+  provides_samples_ = false;
+  output_size_ = 0;
   staging_.Reset();
   context_.Reset();
   device_manager_.Reset();
@@ -649,10 +652,8 @@ HRESULT WmfH265Decoder::Drain() {
     if (FAILED(hr)) return hr;
     DWORD size = std::max<DWORD>(output_size_, (std::max<UINT32>(coded_width_, 16) *
                                                 std::max<UINT32>(coded_height_, 16) * 3) / 2);
-    Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-    hr = MFCreateAlignedMemoryBuffer(size, MF_64_BYTE_ALIGNMENT, &buffer);
+    hr = output_buffer_.Attach(own.Get(), size);
     if (FAILED(hr)) return hr;
-    own->AddBuffer(buffer.Get());
     output.pSample = own.Get();
   }
   DWORD status = 0;

@@ -27,6 +27,7 @@
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
 #include "src/win/wmf_rate_cap.h"
+#include "src/win/wmf_video_io.h"
 
 namespace webrtc {
 
@@ -58,8 +59,7 @@ class WmfAv1Encoder : public VideoEncoder {
   void UpdateEncoderRate();
   HRESULT ProcessInput(const VideoFrame& frame);
   HRESULT ProcessOutput();
-  HRESULT PumpEvent(bool wait);
-  HRESULT EncodeAsync(const VideoFrame& frame);
+  HRESULT PumpEvent();
   void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time, bool clean_point, int qp);
 
   struct FrameTiming {
@@ -87,7 +87,8 @@ class WmfAv1Encoder : public VideoEncoder {
   Microsoft::WRL::ComPtr<IMFMediaType> output_type_;
 
   bool is_async_ = false;
-  int pending_input_requests_ = 0;
+  WmfInputQueue input_queue_;
+  WmfOutputBuffer output_buffer_;
   std::map<LONGLONG, FrameTiming> frame_timing_;
   FrameTiming last_timing_;
 

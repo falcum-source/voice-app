@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "src/win/wmf_video_io.h"
 #include "api/video/encoded_image.h"
 #include "common_video/include/video_frame_buffer_pool.h"
 #include "api/video/video_frame.h"
@@ -124,6 +125,7 @@ class WmfH265Decoder : public VideoDecoder {
   LONG default_stride_ = 0;
   bool provides_samples_ = false;
   DWORD output_size_ = 0;
+  WmfOutputBuffer output_buffer_;
 
   Microsoft::WRL::ComPtr<IMFTransform> decoder_;
   Microsoft::WRL::ComPtr<ID3D11Device> device_;

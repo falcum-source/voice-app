@@ -7,6 +7,7 @@
 #include <mftransform.h>
 #include <wmcodecdsp.h>
 
+#include "src/win/wmf_frame_headers.h"
 #include "src/win/wmf_screen_gop.h"
 
 #include <algorithm>
@@ -42,7 +43,6 @@ std::string HrStr(HRESULT hr) {
   return std::string(buf);
 }
 
-constexpr int kMaxEventsPerEncode = 256;
 constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
@@ -98,32 +98,6 @@ void SetCodecBool(ICodecAPI* api, const GUID& key, bool value) {
   var.vt = VT_BOOL;
   var.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
   api->SetValue(&key, &var);
-}
-
-// Each NAL unit in an Annex B stream: where its header byte starts and where it ends.
-struct Nalu {
-  size_t start;
-  size_t end;
-};
-
-std::vector<Nalu> FindNalus(const uint8_t* data, size_t size) {
-  std::vector<Nalu> nalus;
-  size_t i = 0;
-  while (i + 3 <= size) {
-    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-      if (!nalus.empty()) {
-        // Trailing zero of a 4-byte start code belongs to the next one.
-        size_t end = i;
-        if (end > nalus.back().start && data[end - 1] == 0) end--;
-        nalus.back().end = end;
-      }
-      nalus.push_back({i + 3, size});
-      i += 3;
-    } else {
-      i++;
-    }
-  }
-  return nalus;
 }
 
 }  // namespace
@@ -303,7 +277,7 @@ HRESULT WmfH264Encoder::StartEncoder(bool settings_first) {
   if (FAILED(hr)) return hr;
   ConfigureCodecApi();
 
-  pending_input_requests_ = 0;
+  input_queue_ = {};
   frame_timing_.clear();
   last_timing_ = FrameTiming();
   sps_.clear();
@@ -408,16 +382,20 @@ HRESULT WmfH264Encoder::ProcessInput(const VideoFrame& frame) {
   hr = buffer->Lock(&dst, nullptr, nullptr);
   if (FAILED(hr)) return hr;
   // Straight into the encoder's buffer: one copy, no extra frame in between.
-  libyuv::I420ToNV12(i420->DataY(), i420->StrideY(), i420->DataU(),
+  const int converted = libyuv::I420ToNV12(i420->DataY(), i420->StrideY(), i420->DataU(),
                      i420->StrideU(), i420->DataV(), i420->StrideV(), dst,
                      width_, dst + width_ * height_, width_, width_, height_);
-  buffer->Unlock();
-  buffer->SetCurrentLength(size);
+  hr = buffer->Unlock();
+  if (FAILED(hr)) return hr;
+  if (converted != 0) return E_FAIL;
+  hr = buffer->SetCurrentLength(size);
+  if (FAILED(hr)) return hr;
 
   Microsoft::WRL::ComPtr<IMFSample> sample;
   hr = MFCreateSample(&sample);
   if (FAILED(hr)) return hr;
-  sample->AddBuffer(buffer.Get());
+  hr = sample->AddBuffer(buffer.Get());
+  if (FAILED(hr)) return hr;
   LONGLONG sample_time = frame.timestamp_us() * 10;
   sample->SetSampleTime(sample_time);
   sample->SetSampleDuration(static_cast<LONGLONG>(10000000.0 / frame_rate_));
@@ -453,12 +431,10 @@ HRESULT WmfH264Encoder::ProcessOutput() {
   if (!provides_samples) {
     hr = MFCreateSample(&own_sample);
     if (FAILED(hr)) return hr;
-    Microsoft::WRL::ComPtr<IMFMediaBuffer> own_buffer;
     DWORD buffer_size = std::max(stream_info.cbSize,
                                  static_cast<DWORD>(width_ * height_ * 2));
-    hr = MFCreateMemoryBuffer(buffer_size, &own_buffer);
+    hr = output_buffer_.Attach(own_sample.Get(), buffer_size);
     if (FAILED(hr)) return hr;
-    own_sample->AddBuffer(own_buffer.Get());
     output_data.pSample = own_sample.Get();
   }
 
@@ -518,17 +494,16 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
 
   bool is_keyframe = false;
   bool has_sps = false;
-  for (const Nalu& nalu : FindNalus(data, size)) {
-    if (nalu.start >= nalu.end) continue;
-    uint8_t type = data[nalu.start] & 0x1F;
+  wmf_headers::VisitNalus(data, size, [&](size_t start, size_t end) {
+    const uint8_t type = data[start] & 0x1F;
     if (type == 5) is_keyframe = true;
     if (type == 7) {
       has_sps = true;
-      sps_.assign(data + nalu.start, data + nalu.end);
+      sps_.assign(data + start, data + end);
     } else if (type == 8) {
-      pps_.assign(data + nalu.start, data + nalu.end);
+      pps_.assign(data + start, data + end);
     }
-  }
+  });
 
   const uint8_t* payload = data;
   size_t payload_size = size;
@@ -570,17 +545,17 @@ void WmfH264Encoder::Deliver(const uint8_t* data, size_t size,
   callback_->OnEncodedImage(image, &info);
 }
 
-HRESULT WmfH264Encoder::PumpEvent(bool wait) {
+HRESULT WmfH264Encoder::PumpEvent() {
   Microsoft::WRL::ComPtr<IMFMediaEvent> event;
   HRESULT hr =
-      event_generator_->GetEvent(wait ? 0 : MF_EVENT_FLAG_NO_WAIT, &event);
+      event_generator_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
   if (FAILED(hr)) return hr;
   MediaEventType type = MEUnknown;
   hr = event->GetType(&type);
   if (FAILED(hr)) return hr;
   switch (type) {
     case METransformNeedInput:
-      ++pending_input_requests_;
+      input_queue_.Request();
       return S_OK;
     case METransformHaveOutput:
       hr = ProcessOutput();
@@ -594,24 +569,6 @@ HRESULT WmfH264Encoder::PumpEvent(bool wait) {
     default:
       return S_OK;
   }
-}
-
-HRESULT WmfH264Encoder::EncodeAsync(const VideoFrame& frame) {
-  int serviced = 0;
-  while (pending_input_requests_ == 0) {
-    if (++serviced > kMaxEventsPerEncode) return MF_E_NOTACCEPTING;
-    HRESULT hr = PumpEvent(/*wait=*/true);
-    if (FAILED(hr)) return hr;
-  }
-  --pending_input_requests_;
-  HRESULT hr = ProcessInput(frame);
-  if (FAILED(hr)) return hr;
-  while (++serviced <= kMaxEventsPerEncode) {
-    hr = PumpEvent(/*wait=*/false);
-    if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
-    if (FAILED(hr)) return hr;
-  }
-  return S_OK;
 }
 
 int WmfH264Encoder::Encode(const VideoFrame& input_image,
@@ -642,24 +599,28 @@ int WmfH264Encoder::Encode(const VideoFrame& input_image,
   }
   key_frame_owed_ = false;
 
-  if (key_frame) {
-    Microsoft::WRL::ComPtr<ICodecAPI> api;
-    if (SUCCEEDED(encoder_.As(&api))) {
-      SetCodecValue(api.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
+  // Force an IDR only once the transform is ready to consume the frame.
+  auto submit = [&]() {
+    if (key_frame) {
+      Microsoft::WRL::ComPtr<ICodecAPI> api;
+      if (SUCCEEDED(encoder_.As(&api))) {
+        SetCodecValue(api.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
+      }
     }
-  }
+    return ProcessInput(input_image);
+  };
 
   HRESULT hr;
   if (is_async_) {
-    hr = EncodeAsync(input_image);
+    hr = input_queue_.Encode(now_ms, [this] { return PumpEvent(); }, submit);
   } else {
-    hr = ProcessInput(input_image);
+    hr = submit();
     if (hr == MF_E_NOTACCEPTING) {
       while (true) {
         HRESULT out = ProcessOutput();
         if (out == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(out)) break;
       }
-      hr = ProcessInput(input_image);
+      hr = submit();
     }
     if (SUCCEEDED(hr)) {
       while (true) {
@@ -737,10 +698,12 @@ int WmfH264Encoder::Release() {
     encoder_.Reset();
   }
   event_generator_.Reset();
+  scaled_ = nullptr;
+  output_buffer_.Reset();
   input_type_.Reset();
   output_type_.Reset();
   is_async_ = false;
-  pending_input_requests_ = 0;
+  input_queue_ = {};
   frame_timing_.clear();
   last_timing_ = FrameTiming();
   if (mf_started_) {
