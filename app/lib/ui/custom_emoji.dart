@@ -31,9 +31,6 @@ Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) {
   return picture;
 }
 
-/// :name: in words.
-final customEmojiCode = RegExp(r':[A-Za-z0-9_]{2,32}:');
-
 /// A custom emoji in words: <:name:id> (anywhere) or :name: (a server's own, in its server).
 final _anyCustomEmoji = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:');
 
