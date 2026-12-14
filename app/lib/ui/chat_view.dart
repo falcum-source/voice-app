@@ -30,6 +30,7 @@ import '../browser_pictures.dart';
 import '../chat.dart';
 import '../chat_places.dart';
 import '../e2ee.dart';
+import '../translate.dart';
 import '../main.dart';
 import '../picture_clipboard.dart';
 import '../pictures.dart';
@@ -2459,6 +2460,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               : isLoneAppLink(message.text, chat.api)
               ? _HoldAction.copyLink
               : _HoldAction.copy,
+        if (hasWordsToTranslate(message) && canTranslateIn(chat))
+          chat.translations.value[message.id]?.$1 == message.text ? _HoldAction.hideTranslation : _HoldAction.translate,
         if (_copyablePicture(message)) _HoldAction.copyPicture,
         if (_savableMedia(message).isNotEmpty) _HoldAction.saveMedia,
         if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
@@ -2524,6 +2527,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           // A GIF is copied as its link: pasted in a chat here (or Discord) it's the same GIF, still moving.
           await Clipboard.setData(ClipboardData(text: message.text.trim()));
           if (mounted) showMessage(context, 'Copied');
+        case _HoldAction.translate:
+          await _translate(message);
+        case _HoldAction.hideTranslation:
+          chat.translations.value = {...chat.translations.value}..remove(message.id);
         case _HoldAction.copyPicture:
           final picture = message.picture;
           final bytes = picture == null ? null : await Pictures.instance.load(chat.api, picture);
@@ -2556,6 +2563,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (mounted) showError(context, e);
+    }
+  }
+
+  /// Translates [message] into this device's language and shows it under the message (see translate.dart).
+  Future<void> _translate(ChatMessage message) async {
+    final id = message.id, text = message.text;
+    chat.translations.value = {...chat.translations.value, id: (text, null)};
+    try {
+      final translation = await chat.api.translate(text, translateTarget());
+      if (chat.translations.value[id]?.$1 != text) return; // hidden, or edited, meanwhile
+      if (translation.same) {
+        chat.translations.value = {...chat.translations.value}..remove(id);
+        if (mounted) showMessage(context, 'It’s already in ${languageName(translateTarget())}.');
+        return;
+      }
+      chat.translations.value = {...chat.translations.value, id: (text, translation)};
+    } catch (_) {
+      if (chat.translations.value[id]?.$1 == text) chat.translations.value = {...chat.translations.value}..remove(id);
+      rethrow;
     }
   }
 
@@ -5164,6 +5190,66 @@ int _emojiCount(String text) {
 }
 
 /// The bubble: the reply it answers, the words (links can be opened), and the reactions badge on its bottom corner.
+/// Under a translated message: the translation (or "Translating…" while it comes), where it's from and "Show original".
+class _TranslationNote extends StatelessWidget {
+  const _TranslationNote(this.translation, {this.onHide});
+  final MessageTranslation? translation;
+  final VoidCallback? onHide;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = translation;
+    const small = TextStyle(fontSize: 11.5, color: mutedText);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: Container(
+        margin: const EdgeInsets.only(top: 4),
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: .06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.translate_rounded, size: 13, color: mutedText),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    t == null ? 'Translating…' : 'Translated from ${languageName(t.from)}',
+                    overflow: TextOverflow.ellipsis,
+                    style: small,
+                  ),
+                ),
+                if (t != null && onHide != null) ...[
+                  const Text('  ·  ', style: small),
+                  GestureDetector(
+                    onTap: onHide,
+                    child: const MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: Text('Show original', style: TextStyle(fontSize: 11.5, color: Colors.white70, fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (t != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: SelectableText(t.text, style: const TextStyle(color: Colors.white, fontSize: 14.5)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Bubble extends StatelessWidget {
   const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
@@ -5408,6 +5494,27 @@ class _Bubble extends StatelessWidget {
                 ],
               ),
             );
+    }
+    // Translated with "Translate": the translation under it (while the message is as it was translated).
+    if (hasWordsToTranslate(m)) {
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          body,
+          ValueListenableBuilder(
+            valueListenable: chat.translations,
+            builder: (context, all, _) {
+              final kept = all[m.id];
+              return kept == null || kept.$1 != m.text
+                  ? const SizedBox.shrink()
+                  : _TranslationNote(kept.$2, onHide: lifted ? null : () {
+                      chat.translations.value = {...chat.translations.value}..remove(m.id);
+                    });
+            },
+          ),
+        ],
+      );
     }
     // Forwarded from another chat: says so above it, so it isn't taken for the sender's own words.
     if (m.forwarded && !m.deleted) {
@@ -6073,6 +6180,8 @@ enum _HoldAction {
   select('Select', Icons.check_circle_outline_rounded),
   copy('Copy', Icons.copy_rounded),
   copyLink('Copy link', Icons.link_rounded),
+  translate('Translate', Icons.translate_rounded),
+  hideTranslation('Show original', Icons.translate_rounded),
   copyGif('Copy GIF', Icons.gif_box_outlined),
   copyPicture('Copy image', Icons.image_outlined),
   saveMedia('Download', Icons.download_rounded),
