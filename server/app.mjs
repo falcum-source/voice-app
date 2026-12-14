@@ -290,6 +290,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
     setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    closedAt: db.prepare('SELECT closed_at FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    closedOf: db.prepare('SELECT group_id, closed_at FROM dm_closed WHERE user_id = ?'),
+    closeChat: db.prepare(`INSERT INTO dm_closed (group_id, user_id, closed_at) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET closed_at = excluded.closed_at`),
+    reopenChat: db.prepare('DELETE FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    // Deleting a conversation for yourself: every message in it is deleted for you only (as one message can be).
+    hideAllIn: db.prepare(`INSERT OR IGNORE INTO hidden_messages (user_id, message_id)
+      SELECT ?, m.id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.group_id = ?`),
     // Switching to message requests keeps the DMs you already have as they are (accepted).
     acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
       SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
@@ -2529,9 +2537,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = all.filter(c => !c.request).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
+    // Closed ones stay out until something newer is in them (a message, or a call's line) or a call is going.
+    const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
+    const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
-        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
       requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
         .filter(d => d.members.length === 2 && d.last)
@@ -2552,7 +2563,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
       if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      if (found) {
+        // Opening a DM you closed puts it back in your list.
+        if (q.reopenChat.run(found.id, me).changes) dmsChanged(found.id, me);
+        return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      }
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -2575,6 +2590,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Close a DM or group chat: it leaves your list (only yours) until a new message comes or you open it again
+  // (POST /api/dms with them, or /reopen). Nothing in it changes.
+  app.post('/api/dms/:chatId/close', auth, route(req => {
+    const group = memberChat(req);
+    q.closeChat.run(group.id, req.user.id, now());
+    dmsChanged(group.id, req.user.id);
+  }));
+  app.post('/api/dms/:chatId/reopen', auth, route(req => {
+    const group = memberChat(req);
+    if (q.reopenChat.run(group.id, req.user.id).changes) dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+  // Delete a conversation for yourself: all its messages so far are gone for you (the others keep theirs), it's read,
+  // and it's closed. Writing again, or their next message, starts it afresh in your list.
+  app.post('/api/dms/:chatId/delete', auth, route(req => {
+    const group = memberChat(req);
+    transaction(() => {
+      q.hideAllIn.run(req.user.id, group.id);
+      chat.readAllIn(group.id, req.user.id);
+      q.closeChat.run(group.id, req.user.id, now());
+    });
+    pushRead([group], req.user.id, req.tokenHash);
+    dmsChanged(group.id, req.user.id);
+  }));
 
   // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
   // message or call you there unless you become friends or let everyone message you).

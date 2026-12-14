@@ -638,6 +638,14 @@ export function openDatabase(dataDir) {
     state TEXT NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
+  // DMs and group chats someone closed: gone from their list until something newer than closed_at is in it (or they
+  // open it again). Only for them; the others still see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_closed (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    closed_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  )`);
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
   db.exec(`CREATE TABLE IF NOT EXISTS banners (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

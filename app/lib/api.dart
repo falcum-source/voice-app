@@ -3899,6 +3899,13 @@ class Api {
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
 
+  /// Closes DM or group chat [id]: it leaves your list until something new comes in it (or you open it again).
+  Future<void> closeDm(String id) => _send('POST', '/api/dms/$id/close');
+
+  /// Deletes DM or group chat [id] for you only: its messages so far are gone for you (the others keep theirs), and
+  /// it's closed.
+  Future<void> deleteDm(String id) => _send('POST', '/api/dms/$id/delete');
+
   /// Takes [userId] out of group chat [id]'s call (only its owner can); they stay in the chat.
   Future<void> disconnectFromCall(String id, String userId) =>
       _send('POST', '/api/dms/$id/members/$userId/disconnect');
