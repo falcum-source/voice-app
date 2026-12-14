@@ -24,6 +24,7 @@ import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discor
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { canDrawCards, inviteCard } from './invite-card.mjs';
+import { createOutboundGuard } from './outbound.mjs';
 import { createModeration } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
@@ -913,7 +914,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     dir: mediaDir ?? `${tmpdir()}/destinova-media-${randomBytes(6).toString('hex')}` });
   // Clearing out files no message uses, and moving videos from before out of the database (not in tests).
   if (mediaDir) media.start();
-  const chat = createChat({ db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
+  const outbound = createOutboundGuard({
+    db, now, transaction, fail, guests,
+    active: (id, hash) => q.session.get(hash, sessionCutoff())?.user_id === id,
+    revoke: id => q.deleteSessionsOf.run(id),
+    report: data => moderation.addReport(data),
+  });
+  const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
@@ -1594,6 +1601,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
       // and messages encrypted before can't be read on this account from now on.
       kq.dropUserKey.run(user.id);
+      outbound.recover(user.id);
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
     return { token: startSession(user.id), user: publicUser(user) };
@@ -1657,6 +1665,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     user = current;
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
+    transaction(() => outbound.recover(user.id));
     q.deleteOldSessions.run(sessionCutoff());
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };

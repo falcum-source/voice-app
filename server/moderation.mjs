@@ -203,8 +203,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   }
   function notifyReport({ target, reason, content, source = 'user', category = null, held = false }) {
     const urgent = category === 'child' || category === 'selfharm' || category === 'threats';
-    notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
-      `${source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
+    notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'security' ? 'account security ' : source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
+      `${source === 'security' ? 'Destinova account protection' : source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
       ...(content ? [`Message: ${content.slice(0, 500)}`] : []),
       ...(category === 'child' ? ['', ...(held ? ['The message has been hidden for everyone, and its pictures and videos are kept as evidence.'] : []),
         'Look at it in the app first: if it is real, mark the report as passed to the police there.', CHILD_SAFETY_HELP] : []),
@@ -500,7 +500,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
 
     // ---------- For the admins ----------
     const reportJson = r => ({
-      id: r.id, source: r.source, category: r.category, reason: r.reason, at: r.created_at, reporter: r.reporter ?? null,
+      id: r.id, source: r.source, category: r.category, reason: r.reason, at: r.created_at, reporter: r.source === 'security' ? 'Destinova account protection' : r.reporter ?? null,
       target: { id: r.target_id, username: r.target_name, reports: r.target_reports,
         suspendedUntil: r.suspended_until && r.suspended_until > now() ? r.suspended_until : null },
       where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,

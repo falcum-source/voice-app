@@ -107,7 +107,7 @@ export function viewerPlatform(req) {
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
-  messagesPer10s, hiddenFrom = () => false }) {
+  outbound, messagesPer10s, hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
@@ -1203,7 +1203,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // Everyone in a role it @mentions, or @everyone / @here (for those allowed, see rolePings in app.mjs), who can see the channel.
       const roleTagged = enc || group.kind !== 'server' ? []
         : rolePings(group, req.user, words).filter(uid => uid !== req.user.id && access(channel, group, uid).view);
-      transaction(() => {
+      outbound.send(req, group, channel, enc ? null : words, () => {
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0,
           replyTo && noReplyPing ? 1 : 0, tag);
         if (noEmbeds) q.setNoEmbeds.run(1, id);
@@ -1512,11 +1512,15 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (words !== message.text) allowedWords(group, words, enc, req.user.id, message.channel_id);
       if (words !== message.text) onlyLinks(channel, group, req.user.id, words);
       const noEmbeds = words !== message.text ? allowedLinks(group, req.user.id, words, enc) : message.no_embeds === 1;
-      if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
       if (!words && !message.picture_id) fail(400, 'Write something, or delete the message instead.');
       // An older app can't open an encrypted message, so it can't edit one either.
       if (message.enc && !enc) fail(400, 'Update Destinova to edit encrypted messages.');
-      if (words !== message.text || enc !== message.enc) q.editMessage.run(words, enc, now(), message.id);
+      if (words !== message.text || enc !== message.enc) {
+        outbound.send(req, group, channel, enc ? null : words, () => {
+          if (noEmbeds !== (message.no_embeds === 1)) q.setNoEmbeds.run(noEmbeds ? 1 : 0, message.id);
+          q.editMessage.run(words, enc, now(), message.id);
+        });
+      }
       bump(message.channel_id);
       return { message: shape([q.message.get(message.id)], req.user.id, readsEncrypted(req))[0] };
     }));
@@ -1704,7 +1708,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const at = now();
       // What apps from before polls show: the question and the options, and that updating lets them vote.
       const standIn = `📊 Poll: ${question}\n${given.map((o, i) => `${i + 1}. ${o}`).join('\n')}\nUpdate Destinova to vote.`;
-      transaction(() => {
+      outbound.send(req, group, channel, standIn, () => {
         q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0, null);
         pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
         q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
@@ -2033,7 +2037,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const pictures = chosenPictures(req, channel);
       const id = randomUUID();
       const at = now();
-      transaction(() => {
+      outbound.send(req, group, channel, title + '\n' + body, () => {
         tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
           settings.appInfo ? shortLabel(req.body?.appVersion, 40) : null, settings.appInfo ? shortLabel(req.body?.platform, 40) : null, at, at,
           pictures.length ? JSON.stringify(pictures) : null);
@@ -2072,7 +2076,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const words = pictures.length && !String(req.body?.text ?? '').trim() ? ''
         : longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
       const at = now();
-      transaction(() => {
+      outbound.send(req, group, channel, words, () => {
         tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at, pictures.length ? JSON.stringify(pictures) : null);
         keepPictures(pictures);
         tq.touch.run(at, ticket.id);
@@ -2105,7 +2109,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const had = ticketPictureIds(ticket.pictures);
         const pictures = req.body.pictureIds === undefined && req.body.videoIds === undefined ? null
           : chosenPictures(req, channel, { had });
-        transaction(() => {
+        outbound.send(req, group, channel, title + '\n' + body, () => {
           tq.edit.run(kind, title, body, at, at, ticket.id);
           if (pictures) {
             tq.setPictures.run(pictures.length ? JSON.stringify(pictures) : null, ticket.id);
@@ -2342,7 +2346,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       }
       const id = randomUUID();
       const at = now();
-      transaction(() => {
+      outbound.send(req, group, channel, note, () => {
         gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
           player?.name ?? null, player?.id ?? null, player ? 1 : 0, media?.hidesKillFeed ? 'pending' : null);
         q.attachPicture.run(video);
