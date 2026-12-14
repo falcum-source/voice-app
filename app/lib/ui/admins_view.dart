@@ -175,6 +175,45 @@ class _AdminsScreenState extends State<AdminsScreen> {
     }
   }
 
+  /// The + button: pick a role to give (each only where you may give it), then who.
+  Future<void> _addRole() async {
+    final d = data;
+    if (d == null) return;
+    final owner = d['canManage'] == true;
+    final roles = <(IconData, String, String, Future<void> Function())>[
+      if (owner) (Icons.admin_panel_settings_outlined, 'Admin', 'Statistics, moderation and crash reports', _add),
+      if (owner && d.containsKey('developers')) (Icons.code_rounded, 'Developer', 'The Developer badge', _addDeveloper),
+      if (d.containsKey('testers')) (Icons.science_outlined, 'Tester', 'The Tester badge, and every style', _addTester),
+      if (d.containsKey('supporters')) (Icons.favorite_outline_rounded, 'Supporter', 'The Supporter badge', _addSupporter),
+      if (members != null)
+        (Icons.card_membership_outlined, 'Membership', 'Without paying: no watermark, every style, 1440p', _giveMembership),
+    ];
+    final pick = await showModalBottomSheet<Future<void> Function()>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text('Add a role', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            ),
+            for (final (icon, title, detail, action) in roles)
+              ListTile(
+                leading: Icon(icon),
+                title: Text(title),
+                subtitle: Text(detail, style: const TextStyle(color: mutedText)),
+                onTap: () => Navigator.pop(context, action),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (pick != null && mounted) await pick();
+  }
+
   Future<void> _remove(Map<String, dynamic> person) async {
     final name = person['username'] as String;
     if (!await confirm(context, title: 'Remove $name?', message: '$name won’t be an admin anymore.', action: 'Remove')) return;
@@ -197,9 +236,9 @@ class _AdminsScreenState extends State<AdminsScreen> {
     final given = [for (final m in (members?['members'] as List?) ?? const []) m as Map<String, dynamic>];
     return Scaffold(
       appBar: AppBar(title: const Text('Admins')),
-      floatingActionButton: canManage
-          ? FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: const Text('Add admin'))
-          : null,
+      floatingActionButton: d == null
+          ? null
+          : FloatingActionButton.extended(onPressed: _addRole, icon: const Icon(Icons.add), label: const Text('Add role')),
       body: error != null
           ? Center(child: Text('$error', style: const TextStyle(color: mutedText)))
           : d == null
