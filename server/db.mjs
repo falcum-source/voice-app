@@ -926,6 +926,9 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE server_settings ADD COLUMN invite_button_effect TEXT NOT NULL DEFAULT ''");
   }
   // The channel people joining with the server's invite open in (NULL: the app's usual one). Only a public channel.
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'welcome_screen')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN welcome_screen TEXT');
+  }
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_channel_id')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN invite_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL');
   }

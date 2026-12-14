@@ -686,14 +686,17 @@ class VoiceController extends ChangeNotifier {
     // Routes change several times while Bluetooth connects (and while the mode itself is switched): wait for it to
     // settle, then look again.
     _headsetTimer?.cancel();
+    final attempt = _joins;
     _headsetTimer = Timer(const Duration(milliseconds: 800), () async {
       if ((_room == null && !connecting) || !_gameAudioAsked) return;
       final headset = await iphoneHeadset();
       if (headset == iphoneGameAudio.value) return;
       // A headset that game audio mode can't play on stays a call (audio_mode.dart, iphoneGameLostHeadset).
       if (headset && await iphoneHeadsetCallOnly()) return;
+      if (_joins != attempt || (_room == null && !connecting)) return;
       if (!headset) iphoneGameLostHeadset();
       await applyAudioMode(gameAudio: true);
+      if (_joins != attempt || (_room == null && !connecting)) return;
       // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
       await PhoneAudio.instance.modeChanged();
       // The voice engine's own noise suppression is on in game audio and off in call mode.
@@ -1069,17 +1072,32 @@ class VoiceController extends ChangeNotifier {
 
   /// Opens and publishes the microphone, silent for [_micSettle]; [live] false publishes it muted (push to talk).
   Future<void> _publishMic(Room room, LocalParticipant local, {required bool live}) async {
-    final track = await LocalAudioTrack.create(room.roomOptions.defaultAudioCaptureOptions);
+    final filter = _filters[room];
+    filter?.set(strength: processing.noiseStrength, chain: processing.chain);
+    final track = await LocalAudioTrack.create(processing.captureOptions(deviceId: _micId, filter: filter));
+    if (_room != room) {
+      await track.stop();
+      return;
+    }
     final LocalTrackPublication<LocalAudioTrack> published;
     // In the Windows and Android apps the sound chain holds it back and the track stays on: a track turned off stops
     // the voice engine learning, so the hiss came when it was turned back on (see [settleMic]).
     final settled = await settleMic();
+    final switchAtStart = _micSwitches;
     try {
       // Started here (publishing would start it) so it can be silenced before its first sound goes out.
       await track.start();
       if (settled) await settleMic(); // again, as the microphone has just opened
       if (!settled) await track.disable();
+      if (_room != room) {
+        await track.stop();
+        return;
+      }
       published = await local.publishAudioTrack(track);
+      if (_room != room) {
+        await track.stop();
+        return;
+      }
     } catch (_) {
       await track.stop();
       rethrow;
@@ -1088,7 +1106,7 @@ class VoiceController extends ChangeNotifier {
     if (settled) return;
     Timer(_micSettle, () {
       // Muted meanwhile: unmuting turns it on then. (A push to talk press before this already turned it on.)
-      if (_room != room || published.muted || !(sending || _screenSoundOn)) return;
+      if (_room != room || switchAtStart != _micSwitches || published.muted || !(sending || _screenSoundOn)) return;
       unawaited(track.enable().catchError((Object _) {}));
     });
   }
@@ -1140,6 +1158,19 @@ class VoiceController extends ChangeNotifier {
     _discardPrepared(); // a room got ready ahead with the old device
     notifyListeners();
     final room = _room;
+    if (input && room != null) {
+      // Wait until any opening mic is published before switching. Skip superseded requests.
+      _micSwitches++;
+      final change = _micChange.then((_) async {
+        if (_room == room && inputId == device?.deviceId) await _switchDevice(room, input, device);
+      });
+      _micChange = change.catchError((Object e) => debugPrint('Mic switch: $e'));
+      return _micChange;
+    }
+    await _switchDevice(room, input, device);
+  }
+
+  Future<void> _switchDevice(Room? room, bool input, MediaDevice? device) async {
     // In a call, a newly opened microphone is silent for its first moments, as when joining (see [_micSettle]): its
     // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
     // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
@@ -1163,6 +1194,11 @@ class VoiceController extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Switching audio device: $e');
+    }
+    // The SDK may finish opening a replacement track after the old room disconnected.
+    if (input && room != null && _room != room) {
+      await mic?.stop();
+      return;
     }
     if (settled) {
       unawaited(settleMic()); // from when the new device is open
@@ -1362,6 +1398,10 @@ class VoiceController extends ChangeNotifier {
   static const _hold = Duration(milliseconds: 450); // stays lit between words
 
   bool get connected => _room != null;
+  @visibleForTesting
+  Future<void> simulateReconnect({required bool full}) async {
+    await _room?.sendSimulateScenario(fullReconnect: full, signalReconnect: !full);
+  }
 
   /// How long a message takes to the voice server and back, in milliseconds; null until it's been measured.
   ///
@@ -3835,7 +3875,11 @@ class VoiceController extends ChangeNotifier {
         setMicChain(processing).then((_) => null),
         if (inputId == null) _refreshWindowsMic().then((_) => null),
         // A phone may have changed routes while closing its previous call.
-        (isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones()).then((_) => null),
+        // Browser device enumeration can wait until the tab becomes visible.
+        (kIsWeb
+                ? checkHeadphones().timeout(const Duration(seconds: 2), onTimeout: () {})
+                : isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones())
+            .then((_) => null),
         Desktop.dontDuckOtherSounds().then((_) => null),
         leaving.then<Object?>((_) => null, onError: (Object e) {
           debugPrint('Leaving the old room: $e');
@@ -3864,35 +3908,39 @@ class VoiceController extends ChangeNotifier {
             _cleanUp();
           }
         })
-        ..on<ReconnectingEvent>((_) {
-          if (_room != room) return;
-          // A full reconnect temporarily removes publications. Don't treat
-          // this as a stopped screen or a failed hardware decoder.
-          _stopWatchingChecks();
-          _codecSwitch?.cancel();
-          _codecSwitch = null;
-          _lossTotals = null;
-          _micPackets = null;
-          _micStuckChecks = 0;
-          _healthBytes.clear();
-          _traffic.reset();
-          _pressure.reset();
-          _set(() => reconnecting = true);
-          _checkAlone();
-        })
-        ..on<RoomReconnectedEvent>((_) {
-          if (_room != room) return;
-          _set(() => reconnecting = false);
-          // A full reconnect may have no ParticipantConnectedEvent.
-          _checkAlone();
-          _forgetStoppedScreens();
-          _applyListening();
-          _checkWatchedPlays();
-          _checkScreenCodec();
-          final local = room.localParticipant;
-          if (local != null) _announce(local, again: true);
-          unawaited(_applyScreenLimit());
-        })
+        ..watchVoiceRecovery(
+          current: () => _room == room,
+          changed: (recovering) {
+            if (recovering) {
+              // A full reconnect temporarily removes publications. Don't treat
+              // this as a stopped screen or a failed hardware decoder.
+              _stopWatchingChecks();
+              _codecSwitch?.cancel();
+              _codecSwitch = null;
+              _lossTotals = null;
+              _micPackets = null;
+              _micStuckChecks = 0;
+              _healthBytes.clear();
+              _traffic.reset();
+              _pressure.reset();
+            }
+            reconnecting = recovering;
+            _checkAlone();
+            notifyListeners();
+          },
+          restore: () {
+            // A full reconnect may have no ParticipantConnectedEvent.
+            _forgetStoppedScreens();
+            _applyListening();
+            _checkWatchedPlays();
+            _checkScreenCodec();
+            final local = room.localParticipant;
+            if (local != null) _announce(local, again: true);
+            unawaited(_applyScreenLimit());
+            unawaited(_applyMic());
+            unawaited(_useChosenOutput());
+          },
+        )
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((e) {
@@ -4523,14 +4571,13 @@ class VoiceController extends ChangeNotifier {
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
-    final track = _localMic(_room?.localParticipant);
-    if (track == null) return;
     // The browser's clean-up and sound chain change live; only the other settings need the microphone reopened.
     final filter = _filter;
     if (filter != null) {
       filter.set(strength: next.noiseStrength, chain: next.chain);
       if (before.echoCancellation == next.echoCancellation) return;
     }
+    if (_localMic(_room?.localParticipant) == null) return;
     // In the apps, only the voice engine's own clean-up needs it.
     if (before.noiseSuppression == next.noiseSuppression && before.echoCancellation == next.echoCancellation) return;
     await _applyEngineProcessing();
@@ -4547,7 +4594,8 @@ class VoiceController extends ChangeNotifier {
 
   /// Sets the voice engine's own clean-up on your microphone from [processing].
   Future<void> _applyEngineProcessing() async {
-    final track = _localMic(_room?.localParticipant);
+    final room = _room;
+    final track = _localMic(room?.localParticipant);
     if (track == null) return;
     final next = processing;
     final filter = _filter;
@@ -4556,11 +4604,14 @@ class VoiceController extends ChangeNotifier {
       // ignore: experimental_member_use
       await track.setAudioProcessingOptions(next.processingOptions);
     } catch (_) {
+      if (_room != room) return;
       // Browsers (and any platform that can't change it live) reopen the microphone with the new settings.
       try {
         await track.restartTrack(next.captureOptions(deviceId: _micId, filter: filter));
       } catch (e) {
         debugPrint('Mic settings: $e');
+      } finally {
+        if (_room != room) await track.stop();
       }
     }
   }
@@ -4759,11 +4810,6 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  void _set(VoidCallback change) {
-    change();
-    notifyListeners();
-  }
-
   // Android stops apps that use the microphone in the background unless they show a notification. This keeps the
   // call going while you're in a game. (iPhone keeps it going through the "audio" background mode instead.)
   static const _androidVoice = MethodChannel('destinova/voice');
@@ -4775,6 +4821,7 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> _keepAliveInBackground(bool on) async {
     if (!isAndroid) return;
+    final activeRoom = _room;
     // Back on the first screen then sends the app to the background instead of closing it (MainActivity.kt).
     unawaited(_androidVoice.invokeMethod('inVoice', on).catchError((Object e) => debugPrint('Back button: $e')));
     if (!_callEndedHooked) {
@@ -4803,6 +4850,7 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       await FlutterForegroundTask.requestNotificationPermission();
+      if (_room == null || _room != activeRoom) return;
       FlutterForegroundTask.init(
         androidNotificationOptions: AndroidNotificationOptions(
           channelId: 'voice',
@@ -4825,5 +4873,25 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Background service: $e');
     }
+  }
+}
+
+
+/// Both signal-only resumes and full reconnects end with RoomReconnectedEvent.
+/// Ignore an old room even when a listener switches calls during the notification.
+extension VoiceRecovery on EventsListener<RoomEvent> {
+  void watchVoiceRecovery({
+    required bool Function() current,
+    required void Function(bool) changed,
+    required VoidCallback restore,
+  }) {
+    on<ReconnectingEvent>((_) {
+      if (current()) changed(true);
+    });
+    on<RoomReconnectedEvent>((_) {
+      if (!current()) return;
+      changed(false);
+      if (current()) restore();
+    });
   }
 }

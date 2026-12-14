@@ -23,6 +23,7 @@ test('occupants asks every running room, even one listed with 0 people', async (
     assert.deepEqual(found.get('room_a'), ['u1', 'u2']);
     assert.deepEqual(found.get('room_b'), ['u3']);
     assert.deepEqual(found.get('room_c'), []);
+    assert.deepEqual(await lk.inVoice(), { people: 3, rooms: 2 });
   } finally {
     lk_.closeAllConnections();
     lk_.close();
@@ -46,4 +47,34 @@ test('inVoice counts only the rooms it is told are ours', async () => {
     lk_.closeAllConnections();
     lk_.close();
   }
+});
+
+test('a failed room lookup stays unknown and retries immediately without losing other rooms', async t => {
+  let offline = true;
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      const { room } = JSON.parse(body);
+      if (offline && room === 'room_a') return res.writeHead(503).end();
+      res.end(JSON.stringify(room ? { participants: [{ identity: room + '_user' }] }
+        : { rooms: [{ name: 'room_a' }, { name: 'room_b' }] }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const lk = liveKit({ url: `ws://127.0.0.1:${server.address().port}`, apiKey: 'k', apiSecret: 's' });
+  const first = await lk.occupants(['room_a', 'room_b']);
+  assert.deepEqual(first.get('room_b'), ['room_b_user']);
+  assert.equal(lk.known('room_a'), false);
+  offline = false;
+  assert.deepEqual((await lk.occupants(['room_a'])).get('room_a'), ['room_a_user']);
+});
+
+test('LiveKit reports unsuccessful removals', async t => {
+  const server = createServer((req, res) => res.writeHead(503).end());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const lk = liveKit({ url: `ws://127.0.0.1:${server.address().port}`, apiKey: 'k', apiSecret: 's' });
+  assert.equal(await lk.removeParticipant('room_a', 'u1'), false);
 });
