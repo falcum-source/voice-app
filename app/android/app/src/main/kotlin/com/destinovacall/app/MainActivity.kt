@@ -114,12 +114,27 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
+    /// Whether the phone's chip decodes this kind of video itself. Without one, a watched stream in it is decoded on
+    /// the processor (hot, and it stutters at 1440p), so the app says it doesn't play it (voice.dart, _readPlays).
+    private fun hardwareDecoder(mime: String): Boolean {
+        return try {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+                    if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
+                    else !(info.name.startsWith("OMX.google.") || info.name.startsWith("c2.android."))
+            }
+        } catch (e: Exception) {
+            true // not known: as before
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/device")
         mobileDisplay = MobileDisplay(this) { level -> device.invokeMethod("thermal", level) }
         device.setMethodCallHandler { call, result ->
             if (call.method == "thermal") result.success(mobileDisplay?.heat() ?: 0)
+            else if (call.method == "hardwareAv1") result.success(hardwareDecoder("video/av01"))
             else result.notImplemented()
         }
         val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")

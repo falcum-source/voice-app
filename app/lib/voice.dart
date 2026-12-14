@@ -1767,10 +1767,18 @@ class VoiceController extends ChangeNotifier {
     try {
       final caps = await rtc.getRtpReceiverCapabilities('video');
       const notCodecs = {'rtx', 'red', 'ulpfec', 'flexfec-03'};
+      // An Android phone whose chip has no AV1 decoder would decode an AV1 stream on its processor, as the iPhone
+      // did (most of a core at 1440p): it doesn't ask for AV1 either. Not known (an older app shell): as before.
+      var softAv1 = _iPhone;
+      if (isAndroid) {
+        try {
+          softAv1 = await const MethodChannel('destinova/device').invokeMethod<bool>('hardwareAv1') == false;
+        } catch (_) {}
+      }
       _plays = {
         for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
           if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
-      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(_iPhone && c == 'av1')).toList()..sort();
+      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(softAv1 && c == 'av1')).toList()..sort();
     } catch (e) {
       debugPrint('Video codecs played: $e');
       _plays = const [];
