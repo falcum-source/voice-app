@@ -120,7 +120,7 @@
             <li>Replays saved to Photos, with or without streaming</li>
           </ul>
         </div>
-        <video class="whatsnew" src="/whats-new.mp4" poster="/whats-new.jpg" muted loop playsinline autoplay
+        <video class="whatsnew" src="/whats-new.mp4" poster="/whats-new.jpg" muted loop playsinline preload="none"
           aria-label="Destinova 0.1.32: streaming and replays"></video>
       </div>
     </section>
@@ -201,7 +201,18 @@
     }).observe(room);
   </script>
   <script>
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) document.querySelectorAll('video.whatsnew').forEach(v => { v.autoplay = false; v.pause(); });
+    // Keep the poster until the preview is visible. Stop decoding when the tab is hidden.
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const preview = document.querySelector('video.whatsnew');
+      let visible = !('IntersectionObserver' in window);
+      const syncPreview = () => visible && !document.hidden ? preview.play().catch(() => {}) : preview.pause();
+      if (visible) syncPreview();
+      else new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        syncPreview();
+      }).observe(preview);
+      document.addEventListener('visibilitychange', syncPreview);
+    }
   </script>
 </body>
 </html>

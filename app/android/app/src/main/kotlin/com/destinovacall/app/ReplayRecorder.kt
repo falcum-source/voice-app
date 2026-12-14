@@ -15,7 +15,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Log
 import com.pedro.common.frame.MediaFrame
-import com.pedro.common.toMediaCodecBufferInfo
 import com.pedro.library.base.recording.AsyncBaseRecordController
 import com.pedro.library.base.recording.RecordController
 import java.io.File
@@ -47,6 +46,9 @@ class ReplayRecorder(
 
     private val ring = File(context.filesDir, "ReplayCache")
     private val lock = Object()
+    // Both live writes run under lock. MediaMuxer consumes this metadata synchronously.
+    // Background replay exports each own a separate BufferInfo.
+    private val sampleInfo = MediaCodec.BufferInfo()
     private val parts = ArrayList<Part>()
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
@@ -157,15 +159,20 @@ class ReplayRecorder(
             }
             val m = muxer ?: return
             if (ts < start) return
-            val info = frame.info.copy(timestamp = ts - start).toMediaCodecBufferInfo()
             try {
-                m.writeSampleData(if (video) videoTrack else audioTrack, frame.data, info)
+                writeSample(m, if (video) videoTrack else audioTrack, frame, ts - start)
                 if (video) latest = ts
             } catch (e: Exception) {
                 Log.w(TAG, "Replay write", e)
                 fail("Storage couldn’t keep up. The replay buffer stopped.")
             }
         }
+    }
+
+    private fun writeSample(m: MediaMuxer, track: Int, frame: MediaFrame, timeUs: Long) {
+        val info = frame.info
+        sampleInfo.set(info.offset, info.size, timeUs, info.flags)
+        m.writeSampleData(track, frame.data, sampleInfo)
     }
 
     private fun writeFull(frame: MediaFrame, video: Boolean, key: Boolean, ts: Long) {
@@ -183,8 +190,7 @@ class ReplayRecorder(
                 onNote(if (seconds > 0) "Replay buffer and full recording on" else "Recording the full session", false)
             }
             if (ts < fullStart) return
-            val info = frame.info.copy(timestamp = ts - fullStart).toMediaCodecBufferInfo()
-            fullMuxer!!.writeSampleData(if (video) fullVideo else fullAudio, frame.data, info)
+            writeSample(fullMuxer!!, if (video) fullVideo else fullAudio, frame, ts - fullStart)
         } catch (e: Exception) {
             Log.w(TAG, "Full recording write", e)
             fullFailed = true

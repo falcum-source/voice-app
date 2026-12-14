@@ -51,7 +51,8 @@ const MODELS = {
 export function findPictureCheck(kind = 'vit') {
   const at = path => fileURLToPath(new URL(path, import.meta.url));
   const model = at(`./picture-check/model/${MODELS[kind].file}`);
-  const bin = [at('./picture-check/picture-check'), at('./picture-check/target/release/picture-check')].find(existsSync);
+  const exe = process.platform === 'win32' ? 'picture-check.exe' : 'picture-check';
+  const bin = [at(`./picture-check/${exe}`), at(`./picture-check/target/release/${exe}`)].find(existsSync);
   return bin && existsSync(model) ? { bin, model, kind } : null;
 }
 

@@ -110,6 +110,22 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   outbound, messagesPer10s, hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
+  // Shared by channel badges and the inbox. Both must apply the same visibility rules and limit.
+  const unreadMessages = `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
+        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT @cap))`;
+  const unreadColumns = `c.id, ${unreadMessages}
+      -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
+        AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap))
+      -- A guess-the-rank channel: clips others posted since you last looked.
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND g.user_id != @me
+        AND g.feed IS NULL AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
+      c.kind, c.ticket_settings`;
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode, links_only FROM channels
       WHERE group_id = ?
@@ -141,6 +157,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
     message: db.prepare('SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?'),
+    // Load each quoted message once per page, including the current viewer's privacy checks.
+    quotes: db.prepare(`SELECT m.*, u.username,
+        EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+        OR EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) AS quote_hidden
+      FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id IN (SELECT value FROM json_each(@ids))`),
     useEmoji: db.prepare(`INSERT INTO recent_emojis (user_id, emoji, used_at) VALUES (?, ?, ?)
       ON CONFLICT(user_id, emoji) DO UPDATE SET used_at = excluded.used_at`),
     recentEmojis: db.prepare('SELECT emoji FROM recent_emojis WHERE user_id = ? ORDER BY used_at DESC LIMIT ?'),
@@ -204,20 +225,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Ones you deleted for yourself don't count either: the chat never loads them, so reading it can't mark them read.
     // Your own messages aren't unread, except an update's notes: they're posted in the server owner's name, and the
     // owner should see them light up too.
-    unread: db.prepare(`SELECT c.id, (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
-        AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
-        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT @cap))
-      -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
-      + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
-        AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap))
-      -- A guess-the-rank channel: clips others posted since you last looked.
-      + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND g.user_id != @me
-        AND g.feed IS NULL AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
-      c.kind, c.ticket_settings
+    badges: db.prepare(`SELECT c.group_id, ${unreadColumns}
+      FROM json_each(@groups) g CROSS JOIN channels c ON c.group_id = g.value`),
+    unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
     // Drive the range scan from each channel and its read cursor. Otherwise
     // ORDER BY seq can make SQLite walk history across unrelated servers.
@@ -241,7 +251,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.pinned_at DESC LIMIT ?`),
-    follows: db.prepare('SELECT channel_id, follow FROM channel_follows WHERE user_id = ?'),
+    follows: db.prepare(`SELECT c.id AS channel_id, f.follow FROM channels c
+      JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ?
+      WHERE c.group_id = ? AND c.kind = 'updates'`),
     setFollow: db.prepare(`INSERT INTO channel_follows (channel_id, user_id, follow) VALUES (?, ?, ?)
       ON CONFLICT (channel_id, user_id) DO UPDATE SET follow = excluded.follow`),
     // The updates channels you follow that have an update you haven't read.
@@ -253,11 +265,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
-    last: db.prepare(`SELECT m.text, m.enc, m.deleted, m.picture_id, m.created_at, m.user_id, m.kind, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.deleted = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
-        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
-        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
-      ORDER BY m.seq DESC LIMIT 1`),
+    // Seek the newest visible row per conversation using (channel_id, seq).
+    // No window function over the entire history, even for long-lived DMs.
+    inbox: db.prepare(`SELECT g.value AS group_id, c.id AS channel_id, ${unreadMessages} AS unread,
+        last.text, last.enc, last.picture_id, last.created_at, last.user_id, last.kind, u.username
+      FROM json_each(@groups) g
+      JOIN channels c ON c.id = (SELECT id FROM channels WHERE group_id = g.value ORDER BY created_at LIMIT 1)
+      LEFT JOIN messages last ON last.seq = (
+        SELECT m.seq FROM messages m WHERE m.channel_id = c.id AND m.deleted = 0
+          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
+          AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
+          AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build))
+        ORDER BY m.seq DESC LIMIT 1)
+      LEFT JOIN users u ON u.id = last.user_id`),
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
     blocked: db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?'),
     blockedEither: db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)'),
@@ -436,8 +456,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
 
   // ---------- Shapes sent to the app ----------
-  const pictureShape = id => {
-    const p = q.pictureInfo.get(id);
+  const pictureShape = id => pictureDetails(q.pictureInfo.get(id));
+  const pictureDetails = p => {
     return p ? { id: p.id, width: p.width, height: p.height, ...(p.enc && { enc: p.enc }), ...(p.has_poster && { poster: true }) }
       : undefined;
   };
@@ -472,6 +492,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return [];
     }
   };
+  function albumItems(row) {
+    const items = [];
+    for (const id of morePictures(row)) {
+      const p = q.pictureInfo.get(id);
+      if (p) items.push({ [p.video === 1 ? 'video' : 'picture']: pictureDetails(p) });
+    }
+    return items;
+  }
   // Deletes a message's pictures, files and videos (all of them).
   const dropPicturesOf = row => {
     for (const id of [row.picture_id, ...morePictures(row)]) if (id) q.dropPicture.run(id);
@@ -527,16 +555,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
   // A reply to a message the viewer can't see (its writer is blocked, or they deleted it for themselves) doesn't quote it.
   const replyPreview = (row, viewerId, encrypted) => {
-    if (!row) return { deleted: true };
     if (row.deleted) return { id: row.id, username: row.username, deleted: true };
-    if (q.blocked.get(viewerId, row.user_id) || q.hidden.get(viewerId, row.id)) {
+    if (row.quote_hidden) {
       return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, text: HIDDEN_TEXT, hidden: true, mine: row.user_id === viewerId };
     }
     return { id: row.id, seq: row.seq, userId: row.user_id, username: row.username, ...words(row, encrypted, 200), mine: row.user_id === viewerId };
   };
   function shape(rows, viewerId, encrypted = false) {
+    if (!rows.length) return [];
+    const ids = JSON.stringify(rows.map(row => row.id));
     const reactions = new Map();
-    for (const r of q.reactionsOn.all(JSON.stringify(rows.map(row => row.id)))) {
+    for (const r of q.reactionsOn.iterate(ids)) {
       const list = reactions.get(r.message_id) ?? [];
       let group = list.find(g => g.emoji === r.emoji);
       if (!group) list.push(group = { emoji: r.emoji, users: [], mine: false });
@@ -544,9 +573,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (r.user_id === viewerId) group.mine = true;
       reactions.set(r.message_id, list);
     }
-    const polls = pollsOf(rows.filter(row => !row.deleted).map(row => row.id), viewerId);
+    const polls = pollsOf(rows.some(row => row.deleted)
+      ? JSON.stringify(rows.filter(row => !row.deleted).map(row => row.id)) : ids, viewerId);
     // Ones that pinged you through a role they @mention, or @everyone / @here (apps highlight them like an @you).
-    const pinged = new Set(q.pingsOf.all(viewerId, JSON.stringify(rows.map(row => row.id))).map(r => r.message_id));
+    const pinged = new Set(q.pingsOf.all(viewerId, ids).map(r => r.message_id));
+    const quotes = new Map();
+    for (const row of rows) {
+      if (row.reply_to && !row.kind) quotes.set(row.reply_to, null);
+    }
+    if (quotes.size) {
+      for (const row of q.quotes.iterate({ me: viewerId, ids: JSON.stringify([...quotes.keys()]) })) {
+        quotes.set(row.id, replyPreview(row, viewerId, encrypted));
+      }
+    }
     return rows.map(row => ({
       id: row.id, seq: row.seq, userId: row.user_id, username: row.username, mine: row.user_id === viewerId,
       ...(row.user_id === viewerId && row.send_tag && { sendTag: row.send_tag }),
@@ -557,13 +596,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         && { text: fallbackText(row.picture_id), textIsFallback: true }),
       ...(row.edited_at && { editedAt: row.edited_at }),
       ...(row.deleted && { deleted: true }),
-      ...(row.reply_to && !row.kind && { replyTo: replyPreview(q.message.get(row.reply_to), viewerId, encrypted) }),
+      ...(row.reply_to && !row.kind && { replyTo: quotes.get(row.reply_to) ?? { deleted: true } }),
       // A notice about a message (a pin): that message's id, to go to it.
       ...(row.reply_to && row.kind && { aboutId: row.reply_to }),
       ...(row.picture_id && !row.deleted && (encrypted || !row.enc) && attachment(row.picture_id)),
       // The rest of an album, each as { picture } or { video } (apps from before albums show only the first).
       ...(row.more_pictures && !row.deleted && (encrypted || !row.enc) && {
-        more: morePictures(row).filter(id => pictureShape(id)).map(id => ({ [isVideo(id) ? 'video' : 'picture']: pictureShape(id) })),
+        more: albumItems(row),
       }),
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
@@ -613,23 +652,26 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return list.some(id => mine.has(id));
   }
   // A channel in a private category is only for that category's roles as well (both have to let you in).
-  function access(channel, group, userId, snapshot = {}) {
-    if (group.kind !== 'server') return { view: true, send: true };
+  function seesChannel(channel, group, userId, snapshot) {
+    if (group.kind !== 'server') return true;
+    if (channel.kind !== 'audit' && channel.view_roles == null && !channel.category_id) return true;
     const viewRoles = roleList(channel.view_roles);
-    const sendRoles = roleList(channel.send_roles);
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
     const has = list => hasRole(list, group, userId, snapshot);
     const categoryRoles = manager ? null : categoryView(channel.category_id, snapshot);
     const inCategory = manager || !categoryRoles || has(categoryRoles);
     if (channel.kind === 'audit') {
-      const view = inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
-      return { view, send: false };
+      return inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
     }
-    let view = true, send = true;
-    if (!manager) {
-      view = inCategory && (!viewRoles || has(viewRoles));
-      send = view && (!sendRoles || has(sendRoles));
-    }
+    return manager || (inCategory && (!viewRoles || has(viewRoles)));
+  }
+  function access(channel, group, userId, snapshot = {}) {
+    if (group.kind !== 'server') return { view: true, send: true };
+    const view = seesChannel(channel, group, userId, snapshot);
+    if (!view || channel.kind === 'audit') return { view, send: false };
+    const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
+    const sendRoles = roleList(channel.send_roles);
+    let send = manager || !sendRoles || hasRole(sendRoles, group, userId, snapshot);
     if (channel.kind === 'announcement' || channel.kind === 'updates') send &&= manager || can(group, userId, 'manage_messages');
     if (channel.kind === 'rules') send &&= manager;
     if (send && !manager && (snapshot.onboarding ??= Boolean(q.onboarding.get(group.id, userId)))) send = false;
@@ -697,7 +739,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   function visibleChannels(groupId, userId) {
     const group = q.group.get(groupId);
     const snapshot = {};
-    return q.channels.all(groupId).filter(c => !group || access(c, group, userId, snapshot).view);
+    return q.channels.all(groupId).filter(c => !group || seesChannel(c, group, userId, snapshot));
   }
 
   // A channel you can see ({ send: true }: and write in), with its group.
@@ -751,11 +793,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
   // With `tags`, also how many of them @name you (the rest only reply to you), for the app's notification choices,
   // and in `tags.latest` the newest of them (who sent it and its words, for the notification).
-  function mentionCounts(groupId, userId, visible = new Set(visibleChannels(groupId, userId).map(c => c.id)), tags = null) {
-    const username = shownName(q.usernameOf.get(userId)?.username);
+  function mentionCounts(groupId, userId, visible, tags = null, viewerInfo = {}) {
+    const username = viewerInfo.username ??= shownName(q.usernameOf.get(userId)?.username);
     const counts = new Map();
     if (!username) return counts;
-    const named = namesYou(username);
+    const named = viewerInfo.named ??= namesYou(username);
     for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
       if (!visible.has(row.channel_id)) continue;
       const tagged = named.test(row.text) || row.role_ping === 1;
@@ -851,7 +893,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const managing = group?.kind === 'server' && snapshot.manager;
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
     const existing = list => list && list.filter(id => roles.has(id));
-    const follows = new Map(q.follows.all(userId).map(f => [f.channel_id, Boolean(f.follow)]));
+    const follows = new Map(channels.some(c => c.kind === 'updates')
+      ? q.follows.all(userId, groupId).map(f => [f.channel_id, Boolean(f.follow)]) : []);
     const exempt = group?.kind === 'server' && slowModeExempt(group, userId);
     return channels.map(c => ({
       // An updates channel: whether you get a notification for each update (null: not asked yet).
@@ -868,26 +911,40 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
   // Each channel's unread count. In a private tickets channel others' tickets are only new to those who look after
   // its tickets (the rest can't see them).
-  function unreadCounts(groupId, userId, cap = 100) {
-    const rows = q.unread.all({ me: userId, group: groupId, cap });
+  function unreadCounts(groupId, userId, cap = 100, rows = q.unread.all({ me: userId, group: groupId, cap })) {
     if (!rows.some(row => row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private)) return rows;
     const group = q.group.get(groupId);
     return rows.map(row => (row.kind === 'tickets' && row.n > 0 && ticketSettings(row).private
       && !(group && managesTickets(group, userId, row)) ? { ...row, n: 0 } : row));
   }
   // For the server list: whether anything is new, and how many messages are for you.
-  function unreadOf(groupId, userId) {
+  function serverBadges(groupIds, userId) {
+    // Read each channel once. Keep only candidates and run the same viewer,
+    // role and ticket checks as a single-server refresh, after the voice wait.
+    const byGroup = new Map();
+    for (const row of q.badges.iterate({ groups: JSON.stringify(groupIds), me: userId, cap: 1 })) {
+      if (!row.n) continue;
+      if (!byGroup.has(row.group_id)) byGroup.set(row.group_id, []);
+      byGroup.get(row.group_id).push(row);
+    }
+    // The viewer's name is shared within this synchronous request only.
+    const viewerInfo = {};
+    return new Map(groupIds.map(id => [id, unreadOf(id, userId, byGroup.get(id) ?? [], viewerInfo)]));
+  }
+  function unreadOf(groupId, userId, rows, viewerInfo) {
     // A server badge only needs one qualifying row per channel. If all
     // are read, no role or category lookup can change the answer.
-    const candidates = unreadCounts(groupId, userId, 1).filter(row => row.n > 0);
+    const candidates = unreadCounts(groupId, userId, 1, rows).filter(row => row.n > 0);
     if (!candidates.length) return { unread: false, mentions: 0, tags: 0 };
-    const visible = new Set(visibleChannels(groupId, userId).map(c => c.id));
+    const channels = visibleChannels(groupId, userId);
+    const visible = new Set(channels.map(c => c.id));
     const unread = candidates.some(row => visible.has(row.id));
     let mentions = 0;
     const tags = { n: 0 };
-    if (unread) for (const n of mentionCounts(groupId, userId, visible, tags).values()) mentions += n;
+    if (unread) for (const n of mentionCounts(groupId, userId, visible, tags, viewerInfo).values()) mentions += n;
     // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
-    const updates = unread ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
+    const updates = unread && channels.some(c => c.kind === 'updates')
+      ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
     return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
@@ -929,13 +986,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return String(value);
   };
   const firstChannel = groupId => q.firstChannel.get(groupId)?.id ?? null;
-  // The newest message in a channel, for the DM list. `kind`: it's a line the server wrote (a call's), which the app
-  // shows in its own words.
-  function lastMessage(channelId, viewerId, encrypted = false) {
-    const row = channelId && q.last.get(channelId, viewerId, viewerId);
-    if (!row) return null;
-    return { ...(row.deleted ? { text: '' } : words(row, encrypted, 120)), deleted: Boolean(row.deleted), at: row.created_at,
-      username: row.username, mine: row.user_id === viewerId, ...(row.kind && { kind: row.kind }) };
+  // DMs and group chats have one text channel. Keep previews per request
+  // because both the read cursor and encrypted preview depend on the viewer.
+  function inboxPreviews(groupIds, viewerId, encrypted) {
+    const previews = new Map();
+    if (!groupIds.length) return previews;
+    for (const row of q.inbox.iterate({ groups: JSON.stringify(groupIds), me: viewerId, cap: 100 })) {
+      const last = row.user_id == null ? null : {
+        ...words(row, encrypted, 120), deleted: false, at: row.created_at, username: row.username, mine: row.user_id === viewerId,
+        ...(row.kind && { kind: row.kind }),
+      };
+      previews.set(row.group_id, { channelId: row.channel_id, unread: row.unread, last });
+    }
+    return previews;
   }
 
   // ---------- Searching messages ----------
@@ -1638,7 +1701,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const pq = {
     poll: db.prepare('SELECT * FROM polls WHERE message_id = ?'),
     polls: db.prepare('SELECT * FROM polls WHERE message_id IN (SELECT value FROM json_each(?))'),
-    votes: db.prepare('SELECT message_id, user_id, option FROM poll_votes WHERE message_id IN (SELECT value FROM json_each(?))'),
+    votes: db.prepare(`SELECT message_id, user_id, option FROM poll_votes
+      WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id, user_id`),
     insert: db.prepare('INSERT INTO polls (message_id, question, options, multi, ends_at) VALUES (?, ?, ?, ?, ?)'),
     vote: db.prepare('INSERT INTO poll_votes (message_id, user_id, option, created_at) VALUES (?, ?, ?, ?)'),
     unvote: db.prepare('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?'),
@@ -1648,28 +1712,31 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // The polls among these messages (message id → what the app shows): each option's votes and whether you picked
   // it, how many people voted, and when it ends or ended.
-  function pollsOf(ids, viewerId) {
+  function pollsOf(list, viewerId) {
     const found = new Map();
-    if (!ids.length) return found;
-    const list = JSON.stringify(ids);
     const polls = pq.polls.all(list);
     if (!polls.length) return found;
-    const votes = pq.votes.all(list);
     for (const poll of polls) {
       const options = JSON.parse(poll.options).map(text => ({ text, votes: 0, mine: false }));
-      const voters = new Set();
-      for (const v of votes) {
-        if (v.message_id !== poll.message_id || !options[v.option]) continue;
-        options[v.option].votes++;
-        if (v.user_id === viewerId) options[v.option].mine = true;
-        voters.add(v.user_id);
-      }
       const ended = pollEnded(poll);
       found.set(poll.message_id, {
-        question: poll.question, options, multi: Boolean(poll.multi), voters: voters.size, ended,
+        question: poll.question, options, multi: Boolean(poll.multi), voters: 0, ended,
         ...(poll.ends_at != null && { endsAt: poll.ends_at }),
         ...(ended && { endedAt: poll.ended_at ?? poll.ends_at }),
       });
+    }
+    // The primary key groups each person's choices within a poll. Count
+    // voters once without retaining every vote or rescanning for each poll.
+    let previousPoll, previousUser;
+    for (const v of pq.votes.iterate(list)) {
+      const poll = found.get(v.message_id);
+      const option = poll?.options[v.option];
+      if (!option) continue;
+      option.votes++;
+      if (v.user_id === viewerId) option.mine = true;
+      if (poll !== previousPoll || v.user_id !== previousUser) poll.voters++;
+      previousPoll = poll;
+      previousUser = v.user_id;
     }
     return found;
   }
@@ -2467,5 +2534,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, canView, isPublic, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, readAllIn, addFirstChannel, firstChannel, lastMessage, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, isPublic, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }

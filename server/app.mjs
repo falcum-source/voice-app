@@ -219,6 +219,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       WHERE m.group_id = ? AND m.user_id = ? AND g.kind = 'server'`),
     members: db.prepare(`SELECT u.id, u.username, u.status FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.group_id = ? ORDER BY u.username COLLATE NOCASE`),
+    inboxMembers: db.prepare(`SELECT m.group_id, u.id, u.username, u.status FROM json_each(?) g
+      CROSS JOIN members m ON m.group_id = g.value JOIN users u ON u.id = m.user_id
+      ORDER BY m.group_id, u.username COLLATE NOCASE`),
     insertMember: db.prepare('INSERT OR IGNORE INTO members (group_id, user_id, joined_at) VALUES (?, ?, ?)'),
     deleteMember: db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?'),
     nicknames: db.prepare('SELECT user_id, nickname FROM members WHERE group_id = ? AND nickname IS NOT NULL'),
@@ -227,6 +230,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     banned: db.prepare('SELECT 1 FROM bans WHERE group_id = ? AND user_id = ?'),
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
     rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles, join_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
+    // Keep the same per-server room order as q.rooms for the voice preview.
+    listRooms: db.prepare(`SELECT r.group_id, r.id, r.category_id, r.view_roles
+      FROM json_each(?) g CROSS JOIN rooms r ON r.group_id = g.value
+      ORDER BY r.group_id, r.position IS NULL, r.position, r.created_at, r.id`),
+    voiceNames: db.prepare('SELECT id, username FROM users WHERE id IN (SELECT value FROM json_each(?))'),
     categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
     category: db.prepare('SELECT * FROM categories WHERE id = ?'),
     categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
@@ -2284,17 +2292,44 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const rows = q.groupsOf.all(req.user.id);
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
     // request for all of them, and its answers are reused for two seconds).
-    const roomsOf = new Map(rows.map(g => [g.id,
-      visibleRooms({ ...g, kind: 'server' }, req.user.id).map(room => voiceRoom(room.id))]));
-    const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
+    if (!rows.length) return { groups: [] };
+    const groups = new Map(rows.map(g => [g.id, { group: { ...g, kind: 'server' }, rooms: [], snapshot: {} }]));
+    const ids = [...groups.keys()];
+    for (const room of q.listRooms.iterate(JSON.stringify(ids))) {
+      const { group, rooms, snapshot } = groups.get(room.group_id);
+      // Only a room outside a category with no role restriction is unconditionally public.
+      if ((room.view_roles == null && !room.category_id) || seesRoom(room, group, req.user.id, snapshot)) {
+        rooms.push(voiceRoom(room.id));
+      }
+    }
+    const inRooms = await liveKit.occupants(rows.flatMap(g => groups.get(g.id).rooms), { wait: LIST_VOICE_WAIT_MS });
+    const previews = new Map();
+    const people = new Set();
+    for (const [id, { rooms }] of groups) {
+      const first = new Set();
+      let voice = 0;
+      for (const room of rooms) {
+        const occupants = inRooms.get(room);
+        if (!occupants) continue;
+        voice += occupants.length;
+        for (const person of occupants) {
+          if (first.size === VOICE_PEOPLE_SHOWN) break;
+          first.add(person);
+          people.add(person);
+        }
+      }
+      previews.set(id, { voice, first });
+    }
+    const names = new Map();
+    if (people.size) for (const u of q.voiceNames.iterate(JSON.stringify([...people]))) names.set(u.id, u.username);
+    const badges = chat.serverBadges(ids, req.user.id);
     return {
       groups: rows.map(g => {
-        const ids = [...new Set(roomsOf.get(g.id).flatMap(room => inRooms.get(room) ?? []))];
-        const voice = roomsOf.get(g.id).reduce((n, room) => n + (inRooms.get(room)?.length ?? 0), 0);
+        const { voice, first } = previews.get(g.id);
         // The first few of them (usernames), for the pictures when you hover the server (apps from before ignore it).
-        const voicePeople = ids.slice(0, VOICE_PEOPLE_SHOWN).map(id => q.userById.get(id)?.username).filter(Boolean);
+        const voicePeople = [...first].map(id => names.get(id)).filter(Boolean);
         return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
-          ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...chat.unreadOf(g.id, req.user.id),
+          ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...badges.get(g.id),
           // How many people are in its voice rooms (only when someone is).
           ...(voice > 0 && { voice }), ...(voicePeople.length && { voicePeople }) };
       }),
@@ -2912,14 +2947,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (targets.length) push.read(userId, targets, session);
   }
-  function dmSummary(group, viewerId, encrypted = false) {
-    const channelId = chat.firstChannel(group.id);
-    const members = q.members.all(group.id);
+  function inboxMembers(ids) {
+    const members = new Map();
+    if (ids.length) for (const { group_id, ...member } of q.inboxMembers.iterate(JSON.stringify(ids))) {
+      if (!members.has(group_id)) members.set(group_id, []);
+      members.get(group_id).push(member);
+    }
+    return members;
+  }
+  function dmSummary(group, viewerId, encrypted = false, batch) {
+    const members = batch ? batch.members.get(group.id) ?? [] : q.members.all(group.id);
+    const previews = batch?.previews ?? chat.inboxPreviews([group.id], viewerId, encrypted);
     return {
       id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId, members),
       ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: members.map(m => withStatus(m, viewerId)),
-      channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
-      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at, ...withDmStreak(group),
+      ...(previews.get(group.id) ?? { channelId: null, unread: 0, last: null }),
+      createdAt: group.created_at, ...withDmStreak(group),
     };
   }
   const memberChat = req => {
@@ -2937,17 +2980,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const friendsOnlyFor = (me, other) => q.dmsFriendsOnly.get(other)?.on_ === 1 && !q.isFriend.get(me, other);
   // A DM is a message request for [viewerId] when they take requests, the other person isn't their friend, and they
   // haven't accepted it (or written in it): 'pending' or 'declined'; null when it's an ordinary DM for them.
-  function requestFor(group, viewerId) {
-    if (group.kind !== 'dm' || q.dmsFriendsOnly.get(viewerId)?.on_ !== 2) return null;
-    const other = q.members.all(group.id).find(m => m.id !== viewerId);
+  function requestFor(group, viewerId, takesRequests, members) {
+    if (group.kind !== 'dm' || !(takesRequests ?? (q.dmsFriendsOnly.get(viewerId)?.on_ === 2))) return null;
+    const other = (members ?? q.members.all(group.id)).find(m => m.id !== viewerId);
     if (!other || q.isFriend.get(viewerId, other.id)) return null;
     const state = q.requestState.get(group.id, viewerId)?.state;
     return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
   }
   // A DM with someone [viewerId] restricted: it goes in their Restricted list (Privacy & safety), not their DMs, with
   // no notification or ring. The other person isn't told: for them it's an ordinary DM.
-  const restrictedDm = (group, viewerId) => group.kind === 'dm'
-    && q.members.all(group.id).some(m => m.id !== viewerId && restricted(viewerId, m.id));
+  const restrictedDm = (group, viewerId, members) => group.kind === 'dm' && Boolean(restrictedSets.get(viewerId)?.size)
+    && (members ?? q.members.all(group.id)).some(m => m.id !== viewerId && restricted(viewerId, m.id));
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
@@ -2955,21 +2998,34 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Message requests come apart (`requests`, only those with a message in them), so they don't count as unread
     // or make a sound; declined ones aren't shown at all.
     // DMs with people you restricted come apart too (`restricted`), with no unread count, sound or notification.
-    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id), restricted: restrictedDm(g, req.user.id) }));
+    const me = req.user.id;
+    const takesRequests = q.dmsFriendsOnly.get(me)?.on_ === 2;
+    const groups = q.chatsOf.all(me);
+    const classified = takesRequests || restrictedSets.get(me)?.size
+      ? inboxMembers(groups.filter(g => g.kind === 'dm').map(g => g.id)) : null;
+    const all = groups.map(g => {
+      const members = classified?.get(g.id) ?? [];
+      return { g, request: requestFor(g, me, takesRequests, members), restricted: restrictedDm(g, me, members) };
+    });
     const chats = all.filter(c => !c.request && !c.restricted).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
+    // Fetch current membership and messages after the asynchronous call lookup.
+    const ids = all.filter(c => c.request !== 'declined' || c.restricted).map(c => c.g.id);
+    const encrypted = readsEncrypted(req);
+    const batch = { members: inboxMembers(ids), previews: chat.inboxPreviews(ids, me, encrypted) };
+    const summary = g => dmSummary(g, me, encrypted, batch);
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
     // Closed ones stay out until something newer is in them (a message, or a call's line) or a call is going.
     const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
     const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
-      dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
+      dms: chats.map(g => withCall(summary(g), inCalls.get(callRoom(g.id))))
         .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
-      requests: all.filter(c => c.request === 'pending' && !c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
+      requests: all.filter(c => c.request === 'pending' && !c.restricted).map(c => ({ ...summary(c.g), request: true }))
         .filter(d => d.members.length === 2 && d.last)
         .sort(newest),
-      restricted: all.filter(c => c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), restricted: true }))
+      restricted: all.filter(c => c.restricted).map(c => ({ ...summary(c.g), restricted: true }))
         .filter(d => d.members.length === 2)
         .sort(newest),
     };

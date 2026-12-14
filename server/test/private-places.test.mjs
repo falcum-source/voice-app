@@ -45,6 +45,45 @@ async function person(username) {
 }
 const detail = async (group, who) => (await api('GET', `/api/groups/${group.id}`, { token: who.token })).body.group;
 
+test('server list keeps voice previews and unread badges separate across servers', async () => {
+  const viewer = await person('listviewer');
+  const other = await person('listother');
+  const list = async () => (await api('GET', '/api/groups', { token: viewer.token })).body.groups;
+  assert.deepEqual(await list(), []);
+  const ids = [];
+  for (const [owner, member] of [[viewer, other], [other, viewer]]) {
+    const token = owner.token;
+    const { body: { group } } = await api('POST', '/api/groups', { token, body: { name: owner.username } });
+    ids.push(group.id);
+    await api('POST', '/api/groups/join', { token: member.token, body: { code: group.inviteCode } });
+    const channel = group.channels[0].id;
+    assert.ok((await api('POST', `/api/channels/${channel}/messages`, {
+      token: other.token, body: { text: '@listviewer hello' },
+    })).status < 300);
+    const room = group.rooms[0].id;
+    for (const place of [`channels/${channel}`, `rooms/${room}`]) {
+      assert.equal((await api('PATCH', `/api/${place}`, { token, body: { viewRoles: [] } })).status, 200);
+    }
+    put(room, other.id);
+    if (owner === viewer) {
+      const { body } = await api('POST', `/api/groups/${group.id}/rooms`, { token, body: { name: 'Second' } });
+      const second = body.group.rooms.find(r => r.name === 'Second');
+      put(second.id, other.id);
+      put(second.id, viewer.id);
+    }
+  }
+  const listed = new Map((await list()).map(g => [g.id, g]));
+  const own = listed.get(ids[0]), hidden = listed.get(ids[1]);
+  assert.equal(own.voice, 3);
+  assert.deepEqual(own.voicePeople, [other.username, viewer.username]);
+  assert.equal(own.unread, true);
+  assert.equal(own.mentions, 1);
+  assert.equal(hidden.voice, undefined);
+  assert.equal(hidden.voicePeople, undefined);
+  assert.equal(hidden.unread, false);
+  assert.equal(hidden.mentions, 0);
+});
+
 test('private voice rooms and categories', async () => {
   const [ana, ben, cy, mod] = [await person('ppana'), await person('ppben'), await person('ppcy'), await person('ppmod')];
   let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Private' } })).body.group;

@@ -2,12 +2,15 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createMedia } from '../media.mjs';
 
 let server, base, dir;
 before(async () => {
@@ -31,6 +34,23 @@ async function person(username) {
   return { token: body.token, id: body.user.id };
 }
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+
+test('upload signatures are bounded and exact across chunk boundaries', async t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const media = createMedia({ db, dir });
+  for (const chunks of [[Buffer.from('abc')], [Buffer.alloc(131072, 7)], [Buffer.alloc(5, 1), Buffer.alloc(128000, 2)]]) {
+    const body = Buffer.concat(chunks);
+    const req = Readable.from(chunks);
+    req.get = () => undefined;
+    const file = await media.receive(req, 'signature', body.length, () => new Error('size'));
+    assert.deepEqual(file.head, body.subarray(0, 64));
+    assert.equal(file.head.buffer.byteLength, 64);
+    assert.equal(file.hash, createHash('sha256').update(body).digest('hex'));
+    assert.deepEqual(readFileSync(join(dir, file.name)), body);
+    media.remove(file.name);
+  }
+});
 
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   // Generate the fixture before opening HTTP connections. On slow builders
@@ -93,7 +113,6 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
 });
 
 test('videos get smaller as they get older: 720p after a week, 480p after a month', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const { createMedia } = await import('../media.mjs');
   const db = openDatabase(':memory:');
   db.exec('PRAGMA foreign_keys = OFF');
   const folder = mkdtempSync(join(tmpdir(), 'destinova-media-age-'));
@@ -102,7 +121,7 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   const source = join(folder, 'clip-0000-0000-0000-000000000000-00000000');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30',
     '-t', '2', '-c:v', 'libx264', '-crf', '8', '-f', 'mp4', source]);
-  const name = source.split('/').pop();
+  const name = basename(source);
   db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, file, size)
     VALUES ('clip', 'c', 'u', X'', 'video/mp4', 1920, 1080, ?, 1, ?, 1)`).run(clock, name);
   const row = () => db.prepare('SELECT file, step FROM pictures WHERE id = ?').get('clip');

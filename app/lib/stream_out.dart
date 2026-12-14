@@ -71,10 +71,11 @@ const twitchBitrate = 6000000;
 class StreamOut extends ChangeNotifier {
   StreamOut._() {
     _channel.setMethodCallHandler((call) async {
+      final before = _display;
       if (call.method == 'replay') {
         final info = Map<String, Object?>.from(call.arguments as Map)['replay'];
         if (info is Map) _replayInfo(info);
-        notifyListeners();
+        if (_display != before) notifyListeners();
         return;
       }
       if (call.method != 'state') return;
@@ -90,7 +91,7 @@ class StreamOut extends ChangeNotifier {
         if (map['bitrate'] case final num b) bitrate = b.toInt();
       }
       state = next;
-      notifyListeners();
+      if (_display != before) notifyListeners();
     });
   }
 
@@ -226,8 +227,15 @@ class StreamOut extends ChangeNotifier {
     if (isAndroid && on && replayEnabled) await _channel.invokeMethod<bool>('bubble', value);
   }
 
-  Future<void> refreshExport() async {
-    if (!isIOS) return;
+  Future<void>? _exportRead;
+
+  // The viewer can resume while the previous tick is still awaiting the exporter.
+  Future<void> refreshExport() {
+    if (!isIOS) return Future.value();
+    return _exportRead ??= _readExport().whenComplete(() => _exportRead = null);
+  }
+
+  Future<void> _readExport() async {
     final value = await _channel.invokeMethod<String>('replayExport');
     if (value != exportStatus) {
       exportStatus = value;
@@ -289,7 +297,7 @@ class StreamOut extends ChangeNotifier {
         final at = (status?['at'] as num?)?.toDouble() ?? 0;
         if (status != null && status['state'] != 'off' && DateTime.now().millisecondsSinceEpoch / 1000 - at < 10) {
           _watch();
-          await _check();
+          _applyStatus(status);
         }
       }
       if (isAndroid && await _channel.invokeMethod<bool>('streaming') == true && state == 'off') {
@@ -559,9 +567,9 @@ class StreamOut extends ChangeNotifier {
 
   // Elapsed time has its own visible UI clock. An unchanged extension heartbeat
   // should not also rebuild every listener on the stream screen.
-  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool, String?, String?) get _display =>
-      (state, localOnly, since, bitrate, clipStatus, buffered, replayEnabled, replaySeconds,
-       fullRecording, savePhotos, replayStatus, replayFailed, verticalStatus, exportStatus);
+  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool, String?, String?, String?)
+  get _display => (state, localOnly, since, bitrate, clipStatus, buffered, replayEnabled, replaySeconds,
+      fullRecording, savePhotos, replayStatus, replayFailed, verticalStatus, exportStatus, error);
 
   Timer? _checking;
 
@@ -569,10 +577,9 @@ class StreamOut extends ChangeNotifier {
     final watch = _watching;
     if (watch == null || _checking == watch) return;
     _checking = watch;
-    Map<String, Object?>? status;
+    Map<Object?, Object?>? status;
     try {
-      final got = await _channel.invokeMethod<Map<Object?, Object?>>('status');
-      if (got != null) status = got.map((k, v) => MapEntry('$k', v));
+      status = await _channel.invokeMethod<Map<Object?, Object?>>('status');
     } catch (_) {
       return;
     } finally {
@@ -585,6 +592,13 @@ class StreamOut extends ChangeNotifier {
       return;
     }
     final before = _display;
+    _applyStatus(status);
+    if (_display != before && _watching == watch) notifyListeners();
+  }
+
+  // Restore from the same heartbeat that proved capture is active. The
+  // caller handles notifications, except when _ended stops the watcher.
+  void _applyStatus(Map<Object?, Object?> status) {
     if (status['exportStatus'] case final String message) exportStatus = message;
     verticalStatus = status['verticalStatus'] as String?;
     clipStatus = status['clip'] as String?;
@@ -598,7 +612,6 @@ class StreamOut extends ChangeNotifier {
     if (next == 'live' || localOnly) since ??= DateTime.now();
     if (status['bitrate'] case final num b) bitrate = b.toInt();
     state = next;
-    if (_display != before) notifyListeners();
   }
 
   /// What the replay buffer and the full recording hold and say (from the iPhone's extension or Android's service).
