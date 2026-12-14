@@ -104,7 +104,7 @@ export function viewerPlatform(req) {
   return said ? null : /^Mozilla\//.test(req.get('user-agent') ?? '') ? 'web' : null;
 }
 
-export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
+export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
   outbound, messagesPer10s, hiddenFrom = () => false }) {
@@ -227,6 +227,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // owner should see them light up too.
     badges: db.prepare(`SELECT c.group_id, ${unreadColumns}
       FROM json_each(@groups) g CROSS JOIN channels c ON c.group_id = g.value`),
+    listChannels: db.prepare(`SELECT c.group_id, c.id, c.name, c.kind, c.view_roles, c.category_id,
+        g.owner_id, g.kind AS group_kind, cat.view_roles AS category_roles FROM json_each(?) ids
+      CROSS JOIN groups g ON g.id = ids.value CROSS JOIN channels c ON c.group_id = g.id
+      LEFT JOIN categories cat ON cat.id = c.category_id`),
     unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
     // Drive the range scan from each channel and its read cursor. Otherwise
@@ -653,6 +657,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // moderators do); it's seen by moderators, and by the roles it's opened to.
   const roleList = value => (value == null ? null : String(value).split(',').filter(Boolean));
   const MODERATOR_PERMISSIONS = ['manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'mute', 'disconnect'];
+  function prepareVisibility(snapshot, group, userId, grants, place) {
+    if (place.category_id) {
+      const categories = snapshot.categories ??= new Map();
+      if (!categories.has(place.category_id)) categories.set(place.category_id, roleList(place.category_roles));
+    }
+    if (snapshot.manager !== undefined) return;
+    const mine = grants.get(group.id);
+    snapshot.roles = mine?.roles ?? new Set();
+    snapshot.manager = group.owner_id === userId || Boolean(mine?.perms.has('admin') || mine?.perms.has('manage_channels'));
+    snapshot.moderator = snapshot.manager || MODERATOR_PERMISSIONS.some(p => mine?.perms.has(p));
+  }
   // Snapshots only live for one viewer, one group and one synchronous listing.
   function categoryView(id, snapshot) {
     if (!id) return null;
@@ -661,6 +676,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return categories.get(id);
   }
   function hasRole(list, group, userId, snapshot) {
+    if (!list.length) return false;
     const mine = snapshot.roles ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
     return list.some(id => mine.has(id));
   }
@@ -674,7 +690,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const categoryRoles = manager ? null : categoryView(channel.category_id, snapshot);
     const inCategory = manager || !categoryRoles || has(categoryRoles);
     if (channel.kind === 'audit') {
-      return inCategory && (MODERATOR_PERMISSIONS.some(p => can(group, userId, p)) || Boolean(viewRoles && has(viewRoles)));
+      if (!inCategory) return false;
+      const moderator = snapshot.moderator ??= manager || MODERATOR_PERMISSIONS.some(p => can(group, userId, p));
+      return moderator || Boolean(viewRoles && has(viewRoles));
     }
     return manager || (inCategory && (!viewRoles || has(viewRoles)));
   }
@@ -753,6 +771,29 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const group = q.group.get(groupId);
     const snapshot = {};
     return q.channels.all(groupId).filter(c => !group || seesChannel(c, group, userId, snapshot));
+  }
+  // Lists needing a set of channels across servers do not need channel order.
+  // Each group has separate grants, valid until this synchronous pass ends.
+  function visibleChannelSets(ids, userId) {
+    const visible = new Map();
+    if (!ids.length) return visible;
+    const snapshots = new Map();
+    const encodedIds = JSON.stringify(ids);
+    let grants;
+    for (const c of q.listChannels.iterate(encodedIds)) {
+      const id = c.group_id;
+      if (!snapshots.has(id)) {
+        snapshots.set(id, { group: { id, owner_id: c.owner_id, kind: c.group_kind } });
+        visible.set(id, []);
+      }
+      const snapshot = snapshots.get(id);
+      if (listGrants && (c.view_roles != null || c.category_id || c.kind === 'audit')) {
+        grants ??= listGrants(encodedIds, userId);
+        prepareVisibility(snapshot, snapshot.group, userId, grants, c);
+      }
+      if (seesChannel(c, snapshot.group, userId, snapshot)) visible.get(id).push(c);
+    }
+    return visible;
   }
 
   // A channel you can see ({ send: true }: and write in), with its group.
@@ -859,14 +900,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!groups.length) fail(404, 'That server was not found.');
     }
     const channels = new Map();
-    for (const g of groups) for (const c of visibleChannels(g.id, me)) channels.set(c.id, { channel: c, group: g });
+    const visible = visibleChannelSets(groups.map(g => g.id), me);
+    for (const g of groups) for (const c of visible.get(g.id) ?? []) channels.set(c.id, { channel: c, group: g });
+    const channelIds = JSON.stringify([...channels.keys()]);
     const named = namesYou(username);
     const found = [];
     let before = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
     let exhausted = false;
     // Rows the words only might tag you in are checked here; a batch can hold few real ones, so a few batches at most.
     for (let batch = 0; batch < 5 && found.length <= INBOX_PAGE; batch++) {
-      const rows = inboxRows.all({ me, name: username, before, channels: JSON.stringify([...channels.keys()]) });
+      const rows = inboxRows.all({ me, name: username, before, channels: channelIds });
       for (const row of rows) {
         const tagged = named.test(row.text) || row.role_ping === 1;
         if (tagged || row.reply_user === me) found.push({ row, reason: tagged ? 'mention' : 'reply' });
@@ -940,16 +983,18 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!byGroup.has(row.group_id)) byGroup.set(row.group_id, []);
       byGroup.get(row.group_id).push(row);
     }
-    // The viewer's name is shared within this synchronous request only.
+    // Load only servers with unread candidates. Include every channel there
+    // because mentions and followed updates use the complete visibility set.
+    const visible = visibleChannelSets([...byGroup.keys()], userId);
     const viewerInfo = {};
-    return new Map(groupIds.map(id => [id, unreadOf(id, userId, byGroup.get(id) ?? [], viewerInfo)]));
+    return new Map(groupIds.map(id => [id, unreadOf(id, userId, byGroup.get(id) ?? [], viewerInfo, visible.get(id))]));
   }
-  function unreadOf(groupId, userId, rows, viewerInfo) {
+  function unreadOf(groupId, userId, rows, viewerInfo, listedChannels) {
     // A server badge only needs one qualifying row per channel. If all
     // are read, no role or category lookup can change the answer.
     const candidates = unreadCounts(groupId, userId, 1, rows).filter(row => row.n > 0);
     if (!candidates.length) return { unread: false, mentions: 0, tags: 0 };
-    const channels = visibleChannels(groupId, userId);
+    const channels = listedChannels ?? visibleChannels(groupId, userId);
     const visible = new Set(channels.map(c => c.id));
     const unread = candidates.some(row => visible.has(row.id));
     let mentions = 0;
@@ -2547,5 +2592,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, canView, isPublic, seesPlace, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
 }

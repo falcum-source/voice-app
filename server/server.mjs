@@ -1,6 +1,7 @@
 // Starts the API (and the browser version, once built) on PORT.
 // Settings come from environment variables; see .env.example.
 import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,6 +123,13 @@ const app = createApp({
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });
+// Identify the running performance-sensitive modules, even when the checkout
+// has moved on. Hash only source files, once at startup, never configuration.
+const backend = createHash('sha256');
+for (const name of ['app.mjs', 'chat.mjs', 'media.mjs', 'scanner.mjs']) {
+  backend.update(readFileSync(new URL(name, import.meta.url)));
+}
+app.locals.backendId = backend.digest('hex').slice(0, 16);
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
   console.log(`Destinova server on http://localhost:${port}`);
