@@ -133,3 +133,24 @@ test('encrypted DMs and group chats', async () => {
   // Cy's copies of a chat they left aren't handed out anymore.
   assert.deepEqual((await api('GET', '/api/me/chat-keys', { token: cy.token })).body.keys, []);
 });
+
+test('sign out everywhere revokes copied and other sessions, preserving keys and unrelated accounts', async () => {
+  const owner = await person('revokeowner');
+  const other = await person('revokebystander');
+  await giveKey(owner);
+  const credentials = { login: 'revokeowner@example.com', password: 'password123' };
+  const login = async () => (await api('POST', '/api/login', { body: credentials })).body.token;
+  const second = await login();
+  const keys = token => api('GET', '/api/me/keys', { token });
+  assert.equal((await keys(other.token)).body.key, null);
+  assert.equal((await api('POST', '/api/logout-all', { body: credentials })).status, 401);
+  assert.equal((await api('POST', '/api/logout-all', { token: owner.token, body: { password: 'wrong' } })).status, 403);
+  assert.deepEqual((await keys(second)).body.key, owner.key);
+  assert.equal((await api('POST', '/api/logout-all', { token: owner.token, body: credentials })).status, 200);
+  for (const token of [owner.token, second]) {
+    assert.equal((await keys(token)).status, 401);
+    assert.equal((await api('GET', '/api/me/chat-keys', { token })).status, 401);
+  }
+  assert.equal((await keys(other.token)).status, 200);
+  assert.deepEqual((await keys(await login())).body.key, owner.key);
+});

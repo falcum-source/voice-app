@@ -1326,6 +1326,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
 
+  // Revoke even a copied current token without destroying encrypted history.
+  app.post('/api/logout-all', auth, signLimit, route(async req => {
+    const stored = q.passwordOf.get(req.user.id).password;
+    if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(403, 'That password is not right.');
+    if (!q.session.get(req.tokenHash)) fail(401, 'Please sign in again.');
+    q.deleteSessionsOf.run(req.user.id);
+  }));
+
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {

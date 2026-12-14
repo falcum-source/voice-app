@@ -2584,6 +2584,8 @@ class Api {
     return (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
   }
 
+  Future<void> signOutEverywhere(String password) => _send('POST', '/api/logout-all', {'password': password});
+
   Future<void> signOut() => _send('POST', '/api/logout');
 
   /// The privacy policy ('/privacy') or terms of use ('/terms') on the server's website.
@@ -3339,7 +3341,7 @@ class Api {
     if (chatId == null) return null;
     // Your conversations may be encrypted (your key is on another device): nothing goes out unencrypted until this
     // device is unlocked.
-    if (e2ee.needsPassword && e2ee.accountHasKey) {
+    if (e2ee.needsPassword) {
       throw ApiException(0, 'Enter your password to unlock encrypted messages on this device first.');
     }
     final key = await e2ee.keyToSend(chatId);
