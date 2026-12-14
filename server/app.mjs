@@ -4,6 +4,7 @@
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
 import { webcrypto, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { installerRoute } from './installer.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -5154,6 +5155,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       .sendFile(existsSync(join(webDir, 'home.html')) ? 'home.html' : 'index.html', { root: webDir }));
     app.get('/features', (_req, res) => res.set('cache-control', 'no-cache')
       .sendFile(existsSync(join(webDir, 'features.html')) ? 'features.html' : 'index.html', { root: webDir }));
+    installerRoute(app, webDir);
     app.use(express.static(webDir, {
       setHeaders: (res, path) => {
         res.set('cache-control', cacheControl(path));

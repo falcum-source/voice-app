@@ -20,3 +20,13 @@ Copy-Item 'windows/runner/airplay_discovery.cpp' $dir
 foreach ($file in 'bin/uxplay.exe','bin/gst-inspect-1.0.exe','bin/dnssd.dll','LICENSE-UxPlay.txt','lib/gstreamer-1.0/libgstd3d11.dll') {
   if (-not (Test-Path "$dir/$file")) { throw "Missing $file" }
 }
+# Verify UxPlay can resolve its entire discovery interface before packaging.
+$dll = [Runtime.InteropServices.NativeLibrary]::Load("$dir/bin/dnssd.dll")
+try {
+  foreach ($export in 'DNSServiceRegister','DNSServiceRefDeallocate','TXTRecordCreate','TXTRecordSetValue',
+      'TXTRecordGetLength','TXTRecordGetBytesPtr','TXTRecordDeallocate') {
+    [void][Runtime.InteropServices.NativeLibrary]::GetExport($dll, $export)
+  }
+} finally {
+  [Runtime.InteropServices.NativeLibrary]::Free($dll)
+}
