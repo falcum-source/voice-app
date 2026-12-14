@@ -260,7 +260,12 @@ test('videos: sent like pictures, shown as a video (apps from before videos see 
   const got = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } });
   assert.equal(got.headers.get('content-type'), 'video/mp4');
   assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
-  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(251 * 1024 * 1024)]))).status, 413);
+  // A Blob keeps Content-Length while sharing the padding. Allocating and
+  // copying 251 MiB before fetch can outlast the test server's idle socket.
+  const padding = new Blob([Buffer.alloc(1024 * 1024)]);
+  const oversized = new Blob([mp4, ...Array(251).fill(padding)]);
+  assert.equal(oversized.size, mp4.length + 251 * 1024 * 1024);
+  assert.equal((await upload(oversized)).status, 413);
 });
 
 test('categories: new servers get two, channels and rooms move in and out of them, deleting one keeps what was in it', async () => {

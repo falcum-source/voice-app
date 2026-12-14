@@ -670,9 +670,24 @@ class OnboardingOption {
   };
 }
 
+/// A private greeting shown only on a new invite join.
+class WelcomeScreen {
+  const WelcomeScreen(this.greeting, this.rules, this.channels);
+  final String greeting;
+  final String rules;
+  final List<String> channels;
+
+  static WelcomeScreen? parse(Object? value) => value is Map<String, dynamic>
+      ? WelcomeScreen(value['greeting'] as String, value['rules'] as String, (value['channels'] as List).cast<String>())
+      : null;
+
+  Map<String, Object> toJson() => {'greeting': greeting, 'rules': rules, 'channels': channels};
+}
+
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
+  final WelcomeScreen? welcomeScreen;
   ServerSettings({
     this.welcomeChannelId,
     this.welcomeText = '',
@@ -689,6 +704,7 @@ class ServerSettings {
     this.everyoneMentions = false,
     this.inviteButton = const InviteButton(),
     this.inviteChannelId,
+    this.welcomeScreen,
   });
 
   /// How the button on this server's invite cards looks.
@@ -740,6 +756,7 @@ class ServerSettings {
     everyoneMentions: json['everyoneMentions'] == true,
     inviteButton: InviteButton.fromJson(json['inviteButton']),
     inviteChannelId: json['inviteChannelId'] as String?,
+    welcomeScreen: WelcomeScreen.parse(json['welcomeScreen']),
   );
 }
 
@@ -849,6 +866,7 @@ class GroupSummary {
     this.latestFrom,
     this.latestFromName,
     this.latestText,
+    this.latestChannel,
   });
   final String id;
   final String name;
@@ -858,6 +876,7 @@ class GroupSummary {
   final String? latestFrom;
   final String? latestFromName;
   final String? latestText;
+  final String? latestChannel;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -893,6 +912,7 @@ class GroupSummary {
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
     latestText: (json['latest'] as Map?)?['text'] as String?,
+    latestChannel: (json['latest'] as Map?)?['channel'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -2850,9 +2870,9 @@ class Api {
   }
 
   /// Joins with an invite: the server, and the channel the invite opens in (null: the usual one).
-  Future<(Group, String?)> joinGroup(String code) async {
+  Future<(Group, String?, WelcomeScreen?)> joinGroup(String code) async {
     final json = await _send('POST', '/api/groups/join', {'code': code});
-    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?);
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?, WelcomeScreen.parse(json['welcomeScreen']));
   }
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
 
@@ -3240,6 +3260,15 @@ class Api {
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
 
+  /// People you restricted: they can still message you, but their DMs go to Restricted, without a notification, and
+  /// they can't see when you're online, typing or have read their messages.
+  Future<List<User>> restricted() async => [
+    for (final u in (await _send('GET', '/api/restricts'))['restricted'] as List? ?? [])
+      User.fromJson(u as Map<String, dynamic>),
+  ];
+  Future<void> restrict(String userId) => _send('POST', '/api/restricts/$userId');
+  Future<void> unrestrict(String userId) => _send('DELETE', '/api/restricts/$userId');
+
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
   /// can't see an encrypted one, and whether it was hidden for everyone at once, as for a child at risk). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
   /// [content]: what an encrypted message said, as this app shows it.
@@ -3343,6 +3372,9 @@ class Api {
     if (police) 'police': true,
     if (allow) 'allow': true,
   });
+  Future<void> revertReport(String reportId, num resolvedAt) =>
+      _send('POST', '/api/admin/reports/$reportId/revert', {'resolvedAt': resolvedAt});
+
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
@@ -3963,8 +3995,8 @@ class Api {
 
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
-  /// them), and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, List<DmChat>, String)> dms() async {
+  /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
     final session = token;
     final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
@@ -3975,17 +4007,19 @@ class Api {
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
+      [for (final d in json['restricted'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
     );
     // One that couldn't be opened yet (its key comes later) is opened again next time.
     if (session == token) {
       final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
-          made.$2.any((d) => d.lastText == unreadableText);
+          made.$2.any((d) => d.lastText == unreadableText) ||
+          made.$4.any((d) => d.lastText == unreadableText);
       _lastDms = unreadable ? null : made;
     }
     return made;
   }
 
-  (List<DmChat>, List<DmChat>, String)? _lastDms;
+  (List<DmChat>, List<DmChat>, String, List<DmChat>)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>
@@ -4011,6 +4045,13 @@ class Api {
 
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+
+  /// Closes DM or group chat [id]: it leaves your list until something new comes in it (or you open it again).
+  Future<void> closeDm(String id) => _send('POST', '/api/dms/$id/close');
+
+  /// Deletes DM or group chat [id] for you only: its messages so far are gone for you (the others keep theirs), and
+  /// it's closed.
+  Future<void> deleteDm(String id) => _send('POST', '/api/dms/$id/delete');
 
   /// Takes [userId] out of group chat [id]'s call (only its owner can); they stay in the chat.
   Future<void> disconnectFromCall(String id, String userId) =>
@@ -4223,6 +4264,7 @@ class Profile {
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.restricted = false,
     this.badges = const [],
     this.channels = const [],
     this.apps,
@@ -4259,6 +4301,9 @@ class Profile {
   /// 'friends', 'incoming' (they asked you), 'outgoing' (you asked them) or null.
   final String? friend;
   final bool blocked;
+
+  /// You restricted them: their DM goes to Restricted (Privacy & safety), and they can't see your status.
+  final bool restricted;
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
@@ -4275,6 +4320,7 @@ class Profile {
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      restricted: json['restricted'] == true,
       badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
       channels: LinkedChannel.listFrom(user['channels']),
       apps: switch (json['apps']) {

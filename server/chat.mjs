@@ -106,7 +106,8 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media }) {
+  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
@@ -159,13 +160,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
     pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
       FROM pictures WHERE id = ?`),
-    poster: db.prepare('SELECT channel_id, poster, enc FROM pictures WHERE id = ?'),
+    poster: db.prepare('SELECT id, user_id, attached, channel_id, poster, enc FROM pictures WHERE id = ?'),
     setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
     pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
-    pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT id, user_id, attached, image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
     insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
       VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
@@ -217,7 +218,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // ORDER BY seq can make SQLite walk history across unrelated servers.
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
     // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
+    mentionsOf: db.prepare(`SELECT m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
       CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
@@ -735,7 +736,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const tagged = named.test(row.text) || row.role_ping === 1;
       if (row.reply_user === userId || tagged) {
         counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
-        if (tags && !tags.latest && row.username) tags.latest = { username: row.username, text: (row.text ?? '').slice(0, 200) };
+        if (tags && !tags.latest && row.username) {
+          tags.latest = { username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
+        }
       }
       if (tagged && tags) tags.n++;
     }
@@ -1096,9 +1099,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
       const more = rows.length > PAGE;
       const page = rows.slice(0, PAGE).reverse();
-      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other).
+      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other). In a DM
+      // or group chat, not someone who restricted you either (hiddenFrom): you don't see them typing or reading.
+      const hidden = id => group.kind !== 'server' && hiddenFrom(id, req.user.id);
       const typing = [...(live.get(channel.id)?.typing ?? new Map())]
-        .filter(([id, t]) => id !== req.user.id && t.until > now() && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
+        .filter(([id, t]) => id !== req.user.id && t.until > now() && !hidden(id) && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
         .map(([, t]) => t.name);
       const waitLeft = slowModeLeft(channel, group, req.user.id);
       return {
@@ -1110,7 +1115,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
           ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
         retrySafe: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
-        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
+        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id && !hidden(r.user_id))
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
         members: q.memberCount.get(group.id).n,
         // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
@@ -1330,7 +1335,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       try {
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture) fail(404, 'That picture is gone.');
-        channelFor(req, picture.channel_id);
+        checkPictureAccess(req, picture);
         res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' });
         // A file is only ever downloaded, never shown in the browser as a page from this site (it could be anything,
         // even a web page with scripts in it).
@@ -1356,7 +1361,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       try {
         const row = q.poster.get(req.params.pictureId);
         if (!row?.poster?.length) fail(404, 'That video has no picture.');
-        channelFor(req, row.channel_id);
+        checkPictureAccess(req, row);
         res.set({ 'content-type': row.enc ? 'application/octet-stream' : 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
         res.end(Buffer.from(row.poster));
       } catch (error) {
@@ -1383,7 +1388,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.get('/api/pictures/:pictureId/stream', auth, route(req => {
       const picture = q.pictureInfo.get(req.params.pictureId);
       if (!picture || !picture.video) fail(404, 'That video is gone.');
-      channelFor(req, picture.channel_id);
+      checkPictureAccess(req, picture);
       if (picture.enc) fail(400, 'Encrypted videos can’t be streamed.');
       return { url: media.link(picture.id, req.user.id) };
     }));
@@ -1394,6 +1399,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (file === undefined) fail(403, 'That link has run out. Open the video again.');
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture || !picture.video) fail(404, 'That video is gone.');
+        // The signed user may have lost access since the link was issued.
+        checkPictureAccess({ user: { id: String(req.query.u) } }, picture);
         res.set('cache-control', 'private, max-age=21600');
         // The file the link was made for (a smaller copy may have replaced it since; it's kept while links to it last).
         media.send(req, res, next, file ? { file, type: picture.type === 'application/octet-stream' ? 'video/mp4' : picture.type }
@@ -1902,6 +1909,26 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!helpers.length || group.kind !== 'server') return false;
     const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
     return helpers.some(id => mine.has(id));
+  }
+  // Ticket attachments are JSON lists of server-generated IDs. Only private tickets
+  // viewed by non-managers need the extra lookup, including replies by helpers.
+  const ownTicketMedia = db.prepare(`SELECT 1 FROM tickets t
+    WHERE t.channel_id = ? AND t.user_id = ? AND (
+      EXISTS (SELECT 1 FROM json_each(t.pictures) WHERE value = ?) OR
+      EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) p
+        WHERE r.ticket_id = t.id AND p.value = ?)
+    ) LIMIT 1`);
+  function checkPictureAccess(req, picture) {
+    const { channel, group } = channelFor(req, picture.channel_id);
+    const userId = req.user.id;
+    if (!picture.attached) {
+      if (picture.user_id !== userId) fail(404, 'That picture is gone.');
+      return;
+    }
+    if (channel.kind === 'tickets' && ticketSettings(channel).private &&
+        !managesTickets(group, userId, channel) && !ownTicketMedia.get(channel.id, userId, picture.id, picture.id)) {
+      fail(404, 'That picture is gone.');
+    }
   }
   function ticketFor(req, { send = false } = {}) {
     const ticket = tq.one.get(req.user.id, req.params.ticketId);

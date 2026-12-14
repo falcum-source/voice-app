@@ -10,6 +10,10 @@ import '../stream_out.dart';
 import '../audio_mode.dart' show isIOS;
 import 'scene_canvas.dart';
 import 'theme.dart';
+import '../stream_alerts.dart';
+import '../twitch_sign_in.dart';
+import 'stream_alerts_view.dart';
+import 'stream_source_controls.dart';
 
 /// The layout on a page of its own.
 class StreamOverlayEditor extends StatelessWidget {
@@ -24,14 +28,16 @@ class StreamOverlayEditor extends StatelessWidget {
 
 /// The layout's preview and its buttons, also at the top of Settings → Stream to Twitch or YouTube.
 class StreamLayoutPanel extends StatefulWidget {
-  const StreamLayoutPanel({super.key});
+  const StreamLayoutPanel({super.key, this.scene});
+
+  final StreamOverlay? scene;
 
   @override
   State<StreamLayoutPanel> createState() => _StreamLayoutPanelState();
 }
 
 class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
-  final overlay = StreamOverlay.instance;
+  late final overlay = widget.scene ?? StreamOverlay.instance;
   OverlayItem? selected;
   String? folder;
 
@@ -42,9 +48,13 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   @override
   void initState() {
     super.initState();
+    StreamAlerts.instance.addListener(_changed);
+    TwitchAccount.instance.addListener(_changed);
+    StreamOut.instance.addListener(_changed);
     overlay.addListener(_changed);
     () async {
       await overlay.load();
+      await StreamAlerts.instance.load();
       folder = (await overlay.folder()).path;
       _changed();
     }();
@@ -52,6 +62,9 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
 
   @override
   void dispose() {
+    StreamAlerts.instance.removeListener(_changed);
+    TwitchAccount.instance.removeListener(_changed);
+    StreamOut.instance.removeListener(_changed);
     overlay.removeListener(_changed);
     super.dispose();
   }
@@ -286,7 +299,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             ),
             const SizedBox(height: 10),
             Text(
-              'A browser overlay, like in OBS (laid out at 1920x1080). It’s drawn when you add it and again each '
+              'A browser overlay, like in OBS (laid out at ${overlay.webWidth}×${overlay.webHeight}). It’s drawn when you add it and again each '
               'time you go live: the stream shows that picture, so things that move or pop up on the page later '
               '(alerts, chat) don’t show. Use Alerts for pop-ups. A VDO.Ninja link (its view link) becomes a '
               'live camera instead: the stream plays it live.',
@@ -351,6 +364,58 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     }
   }
 
+  Future<void> _addSource() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final (kind, icon, title, detail) in [
+              ('alerts', Icons.notifications_active_outlined, 'Alerts', 'Modern, Classic, Neon or Minimal'),
+              ('chat', Icons.chat_bubble_outline_rounded, 'Twitch chat', 'Messages from your signed-in channel'),
+              ('image', Icons.image_outlined, 'Picture', 'From your photo library'),
+              ('text', Icons.text_fields_rounded, 'Text', 'A caption or channel name'),
+              ('web', Icons.language_rounded, 'Web page or camera', 'Page snapshot or live VDO.Ninja link'),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(title),
+                subtitle: Text(detail),
+                trailing: overlay.source(kind)?.isLive == true ? const Text('Select') : null,
+                onTap: () => Navigator.pop(context, kind),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'image':
+        await _addImage();
+      case 'text':
+        await _editText();
+      case 'web':
+        await _addWeb();
+      default:
+        final item = overlay.addLive(choice);
+        _fit(item);
+        setState(() => selected = item);
+        await overlay.save();
+    }
+  }
+
+  void _editAlerts() => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const StreamAlertsScreen()));
+
+  void _fit(OverlayItem item) {
+    if (!item.isLive) return;
+    item.size = item.size.clamp(.12, (overlay.aspect / item.aspect).clamp(.12, 1.0));
+    item.x = item.x.clamp(0.0, (1 - item.size * item.aspect / overlay.aspect).clamp(0.0, 1.0));
+    item.y = item.y.clamp(0.0, 1 - item.size);
+  }
+
   Widget _item(OverlayItem item, double h) {
     final Widget child;
     if (item.isImage) {
@@ -361,6 +426,68 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
         child: folder == null
             ? const SizedBox()
             : Image.file(File('$folder/${item.file}'), fit: BoxFit.fill, gaplessPlayback: true),
+      );
+    } else if (item.isLive) {
+      final alerts = StreamAlerts.instance.defaults;
+      child = SizedBox(
+        width: item.size * h * item.aspect,
+        height: item.size * h,
+        child: MediaQuery.withNoTextScaling(
+          child: FittedBox(
+            child: SizedBox(
+              width: 156 * item.aspect,
+              height: 156,
+              child: Center(
+                child: item.kind == 'alerts'
+                    ? FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: SizedBox(
+                          width: 468,
+                          child: AlertSample(style: alerts.style, picturePath: alerts.picture?.path),
+                        ),
+                      )
+                    : Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final (name, message) in [
+                            ('Max', 'Hey chat!'),
+                            ('Luna', 'Nice play!'),
+                            ('Nova', 'Love the stream!'),
+                          ])
+                            Container(
+                              margin: const EdgeInsets.only(top: 4),
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Color(alerts.colour(StreamColour.chatBackground)).withAlpha(209),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: '$name  ',
+                                      style: TextStyle(
+                                        color: Color(alerts.colour(StreamColour.chatName)),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: message,
+                                      style: TextStyle(color: Color(alerts.colour(StreamColour.chatText))),
+                                    ),
+                                  ],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
       );
     } else if (item.isCamera) {
       // The camera itself only plays on the stream.
@@ -442,7 +569,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           const SizedBox(height: 8),
         ],
         AspectRatio(
-          aspectRatio: 16 / 9,
+          aspectRatio: overlay.aspect,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: SceneCanvas(
@@ -461,7 +588,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           ),
         ),
         const SizedBox(height: 8),
-        if (out.on && !out.localOnly) ...[
+        if (out.on && !out.localOnly && identical(overlay, out.scene)) ...[
           FilledButton.icon(
             onPressed: applying || out.state != 'live' ? null : _apply,
             icon: const Icon(Icons.live_tv_rounded),
@@ -479,6 +606,11 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           spacing: 8,
           runSpacing: 4,
           children: [
+            if (!StreamOut.instance.dual || !overlay.vertical) FilledButton.tonalIcon(
+              onPressed: loadingWeb ? null : _addSource,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add source'),
+            ),
             FilledButton.tonalIcon(
               onPressed: _webcam,
               icon: const Icon(Icons.videocam_rounded),
@@ -521,7 +653,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                   tooltip: 'Center on screen',
                   icon: const Icon(Icons.center_focus_strong_rounded),
                   onPressed: () {
-                    item.x = (1 - item.size * item.aspect * 9 / 16) / 2;
+                    item.x = (1 - item.size * item.aspect / overlay.aspect) / 2;
                     item.y = (1 - item.size) / 2;
                     overlay.save();
                   },
@@ -533,12 +665,17 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                   value: item.size.clamp(0.02, item.isBox ? 1.0 : 0.3),
                   min: 0.02,
                   max: item.isBox ? 1.0 : 0.3,
-                  onChanged: (v) => setState(() => item.size = v),
+                  onChanged: (v) => setState(() { item.size = v; _fit(item); }),
                   onChangeEnd: (_) => overlay.save(),
                 ),
               ),
             ],
           ),
+          if (item.kind == 'chat') ...[const SourceColours(chat: true), SourcePosition(item, scene: overlay)],
+          if (item.kind == 'alerts') ...[
+            TextButton.icon(onPressed: _editAlerts, icon: const Icon(Icons.tune_rounded), label: const Text('Edit alerts')),
+            SourcePosition(item, scene: overlay),
+          ],
           if (!item.isBox) ...[
             Wrap(
               spacing: 10,

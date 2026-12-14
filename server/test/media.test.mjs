@@ -80,12 +80,12 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.equal((await fetch(base + url.replace(/e=\d+/, 'e=1'))).status, 403);
 
   // Made smaller in a moment: the same address then gives the smaller copy, with its index first.
-  let got;
-  for (let i = 0; i < 100; i++) {
-    got = Buffer.from(await (await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } })).arrayBuffer());
-    if (got.length < original.length) break;
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  // Check only the length while ffmpeg works. Re-downloading the entire source every
+  // 200 ms starved the compressor on busy runners and teardown removed its output.
+  const path = `${base}/api/pictures/${video.id}`;
+  const headers = { authorization: 'Bearer ' + ana.token };
+  await waitForCompression(path, headers, original.length);
+  const got = Buffer.from(await (await fetch(path, { headers })).arrayBuffer());
   assert.ok(got.length < original.length / 2, `${got.length} < ${original.length}`);
   assert.ok(got.indexOf('moov') < got.indexOf('mdat'));
   // The old link still plays the copy it was made for.
@@ -129,4 +129,46 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   assert.equal(row().step, 3);
   assert.equal(height(), 480);
   rmSync(folder, { recursive: true, force: true });
+});
+
+async function waitForCompression(url, headers, size) {
+  const end = Date.now() + 180_000;
+  do {
+    const response = await fetch(url, { method: 'HEAD', headers });
+    assert.equal(response.status, 200);
+    const length = Number(response.headers.get('content-length'));
+    if (length > 0 && length < size) return;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < end);
+  assert.fail('Video was not compressed within three minutes');
+}
+
+test('simultaneous uploads remain independently playable before and after queued compression', { skip: !hasFfmpeg }, async () => {
+  const file = join(dir, 'batch.mp4');
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+    '-t', '1', '-c:v', 'libx264', '-crf', '8', file]);
+  const clip = readFileSync(file);
+  const { token } = await person('batchtester');
+  const headers = { authorization: 'Bearer ' + token };
+  const { group } = (await api('POST', '/api/groups', { token, body: { name: 'Batch' } })).body;
+  const path = '/api/channels/' + group.channels[0].id;
+  const ids = await Promise.all(Array.from({ length: 4 }, async () => {
+    const upload = await fetch(base + path + '/videos?width=1280&height=720', {
+      method: 'POST', headers: { ...headers, 'content-type': 'video/mp4' }, body: clip,
+    });
+    assert.equal(upload.status, 200);
+    const { video } = await upload.json();
+    assert.equal((await api('POST', path + '/messages', { token, body: { text: '', pictureId: video.id } })).status, 200);
+    const url = base + '/api/pictures/' + video.id;
+    const read = async () => {
+      const part = await fetch(url, { headers: { ...headers, range: 'bytes=0-31' } });
+      assert.equal(part.status, 206);
+      assert.equal(Buffer.from(await part.arrayBuffer()).toString('ascii', 4, 8), 'ftyp');
+    };
+    await read();
+    await waitForCompression(url, headers, clip.length);
+    await read();
+    return video.id;
+  }));
+  assert.equal(new Set(ids).size, 4);
 });

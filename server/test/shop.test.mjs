@@ -12,7 +12,7 @@ after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } }
 
 async function start(shop) {
   const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    adminEmails: ['boss@example.com'], testersBefore: 0, shop }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], testersBefore: 0, shop }).listen(0);
   servers.push(server);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

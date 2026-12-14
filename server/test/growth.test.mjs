@@ -71,7 +71,7 @@ test('online and voice are recorded, and active people counted per day', async (
 });
 
 test('only admins see the history', async () => {
-  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, adminEmails: ['boss@example.com'], growthTickMs: 0 }).listen(0);
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], growthTickMs: 0 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {

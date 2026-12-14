@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio_mode.dart' show isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
+import '../stream_overlay.dart';
 import '../twitch_sign_in.dart';
 import '../visible_timer.dart';
 import 'stream_alerts_view.dart';
@@ -25,10 +26,16 @@ class StreamOutScreen extends StatefulWidget {
 class _StreamOutScreenState extends State<StreamOutScreen> {
   final out = StreamOut.instance;
   final twitch = TwitchAccount.instance;
+  final verticalKey = TextEditingController();
   final keyField = TextEditingController();
   final serverField = TextEditingController();
   bool showKey = false;
+  bool editPortrait = false;
   late final VisibleTimer clock;
+  final elapsed = ValueNotifier<int>(0);
+  // Keep the editor mounted when the heartbeat changes only the bitrate or buffer count.
+  late final wideEditor = StreamLayoutPanel(key: const ValueKey(false), scene: StreamOverlay.instance);
+  late final verticalEditor = StreamLayoutPanel(key: const ValueKey(true), scene: StreamOverlay.portrait);
 
   @override
   void initState() {
@@ -40,11 +47,11 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     twitch.addListener(_changed);
     // The time live, every second.
     clock = VisibleTimer(windowShown, const Duration(seconds: 1), () {
-      if (isIOS && (out.replayEnabled || out.fullRecording || out.exportStatus == 'Saving video…')) {
+      if (isIOS && !out.on && (out.replayEnabled || out.fullRecording || out.exportStatus == 'Saving video…')) {
         unawaited(out.refreshExport());
       }
-      if (out.on && mounted) setState(() {});
-    }, refreshOnResume: true)..shown = isIOS || out.state == 'live' || out.state == 'local';
+      if (out.since != null) elapsed.value++;
+    }, refreshOnResume: true)..shown = isIOS || out.state == 'live';
   }
 
   void _fill() {
@@ -64,6 +71,8 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     out.removeListener(_changed);
     twitch.removeListener(_changed);
     clock.dispose();
+    elapsed.dispose();
+    verticalKey.dispose();
     keyField.dispose();
     serverField.dispose();
     super.dispose();
@@ -76,7 +85,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       return;
     }
     if (!out.localOnly) await out.save(key: keyField.text, server: serverField.text);
-    final problem = await out.start(inVoice: voice.connected);
+    final problem = await out.start(inVoice: voice.connected, verticalKey: verticalKey.text);
     if (problem != null && mounted) showMessage(context, problem);
   }
 
@@ -128,8 +137,8 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   Widget _replays(bool busy) {
     final active = out.state == 'local' || out.state == 'live';
     final duration = out.replaySeconds;
-    final bitrate = out.localOnly ? 24000000 : StreamOut.bitrateFor(out.site, out.quality);
-    final megabytes = ((bitrate + 128000) * duration / 8000000).ceil();
+    final bitrate = out.localOnly ? out.localQuality.bitrate : StreamOut.bitrateFor(out.site, out.quality);
+    final megabytes = ((bitrate + 128000 + (out.dual ? out.portraitQuality.bitrate + 128000 : 0)) * duration / 8000000).ceil();
     final enabled = out.replayEnabled || out.fullRecording;
     return SettingsSection('Capture', [
       Padding(
@@ -147,13 +156,19 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           }),
         ),
       ),
-      if (out.localOnly)
+      if (out.localOnly && isIOS)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(isIOS
-              ? 'Local capture · 1440p60 · 24 Mbit/s. No stream key or upload. Your layout and connected cameras are included.'
-              : 'Local capture · 1440p60 · 24 Mbit/s (1080p or 720p on phones that can’t record 1440p). No stream key or '
-                  'upload. Your layout and connected cameras are included.'),
+          child: SegmentedButton<StreamQuality>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: StreamQuality.p720, label: Text('720p30')),
+              ButtonSegment(value: StreamQuality.p1080fps60, label: Text('1080p60')),
+              ButtonSegment(value: StreamQuality.p1440fps60, label: Text('1440p60')),
+            ],
+            selected: {out.localQuality},
+            onSelectionChanged: busy ? null : (values) => out.saveCaptureQuality(values.first),
+          ),
         ),
       AppSwitchTile(
         title: const Text('Replay buffer'),
@@ -224,12 +239,14 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   @override
   Widget build(BuildContext context) {
     final busy = out.on;
+    final portrait = out.vertical || (out.dual && editPortrait);
+    final fit = portrait ? out.verticalFit : out.fit;
     final site = out.site;
     final status = switch (out.state) {
       'starting' => isIOS ? 'Tap Start Broadcast…' : 'Waiting for Android…',
       'connecting' => 'Connecting to ${site.label}…',
-      'local' => 'Local capture · ${_live()}',
-      'live' => 'Live on ${site.label} · ${_live()}',
+      'local' => 'Local capture',
+      'live' => 'Live on ${site.label}',
       'reconnecting' => 'Connection lost, reconnecting…',
       _ => null,
     };
@@ -237,15 +254,110 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       title: 'Streaming & replays',
       builder: () => [
         _replays(busy),
-        SettingsSection('Scenes', [
-          const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
-        ]),
+        if (isIOS)
+          SettingsSection('Layout', [
+            if (out.canChooseLayout)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                child: SegmentedButton<ReplayLayout>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: ReplayLayout.wide, label: Text('Wide 16:9')),
+                    ButtonSegment(value: ReplayLayout.vertical, label: Text('Vertical 9:16')),
+                    ButtonSegment(value: ReplayLayout.both, label: Text('Both')),
+                  ],
+                  selected: {out.layout},
+                  onSelectionChanged: busy ? null : (values) => out.selectLayout(values.first),
+                ),
+              ),
+            if (out.dual) ...[
+              if (out.preferLightCapture)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Text('For smoother gameplay on this iPad, start with both scenes at 720p30. '
+                      'Higher settings can cause dropped frames or interrupt capture.'),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Text(
+                  '${out.replayEnabled ? 'Save Replay creates two clips. ' : ''}'
+                  'Full recordings stay wide. '
+                  '${out.youtube ? 'Add a second key under Where to for vertical YouTube Live.' : ''}',
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                child: SegmentedButton<StreamQuality>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: StreamQuality.p720, label: Text('Vertical 720p30')),
+                    ButtonSegment(value: StreamQuality.p1080fps60, label: Text('Vertical 1080p60')),
+                  ],
+                  selected: {out.portraitQuality},
+                  onSelectionChanged: busy ? null : (values) => out.saveCaptureQuality(values.first, secondary: true),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Edit wide')),
+                    ButtonSegment(value: true, label: Text('Edit vertical')),
+                  ],
+                  selected: {portrait},
+                  onSelectionChanged: (values) => setState(() => editPortrait = values.first),
+                ),
+              ),
+            ] else if (out.canChooseLayout)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  '${out.captureSize.width} × ${out.captureSize.height} · ${out.captureQuality.fps} fps · '
+                  '${out.localOnly ? 'Replays and recordings' : 'Live stream, replays and recordings'}',
+                  style: TextStyle(color: mutedText, fontSize: 13),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: portrait ? verticalEditor : wideEditor,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<StreamFit>(
+                    segments: [for (final f in StreamFit.values) ButtonSegment(value: f, label: Text(f.label))],
+                    selected: {fit},
+                    onSelectionChanged: busy ? null : (picked) => out.save(fit: picked.first, portrait: portrait),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    switch (fit) {
+                      StreamFit.stretch => 'Your screen fills the whole picture, stretched to fit.',
+                      StreamFit.crop => 'Your screen fills the whole picture; the edges that don’t fit are cut off.',
+                      StreamFit.bars => 'Your whole screen, with black bars where needed.',
+                    },
+                    style: TextStyle(color: mutedText, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            if (busy)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text('Changes apply to your next capture.', style: TextStyle(color: mutedText, fontSize: 12)),
+              ),
+          ])
+        else
+          SettingsSection('Scenes', [Padding(padding: const EdgeInsets.all(12), child: wideEditor)]),
         SettingsSection(out.localOnly ? 'Local capture' : 'Go live', [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (busy && out.verticalStatus != null) Text(out.verticalStatus!),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
@@ -257,7 +369,15 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                           color: out.state == 'live' ? Colors.redAccent : Colors.amber,
                         ),
                         const SizedBox(width: 8),
-                        Expanded(child: Text(status, style: const TextStyle(fontWeight: FontWeight.w600))),
+                        Expanded(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: elapsed,
+                            builder: (_, _, _) => Text(
+                              out.state == 'live' || out.state == 'local' ? '$status · ${_live()}' : status,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -389,7 +509,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   autocorrect: false,
                   enableSuggestions: false,
                   decoration: InputDecoration(
-                    labelText: 'Stream key',
+                    labelText: out.youtube && out.dual ? 'Wide stream key' : 'Stream key',
                     helperText: switch (site) {
                       StreamSite.twitch => 'Twitch: Creator Dashboard → Settings → Stream → Primary stream key.',
                       StreamSite.youtube => 'YouTube Studio: Create → Go live → Stream → Stream key.',
@@ -404,6 +524,23 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   ),
                   onChanged: (v) => out.save(key: v),
                 ),
+                if (out.youtube && out.dual) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: verticalKey,
+                    enabled: !busy,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: 'Vertical stream key',
+                      helperText: 'Use the second key from YouTube Studio’s dual stream settings. '
+                          '${out.replayEnabled ? 'Leave blank to stream only the wide scene. ' : ''}'
+                          'Both feeds use about ${(out.quality.bitrate + out.portraitQuality.bitrate) ~/ 1000000} Mbit/s plus audio.',
+                      helperMaxLines: 5,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 const Text(
                   'Your key stays on this phone. Don’t show it on stream: anyone with it can stream to your channel.',
@@ -428,7 +565,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ]),
         if (isIOS)
           SettingsSection('Picture', [
-            if (out.localOnly || (site == StreamSite.youtube && out.quality == StreamQuality.p1440fps60))
+            if ((out.localOnly || site == StreamSite.youtube) && out.captureQuality == StreamQuality.p1440fps60)
               AppSwitchTile(
                 value: out.motionFilter,
                 onChanged: busy ? null : (value) => setState(() => out.motionFilter = value),
@@ -452,28 +589,6 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Text(message, style: TextStyle(color: mutedText)),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SegmentedButton<StreamFit>(
-                    segments: [for (final f in StreamFit.values) ButtonSegment(value: f, label: Text(f.label))],
-                    selected: {out.fit},
-                    onSelectionChanged: busy ? null : (picked) => out.save(fit: picked.first),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    switch (out.fit) {
-                      StreamFit.stretch => 'Your screen fills the whole 16:9 picture, stretched to fit.',
-                      StreamFit.crop => 'Your screen fills the whole 16:9 picture; the edges that don’t fit are cut off.',
-                      StreamFit.bars => 'Your whole screen, with black bars where it isn’t 16:9.',
-                    },
-                    style: TextStyle(color: mutedText, fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
             ListTile(
               leading: const Icon(Icons.notifications_active_outlined),
               title: const Text('Alerts'),
@@ -486,7 +601,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           padding: EdgeInsets.symmetric(horizontal: 4),
           child: Text(
             'Friends in your call are heard on the stream with game audio mode on (Voice & audio). Some games and '
-            'apps don’t allow their sound to be recorded. Turn your phone sideways for the best picture.',
+            'apps don’t allow their sound to be recorded.',
             style: TextStyle(color: mutedText, fontSize: 12),
           ),
         ),

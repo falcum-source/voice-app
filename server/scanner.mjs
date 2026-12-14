@@ -1,27 +1,17 @@
 // Checks pictures for sexual content before they go up: profile pictures, and pictures in server channels and in DMs
 // that aren't end-to-end encrypted yet (encrypted ones can't be seen by the server; reports cover those).
 //
-// It uses nsfwjs, an open-source picture classifier that runs here on the server (nothing is sent anywhere else), on
-// TensorFlow (native when @tensorflow/tfjs-node is installed: about 0.05 s a picture; else plain JavaScript, about
-// 1 s) in a thread of its own (scanner-worker.mjs), so it never holds up the rest of the server; one picture at a time.
-// It tells apart drawings, neutral pictures, "sexy" ones, porn and hentai. Animated GIFs are checked at their first, middle and last frame.
-//
-// Its packages are optional: if they aren't installed (or fail to load), pictures go up unchecked and the server logs
-// it once. Off unless SCAN_PICTURES=1. Videos are checked from a few of their frames (see media.mjs).
-//
-// When the Rust copy is there (picture-check/: a small Rust program, built by the build workflow), it's used instead of
-// TensorFlow, with a better model: Marqo's nsfw-image-detection-384 (a small ViT, Apache licence), which only says how
-// likely a picture is NSFW. nsfwjs's model refused plenty of harmless pictures (abstract art, a hamster, portraits);
-// this one scores those low. Pictures are read and shrunk here, by sharp (384 x 384, the middle of the picture, as the
-// model was trained); the program only runs the model. Without it (or sharp), the TensorFlow thread below runs
-// (nsfwjs). The program also runs nsfwjs's model (nsfw_mobilenet_v2.onnx, the same scores as TensorFlow) on each frame
-// beside the ViT one: a frame is only flagged as far as both agree, as the ViT model scores harmless anime high.
+// The deployed Rust program runs the ViT and MobileNetV2 models locally. Without the
+// program, a worker runs MobileNetV2 using WebAssembly or plain JavaScript. No images
+// leave the server. Animated GIFs are checked at their first, middle and last frame.
+// If the optional packages can't load, the server logs it and pictures go through
+// unchecked. Off unless SCAN_PICTURES=1. Videos are sampled in media.mjs.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
-// nsfwjs's scores (the TensorFlow thread):
+// MobileNetV2 scores:
 const BLOCK = 0.8; // porn + hentai at least this: refused
 const REVIEW = 0.4; // porn + hentai at least this, or "sexy" at least REVIEW_SEXY: let through, and reported for review
 const REVIEW_SEXY = 0.85;
@@ -44,15 +34,19 @@ export function verdictOfNsfw(nsfw) {
   return { explicit: Math.round(nsfw * 100) / 100, sexy: 0, verdict, nsfwOnly: true };
 }
 
+export const mobileNet = {
+  file: 'nsfw_mobilenet_v2.onnx', side: 224, fit: 'fill', kernel: 'lanczos3',
+  verdict: ([, Hentai, , Porn, Sexy]) => verdictOf({ Hentai, Porn, Sexy }),
+};
+
 const MODELS = {
   vit: { file: 'nsfw_vit_tiny_384.onnx', side: 384, fit: 'cover', kernel: 'cubic', verdict: ([nsfw]) => verdictOfNsfw(nsfw) },
-  mobilenet: { file: 'nsfw_mobilenet_v2.onnx', side: 224, fit: 'fill', kernel: 'lanczos3',
-    verdict: values => verdictOf(Object.fromEntries(['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'].map((name, i) => [name, values[i]]))) },
+  mobilenet: mobileNet,
 };
 
 /**
  * The Rust program and its model, if they're there: next to the server (deploy) or built in picture-check/target.
- * `kind`: 'vit' (used by the server) or 'mobilenet' (nsfwjs's, for the test that compares it with TensorFlow).
+ * `kind`: 'vit' (used by the server) or 'mobilenet' (nsfwjs's).
  */
 export function findPictureCheck(kind = 'vit') {
   const at = path => fileURLToPath(new URL(path, import.meta.url));
@@ -115,7 +109,7 @@ const worse = (a, b) => {
   return by > 0 ? b : a;
 };
 
-// The Rust program, one picture at a time: ask() answers like the TensorFlow thread does ({ backend } for 'load', the
+// The Rust program, one picture at a time: ask() answers like the worker does ({ backend } for 'load', the
 // worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
 // [second]: nsfwjs's model, run on each frame too. A frame is only flagged as far as both models agree (the milder
 // verdict of the two): the ViT model scores plenty of harmless drawings and anime high (a smiling anime girl at
@@ -183,7 +177,7 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
   second = rust?.kind === 'vit' ? findPictureCheck('mobilenet') : null } = {}) {
   let worker = null;
   let ready = false; // the model has loaded
-  let backend = null; // 'tensorflow' (native, fast) or 'cpu'
+  let backend = null; // 'rust', 'wasm' or 'cpu'
   let queue = Promise.resolve();
   let warming = null;
   let nextId = 0;
@@ -246,7 +240,7 @@ export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3
     ready = true;
     if (result.backend !== backend) {
       backend = result.backend;
-      if (backend === 'cpu') log.log?.('Picture checking uses the slower JavaScript version (@tensorflow/tfjs-node isn’t installed).');
+      if (backend === 'cpu') log.log?.('Picture checking uses the slower JavaScript version (WebAssembly unavailable).');
     }
   });
   return {

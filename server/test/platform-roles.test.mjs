@@ -9,7 +9,7 @@ import { liveKit } from '../livekit.mjs';
 let server, base;
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    adminEmails: ['boss@example.com', 'boss2@example.com', 'vowner@example.com'] }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com', 'boss2@example.com', 'vowner@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });

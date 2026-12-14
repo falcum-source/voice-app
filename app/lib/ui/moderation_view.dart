@@ -424,6 +424,35 @@ class _ReportCardState extends State<_ReportCard> {
     }
   }
 
+  Future<void> _revert(BuildContext context) async {
+    final go = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Revert this decision?'),
+        content: Text(
+          'This report will return to the open queue so you can decide again. The previous decision stays in the history. '
+          'Removed content won’t be restored.'
+          '${report['suspensionHere'] == true ? ' This report’s suspension or ban will be lifted.' : ''}'
+          '${report['blockHere'] == true ? ' This report’s picture block will be lifted. Other blocks still apply.' : ''}'
+          '${report['unlinkedSuspension'] == true ? ' The current suspension has no confirmed source and must be lifted separately.' : ''}'
+          '${report['pictureAllowed'] == true ? ' This report’s media approval will be withdrawn.' : ''}'
+          '${report['appeal'] != null ? ' A new decision will send another email.' : ''}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Revert')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
+    try {
+      await AppScope.of(context).api.revertReport(report['id'] as String, report['resolvedAt'] as num);
+      widget.onDone();
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
   /// A picture blocked when this report was handled is fine after all: unblocked, and let through for them (a profile
   /// picture taken off is put back while they have none).
   Future<void> _unblock(BuildContext context) async {
@@ -455,6 +484,9 @@ class _ReportCardState extends State<_ReportCard> {
     final target = report['target'] as Map<String, dynamic>;
     final where = report['where'] as Map<String, dynamic>?;
     final auto = report['source'] == 'auto';
+    final handler = report['action'] == 'removed automatically'
+        ? 'Picture check'
+        : 'Handled by ${report['resolvedBy'] ?? 'unknown moderator'}';
     final suspendedUntil = target['suspendedUntil'] as num?;
     final place = where == null
         ? ''
@@ -617,11 +649,17 @@ class _ReportCardState extends State<_ReportCard> {
                       spacing: 8,
                       children: [
                         Text(
-                          'Handled ${_when(report['resolvedAt'] as num)}${report['note'] != null ? ' (${report['note']})' : ''}',
+                          '$handler · ${_when(report['resolvedAt'] as num)}${report['note'] != null ? ' (${report['note']})' : ''}',
                           style: const TextStyle(color: mutedText),
                         ),
-                        if (!inLog && target['id'] != null) _LogButton(target),
-                        if (report['pictureBlocked'] == true)
+                        if (!inLog && target['id'] != null) _LogButton(target, onDone),
+                        if (report['canRevert'] == true)
+                    TextButton.icon(
+                      onPressed: () => _revert(context),
+                      icon: const Icon(Icons.undo_rounded, size: 18),
+                      label: const Text('Revert'),
+                    ),
+                  if (report['pictureBlocked'] == true)
                           TextButton.icon(
                             onPressed: () => _unblock(context),
                             icon: const Icon(Icons.undo_rounded, size: 18),
@@ -640,7 +678,7 @@ class _ReportCardState extends State<_ReportCard> {
                           icon: const Icon(Icons.gavel_rounded, size: 18),
                           label: const Text('Review actions'),
                         ),
-                        if (!inLog && target['id'] != null) _LogButton(target),
+                        if (!inLog && target['id'] != null) _LogButton(target, onDone),
                         if (suspendedUntil != null)
                           TextButton(
                             onPressed: () async {
@@ -733,14 +771,18 @@ class _ChildSafety extends StatelessWidget {
 
 /// Opens a reported person's log.
 class _LogButton extends StatelessWidget {
-  const _LogButton(this.target);
+  const _LogButton(this.target, this.onReturn);
+  final VoidCallback onReturn;
   final Map<String, dynamic> target;
 
   @override
   Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: () => Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => PersonLogScreen(target['id'] as String, target['username'] as String)),
-    ),
+    onPressed: () async {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => PersonLogScreen(target['id'] as String, target['username'] as String)),
+      );
+      if (context.mounted) onReturn();
+    },
     icon: const Icon(Icons.history_rounded, size: 18),
     label: Text('${target['username']}’s log'),
   );

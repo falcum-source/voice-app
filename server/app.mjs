@@ -39,7 +39,7 @@ import { createGrowth } from './growth.mjs';
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
-const SESSION_DAYS = 90;
+const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
@@ -121,6 +121,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Apply these before body parsing and upload replay, including on early errors.
+  app.use((req, res, next) => {
+    res.set({
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'SAMEORIGIN',
+      'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+    });
+    if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
+    next();
+  });
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -150,14 +161,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     next();
   });
 
-  // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
-  // aren't browsers, so they aren't affected by CORS either.
-  app.use((req, res, next) => {
-    res.set({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
-    if (req.path.startsWith('/api/')) res.set('cache-control', 'no-store');
-    next();
-  });
-
   const q = {
     userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
@@ -170,7 +173,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
-    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ?'),
+    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ? AND used_at >= ?'),
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
@@ -249,6 +252,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ORDER BY u.username COLLATE NOCASE`),
     insertBlock: db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id) VALUES (?, ?)'),
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
+    restricts: db.prepare(`SELECT u.id, u.username FROM restricts r JOIN users u ON u.id = r.restricted_id WHERE r.user_id = ?
+      ORDER BY u.username COLLATE NOCASE`),
+    insertRestrict: db.prepare('INSERT OR IGNORE INTO restricts (user_id, restricted_id, created_at) VALUES (?, ?, ?)'),
+    deleteRestrict: db.prepare('DELETE FROM restricts WHERE user_id = ? AND restricted_id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
     usernameTaken: db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?'),
@@ -287,6 +294,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
     setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    closedAt: db.prepare('SELECT closed_at FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    closedOf: db.prepare('SELECT group_id, closed_at FROM dm_closed WHERE user_id = ?'),
+    closeChat: db.prepare(`INSERT INTO dm_closed (group_id, user_id, closed_at) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET closed_at = excluded.closed_at`),
+    reopenChat: db.prepare('DELETE FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    // Deleting a conversation for yourself: every message in it is deleted for you only (as one message can be).
+    hideAllIn: db.prepare(`INSERT OR IGNORE INTO hidden_messages (user_id, message_id)
+      SELECT ?, m.id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.group_id = ?`),
     // Switching to message requests keeps the DMs you already have as they are (accepted).
     acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
       SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
@@ -396,6 +411,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
   // memory: it ends when they come back, change their status, or their app goes quiet.
   const away = new Set();
+  // Who each person blocked and restricted (user id → Set of user ids), read once at the start and kept up to date by
+  // the routes below, so member and friend lists can leave out your status for them without another query.
+  const blockedSets = new Map(), restrictedSets = new Map();
+  const addPair = (map, a, b) => { if (!map.has(a)) map.set(a, new Set()); map.get(a).add(b); };
+  for (const r of db.prepare('SELECT user_id, blocked_id FROM blocks').all()) addPair(blockedSets, r.user_id, r.blocked_id);
+  for (const r of db.prepare('SELECT user_id, restricted_id FROM restricts').all()) addPair(restrictedSets, r.user_id, r.restricted_id);
+  // [userId] restricted [otherId].
+  const restricted = (userId, otherId) => restrictedSets.get(userId)?.has(otherId) ?? false;
+  // [userId] blocked or restricted [viewerId]: the viewer sees them as offline, with no custom status or activity, and
+  // doesn't see them typing or reading in a DM or group chat.
+  const hidesFrom = (userId, viewerId) => Boolean(viewerId) && userId !== viewerId
+    && (restricted(userId, viewerId) || (blockedSets.get(userId)?.has(viewerId) ?? false));
   const statusOf = (userId, chosen) => {
     if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline') return 'offline';
     if (!STATUSES.includes(chosen) || chosen === 'online') return away.has(userId) ? 'idle' : 'online';
@@ -565,8 +592,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return days ? { streak: days } : {};
   };
   // [viewerId]: who it's for (see withActivity).
-  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
-    ...withActivity(member.id, status, viewerId) });
+  const withStatus = ({ status, ...member }, viewerId) => hidesFrom(member.id, viewerId) ? { ...member, status: 'offline' }
+    : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
@@ -620,11 +647,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { res.json(await handler(req, res) ?? { ok: true }); } catch (error) { next(error); }
   };
 
-  function auth(req, _res, next) {
+  function auth(req, res, next) {
+    // Keep private media cache hits within one sign-in on shared browsers.
+    res.vary('Authorization');
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
     const tokenHash = token && hashToken(token);
-    const session = tokenHash && q.session.get(tokenHash);
-    if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
+    const session = tokenHash && q.session.get(tokenHash, sessionCutoff());
+    if (!session) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
     if (!user) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
@@ -639,7 +668,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   pieces.routes(app, { auth, route, fail });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
-  const push = createPush({ db, now, sender: apns, fail });
+  const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
   push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
@@ -778,7 +807,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
     onServerMessage: (...a) => earnXp(...a), onTalk: (userId, group) => dmTalkedToday(group, userId), media,
-    onMessage: info => pushMessage(info) });
+    onMessage: info => pushMessage(info), hiddenFrom: (...a) => hidesFrom(...a) });
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
@@ -1024,6 +1053,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveWelcomeScreen: db.prepare(`INSERT INTO server_settings (group_id, welcome_screen) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET welcome_screen = excluded.welcome_screen`),
     saveInviteChannel: db.prepare(`INSERT INTO server_settings (group_id, invite_channel_id) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET invite_channel_id = excluded.invite_channel_id`),
     saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
@@ -1110,6 +1141,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   const defaultLevelUp = '{user} reached level {level}!';
+  function welcomeScreen(groupId, settings) {
+    if (!settings?.welcome_screen) return null;
+    const screen = JSON.parse(settings.welcome_screen);
+    screen.channels = screen.channels.filter(id => chat.isPublic(id, groupId));
+    return screen;
+  }
   function settingsJson(groupId) {
     const s = rq.settings.get(groupId);
     return {
@@ -1129,6 +1166,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
       inviteButton: inviteButtonOf(s),
       // The channel people joining with the invite open in (null: the usual one); only while it's public.
+      welcomeScreen: welcomeScreen(groupId, s),
       inviteChannelId: inviteChannelOf(groupId, s),
     };
   }
@@ -1338,6 +1376,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (!mail.ready) {
+      // Owners are identified by email. Only verified addresses can claim those accounts.
+      if (adminEmails.includes(email) && !(mail.trustTestOwners === true &&
+          db.prepare('PRAGMA database_list').get().file === '')) fail(403, 'Email verification is required for this address.');
       const hashed = await hashPassword(password);
       // Checked again: the same email may have signed up while the password was being hashed (a double tap).
       if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
@@ -1389,7 +1430,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (user) {
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
-      await mail.send(codeEmail({
+      // SMTP latency should not reveal whether the address has an account.
+      void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
       })).catch(error => console.error('Reset email failed:', error.message));
@@ -1409,6 +1451,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const password = validPassword(req.body.password);
     const hashed = await hashPassword(password);
     transaction(() => {
+      // Hashing yielded to other requests. Only consume the original, still-valid code once.
+      const current = q.reset.get(user.id);
+      if (!current || current.code_hash !== reset.code_hash || current.expires_at !== reset.expires_at ||
+          current.expires_at < now() || current.attempts >= CODE_ATTEMPTS) {
+        fail(400, 'That code has expired. Ask for a new one.');
+      }
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
       // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
@@ -1426,8 +1474,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   async function accountFromLive(login, password) {
     let answer;
     try {
+      const source = new URL(accountsFrom);
+      if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
+          ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
         signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) return null;
@@ -1437,7 +1488,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     // The sign-in the live site just made isn't needed.
     if (typeof answer?.token === 'string') {
-      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + answer.token } })
         .catch(() => {});
     }
     const { username, email } = answer?.user ?? {};
@@ -1468,10 +1519,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
     const ok = user && await checkPassword(password, user.password);
-    if (!ok) fail(401, 'Wrong email/username or password.');
+    // A reset or suspension can finish while scrypt is running.
+    const current = ok && q.userById.get(user.id);
+    if (!current || q.passwordOf.get(user.id).password !== user.password) fail(401, 'Wrong email/username or password.');
+    user = current;
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
-    q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
+    q.deleteOldSessions.run(sessionCutoff());
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
@@ -1535,6 +1589,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
+    if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     // The username can change while the password is being checked.
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
@@ -2103,14 +2158,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
-    if (q.insertMember.run(group.id, req.user.id, now()).changes) {
+    const joined = q.insertMember.run(group.id, req.user.id, now()).changes;
+    if (joined) {
       memberJoined(group, req.user);
       audit(group, req, `joined with the invite code ${code}`);
     }
     groupChanged(group.id);
     // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
     const channelId = inviteChannelOf(group.id);
-    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
+    const screen = joined && welcomeScreen(group.id, rq.settings.get(group.id));
+    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }),
+      ...(screen && { welcomeScreen: screen }) };
   }));
 
   // What an invite link leads to, to ask "Join … ?" before joining.
@@ -2335,9 +2393,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = allowedGroup(req, 'disconnect');
     const target = req.params.userId;
     if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
-    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
-    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    const removals = await Promise.allSettled(q.rooms.all(group.id).map(async room =>
+      liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
+    if (removals.some(r => r.status === 'rejected' || r.value === false)) {
+      fail(503, 'Couldn’t confirm the voice disconnect. Check the room and try again.');
+    }
+    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
   }));
 
   // Move someone in one of the server's voice rooms to another (Move members). Their app hears it through /api/calls
@@ -2511,14 +2573,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const channels = shownChannels(other.id);
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
-      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+      user: { id: other.id, username: other.username, joinedAt: other.created_at,
+        ...(hidesFrom(other.id, me) ? { status: 'offline' } : { status: statusOf(other.id, other.status),
+          ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(restricted(me, other.id) && { restricted: true }),
       ...(serverJoinedAt && { serverJoinedAt }),
       // You and them: time in calls together (ms) and messages in your DM (yours and theirs).
       ...(other.id !== me && betweenUs(me, other.id)),
@@ -2559,7 +2623,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
       };
       const members = q.members.all(group.id);
-      push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
+      push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)
+        && !restrictedDm(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id, members) }),
         sealed: sealed(m), from,
@@ -2617,22 +2682,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const state = q.requestState.get(group.id, viewerId)?.state;
     return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
   }
+  // A DM with someone [viewerId] restricted: it goes in their Restricted list (Privacy & safety), not their DMs, with
+  // no notification or ring. The other person isn't told: for them it's an ordinary DM.
+  const restrictedDm = (group, viewerId) => group.kind === 'dm'
+    && q.members.all(group.id).some(m => m.id !== viewerId && restricted(viewerId, m.id));
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
   app.get('/api/dms', auth, route(async req => {
     // Message requests come apart (`requests`, only those with a message in them), so they don't count as unread
     // or make a sound; declined ones aren't shown at all.
-    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id) }));
-    const chats = all.filter(c => !c.request).map(c => c.g);
+    // DMs with people you restricted come apart too (`restricted`), with no unread count, sound or notification.
+    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id), restricted: restrictedDm(g, req.user.id) }));
+    const chats = all.filter(c => !c.request && !c.restricted).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
+    // Closed ones stay out until something newer is in them (a message, or a call's line) or a call is going.
+    const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
+    const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
-        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
-      requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
+      requests: all.filter(c => c.request === 'pending' && !c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
         .filter(d => d.members.length === 2 && d.last)
+        .sort(newest),
+      restricted: all.filter(c => c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), restricted: true }))
+        .filter(d => d.members.length === 2)
         .sort(newest),
     };
   }));
@@ -2650,7 +2726,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
       if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      if (found) {
+        // Opening a DM you closed puts it back in your list.
+        if (q.reopenChat.run(found.id, me).changes) dmsChanged(found.id, me);
+        return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      }
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -2673,6 +2753,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Close a DM or group chat: it leaves your list (only yours) until a new message comes or you open it again
+  // (POST /api/dms with them, or /reopen). Nothing in it changes.
+  app.post('/api/dms/:chatId/close', auth, route(req => {
+    const group = memberChat(req);
+    q.closeChat.run(group.id, req.user.id, now());
+    dmsChanged(group.id, req.user.id);
+  }));
+  app.post('/api/dms/:chatId/reopen', auth, route(req => {
+    const group = memberChat(req);
+    if (q.reopenChat.run(group.id, req.user.id).changes) dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+  // Delete a conversation for yourself: all its messages so far are gone for you (the others keep theirs), it's read,
+  // and it's closed. Writing again, or their next message, starts it afresh in your list.
+  app.post('/api/dms/:chatId/delete', auth, route(req => {
+    const group = memberChat(req);
+    transaction(() => {
+      q.hideAllIn.run(req.user.id, group.id);
+      chat.readAllIn(group.id, req.user.id);
+      q.closeChat.run(group.id, req.user.id, now());
+    });
+    pushRead([group], req.user.id, req.tokenHash);
+    dmsChanged(group.id, req.user.id);
+  }));
 
   // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
   // message or call you there unless you become friends or let everyone message you).
@@ -3445,6 +3550,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/groups/:groupId/settings', auth, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const current = settingsJson(group.id);
+    let screen = req.body.welcomeScreen;
+    if (screen !== undefined && screen !== null) {
+      const { greeting, rules = '', channels = [] } = screen;
+      if (typeof greeting !== 'string' || !greeting.trim() || greeting.length > 300 ||
+          typeof rules !== 'string' || rules.length > 1500) fail(400, 'Enter a greeting up to 300 characters and rules up to 1500.');
+      if (!Array.isArray(channels) || channels.length > 3 || new Set(channels).size !== channels.length ||
+          channels.some(id => typeof id !== 'string' || !chat.isPublic(id, group.id))) {
+        fail(400, 'Choose up to three different public channels in this server.');
+      }
+      screen = { greeting: greeting.trim(), rules: rules.trim(), channels };
+    }
     const channel = (key, current) => {
       if (!(key in req.body)) return current;
       const id = req.body[key];
@@ -3545,6 +3661,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         rq.saveInviteChannel.run(group.id, id);
         audit(group, req, id ? `made the invite open #${picked.name}` : 'made the invite open the first channel');
       }
+    }
+    if (screen !== undefined && JSON.stringify(screen) !== JSON.stringify(current.welcomeScreen)) {
+      rq.saveWelcomeScreen.run(group.id, screen ? JSON.stringify(screen) : null);
+      audit(group, req, screen ? 'updated the welcome screen' : 'disabled the welcome screen');
     }
     // The profanity filter: on or off ({ profanityFilter }).
     if ('profanityFilter' in req.body) {
@@ -4354,7 +4474,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const [chatId, ring] of ringing) {
       if (ring.from.id === me || ring.done.has(me) || !q.member.get(chatId, me)) continue;
       const group = q.group.get(chatId);
-      if (!group || blockedEither(me, ring.from.id)) continue;
+      if (!group || blockedEither(me, ring.from.id) || restrictedDm(group, me)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
     // A moderator moved you to another voice room in the last minute: the app leaves `from` and joins `roomId`.
@@ -4583,8 +4703,41 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertBlock.run(req.user.id, req.params.userId);
       unfriend(req.user.id, req.params.userId);
     });
+    addPair(blockedSets, req.user.id, req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
   }));
-  app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
+  app.delete('/api/blocks/:userId', auth, route(req => {
+    q.deleteBlock.run(req.user.id, req.params.userId);
+    blockedSets.get(req.user.id)?.delete(req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  // Restricting someone (as on Instagram): they can still message you, but their DM goes to Restricted (Privacy &
+  // safety) instead of your DMs, without a notification, and they can't see when you're online, what you're doing,
+  // when you're typing or that you've read their messages. They aren't told, and stay your friend if they were one.
+  app.get('/api/restricts', auth, route(req => ({ restricted: q.restricts.all(req.user.id) })));
+  app.post('/api/restricts/:userId', auth, route(req => {
+    if (req.params.userId === req.user.id) fail(400, 'You can’t restrict yourself.');
+    if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
+    q.insertRestrict.run(req.user.id, req.params.userId, now());
+    addPair(restrictedSets, req.user.id, req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  app.delete('/api/restricts/:userId', auth, route(req => {
+    q.deleteRestrict.run(req.user.id, req.params.userId);
+    restrictedSets.get(req.user.id)?.delete(req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
+  function restrictChanged(me, other) {
+    if (!q.userById.get(other)) return;
+    dmsChanged(null, me);
+    dmsChanged(null, other);
+    friendsChanged(me, other);
+    for (const g of q.presenceServers.all(me)) groupChanged(g.id);
+    // An open DM between them shows (or stops showing) typing and "Seen" at once.
+    const dm = q.directWith.get(me, other);
+    if (dm) chat.changed(chat.firstChannel(dm.id));
+  }
 
   // ---------- Tickets, for Claude ----------
   // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
@@ -4723,7 +4876,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       transaction(() => {
         const current = px.get.get(id)?.user_id;
         if (current && current !== req.user.id) fail(404, 'That report was not found.');
-        if (q.session.get(req.tokenHash)?.user_id !== req.user.id) fail(401, 'Please sign in again.');
+        if (q.session.get(req.tokenHash, sessionCutoff())?.user_id !== req.user.id) fail(401, 'Please sign in again.');
         px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
           req.query.done === '1' ? 1 : 0, size, sealed);
         if (!current) px.trim.run(MAX_PERF_REPORTS);
@@ -4783,7 +4936,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const crashText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
   app.post('/api/crash-reports', limiter(20, 3600e3), route(req => {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
-    const userId = token ? q.session.get(hashToken(token))?.user_id ?? null : null;
+    const userId = token ? q.session.get(hashToken(token), sessionCutoff())?.user_id ?? null : null;
     const body = req.body ?? {};
     const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
     const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,
@@ -4914,6 +5067,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(f => ({ username: f.username, since: at(f.created_at) })),
       friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
       blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
+      restricted: all(`SELECT u.username FROM restricts r JOIN users u ON u.id = r.restricted_id WHERE r.user_id = ?`, userId).map(r => r.username),
       messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.more_pictures, m.reply_to, m.created_at, m.edited_at, m.deleted
         FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
         .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),

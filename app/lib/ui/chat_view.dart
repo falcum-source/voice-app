@@ -45,6 +45,7 @@ import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
+import 'chat_rows.dart' show sameChatDay;
 import 'cops_view.dart';
 import 'custom_status.dart';
 import 'levels_view.dart';
@@ -378,7 +379,7 @@ class _ChatActions extends StatelessWidget {
         onPressed: () => showMessageSearch(context, state, chat),
       );
       if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, MembersButton(state)]);
-      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      final dm = state.listedDm(chat.channelId);
       if (dm == null) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       final other = dm.other(state.user?.id ?? '');
       final inCall = state.inCallOf(dm);
@@ -1081,7 +1082,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// "12 new messages since 14:05"; "50+ new messages" while the first of them isn't loaded yet.
   String _newText(int count, ChatMessage? first) {
     if (first == null) return '$count+ new messages';
-    final since = _sameDay(first.at, DateTime.now()) ? _clock(first.at) : _when(first.at);
+    final since = sameChatDay(first.at, DateTime.now()) ? _clock(first.at) : _when(first.at);
     return '$count new message${count == 1 ? '' : 's'} since $since';
   }
 
@@ -1562,7 +1563,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+        : state.listedDm(chat.channelId)?.members ?? const <User>[];
     return everyone; // yourself included: you can @mention yourself
   }
 
@@ -2647,7 +2648,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       widget.state,
       User(m.userId, m.username),
       server: chat.isServer ? widget.state.group : null,
-      groupChat: chat.kind == 'group' ? widget.state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? widget.state.listedDm(chat.channelId) : null,
     );
   }
 
@@ -2928,6 +2929,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           request,
                           onAnswered: () => setState(() {}),
                         ),
+                        // A DM with someone you restricted: a line above the composer says so.
+                        _ when chat.kind == 'dm' && widget.state.openRestricted?.channelId == chat.channelId => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            RestrictedBar(widget.state, widget.state.openRestricted!),
+                            ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
+                          ],
+                        ),
                         // Cursor moves and typing only affect the composer and its suggestions.
                         _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
                       },
@@ -2978,7 +2987,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           b.kind == null &&
           a.userId == b.userId &&
           b.at.difference(a.at) <= chatTimeGap &&
-          _sameDay(a.at, b.at);
+          sameChatDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
@@ -3020,13 +3029,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               _lit.contains(prev.id) &&
               !identical(m, firstUnread) &&
               m.at.difference(prev.at) <= chatTimeGap &&
-              _sameDay(prev.at, m.at),
+              sameChatDay(prev.at, m.at),
           pickedBelow: next != null &&
               next.kind == null &&
               _lit.contains(next.id) &&
               !identical(next, firstUnread) &&
               next.at.difference(m.at) <= chatTimeGap &&
-              _sameDay(m.at, next.at),
+              sameChatDay(m.at, next.at),
           onPick: () => _pick(m),
           receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
           onHold: _hold,
@@ -3054,6 +3063,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
     }
+
     if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
       _scrolledTo = chat.focusTurn;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
@@ -3823,7 +3833,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 }
 
-bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
 String _two(int n) => n.toString().padLeft(2, '0');
 String _clock(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3831,8 +3840,8 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 
 String _when(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'Today ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'Today ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
@@ -3840,8 +3849,8 @@ String _when(DateTime t) {
 /// "today at 14:32", "yesterday at 9:05", "Tue 8 Dec at 14:32", "8 Dec 2025 at 14:32": when a held message was sent.
 String _sentWhen(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'today at ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'today at ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
   final day = '${t.day} ${_months[t.month - 1]}';
   if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
   return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
@@ -3850,8 +3859,8 @@ String _sentWhen(DateTime t) {
 /// "edited at 12:44" under an edited message (with the day when it wasn't today).
 String _edited(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'edited at ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'edited at ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
   return 'edited ${_when(t)}';
 }
 
@@ -4365,7 +4374,7 @@ class _CallNotice extends StatelessWidget {
     builder: (context, _) {
       final going = message.text == 'started a call';
       final missed = message.text.contains('nobody answered');
-      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      final dm = state.listedDm(chat.channelId);
       // Only the newest call line can be the one still going.
       final newest = identical(chat.messages.lastWhere((m) => m.kind == 'call', orElse: () => message), message);
       final canJoin = going && newest && dm != null && dm.inCall.isNotEmpty && !state.inCallOf(dm);
@@ -4449,7 +4458,7 @@ class _ChannelStart extends StatelessWidget {
     // A DM's title is the other person's shown name; their picture (and its colour) goes by their username, as
     // everywhere else.
     final state = AppScope.of(context);
-    final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+    final dm = state.listedDm(chat.channelId);
     final pictureName = dm?.other(chat.myId)?.username ?? name;
     final (Widget picture, String title, String line) = switch (chat.kind) {
       'dm' => (Avatar(pictureName, size: 64), name, 'This is the beginning of your direct messages with $name.'),
@@ -5018,7 +5027,7 @@ class _MessageRowState extends State<_MessageRow> {
       state,
       person,
       server: chat.isServer ? state.group : null,
-      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? state.listedDm(chat.channelId) : null,
     );
   }
 
@@ -5888,7 +5897,7 @@ class _LinkTextState extends State<_LinkText> {
 User? _mentioned(AppState state, ChannelChat chat, String handle) {
   final h = handle.toLowerCase();
   bool named(User u) => u.handle.toLowerCase() == h;
-  final dm = chat.isServer ? null : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+  final dm = chat.isServer ? null : state.listedDm(chat.channelId);
   final me = state.user;
   return [
     if (chat.isServer) ...?state.group?.members,
@@ -5907,7 +5916,7 @@ void _openMentioned(BuildContext context, ChannelChat chat, User person) {
       state,
       person,
       server: chat.isServer ? state.group : null,
-      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? state.listedDm(chat.channelId) : null,
     ),
   );
 }
@@ -6541,7 +6550,7 @@ class _QuickEmojisState extends State<_QuickEmojis> {
 Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
   final members = chat.isServer
       ? state.group?.members ?? const <User>[]
-      : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+      : state.listedDm(chat.channelId)?.members ?? const <User>[];
   final roles = group?.roles ?? const <Role>[];
   final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
   final cached = _tagCache;
@@ -6587,6 +6596,21 @@ class _PictureView extends StatefulWidget {
 }
 
 class _PictureViewState extends State<_PictureView> {
+  bool _waiting = false;
+
+  void _resumePicture() {
+    if (chatScrolling.value) return;
+    chatScrolling.removeListener(_resumePicture);
+    _waiting = false;
+    if (loading == null) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (_waiting) chatScrolling.removeListener(_resumePicture);
+    super.dispose();
+  }
+
   Future<Uint8List?>? loading;
 
   Future<Uint8List?> get _bytes {
@@ -6616,6 +6640,16 @@ class _PictureViewState extends State<_PictureView> {
         final most = math.min(constraints.maxWidth, 400.0);
         final scale = math.min(1.0, math.min(most / width, 320 / height));
         final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        // Preserve the exact layout during a fling. Rows that leave the
+        // viewport before it settles never start a download.
+        if (_touchDevice && loading == null && m.outgoing == null && !Pictures.instance.has(m.picture!.id) &&
+            chatScrolling.value && Scrollable.recommendDeferredLoadingForContext(context)) {
+          if (!_waiting) {
+            _waiting = true;
+            chatScrolling.addListener(_resumePicture);
+          }
+          return SizedBox.fromSize(size: size, child: const ColoredBox(color: Colors.black26));
+        }
         return ClipRRect(
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(

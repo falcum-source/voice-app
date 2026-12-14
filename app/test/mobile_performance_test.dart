@@ -1,0 +1,248 @@
+import 'dart:async';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/avatars.dart';
+import 'package:destinova/main.dart';
+import 'package:destinova/pictures.dart';
+import 'package:destinova/state.dart';
+import 'package:destinova/ui/custom_emoji.dart';
+import 'package:destinova/ui/home_screen.dart';
+import 'package:destinova/ui/link_card.dart';
+import 'package:destinova/voice.dart';
+import 'package:destinova/ui/small_picture.dart';
+import 'package:destinova/ui/swipe_back.dart';
+import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/voice_view.dart';
+import 'package:destinova/ui/window_active.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _PreviewApi extends Api {
+  _PreviewApi() : super('http://localhost:1');
+  @override
+  Future<Uint8List?> linkImage(String path) async => img.encodePng(img.Image(width: 600, height: 300));
+}
+
+class _Voice extends Fake implements VoiceController {
+  @override
+  final speakers = SpeakersChanged();
+  String? talking;
+  @override
+  bool speakingNow(String id) => talking == id;
+}
+
+void main() {
+  const phones = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
+  testWidgets('only the changed speaker rebuilds and covered tiles catch up on return', (tester) async {
+    final voice = _Voice();
+    final builds = <String, int>{};
+    Widget panel(bool visible) => TickerMode(enabled: visible, child: Column(children: [
+      for (final id in ['a', 'b', 'c'])
+        SpeakerBuilder(voice, id, (speaking) {
+          builds[id] = (builds[id] ?? 0) + 1;
+          return SizedBox(key: ValueKey('$id:$speaking'));
+        }),
+    ]));
+    await tester.pumpWidget(panel(true));
+    voice.talking = 'a';
+    voice.speakers.ping();
+    await tester.pump();
+    expect(builds, {'a': 2, 'b': 1, 'c': 1});
+    voice.speakers.ping();
+    await tester.pump();
+    expect(builds['a'], 2);
+    await tester.pumpWidget(panel(false));
+    builds.clear();
+    voice.talking = 'b';
+    voice.speakers.ping();
+    await tester.pump();
+    expect(builds, isEmpty);
+    await tester.pumpWidget(panel(true));
+    expect(find.byKey(const ValueKey('b:true')), findsOneWidget);
+    expect(find.byKey(const ValueKey('a:false')), findsOneWidget);
+  }, variant: phones);
+
+  testWidgets('scroll pauses decorative clocks without pausing typing indicators', (tester) async {
+    final decor = SlowClock(const Duration(seconds: 1), effect: true);
+    final typing = SlowClock(const Duration(seconds: 1));
+    var animated = 0, dots = 0;
+    void move() => animated++;
+    void tick() => dots++;
+    decor.addListener(move);
+    typing.addListener(tick);
+    addTearDown(() {
+      decor.removeListener(move);
+      typing.removeListener(tick);
+    });
+    noteChatScrolled();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(animated, 0);
+    expect(dots, greaterThan(0));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(animated, greaterThan(0));
+  }, variant: phones);
+
+  testWidgets('large member list keeps role order and builds nearby rows', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'))
+      ..user = User('me', 'me#0001');
+    final group = Group(id: 'test', name: 'Test', isOwner: false, inviteCode: '', rooms: [],
+      ownerId: 'owner', roles: [Role('top', 'Top', 0), Role('lower', 'Lower', 0)],
+      members: [
+        User('member', 'Member', roleIds: ['lower', 'top']),
+        User('owner', 'Owner', roleIds: ['top']),
+        User('other', 'Other', roleIds: ['lower']),
+        for (var i = 0; i < 1000; i++) User('id$i', 'Person$i', status: 'offline'),
+      ]);
+    await tester.pumpWidget(AppScope(state: state, child: MaterialApp(theme: buildTheme(),
+      home: Scaffold(body: MembersView(state, group, showHeader: false)))));
+    expect(find.text('Top — 2'), findsOneWidget);
+    expect(find.text('Lower — 1'), findsOneWidget);
+    expect(find.text('Offline — 1000'), findsOneWidget);
+    final names = tester.widgetList<Avatar>(find.byType(Avatar)).map((a) => a.name);
+    expect(names.take(3), ['Owner', 'Member', 'Other']);
+    expect(names.length, lessThan(50));
+    expect(group.memberById('id999')?.username, 'Person999');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: phones);
+
+  test('icon cache respects recency and ignores late downloads after a trim', () async {
+    final cache = IconPictureCache(maxBytes: 10);
+    final old = Completer<Uint8List?>();
+    final loading = cache.load('a', () => old.future);
+    cache.clear();
+    var downloads = 0;
+    Future<Uint8List?> fetch() async {
+      downloads++;
+      return Uint8List(5);
+    }
+    await cache.load('a', fetch);
+    await cache.load('b', fetch);
+    old.complete(Uint8List(20));
+    await loading;
+    await cache.load('a', fetch);
+    await cache.load('c', fetch);
+    await cache.load('a', fetch);
+    expect(downloads, 3);
+    await cache.load('b', fetch);
+    expect(downloads, 4);
+  });
+
+  testWidgets('a small link preview decodes only enough pixels to cover its box', (tester) async {
+    addTearDown(LinkCards.instance.forgetPictures);
+    await tester.pumpWidget(Center(child: SizedBox.square(
+      dimension: 76,
+      child: LinkPicture(api: _PreviewApi(), path: '/test'),
+    )));
+    await tester.pump();
+    final image = find.byType(Image);
+    final provider = tester.widget<Image>(image).image as ResizeImage;
+    final ratio = MediaQuery.devicePixelRatioOf(tester.element(image));
+    // The preview cache rounds larger widths up into 32-pixel buckets.
+    final required = (76 * 2 * ratio).ceil();
+    expect(provider.width, inInclusiveRange(required, required + 31));
+    await tester.pumpWidget(const SizedBox());
+  }, variant: phones);
+
+  testWidgets('thumbnail bounds preserve the short edge of a cropped avatar', (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    final pixels = (40 * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final bytes = img.encodeGif(img.Image(width: 300, height: 200));
+    expect(smallPicture(context, bytes, 40).width, (pixels * 1.5).ceil());
+    expect(smallPicture(context, bytes, 40, cover: false).width, pixels);
+    final square = img.encodeGif(img.Image(width: 300, height: 300));
+    expect(smallPicture(context, square, 40).width, pixels);
+  }, variant: phones);
+
+  testWidgets('a tall GIF keeps a proportional, bounded still frame', (tester) async {
+    await tester.runAsync(() async {
+      final bytes = img.encodeGif(img.Image(width: 256, height: 1024));
+      final still = await stillOf(bytes);
+      expect(pictureSizeOf(still), (128, 512));
+      expect(stillReady(bytes), same(still));
+    });
+  }, variant: phones);
+
+  testWidgets('animated avatars pause during scrolling and resume after settling', (tester) async {
+    final bytes = img.encodeGif(img.Image(width: 32, height: 32));
+    Avatars.instance.put('test', bytes);
+    addTearDown(Avatars.instance.clear);
+    await tester.pumpWidget(const MaterialApp(home: GifsPlay(playing: true, child: Avatar('test'))));
+    await tester.pump(const Duration(milliseconds: 450));
+    bool enabled() => TickerMode.valuesOf(tester.element(find.byType(Image))).enabled;
+    expect(enabled(), isTrue);
+    noteChatScrolled();
+    await tester.pump();
+    expect(enabled(), isFalse);
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(enabled(), isTrue);
+  }, variant: phones);
+
+  testWidgets('glass stops blurring once the page background covers the previous page', (tester) async {
+    final look = Appearance.instance;
+    final original = look.frosted;
+    addTearDown(() => look.frosted = original);
+    look.frosted = true;
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(navigatorKey: nav, home: const SizedBox()));
+    nav.currentState!.push(SwipeBackRoute<void>(builder: (_) => const Text('chat')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byType(BackdropFilter), findsNothing);
+    await tester.pumpAndSettle();
+    nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsNothing);
+  }, variant: phones);
+
+  testWidgets('idle DMs ignore keyboard ticks and an incoming call shows its controls', (tester) async {
+    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
+      );
+    }
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'))..user = User('me', 'me#0001');
+    final keyboard = ValueNotifier<double>(0);
+    final friend = User('friend', 'friend#0001');
+    final people = <User>[];
+    state.dms = [DmChat(id: 'dm', channelId: 'test', isGroup: false, title: 'DM', name: null,
+        ownerId: 'me', isOwner: true, unread: 0, members: [friend], inCall: people)];
+    await tester.pumpWidget(AppScope(state: state, child: MaterialApp(theme: buildTheme(),
+        home: Scaffold(body: DmCallPanel(state, 'test', keyboard: keyboard)))));
+    final panel = find.descendant(of: find.byType(DmCallPanel), matching: find.byType(AnimatedSize));
+    final idle = tester.widget(panel);
+    keyboard.value = 250;
+    await tester.pump();
+    expect(tester.widget(panel), same(idle));
+    people.add(friend);
+    state.setDmCallHeight(240);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Join call'), findsOneWidget);
+    state.voice
+      ..dmCall = true
+      ..roomId = 'dm'
+      ..connecting = true;
+    keyboard.value = 0;
+    state.setDmCallHeight(240);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final connecting = find.text('Connecting…');
+    final controls = tester.widget(connecting);
+    keyboard.value = 140;
+    await tester.pump();
+    expect(tester.widget(connecting), same(controls));
+    await tester.pumpWidget(const SizedBox());
+    keyboard.dispose();
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: phones);
+}

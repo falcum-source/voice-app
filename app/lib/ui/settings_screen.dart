@@ -18,6 +18,7 @@ import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
+import 'dms_view.dart' show openDm;
 import '../crash_reports.dart';
 import '../banners.dart';
 import '../sounds.dart';
@@ -625,11 +626,28 @@ class VoiceSettings extends StatelessWidget {
               ),
               if (Desktop.available && isTestApp)
                 AppSwitchTile(
+                  secondary: const Icon(Icons.speed_rounded),
+                  title: const Text('Higher bitrate for motion'),
+                  subtitle: const Text('Uses up to 28 Mbit/s at 1080p or 40 Mbit/s at 1440p for the full picture '
+                      'when yours is the only screen shared. Turn off for slower connections.'),
+                  value: state.voice.highMotionScreen,
+                  onChanged: state.voice.setHighMotionScreen,
+                ),
+              if (Desktop.available && isTestApp)
+                AppSwitchTile(
                   secondary: const Icon(Icons.tune_rounded),
                   title: const Text('Sharpen shared screens'),
                   subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
                   value: state.voice.sharpenScreen,
                   onChanged: state.voice.setSharpenScreen,
+                ),
+              if (Desktop.available && isTestApp && state.voice.sharpenScreen)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.blur_on_rounded),
+                  title: const Text('Gentle sharpening'),
+                  subtitle: const Text('Halves the sharpening strength for softer edges in games.'),
+                  value: state.voice.gentleSharpen,
+                  onChanged: state.voice.setGentleSharpen,
                 ),
               if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
@@ -641,14 +659,20 @@ class VoiceSettings extends StatelessWidget {
                     children: [
                       Text(
                         '${state.voice.screenQuality.hint} '
-                        'About ${state.voice.screenQuality.uploadMbps} Mbit/s upload. '
+                        'About ${state.voice.uploadMbpsFor(state.voice.screenQuality)} Mbit/s upload. '
                         'Viewers with slower internet get a smaller copy. Changes take effect the next time you share.',
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<ScreenQuality>(
                         showSelectedIcon: false,
                         segments: [
-                          for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label)),
+                          for (final q in ScreenQuality.values)
+                            ButtonSegment(
+                              value: q,
+                              label: Text(q.label),
+                              enabled: q != ScreenQuality.p1440fps60 || state.voice.canUpscaleScreen ||
+                                  ((state.shop?.stream1440 ?? true) && !VoiceController.tallerThan(q, VoiceController.biggestScreen)),
+                            ),
                         ],
                         selected: {state.voice.screenQuality},
                         onSelectionChanged: (picked) => state.voice.setScreenQuality(picked.first),
@@ -1443,6 +1467,55 @@ class SafetySettings extends StatelessWidget {
                 }),
                 child: const Text('Unblock'),
               ),
+            ),
+        ]),
+        SettingsSection('Restricted people', [
+          if (state.restricted.isEmpty)
+            const ListTile(
+              leading: Icon(Icons.visibility_off_outlined),
+              title: Text('No one'),
+              subtitle: Text(
+                'People you restrict can still message you, but it comes here without a notification. They can’t '
+                'see when you’re online, what you’re doing, or when you’ve read their messages, and aren’t told.',
+              ),
+            ),
+          for (final person in state.restricted)
+            Builder(
+              builder: (context) {
+                final dm = state.restrictedDmWith(person.id);
+                final unread = dm?.unread ?? 0;
+                return ListTile(
+                  leading: Avatar(person.username, size: 32),
+                  title: Text(person.name),
+                  subtitle: Text(
+                    dm == null
+                        ? 'No messages'
+                        : unread > 0
+                        ? '$unread new message${unread == 1 ? '' : 's'}'
+                        : 'Open messages',
+                  ),
+                  // Their DM opens from here (it isn't in your DMs).
+                  onTap: dm == null
+                      ? null
+                      : () {
+                          final navigator = Navigator.of(context);
+                          navigator.popUntil((route) => route.isFirst);
+                          openDm(navigator.context, state, dm);
+                        },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (unread > 0) Badge(label: Text('$unread')),
+                      TextButton(
+                        onPressed: () => state.setRestricted(person.id, false).catchError((Object e) {
+                          if (context.mounted) showError(context, e);
+                        }),
+                        child: const Text('Unrestrict'),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
         ]),
         const _MyReports(),

@@ -15,6 +15,7 @@ import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
+import 'small_picture.dart';
 import 'window_active.dart' show WhileActive;
 
 export 'motion.dart';
@@ -1521,16 +1522,7 @@ class Avatar extends StatelessWidget {
                         builder: (context) {
                           // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
                           // would blend in from its still frame. This swaps at once.
-                          // Decoded at about the size it's shown (fitting in twice that, so one that isn't square
-                          // still covers the circle sharply), not at full size: a big moving picture would keep
-                          // every frame at full size in memory.
-                          final across = (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil();
-                          ImageProvider sized(Uint8List bytes) => ResizeImage(
-                            MemoryImage(bytes),
-                            width: across,
-                            height: across,
-                            policy: ResizeImagePolicy.fit,
-                          );
+                          ImageProvider sized(Uint8List bytes) => smallPicture(context, bytes, size);
                           Widget show(ImageProvider image) => ClipOval(
                             child: Image(
                               image: image,
@@ -1548,7 +1540,10 @@ class Avatar extends StatelessWidget {
                             builder: (context, always, _) {
                               // Isolate each animated picture so its next frame doesn't repaint the whole row.
                               if (always || GifsPlay.of(context)) {
-                                return WhileActive(child: RepaintBoundary(child: show(sized(picture))));
+                                return WhileActive(
+                                  stillWhileScrolling: mobilePictures,
+                                  child: RepaintBoundary(child: show(sized(picture))),
+                                );
                               }
                               // Forget the playing GIF, so next time it plays from the start rather than where it
                               // stopped.

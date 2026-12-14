@@ -1,0 +1,59 @@
+@TestOn('browser')
+library;
+
+import 'dart:async';
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb;
+import 'package:destinova/noise_filter_web.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:livekit_client/livekit_client.dart';
+import 'package:web/web.dart' as web;
+
+void main() {
+  test('a late mic is stopped, settings follow the latest mic and leaving cancels startup', () async {
+    final old = globalContext['destinovaNoise'];
+    addTearDown(() => globalContext['destinovaNoise'] = old);
+    final pending = <Completer<JSObject>>[];
+    final stopped = <JSObject>[];
+    final settings = <int>[];
+    final bridge = JSObject();
+    bridge['start'] = ((JSObject track, JSObject config) {
+      final result = Completer<JSObject>();
+      pending.add(result);
+      return result.future.toJS;
+    }).toJS;
+    bridge['stop'] = ((JSObject track) {
+      stopped.add(track);
+    }).toJS;
+    bridge['set'] = ((JSObject track, JSObject config) {
+      settings.add((config['strength'] as JSNumber).toDartInt);
+    }).toJS;
+    globalContext['destinovaNoise'] = bridge;
+    final filter = newNoiseFilter(strength: 1, chain: {})!;
+    // Only the event listener API is used by MediaStreamTrackWeb.
+    final options = AudioProcessorOptions(
+      track: MediaStreamTrackWeb(web.EventTarget() as web.MediaStreamTrack),
+    );
+    final first = filter.init(options);
+    final second = filter.restart(options);
+    filter.set(strength: 3, chain: {'boost': 2});
+    final current = web.EventTarget();
+    pending[1].complete(current);
+    await second;
+    expect(settings, [3]);
+    final lateTrack = web.EventTarget();
+    pending[0].complete(lateTrack);
+    await first;
+    expect(stopped, [lateTrack]);
+    expect(filter.processedTrack, isNotNull);
+    final third = filter.restart(options);
+    await filter.destroy();
+    final last = web.EventTarget();
+    pending[2].complete(last);
+    await third;
+    expect(stopped, [lateTrack, current, last]);
+    expect(filter.processedTrack, isNull);
+  });
+}

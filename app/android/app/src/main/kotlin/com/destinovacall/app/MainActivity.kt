@@ -18,6 +18,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -42,14 +43,6 @@ class MainActivity : FlutterActivity() {
     override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(active, config)
         if (active) player.show() else player.hide()
-    }
-
-    private var stopThermal: (() -> Unit)? = null
-
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        stopThermal?.invoke()
-        stopThermal = null
-        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
@@ -103,36 +96,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var mobileDisplay: MobileDisplay? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        mobileDisplay?.touch(event.actionMasked)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onPause() {
+        mobileDisplay?.pause()
+        super.onPause()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        mobileDisplay?.close()
+        mobileDisplay = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // Android 10+ delivers changes on the main thread. No polling or wake lock.
         val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/device")
+        mobileDisplay = MobileDisplay(this) { level -> device.invokeMethod("thermal", level) }
         device.setMethodCallHandler { call, result ->
-            if (call.method != "thermal") {
-                result.notImplemented()
-            } else if (Build.VERSION.SDK_INT < 29) {
-                result.success(null)
-            } else {
-                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-                if (stopThermal == null) {
-                    val listener = PowerManager.OnThermalStatusChangedListener { status ->
-                        if (stopThermal != null) device.invokeMethod("thermal", status)
-                    }
-                    runCatching {
-                        power.addThermalStatusListener(listener)
-                        stopThermal = { runCatching { power.removeThermalStatusListener(listener) }; Unit }
-                    }
-                }
-                result.success(runCatching { power.currentThermalStatus }.getOrNull())
-            }
+            if (call.method == "thermal") result.success(mobileDisplay?.heat() ?: 0)
+            else result.notImplemented()
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "watch") {
-                    player.watch(call.arguments as? String)
-                    result.success(null)
-                } else result.notImplemented()
-            }
         val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")
         voice.setMethodCallHandler { call, result ->
             when (call.method) {

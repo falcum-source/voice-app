@@ -25,17 +25,47 @@ final windowShown = ValueNotifier<bool>(true);
 AppLifecycleListener? _listener;
 AppLifecycleState? _state;
 
+bool get _phone =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
+
+// Set by a touch on a phone while the app said it wasn't in front (see [_touched]), until the next real change.
+bool _touchedInFront = false;
+
 void _lifecycle(AppLifecycleState state) {
   _state = state;
-  windowActive.value = state == AppLifecycleState.resumed;
+  _touchedInFront = false;
+  _syncActive();
   _syncShown();
+}
+
+// On a phone "inactive" still means on screen (Control Center or the notifications pulled over it, a call banner, a
+// system sheet), and iPhones were sometimes left there after one went away: every GIF, the snow and the moving
+// profile cards stayed frozen until the app was closed and opened again. Only the background stops them there.
+void _syncActive() {
+  final state = _state;
+  windowActive.value =
+      _touchedInFront ||
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      (_phone && state == AppLifecycleState.inactive);
 }
 
 void _syncShown() {
   final state = _state;
   windowShown.value =
-      (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
+      (_touchedInFront || state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
       !Desktop.covered.value;
+}
+
+// A finger on a phone's screen means the app is in front, whatever the last lifecycle change said: if iOS never sent
+// the one back to "resumed", the first touch gets everything moving again.
+void _touched(PointerEvent event) {
+  if (event is! PointerDownEvent || (windowActive.value && windowShown.value)) return;
+  final now = WidgetsBinding.instance.lifecycleState;
+  if (now != null && now != _state) _state = now;
+  _touchedInFront = true;
+  _syncActive();
+  _syncShown();
 }
 
 /// Keeps [windowActive] and [windowShown] up to date. Called once when the app starts.
@@ -44,6 +74,7 @@ void watchWindowActive() {
     Desktop.watchCovered();
     Desktop.covered.addListener(_syncShown);
   }
+  if (_listener == null && _phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null) _lifecycle(now);
@@ -240,6 +271,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
+        chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -255,6 +287,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
+        chatScrolling.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
@@ -273,7 +306,8 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
+    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    final run = _users > 0 && moving && !(effect && (DeviceHeat.hot || (phone && chatScrolling.value)));
     final reduced = effect && (DeviceHeat.state.value == 1 || EffectBudget.shared.reduced.value);
     final tick = run && displaySync && !reduced;
     final rate = reduced ? math.min(fps, 20) : fps;

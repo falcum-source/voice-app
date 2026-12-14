@@ -56,7 +56,7 @@ test('someone else called applereview keeps their account, and the review accoun
 
 test('admins see when the review account signed in, and from which app', async () => {
   const db = openDatabase(':memory:');
-  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, reviewAccount: ACCOUNT, adminEmails: ['boss@example.com'] }).listen(0);
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, reviewAccount: ACCOUNT, mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (method, path, { token, body, platform } = {}) => {

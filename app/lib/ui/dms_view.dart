@@ -360,6 +360,53 @@ class _MessageRequestBarState extends State<MessageRequestBar> {
   );
 }
 
+/// Above the composer in a DM with someone you restricted: they don't know, and it's undone here.
+class RestrictedBar extends StatefulWidget {
+  const RestrictedBar(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+
+  @override
+  State<RestrictedBar> createState() => _RestrictedBarState();
+}
+
+class _RestrictedBarState extends State<RestrictedBar> {
+  bool busy = false;
+
+  Future<void> _unrestrict() async {
+    final other = widget.dm.other(widget.state.user?.id ?? '');
+    if (other == null) return;
+    setState(() => busy = true);
+    try {
+      await widget.state.setRestricted(other.id, false);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: panelColor,
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Row(
+      children: [
+        const Icon(Icons.visibility_off_outlined, size: 18, color: mutedText),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            'You restricted ${widget.dm.title}. They don’t know, and can’t see when you’re online or have read this.',
+            style: const TextStyle(color: mutedText, fontSize: 13),
+          ),
+        ),
+        TextButton(onPressed: busy ? null : _unrestrict, child: const Text('Unrestrict')),
+      ],
+    ),
+  );
+}
+
 /// The emoji a message without words starts with in the list ("📷 Photo", see `preview` in server/chat.mjs), and the
 /// icon drawn in its place.
 const _attachmentSigns = {
@@ -761,6 +808,23 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
               title: const Text('Profile'),
               onTap: () => Navigator.pop(context, 'profile'),
             ),
+          if (other != null && !state.isRestricted(other.id))
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Restrict'),
+              subtitle: const Text('Their messages go to Restricted, and they won’t know'),
+              onTap: () => Navigator.pop(context, 'restrict'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.close_rounded),
+            title: const Text('Close DM'),
+            onTap: () => Navigator.pop(context, 'close'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: danger),
+            title: const Text('Delete conversation', style: TextStyle(color: danger)),
+            onTap: () => Navigator.pop(context, 'delete'),
+          ),
         ],
       ),
     ),
@@ -772,10 +836,34 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
         state.togglePinDm(dm);
       case 'profile':
         if (other != null) await personMenu(context, state, other);
+      case 'restrict':
+        if (other != null && await confirmRestrict(context, other.name)) await state.setRestricted(other.id, true);
+      case 'close':
+        await _closeDm(context, state, dm);
+      case 'delete':
+        if (await confirm(
+          context,
+          title: 'Delete your conversation with ${dm.title}?',
+          message:
+              'All its messages will be deleted for you, on all your devices. This can’t be undone. '
+              '${dm.title} keeps their copy, and isn’t told.',
+          action: 'Delete',
+        )) {
+          if (context.mounted) await _closeDm(context, state, dm, delete: true);
+        }
     }
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// Closes [dm] (or deletes it for you), leaving the open chat on a phone.
+Future<void> _closeDm(BuildContext context, AppState state, DmChat dm, {bool delete = false}) async {
+  final wasOpen = state.chat?.channelId == dm.channelId;
+  await state.closeDm(dm, delete: delete);
+  if (!context.mounted) return;
+  if (wasOpen && !_isWide(context)) Navigator.of(context).popUntil((route) => route.isFirst);
+  showMessage(context, delete ? 'Conversation deleted' : 'Closed. It comes back when there’s a new message.');
 }
 
 /// A group chat's people and options: tap someone for their card; add friends, rename, or leave.
@@ -824,6 +912,12 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
                 onTap: m.id == me ? null : () => Navigator.pop(context, m),
               ),
             const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.close_rounded),
+              title: const Text('Close group chat'),
+              subtitle: const Text('Hides it from your list until there’s a new message', style: TextStyle(color: mutedText)),
+              onTap: () => Navigator.pop(context, 'close'),
+            ),
             ListTile(
               leading: const Icon(Icons.logout, color: danger),
               title: const Text('Leave group chat', style: TextStyle(color: danger)),
@@ -876,6 +970,8 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
         if (name == null) return;
         await state.api.renameDm(dm.id, name);
         await state.loadDms();
+      case 'close':
+        await _closeDm(context, state, dm);
       case 'leave':
         if (context.mounted &&
             await confirm(

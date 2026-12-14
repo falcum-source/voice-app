@@ -632,7 +632,50 @@ enum StreamOutBridge {
         map["session"] = UUID().uuidString
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
         // for the extension to lay over the screen.
-        for name in ["overlay", "badge", "alertImage"] {
+        // Snapshot each distinct file once. Keep large GIFs and clips out of Flutter's start message.
+        let media = config.deletingLastPathComponent().appendingPathComponent("stream_alerts", isDirectory: true)
+        do {
+          let manager = FileManager.default
+          if manager.fileExists(atPath: media.path) { try manager.removeItem(at: media) }
+          if var alerts = map["alerts"] as? [String: Any], var profiles = alerts["profiles"] as? [String: [String: Any]] {
+            let support = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            try manager.createDirectory(at: media, withIntermediateDirectories: true)
+            for (key, var profile) in profiles {
+              for field in ["image", "audio"] {
+                guard let name = profile[field] as? String else { continue }
+                let original: URL
+                var snapshot = name
+                if name == "ping.wav" {
+                  let asset = FlutterDartProject.lookupKey(forAsset: "assets/sounds/ping.wav")
+                  guard let path = Bundle.main.path(forResource: asset, ofType: nil) else { throw CocoaError(.fileNoSuchFile) }
+                  original = URL(fileURLWithPath: path)
+                } else {
+                  guard name.hasPrefix("stream_alert"), !name.contains("/") else { throw CocoaError(.fileReadInvalidFileName) }
+                  original = support.appendingPathComponent(name)
+                  if field == "audio" {
+                    guard let ext = profile["ext"] as? String, ["mp3", "wav", "m4a"].contains(ext) else {
+                      throw CocoaError(.fileReadInvalidFileName)
+                    }
+                    snapshot += "." + ext
+                  }
+                }
+                let target = media.appendingPathComponent(snapshot)
+                if !manager.fileExists(atPath: target.path) {
+                  try manager.copyItem(at: original, to: target)
+                  if field == "audio" { _ = try AVAudioFile(forReading: target) }
+                }
+                profile[field] = snapshot
+              }
+              profiles[key] = profile
+            }
+            alerts["profiles"] = profiles
+            map["alerts"] = alerts
+          }
+        } catch {
+          result("error: Couldn’t prepare alert media. Check the images and sounds in Alerts.")
+          return
+        }
+        for name in ["overlay", "badge", "verticalOverlay", "verticalBadge"] {
           guard let target = file("stream_\(name).png") else { continue }
           try? FileManager.default.removeItem(at: target)
           if let png = map[name] as? FlutterStandardTypedData, (try? png.data.write(to: target, options: .atomic)) != nil {
@@ -740,6 +783,9 @@ enum StreamOutBridge {
         }
         result(nil)
       case "testAlert":
+        if let target = file("stream_alert_test") {
+          try? (call.arguments as? String ?? "").write(to: target, atomically: true, encoding: .utf8)
+        }
         // A made-up pop-up on the stream (StreamAlerts in the extension listens for this).
         CFNotificationCenterPostNotification(
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "com.destinovacall.app.streamAlertTest" as CFString), nil, nil, true)
@@ -755,12 +801,11 @@ enum StreamOutBridge {
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "iOS_BroadcastRequestStop" as CFString), nil, nil, true)
         result(nil)
       case "status":
-        ReplayExport.refresh()
-        importClips()
-        // {state, at, bitrate?, error?}, or nil before the stream has started.
-        if let status = file("stream_out_status.json"), let data = try? Data(contentsOf: status),
-           let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-          result(map)
+        let status = ReplayRequest.readStatus()
+        ReplayExport.refresh(status: status)
+        if let map = status {
+          if map["clip"] != nil { importClips() }
+          result(map.merging(["exportStatus": ReplayExport.message()]) { _, current in current })
         } else {
           result(nil)
         }

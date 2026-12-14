@@ -174,7 +174,16 @@ Future<Uint8List> stillOf(Uint8List gif) {
 }
 
 Future<Uint8List> _firstFrame(Uint8List gif) async {
-  final codec = await ui.instantiateImageCodec(gif);
+  // Bound the PNG held for a GIF's still frame on phones, including very tall GIFs.
+  final mobile = defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+  final codec = await ui.instantiateImageCodecWithSize(
+    await ui.ImmutableBuffer.fromUint8List(gif),
+    getTargetSize: (w, h) {
+      if (!mobile || max(w, h) <= 512) return ui.TargetImageSize(width: w, height: h);
+      return w >= h ? const ui.TargetImageSize(width: 512) : const ui.TargetImageSize(height: 512);
+    },
+  );
+
   final image = await takeFirstFrame(codec);
   try {
     final png = await image.toByteData(format: ui.ImageByteFormat.png);
