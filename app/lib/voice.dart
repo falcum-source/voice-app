@@ -4861,12 +4861,17 @@ class VoiceController extends ChangeNotifier {
         final track = publication.track;
         if (track == null) continue;
         // A stream's sound plays only while you watch it (see [_applyListening]).
-        final own = publication.source == TrackSource.screenShareAudio
+        final stream = publication.source == TrackSource.screenShareAudio;
+        final own = stream
             ? (streamMuted(person.identity) || !_watching.contains(person.identity)
                   ? 0.0
                   : streamVolumeOf(person.identity))
             : volumeOf(person.identity);
-        unawaited(setTrackVolume(track, own * all).catchError((Object e) => debugPrint('Volume: $e')));
+        // "Voice volume" above 100% (160% to start with on a phone) is for voices. A stream's sound is a game or
+        // music already at full level: boosted, its loud parts were cut off flat (distortion). It still follows the
+        // slider down, and has its own slider.
+        final overall = stream ? min(all, 1.0) : all;
+        unawaited(setTrackVolume(track, own * overall).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }
