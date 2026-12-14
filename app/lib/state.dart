@@ -38,6 +38,17 @@ import 'ui/window_active.dart' show windowActive;
 /// flutter build apk --dart-define=API_URL=https://test.example.com
 const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://destinovacall.com');
 
+/// Saves a volume a moment after its slider last moved, not at every step of the drag (the sound itself changes at
+/// once): each save writes the settings file.
+final _soonTimers = <String, Timer>{};
+void _soon(String key, void Function() save) {
+  _soonTimers.remove(key)?.cancel();
+  _soonTimers[key] = Timer(const Duration(milliseconds: 300), () {
+    _soonTimers.remove(key);
+    save();
+  });
+}
+
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api) {
     // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
@@ -274,7 +285,7 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onVolumesChanged = (volumes) => prefs.setString('userVolumes', jsonEncode(volumes));
+    state.voice.onVolumesChanged = (volumes) => _soon('userVolumes', () => prefs.setString('userVolumes', jsonEncode(volumes)));
     // How loud each person's shared screen plays for you.
     try {
       state.voice.streamVolumes = {
@@ -282,12 +293,12 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onStreamVolumesChanged = (volumes) => prefs.setString('streamVolumes', jsonEncode(volumes));
+    state.voice.onStreamVolumesChanged = (volumes) => _soon('streamVolumes', () => prefs.setString('streamVolumes', jsonEncode(volumes)));
     // People you muted for yourself in voice.
     state.voice.mutedForMe = (prefs.getStringList('mutedForMe') ?? const []).toSet();
     state.voice.onMutedForMeChanged = (ids) => prefs.setStringList('mutedForMe', ids.toList());
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
-    state.voice.onVoiceVolumeChanged = (volume) => prefs.setDouble('voiceVolume', volume);
+    state.voice.onVoiceVolumeChanged = (volume) => _soon('voiceVolume', () => prefs.setDouble('voiceVolume', volume));
     state.voice.outputId = prefs.getString('speakerDevice');
     state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
     state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
@@ -1210,6 +1221,24 @@ class AppState extends ChangeNotifier {
     await applying;
   }
 
+  // A setting is only written when it changed: a slider sends every step, with all the microphone settings each
+  // time, and on Windows each write saves the whole settings file again.
+  Future<void> _keepInt(String key, int value) async {
+    if (_prefs.getInt(key) != value) await _prefs.setInt(key, value);
+  }
+
+  Future<void> _keepBool(String key, bool value) async {
+    if (_prefs.getBool(key) != value) await _prefs.setBool(key, value);
+  }
+
+  Future<void> _keepDouble(String key, double value) async {
+    if (_prefs.getDouble(key) != value) await _prefs.setDouble(key, value);
+  }
+
+  Future<void> _keepString(String key, String value) async {
+    if (_prefs.getString(key) != value) await _prefs.setString(key, value);
+  }
+
   Future<void> setMicProcessing(MicProcessing next) async {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
     final applying = voice.setProcessing(next);
@@ -1217,25 +1246,25 @@ class AppState extends ChangeNotifier {
     // Fixed in the phone and Windows apps for now: keep the person's own choice saved for when it's a setting again.
     // Windows and Android still choose their noise removal.
     if (!noiseLocked) {
-      await _prefs.setInt('noiseStrength', next.noiseStrength);
-      await _prefs.setBool('noiseSuppression', next.noiseSuppression);
+      await _keepInt('noiseStrength', next.noiseStrength);
+      await _keepBool('noiseSuppression', next.noiseSuppression);
     }
-    if (!(noiseLocked && isIOS)) await _prefs.setInt('noiseEngine', next.noiseEngine);
-    await _prefs.setBool('autoGain.v2', next.autoGain);
-    await _prefs.setDouble('micVolume', next.inputVolume);
-    await _prefs.setDouble('micLevelTarget', next.levelTarget);
-    await _prefs.setDouble('micLevelMax', next.levelMax);
-    await _prefs.setDouble('micGate', next.gate);
-    await _prefs.setBool('micEq', next.eq);
-    await _prefs.setDouble('micEqLow', next.eqLow);
-    await _prefs.setDouble('micEqMid', next.eqMid);
-    await _prefs.setDouble('micEqHigh', next.eqHigh);
-    await _prefs.setBool('micCompressor', next.compressor);
-    await _prefs.setDouble('micCompThreshold', next.compThreshold);
-    await _prefs.setDouble('micCompRatio', next.compRatio);
-    await _prefs.setString('micLevelProfile', next.autoGainProfile.name);
-    await _prefs.setString('micEqProfile', next.eqProfile.name);
-    await _prefs.setString('micCompProfile', next.compProfile.name);
+    if (!(noiseLocked && isIOS)) await _keepInt('noiseEngine', next.noiseEngine);
+    await _keepBool('autoGain.v2', next.autoGain);
+    await _keepDouble('micVolume', next.inputVolume);
+    await _keepDouble('micLevelTarget', next.levelTarget);
+    await _keepDouble('micLevelMax', next.levelMax);
+    await _keepDouble('micGate', next.gate);
+    await _keepBool('micEq', next.eq);
+    await _keepDouble('micEqLow', next.eqLow);
+    await _keepDouble('micEqMid', next.eqMid);
+    await _keepDouble('micEqHigh', next.eqHigh);
+    await _keepBool('micCompressor', next.compressor);
+    await _keepDouble('micCompThreshold', next.compThreshold);
+    await _keepDouble('micCompRatio', next.compRatio);
+    await _keepString('micLevelProfile', next.autoGainProfile.name);
+    await _keepString('micEqProfile', next.eqProfile.name);
+    await _keepString('micCompProfile', next.compProfile.name);
     await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
