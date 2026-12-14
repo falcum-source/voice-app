@@ -101,7 +101,8 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
   )`);
   const q = {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox`),
+      ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox,
+        created_at = excluded.created_at`),
     remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
     // An account's newest ten devices get its notifications (each one is a request to Apple for every notification).
     trim: db.prepare(`DELETE FROM push_devices WHERE user_id = ? AND token NOT IN

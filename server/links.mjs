@@ -244,12 +244,16 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   function tagsOf(head, lower, name) {
     const tags = [];
     const open = '<' + name;
-    for (let at = lower.indexOf(open); at !== -1 && tags.length < 400; at = lower.indexOf(open, at + open.length)) {
-      if (/\w/.test(lower[at + open.length] ?? '')) continue; // <metadata>, <linker>
+    let from = 0;
+    while (tags.length < 400) {
+      const at = lower.indexOf(open, from);
+      if (at === -1) break;
+      from = at + open.length;
+      if (/\w/.test(lower[from] ?? '')) continue; // <metadata>, <linker>
       const end = lower.indexOf('>', at);
       if (end === -1) break;
       if (end - at <= 4000) tags.push(head.slice(at, end + 1));
-      at = end;
+      from = end + 1; // the next tag may start right here (a page with no line breaks)
     }
     return tags;
   }
@@ -262,7 +266,9 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   }
   function readPage(html, base) {
     const head = html.slice(0, (html.search(/<body[\s>]/i) + 1 || html.length + 1) - 1 + 2000);
-    const lower = head.toLowerCase();
+    // Only A-Z: lower-casing everything changes the length of some letters (İ), and the places found in one
+    // would no longer be the same places in the other.
+    const lower = head.replace(/[A-Z]+/g, c => c.toLowerCase());
     const meta = {};
     const links = tagsOf(head, lower, 'link');
     for (const tag of tagsOf(head, lower, 'meta')) {

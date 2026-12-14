@@ -190,3 +190,32 @@ test('uploads that are never sent run into a limit', async () => {
   }
   assert.deepEqual(statuses, [...Array(40).fill(200), 429, 429]);
 });
+
+test('a page with no line breaks, or with letters that change length in lower case, still gives its card', async t => {
+  const page = http.createServer((req, res) => res.setHeader('content-type', 'text/html; charset=utf-8').end(req.url === '/tight'
+    ? '<html><head><meta property="og:title" content="Tight"><meta property="og:description" content="all there"><meta property="og:site_name" content="Site"></head><body>'
+    : '<html><head><meta name="x" content="İİİİİİİİİİ"><title>İstanbul</title><meta property="og:description" content="şehir"></head><body>'));
+  await new Promise(resolve => page.listen(0, '127.0.0.1', resolve));
+  t.after(() => page.close());
+  const links = createLinks({ allowPrivate: true });
+  const tight = await links.preview(`http://127.0.0.1:${page.address().port}/tight`);
+  assert.equal(tight.title, 'Tight');
+  assert.equal(tight.description, 'all there');
+  assert.equal(tight.site, 'Site');
+  const turkish = await links.preview(`http://127.0.0.1:${page.address().port}/tr`);
+  assert.equal(turkish.title, 'İstanbul');
+  assert.equal(turkish.description, 'şehir');
+});
+
+test('one person can change network between asking for a sign-up code and typing it', async () => {
+  const email = 'roaming@example.com';
+  sent.length = 0;
+  await api('POST', '/api/signup', { ip: '2001:db8:1:1::1', body: { email, username: 'roaming', password: 'my-password-1' } });
+  const done = await api('POST', '/api/signup/verify', { ip: '10.9.0.1', body: { email, code: codeIn(sent.at(-1)) } });
+  assert.equal(done.status, 200);
+});
+
+test('odd input is refused, not a server error', async () => {
+  assert.equal((await api('POST', '/api/login', { body: { login: { toString: 1 }, password: { valueOf: 2 } } })).status, 401);
+  assert.equal((await fetch(base + '/api/channels/%ff/messages')).status, 400);
+});

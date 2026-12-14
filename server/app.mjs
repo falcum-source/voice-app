@@ -117,7 +117,14 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
     let expired = 0;
     while (expired < recent.length && t - recent[expired] >= windowMs) expired++;
     if (expired) recent.splice(0, expired);
-    if (recent.length >= limit) return next(new ApiError(429, 'Too many attempts. Wait a minute and try again.'));
+    if (recent.length >= limit) {
+      // How long until the oldest one counted no longer does.
+      const wait = Math.max(1, Math.ceil((windowMs - (t - recent[0])) / 1000));
+      _res?.set?.('retry-after', String(wait));
+      const minutes = Math.ceil(wait / 60);
+      return next(new ApiError(429, minutes <= 1 ? 'Too many attempts. Wait a minute and try again.'
+        : `Too many attempts. Try again in ${minutes >= 50 ? 'an hour' : `${minutes} minutes`}.`));
+    }
     recent.push(t);
     // Newest last, so when there are too many keys the ones longest unused go first: never everyone's at once
     // (which would hand anyone past their limit a fresh start).
@@ -165,7 +172,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const loose = Math.max(1, attemptsPerMinute / 10, (messagesPer10s ?? 0) / 6);
   // Everything one address asks for, signed in or not: far above a house or school full of people using the app, far
   // below what it takes to slow the server down for everyone else.
-  app.use(limiter(12000 * loose, 60e3));
+  // Pictures asked for a few KB at a time (see pieces.mjs) are hundreds of requests each: counted on their own.
+  const perAddress = limiter(12000 * loose, 60e3), piecesPerAddress = limiter(60000 * loose, 60e3);
+  app.use((req, res, next) => ((req.method === 'GET' || req.method === 'HEAD') && req.headers.range ? piecesPerAddress
+    : perAddress)(req, res, next));
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -180,7 +190,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       next();
     });
   }
-  app.use(express.json({ limit: '32kb' }));
+  // `toString` and `valueOf` are left out of what's sent: an object carrying its own would make every String(...) of
+  // it throw (a 500 and a stack trace in the log for each request).
+  app.use(express.json({ limit: '32kb', reviver: (key, value) => (key === 'toString' || key === 'valueOf' ? undefined : value) }));
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
@@ -816,8 +828,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const each = (limit, windowMs) => limiter(Math.round(limit * loose), windowMs, mine);
   const everything = each(3000, 60e3);
   const changes = each(240, 60e3);
-  const pieceBudget = each(6000, 60e3);
-  const manage = each(120, 600e3); // setting a server up: channels, rooms, roles, settings (one budget for all of them)
+  const pieceBudget = each(30000, 60e3);
+  const manage = each(300, 600e3); // setting a server up: channels, rooms, roles, settings (one budget for all of them)
   const moderate = each(40, 60e3); // kick, ban, mute, move, disconnect
   const voiceMoves = each(40, 60e3);
   const callMoves = each(20, 60e3);
@@ -858,7 +870,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     'POST /api/rooms/:roomId/soundboard': each(30, 60e3),
     'POST /api/dms/:chatId/call/token': callMoves, 'POST /api/dms/:chatId/call/joined': callMoves,
     'POST /api/dms/:chatId/call/left': callMoves, 'POST /api/dms/:chatId/call/decline': callMoves,
-    'POST /api/phone-link': each(90, 60e3), 'POST /api/phone-link/left': each(30, 60e3),
+    'POST /api/phone-link': each(300, 60e3), 'POST /api/phone-link/left': each(30, 60e3),
     'POST /api/messages/:messageId/pin': each(10, 60e3), 'POST /api/messages/:messageId/react': each(30, 10e3),
     'POST /api/channels/:channelId/typing': each(20, 10e3), 'POST /api/channels/:channelId/read': each(120, 60e3),
     'POST /api/read-all': each(12, 60e3), 'PUT /api/channels/:channelId/follow': each(30, 60e3),
@@ -872,7 +884,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     'DELETE /api/me/spotify': each(30, 600e3), 'DELETE /api/me/avatar': each(30, 600e3), 'DELETE /api/me/banner': each(30, 600e3),
     'DELETE /api/me/profile-saves/:id': each(60, 600e3), 'POST /api/me/export': each(10, 3600e3),
   }));
-  // Requests that wait for something to change (every one has a `mark`): how many one account holds open at once.
+  // Requests that wait for something to change (every one has a `mark`, or is /api/live): how many one account holds open at once.
   // An app holds a handful; without a cap, one account could hold thousands of connections open.
   const MAX_WAITS = Math.round(40 * loose);
   const waits = new Map(); // user id → how many are open
@@ -880,12 +892,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const check = limit => { let refused; limit(req, res, error => { refused = error; }); return refused; };
     const path = typeof req.route?.path === 'string' ? req.route.path : null;
     // Pictures and uploads in pieces of a few KB (see pieces.mjs) are many small requests: a budget of their own.
-    const piece = Boolean(req.headers.range) || path === '/api/uploads/:id';
+    // HEAD runs the GET handler, so it counts as one.
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const piece = (method === 'GET' && Boolean(req.headers.range)) || path === '/api/uploads/:id';
     let refused = check(piece ? pieceBudget : everything);
-    if (!refused && !piece && req.method !== 'GET' && req.method !== 'HEAD') refused = check(changes);
-    const own = !refused && path && budgets.get(`${req.method} ${path}`);
+    // (Away and back has its own limit: apps out there say it again at every key press once it's been refused, and
+    // that mustn't use up what's left for sending messages.)
+    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away') refused = check(changes);
+    const own = !refused && path && budgets.get(`${method} ${path}`);
     if (own) refused = check(own);
-    if (!refused && req.method === 'GET' && req.query?.mark != null) {
+    if (!refused && method === 'GET' && (req.query?.mark != null || path === '/api/live')) {
       const id = req.user.id;
       const open = waits.get(id) ?? 0;
       if (open >= MAX_WAITS) return new ApiError(429, 'Too many attempts. Wait a minute and try again.');
@@ -1642,10 +1658,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // don't stop someone with many addresses from guessing a 6-digit code, or from filling a stranger's inbox.
   const emailKey = req => 'email:' + String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
   const perEmail = perHour => limiter(Math.round(perHour * Math.max(1, attemptsPerMinute / 10)), 3600e3, emailKey);
-  const codeSendLimit = perEmail(6);
-  const codeGuessLimit = perEmail(15);
-  // Where each sign-up code was asked from: only that address can finish the sign-up, so someone who knows your email
-  // can't sign up over yours while you're typing the code and end up with an account of yours under their password.
+  // Each kind on its own, so someone asking for sign-up codes for your email doesn't use up your password resets.
+  const signupSendLimit = perEmail(6), forgotSendLimit = perEmail(6);
+  const signupGuessLimit = perEmail(15), resetGuessLimit = perEmail(15);
+  // Codes asked for from one wider network (an IPv6 /48: one customer usually gets that many addresses, and
+  // `sendLimit` only looks at the /64), and by everyone together: each one is an email this server sends.
+  const networkKey = ip => { const key = addressKey(ip); return key.includes(':') ? key.split(':').slice(0, 3).join(':') : key; };
+  const networkSendLimit = limiter(Math.max(20, attemptsPerMinute * 2), 10 * 60e3, req => networkKey(req.ip));
+  // Counted only for emails really sent (after everything else is checked), so requests that send nothing can't
+  // use it up for everyone.
+  const mailed = [];
+  const mayMail = () => {
+    while (mailed.length && now() - mailed[0] >= 3600e3) mailed.shift();
+    if (mailed.length >= 1000 * loose) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
+    mailed.push(now());
+  };
+  const codeSends = [networkSendLimit];
+  // Where each sign-up code was asked from. When two different networks ask for the same email while a code is out,
+  // only the one that asked last can finish: someone who knows your email can't sign up over yours while you're
+  // typing the code and leave you with an account under their password. One person alone can change network (Wi-Fi
+  // to mobile data, IPv6 to IPv4) between asking and typing the code.
   const signupFrom = new Map();
   const validEmail = value => {
     const email = text(value, { min: 3, max: 254, name: 'Email' }).toLowerCase();
@@ -1668,7 +1700,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return password;
   };
 
-  app.post('/api/signup', signLimit, sendLimit, codeSendLimit, route(async req => {
+  app.post('/api/signup', signLimit, sendLimit, codeSends, signupSendLimit, route(async req => {
     const email = validEmail(req.body.email);
     const username = validName(req.body.username);
     const password = validPassword(req.body.password);
@@ -1687,11 +1719,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
+    mayMail();
     const code = newCode();
     q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
     for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
+    const before = signupFrom.get(email);
+    const from = addressKey(req.ip);
     signupFrom.delete(email);
-    signupFrom.set(email, { ip: req.ip, until: now() + CODE_MINUTES * 60e3 });
+    signupFrom.set(email, { from, mixed: Boolean(before && before.until > now() && (before.mixed || before.from !== from)),
+      until: now() + CODE_MINUTES * 60e3 });
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -1704,11 +1740,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { verify: true, email };
   }));
 
-  app.post('/api/signup/verify', signLimit, codeGuessLimit, route(async req => {
+  app.post('/api/signup/verify', signLimit, signupGuessLimit, route(async req => {
     const email = String(req.body.email ?? '').trim().toLowerCase();
     const pending = q.pending.get(email);
     const from = signupFrom.get(email);
-    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS || (from && from.ip !== req.ip)) {
+    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS || (from?.mixed && from.from !== addressKey(req.ip))) {
       fail(400, 'That code has expired. Go back and send a new one.');
     }
     if (!codeMatches(req.body.code, pending.code_hash)) {
@@ -1728,13 +1764,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // Forgotten password: a code by email, then a new password. Always answers the same, so it can't be used to
   // find out who has an account.
-  app.post('/api/password/forgot', signLimit, sendLimit, codeSendLimit, route(async req => {
+  app.post('/api/password/forgot', signLimit, sendLimit, codeSends, forgotSendLimit, route(async req => {
     if (!mail.ready) fail(503, 'Password reset isn’t available yet.');
     const email = validEmail(req.body.email);
     const user = q.userByEmail.get(email);
     if (user) {
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
+      mayMail();
       // SMTP latency should not reveal whether the address has an account.
       void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
@@ -1744,7 +1781,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { sent: true };
   }));
 
-  app.post('/api/password/reset', signLimit, codeGuessLimit, route(async req => {
+  app.post('/api/password/reset', signLimit, resetGuessLimit, route(async req => {
     const email = String(req.body.email ?? '').trim().toLowerCase();
     const user = email && q.userByEmail.get(email);
     const reset = user && q.reset.get(user.id);
@@ -1816,8 +1853,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const noAccountPassword = hashPassword(randomBytes(16).toString('hex'));
   // Guesses at one account's password, from however many addresses: 30 in ten minutes.
   const loginLimit = limiter(Math.round(30 * Math.max(1, attemptsPerMinute / 10)), 600e3,
-    req => 'login:' + String(req.body?.login ?? '').trim().toLowerCase().slice(0, 254));
-  app.post('/api/login', signLimit, loginLimit, route(async req => {
+    req => loginKey(req) + '|' + addressKey(req.ip));
+  // By account where there is one, so its email and its name#tag don't each get their own guesses.
+  const loginKey = req => {
+    const login = String(req.body?.login ?? '').trim();
+    const user = login && q.userByLogin.get(login.toLowerCase(), login);
+    return 'login:' + (user ? user.id : login.toLowerCase().slice(0, 254));
+  };
+  // From everywhere together it's much roomier: a stranger guessing at your name from a few addresses mustn't be
+  // able to keep you from signing in.
+  const loginLimitAll = limiter(Math.round(300 * Math.max(1, attemptsPerMinute / 10)), 600e3, loginKey);
+  app.post('/api/login', signLimit, loginLimit, loginLimitAll, route(async req => {
     const login = String(req.body.login ?? '').trim();
     const password = String(req.body.password ?? '');
     let user = login && q.userByLogin.get(login.toLowerCase(), login);
@@ -1940,7 +1986,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     streams.delete(req.user.id);
     linked.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
-      ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id))]);
+      ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
+      // And out of any call they were in: the pass for it would otherwise work for hours yet.
+      ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
   }));
 
   // ---------- Profile pictures ----------
@@ -3409,6 +3457,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.get('/api/dms/:chatId/keys', auth, route(req => keyState(memberChat(req).id, req.user.id)));
   // A new version of a conversation's key, locked for each person in it (all of them, each with their current
   // public key). Two apps making one at the same moment: the second is told to use the first's.
+  const rekeyed = new Map(); // conversation id → when it got a new key without needing one
   app.post('/api/dms/:chatId/keys', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
     const group = memberChat(req);
     const version = Number(req.body.version);
@@ -3416,6 +3465,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       const state = keyState(group.id, req.user.id);
       if (version !== state.version + 1) fail(409, 'Someone just changed this conversation’s key. Try again.');
+      // A new key when nothing changed (the app only makes one when the people or their keys did): a few an hour per
+      // conversation, or one member could pile up versions the others then have to keep.
+      if (!state.stale) {
+        const t = now();
+        const recent = (rekeyed.get(group.id) ?? []).filter(at => t - at < 3600e3);
+        if (recent.length >= 3) fail(429, 'Too many attempts. Wait a minute and try again.');
+        recent.push(t);
+        if (rekeyed.size > 5000) rekeyed.clear();
+        rekeyed.set(group.id, recent);
+      }
       if (state.members.some(m => !m.publicKey)) fail(400, 'Not everyone here can use encryption yet.');
       const byUser = new Map(given.map(k => [String(k?.userId), k]));
       if (byUser.size !== given.length || byUser.size !== state.members.length) fail(409, 'The people here have changed. Try again.');
@@ -4177,7 +4236,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     // The channel people joining with the invite open in ({ inviteChannelId }: a public text channel, or null).
     if ('inviteChannelId' in req.body) {
-      const id = req.body.inviteChannelId == null || req.body.inviteChannelId === '' ? null : String(req.body.inviteChannelId);
+      const id = (req.body.inviteChannelId == null ? null : String(req.body.inviteChannelId)) || null;
       const picked = id && rq.channelOf.get(id, group.id);
       if (id && !picked) fail(404, 'That text channel was not found.');
       if (id && !chat.isPublic(id, group.id)) fail(400, 'Pick a channel everyone can see: new people can’t open a private one.');
@@ -5082,7 +5141,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Per user, and for everyone together, so Google doesn't start refusing the server's address.
   translator.routes(app, { auth, route, fail, limit: [limiter(30, 60e3, req => req.user.id), limiter(600, 60e3, () => 'all')] });
   // ---------- /search: Critical Ops players (see cops.mjs) ----------
-  cops.routes(app, { auth, route, fail, limit: limiter(10, 60e3, req => req.user.id) });
+  cops.routes(app, { auth, route, fail, limit: [limiter(10, 60e3, req => req.user.id), limiter(50, 60e3, () => 'all')] });
 
   // ---------- Favourite GIFs, in folders you name ----------
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
@@ -5804,6 +5863,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (error instanceof ApiError) return res.status(error.status).json({ ...error.extra, error: error.message });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
+    // A badly escaped address (/api/channels/%ff/messages).
+    if (error instanceof URIError || error.status === 400) return res.status(400).json({ error: 'That address isn’t valid.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });

@@ -1457,7 +1457,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         name = fileName(req.query.name);
         // The name shows in the chat like a message's words: the server's rules for words and links hold for it too.
         allowedWords(group, name, null, req.user.id, channel.id);
-        allowedLinks(group, req.user.id, name, null);
+        // Without its ending: "clip.mov" and "archive.zip" look like web addresses, and aren't.
+        allowedLinks(group, req.user.id, name.replace(/(\.[A-Za-z0-9]{1,8})+$/, ''), null);
       }
       else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
       else fail(400, 'That encrypted file name isn’t valid.');

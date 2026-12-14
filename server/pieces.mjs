@@ -16,6 +16,8 @@ const MAX_UPLOAD_BYTES = 300 * 1024 * 1024; // above every upload limit; each ro
 const MAX_PIECE_BYTES = 64 * 1024;
 const LARGE_PIECE_BYTES = 512 * 1024;
 const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
+const UPLOAD_LIFE_MS = 6 * 3600e3; // nor one still going this long after it started, however it's kept alive
+const OPEN_BYTES_EVERYONE = 12 * 1024 * 1024 * 1024; // all open uploads together: the disk isn't endless
 const OPEN_PER_SIGN_IN = 8;
 // And for one account over all its sign-ins (signing in again and again doesn't give more room).
 const OPEN_PER_ACCOUNT = 16;
@@ -47,13 +49,14 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
   function owned(req, id) {
     const upload = uploads.get(id);
     if (!upload || upload.authorization !== owner(req)) return;
-    if (now() - upload.at > UPLOAD_MS) {
+    if (old(upload)) {
       drop(id);
       return;
     }
     return upload;
   }
 
+  const old = upload => now() - upload.at > UPLOAD_MS || now() - (upload.started ?? upload.at) > UPLOAD_LIFE_MS;
   const drop = id => {
     const upload = uploads.get(id);
     if (!upload) return;
@@ -62,7 +65,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
   };
   const timer = setInterval(() => {
     sweep();
-    for (const [id, upload] of uploads) if (now() - upload.at > UPLOAD_MS) drop(id);
+    for (const [id, upload] of uploads) if (old(upload)) drop(id);
   }, 600e3);
   timer.unref?.();
 
@@ -113,7 +116,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       let open = 0;
       for (const [id, u] of uploads) {
         if (u.authorization !== authorization) continue;
-        if (now() - u.at > UPLOAD_MS) {
+        if (old(u)) {
           drop(id);
           continue;
         }
@@ -132,14 +135,18 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
         open++;
       }
       if (open >= OPEN_PER_SIGN_IN) fail(429, 'Too many uploads at once. Wait for one to finish.');
-      let mine = 0, bytes = size;
-      for (const u of uploads.values()) if (u.user === req.user.id) { mine++; bytes += u.size; }
+      let mine = 0, bytes = size, everyone = size;
+      for (const u of uploads.values()) {
+        everyone += u.size;
+        if (u.user === req.user.id) { mine++; bytes += u.size; }
+      }
       if (mine >= OPEN_PER_ACCOUNT || bytes > OPEN_BYTES_PER_ACCOUNT) fail(429, 'Too many uploads at once. Wait for one to finish.');
+      if (everyone > OPEN_BYTES_EVERYONE) fail(503, 'Lots of uploads right now. Try again in a minute.');
       const id = randomBytes(16).toString('base64url');
       const path = join(dir, `upload-${id}.part`);
       const fd = openSync(path, 'wx', 0o600);
       try { ftruncateSync(fd, size); } finally { closeSync(fd); }
-      uploads.set(id, { path, size, piece, resume, offset: 0, got: new Map(), authorization, user: req.user.id, at: now() });
+      uploads.set(id, { path, size, piece, resume, offset: 0, got: new Map(), authorization, user: req.user.id, at: now(), started: now() });
       return resume ? { id, piece, offset: 0 } : { id, piece: MAX_PIECE_BYTES };
     }));
 

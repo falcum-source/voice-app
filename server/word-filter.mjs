@@ -49,7 +49,7 @@ function entriesFor(words) {
   return entries;
 }
 // Letters, digits and _ of any language count as part of a word.
-const wordChar = /[\p{L}\p{N}_]/u;
+const wordChar = /[\p{L}\p{N}\p{M}_]/u;
 const charBefore = (text, at) => {
   if (at <= 0) return '';
   const low = text.charCodeAt(at - 1);

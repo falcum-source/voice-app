@@ -10,6 +10,8 @@ const EVENTS = { seen: 'onload', clicked: 'onclick', sent: 'onsent' };
 
 export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } = {}) {
   const cache = new Map(); // query|offset → { at, answer }
+  const asked = []; // when GIPHY was asked, this past hour
+  const PER_HOUR = 90;
   const pings = new Map(); // GIF id → GIPHY's ping links { onload, onclick, onsent }, from the searches
 
   // GIPHY's answer as the app needs it: a small moving preview for the grid, and the link to send.
@@ -35,6 +37,12 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     const key = `${query.toLowerCase()}|${offset}`;
     const kept = cache.get(key);
     if (kept && now() - kept.at < CACHE_MS) return kept.answer;
+    // Everyone's new searches together stay under what the key allows in an hour, so one person searching for
+    // nonsense can't use it all up at once: the rest wait a little instead of the picker stopping for the hour.
+    while (asked.length && now() - asked[0] >= 3600e3) asked.shift();
+    const lately = asked.filter(at => now() - at < 600e3).length;
+    if (asked.length >= PER_HOUR || lately >= PER_HOUR / 3) throw Object.assign(new Error('GIPHY limit'), { busy: true });
+    asked.push(now());
     const params = new URLSearchParams({ api_key: apiKey, limit: String(PAGE), offset: String(offset), rating: 'pg-13' });
     if (query) params.set('q', query);
     const res = await fetchImpl(`https://api.giphy.com/v1/gifs/${query ? 'search' : 'trending'}?${params}`,

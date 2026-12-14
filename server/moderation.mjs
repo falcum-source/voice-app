@@ -435,10 +435,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       const day = Math.floor(now() / 864e5);
       const hides = childHides.get(req.user.id);
       const hidesToday = hides?.day === day ? hides.n : 0;
+      // The evidence is kept every time, whatever the count: the sender deleting the message mustn't destroy it.
+      if (category === 'child' && message && !message.deleted && message.picture_id) await keepMedia(id, message);
       if (category === 'child' && message && !message.deleted && message.picture_id && hidesToday < 3) {
         if (childHides.size > 5000) childHides.clear();
         childHides.set(req.user.id, { day, n: hidesToday + 1 });
-        await keepMedia(id, message);
         const still = q.message.get(message.id);
         if (still && !still.deleted) removeMessage(still);
         q.hold.run(id);

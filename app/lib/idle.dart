@@ -30,10 +30,14 @@ class _IdleWatcher {
   final AppState state;
   DateTime _lastInput = DateTime.now();
   bool _background = false;
+  DateTime _saidHere = DateTime(0);
 
   void _here() {
     _lastInput = DateTime.now();
-    if (state.away) unawaited(state.setAway(false));
+    // Not at every key press when the server didn't hear it: once every ten seconds is enough.
+    if (!state.away || DateTime.now().difference(_saidHere) < const Duration(seconds: 10)) return;
+    _saidHere = DateTime.now();
+    unawaited(state.setAway(false));
   }
 
   // On a phone, the app going to the background is stepping away (it may not get to run for long once it's there);
