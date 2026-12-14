@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:destinova/stream_overlay.dart';
 import 'package:destinova/stream_out.dart';
+import 'package:destinova/ui/scene_canvas.dart';
 import 'package:destinova/ui/stream_overlay_editor.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -188,6 +189,43 @@ void main() {
     await tester.tap(find.text('Scene 1'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Show source'), findsOneWidget);
+  });
+
+  testWidgets('streaming both shows the wide and vertical previews side by side, the same height', (tester) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => dir.path,
+    );
+    await tester.runAsync(() async {
+      await StreamOverlay.instance.folder();
+    });
+    var switched = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: StreamLayoutPanel(
+            scene: StreamOverlay.instance,
+            beside: StreamOverlay.portrait,
+            onBeside: () => switched = true,
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final canvases = find.byType(SceneCanvas);
+    expect(canvases, findsNWidgets(2));
+    final wide = tester.getRect(canvases.at(0)), vertical = tester.getRect(canvases.at(1));
+    expect(wide.right, lessThan(vertical.left));
+    expect(wide.height, closeTo(vertical.height, 1));
+    expect(find.text('Vertical · tap to edit'), findsOneWidget);
+    await tester.tap(canvases.at(1));
+    expect(switched, isTrue);
   });
 
   test('the screen is a source: always in the first scene, movable, hideable and stretched back', () async {

@@ -28,9 +28,13 @@ class StreamOverlayEditor extends StatelessWidget {
 
 /// The layout's preview and its buttons, also at the top of Settings → Stream to Twitch or YouTube.
 class StreamLayoutPanel extends StatefulWidget {
-  const StreamLayoutPanel({super.key, this.scene});
+  const StreamLayoutPanel({super.key, this.scene, this.beside, this.onBeside});
 
   final StreamOverlay? scene;
+  // The other layout when streaming wide and vertical together: its preview sits next to this one, at the same
+  // height (wide on the left), and tapping it edits that one instead.
+  final StreamOverlay? beside;
+  final VoidCallback? onBeside;
 
   @override
   State<StreamLayoutPanel> createState() => _StreamLayoutPanelState();
@@ -68,8 +72,10 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     _lastStream = _streamControls;
     StreamOut.instance.addListener(_streamChanged);
     overlay.addListener(_changed);
+    widget.beside?.addListener(_changed);
     () async {
       await overlay.load();
+      await widget.beside?.load();
       await StreamAlerts.instance.load();
       folder = (await overlay.folder()).path;
       _changed();
@@ -82,6 +88,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     TwitchAccount.instance.removeListener(_changed);
     StreamOut.instance.removeListener(_streamChanged);
     overlay.removeListener(_changed);
+    widget.beside?.removeListener(_changed);
     super.dispose();
   }
 
@@ -568,6 +575,80 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
     return child;
   }
 
+  Widget _background(StreamOverlay scene) => scene.source('screen') != null
+      ? const ColoredBox(color: Colors.black)
+      : const DecoratedBox(
+          decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)])),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18)),
+              ),
+            ),
+          ),
+        );
+
+  // This scene's preview, with the other layout's next to it at the same height when there is one.
+  Widget _withBeside(Widget canvas) {
+    final other = widget.beside;
+    if (other == null) return canvas;
+    final otherPreview = GestureDetector(
+      onTap: widget.onBeside,
+      child: Opacity(
+        opacity: .6,
+        child: AbsorbPointer(
+          child: AspectRatio(
+            aspectRatio: other.aspect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SceneCanvas(
+                items: other.items.where((source) => source.visible).toList(),
+                selected: null,
+                onSelect: (_) {},
+                onSave: () {},
+                buildLayer: _item,
+                background: _background(other),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    Widget labelled(Widget child, String label, {required bool editing}) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        child,
+        const SizedBox(height: 4),
+        Text(
+          editing ? label : '$label · tap to edit',
+          textAlign: TextAlign.center,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            color: editing ? null : mutedText,
+            fontWeight: editing ? FontWeight.w700 : null,
+          ),
+        ),
+      ],
+    );
+    final mine = labelled(canvas, overlay.vertical ? 'Vertical' : 'Wide', editing: true);
+    final theirs = labelled(otherPreview, other.vertical ? 'Vertical' : 'Wide', editing: false);
+    // Widths in proportion to the aspect ratios, so both previews are the same height.
+    final wideFirst = !overlay.vertical;
+    final (left, right) = wideFirst ? (mine, theirs) : (theirs, mine);
+    final (leftAspect, rightAspect) = wideFirst ? (overlay.aspect, other.aspect) : (other.aspect, overlay.aspect);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(flex: (leftAspect * 1000).round(), child: left),
+        const SizedBox(width: 8),
+        Expanded(flex: (rightAspect * 1000).round(), child: right),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = selected != null && overlay.items.contains(selected) ? selected : null;
@@ -617,27 +698,20 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           ),
           const SizedBox(height: 8),
         ],
-        AspectRatio(
-          aspectRatio: overlay.aspect,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: SceneCanvas(
-              items: overlay.items.where((source) => source.visible).toList(),
-              selected: item,
-              onSelect: (layer) => setState(() => selected = layer),
-              onSave: overlay.save,
-              buildLayer: _item,
-              // A scene with the screen as a source shows black around it, as the stream does.
-              background: overlay.source('screen') != null
-                  ? const ColoredBox(color: Colors.black)
-                  : const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)]),
-                      ),
-                      child: Center(
-                        child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18)),
-                      ),
-                    ),
+        _withBeside(
+          AspectRatio(
+            aspectRatio: overlay.aspect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SceneCanvas(
+                items: overlay.items.where((source) => source.visible).toList(),
+                selected: item,
+                onSelect: (layer) => setState(() => selected = layer),
+                onSave: overlay.save,
+                buildLayer: _item,
+                // A scene with the screen as a source shows black around it, as the stream does.
+                background: _background(overlay),
+              ),
             ),
           ),
         ),
