@@ -211,11 +211,24 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       if (out.replayEnabled && isAndroid)
         AppSwitchTile(
           title: const Text('Floating clip button'),
-          subtitle: Text(out.clipBubble && !out.bubbleAllowed
-              ? 'Allow “Display over other apps” for Destinova, then come back.'
-              : 'A small button over your game: tap to save a replay, drag to move. It shows in the video.'),
+          subtitle: Text(!out.clipBubble
+              ? 'Off: save replays from the notification instead.'
+              : out.bubbleAllowed
+                  ? 'A small button over your game: tap to save a replay, drag to move. It shows in the video.'
+                  : 'Needs “Display over other apps” for Destinova. Until then, use the notification.'),
           value: out.clipBubble,
           onChanged: (value) => out.setClipBubble(value),
+        ),
+      if (out.replayEnabled && isAndroid && out.clipBubble && !out.bubbleAllowed)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: TextButton(
+              onPressed: () => out.checkBubble(ask: true),
+              child: const Text('Allow display over other apps'),
+            ),
+          ),
         ),
       AppSwitchTile(
         title: const Text('Record the full session'),
