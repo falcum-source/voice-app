@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -46,8 +47,12 @@ ITaskbarList3* Taskbar(HRESULT* problem) {
   return taskbar;
 }
 
-// A red dot with [count] in white ("9+" past nine), 32 pixels square (Windows shrinks it to fit).
-HICON BadgeIcon(int count) {
+const double kRed[3] = {240, 71, 90};
+const double kGreen[3] = {35, 165, 90};
+
+// A dot in [fill] with [label] in white on it, written in [font] at [font_px] pixels, 32 pixels square (Windows
+// shrinks it to fit). With [ring], a green ring round its edge (the unread number while you're in a voice channel).
+HICON BadgeIcon(const std::wstring& label, const wchar_t* font_name, int font_px, const double fill[3], bool ring) {
   const int size = 32;
   BITMAPINFO info = {};
   info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -68,10 +73,9 @@ HICON BadgeIcon(int count) {
   auto* pixels = static_cast<uint32_t*>(bits);
   std::memset(pixels, 0, size * size * 4);
 
-  // The number, white on black: how white each pixel is says how much of it is the number.
-  const std::wstring label = count > 9 ? L"9+" : std::to_wstring(count);
-  HFONT font = CreateFontW(label.size() > 1 ? -19 : -24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+  // The label, white on black: how white each pixel is says how much of it is the label.
+  HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, font_name);
   HGDIOBJ old_bitmap = SelectObject(dc, color);
   HGDIOBJ old_font = SelectObject(dc, font);
   SetBkMode(dc, TRANSPARENT);
@@ -85,14 +89,21 @@ HICON BadgeIcon(int count) {
   DeleteDC(dc);
 
   // Then the dot under it, with soft edges (the alpha is straight, not premultiplied, as icons want).
-  const double red[3] = {240, 71, 90};
+  const double ring_width = 4;
   for (int y = 0; y < size; y++) {
     for (int x = 0; x < size; x++) {
       const double dx = x + .5 - size / 2.0, dy = y + .5 - size / 2.0;
-      const double dot = std::clamp(size / 2.0 - std::sqrt(dx * dx + dy * dy), 0.0, 1.0);
-      const double ink = (pixels[y * size + x] & 0xFF) / 255.0;
+      const double inside = size / 2.0 - std::sqrt(dx * dx + dy * dy);  // pixels in from the dot's edge
+      const double dot = std::clamp(inside, 0.0, 1.0);
+      // How much of the pixel is the ring (none of it under the label).
+      const double on_ring = ring ? std::clamp(ring_width - inside, 0.0, 1.0) : 0.0;
+      double ink = (pixels[y * size + x] & 0xFF) / 255.0;
+      ink *= 1 - on_ring;
       uint32_t channels[3];
-      for (int i = 0; i < 3; i++) channels[i] = static_cast<uint32_t>(red[i] + (255 - red[i]) * ink + .5);
+      for (int i = 0; i < 3; i++) {
+        const double under = fill[i] + (kGreen[i] - fill[i]) * on_ring;
+        channels[i] = static_cast<uint32_t>(under + (255 - under) * ink + .5);
+      }
       const auto alpha = static_cast<uint32_t>(dot * 255 + .5);
       pixels[y * size + x] = (alpha << 24) | (channels[0] << 16) | (channels[1] << 8) | channels[2];
     }
@@ -106,6 +117,7 @@ HICON BadgeIcon(int count) {
 }
 
 int shown_badge = 0;
+bool shown_in_call = false;
 
 std::string Hex(HRESULT result) {
   char text[16];
@@ -531,18 +543,30 @@ void SavePlacementNow() {
   if (placement_pending) WritePlacement();
 }
 
-std::string SetBadge(HWND window, int count) {
+std::string SetBadge(HWND window, int count, bool in_call) {
   shown_badge = count;
+  shown_in_call = in_call;
   HRESULT problem = S_OK;
   ITaskbarList3* taskbar = Taskbar(&problem);
   if (!taskbar) return "The taskbar didn't answer (" + Hex(problem) + ")";
   HRESULT result;
-  if (count <= 0) {
+  if (count <= 0 && !in_call) {
     result = taskbar->SetOverlayIcon(window, nullptr, L"");
   } else {
-    HICON icon = BadgeIcon(count);
+    HICON icon;
+    std::wstring words;
+    if (count > 0) {
+      // The unread number in red (with a green ring while you're in a voice channel).
+      const std::wstring label = count > 9 ? L"9+" : std::to_wstring(count);
+      icon = BadgeIcon(label, L"Segoe UI", label.size() > 1 ? 19 : 24, kRed, in_call);
+      words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
+      if (in_call) words += L", in a voice channel";
+    } else {
+      // In a voice channel: headphones on a green dot (Windows' own icon font, on Windows 10 and 11).
+      icon = BadgeIcon(L"\xE7F6", L"Segoe MDL2 Assets", 18, kGreen, false);
+      words = L"In a voice channel";
+    }
     if (!icon) return "Couldn't draw the badge";
-    const std::wstring words = count == 1 ? L"1 unread" : std::to_wstring(count) + L" unread";
     result = taskbar->SetOverlayIcon(window, icon, words.c_str());
     DestroyIcon(icon);
   }
@@ -550,7 +574,7 @@ std::string SetBadge(HWND window, int count) {
 }
 
 void TaskbarButtonCreated(HWND window) {
-  if (shown_badge > 0) SetBadge(window, shown_badge);
+  if (shown_badge > 0 || shown_in_call) SetBadge(window, shown_badge, shown_in_call);
 }
 
 void Flash(HWND window) {
@@ -761,6 +785,10 @@ std::wstring DeviceName(IMMDevice* device) {
   return name.empty() ? L"unnamed device" : name;
 }
 
+// A retained session keeps its preference between calls. Only reuse a
+// complete scan while both device and new-session notifications work.
+std::atomic<unsigned> audio_generation{1};
+std::atomic<bool> watching_audio{false};
 HANDLE devices_changed = nullptr;  // set when a sound device turns on: the watching thread looks again
 
 class DeviceChanges : public IMMNotificationClient {
@@ -781,15 +809,21 @@ class DeviceChanges : public IMMNotificationClient {
     return E_NOINTERFACE;
   }
   HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD state) override {
+    ++audio_generation;
     if (state == DEVICE_STATE_ACTIVE) SetEvent(devices_changed);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+    ++audio_generation;
     SetEvent(devices_changed);
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {
+    ++audio_generation;
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override {
+    ++audio_generation;
     SetEvent(devices_changed);
     return S_OK;
   }
@@ -806,11 +840,14 @@ void WatchNewSessions() {
   devices_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   if (!devices_changed) return;
   DeviceChanges* changes = new DeviceChanges();
-  devices->RegisterEndpointNotificationCallback(changes);
+  const bool registered = SUCCEEDED(devices->RegisterEndpointNotificationCallback(changes));
   NewSessions* watcher = new NewSessions();
   std::vector<std::wstring> watched;
   std::vector<IAudioSessionManager2*> kept;  // held while watched, for the app's life
   for (;;) {
+    watching_audio = false;
+    const unsigned generation = audio_generation.load();
+    UINT monitored = 0;
     IMMDeviceCollection* list = nullptr;
     UINT count = 0;
     if (SUCCEEDED(devices->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
@@ -819,7 +856,9 @@ void WatchNewSessions() {
         LPWSTR id = nullptr;
         IAudioSessionManager2* sessions = nullptr;
         if (SUCCEEDED(list->Item(i, &device)) && SUCCEEDED(device->GetId(&id)) &&
-            std::find(watched.begin(), watched.end(), id) == watched.end() &&
+            std::find(watched.begin(), watched.end(), id) != watched.end()) {
+          ++monitored;
+        } else if (device && id &&
             SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                        reinterpret_cast<void**>(&sessions)))) {
           // Windows sends new sessions only once the device's sessions have been listed.
@@ -829,6 +868,7 @@ void WatchNewSessions() {
           sessions->RegisterDuckNotification(nullptr, duck);  // held by Windows while registered (the app's life)
           duck->Release();
           if (SUCCEEDED(sessions->RegisterSessionNotification(watcher))) {
+            ++monitored;
             watched.push_back(id);
             kept.push_back(sessions);
             sessions = nullptr;
@@ -840,6 +880,7 @@ void WatchNewSessions() {
       }
     }
     Release(list);
+    watching_audio = registered && count > 0 && monitored == count && generation == audio_generation.load();
     WaitForSingleObject(devices_changed, INFINITE);
   }
 }
@@ -848,6 +889,13 @@ void WatchNewSessions() {
 void DontDuckOtherSounds() { DontDuckOtherSounds(true); }
 
 void DontDuckOtherSounds(bool keep) {
+  // Only keep=true runs on the Flutter window thread. Never transfer COM
+  // objects from the temporary startup thread to the window.
+  static unsigned last_generation = 0;
+  static ULONGLONG last_scan = 0;
+  const unsigned generation = audio_generation.load();
+  if (keep && watching_audio && generation == last_generation && GetTickCount64() - last_scan < 30000) return;
+  bool complete = true;
   IMMDeviceEnumerator* devices = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
   std::vector<IAudioSessionControl2*> found;
@@ -865,7 +913,7 @@ void DontDuckOtherSounds(bool keep) {
         // The app's own (default) session on this device: the one the voice engine's streams join.
         if (SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
             SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
-          session2->SetDuckingPreference(TRUE);
+          if (FAILED(session2->SetDuckingPreference(TRUE))) complete = false;
           if (keep) {
             found.push_back(session2);
             session2 = nullptr;
@@ -883,6 +931,8 @@ void DontDuckOtherSounds(bool keep) {
   Release(list);
   Release(devices);
   if (!keep) return;
+  last_generation = complete && count > 0 && found.size() == count && watching_audio ? generation : 0;
+  last_scan = GetTickCount64();
   // The ones kept before go (a device unplugged meanwhile); the new ones stay.
   std::vector<IAudioSessionControl2*> old;
   {
@@ -1358,14 +1408,19 @@ void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
   const std::wstring exe_path = exe;
   const std::wstring app_folder = exe_path.substr(0, exe_path.find_last_of(L'\\'));
   std::wstring icon = app_folder + L"\\destinova.ico";
-  std::wstring icons_folder;
+  std::wstring icons_root, icons_folder;
+  const std::wstring exe_lower = Lower(exe_path);
   wchar_t local[MAX_PATH] = {};
-  if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
-    icons_folder = std::wstring(local) + L"\\Destinova\\app-icons";
+  const DWORD local_length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (local_length > 0 && local_length < MAX_PATH) {
+    icons_root = std::wstring(local) + L"\\Destinova\\app-icons";
+    // Stable and Test can run side by side. Keep each installation's icons out of the other's cleanup scan.
+    icons_folder = icons_root + L"\\" + std::to_wstring(std::hash<std::wstring>{}(exe_lower));
   }
   if (!ico.empty()) {
     if (icons_folder.empty()) return;
     CreateDirectoryW((std::wstring(local) + L"\\Destinova").c_str(), nullptr);
+    CreateDirectoryW(icons_root.c_str(), nullptr);
     CreateDirectoryW(icons_folder.c_str(), nullptr);
     // A new file for each colour: Windows keeps icons it has seen by their file's name. ("v2": the first ones could
     // be read by Explorer while being rewritten at sign-in, when the app starts with Windows, and it then kept a blank
@@ -1398,7 +1453,7 @@ void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
     Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar", 0, &links);
     Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\StartMenu", 0, &links);
   }
-  const std::wstring exe_lower = Lower(exe_path), icon_lower = Lower(icon);
+  const std::wstring icon_lower = Lower(icon);
   bool changed = false;
   for (const auto& link : links) {
     IShellLinkW* shortcut = nullptr;

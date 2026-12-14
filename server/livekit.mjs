@@ -80,11 +80,14 @@ export function liveKit(config) {
   const keepMs = () => pushing() ? 15000 : 2000;
   const forget = room => { occupantCache.delete(room); asks.delete(room); };
   // Everyone in a room as LiveKit describes them (identity, tracks, attributes, permission).
+  async function listPeople(room) {
+    const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
+    return result?.participants ?? [];
+  }
   async function people(room) {
     if (!ready) return [];
     try {
-      const result = await call('ListParticipants', { room }, { room, roomAdmin: true });
-      return result?.participants ?? [];
+      return await listPeople(room);
     } catch { return []; }
   }
   // Finds out who's in each of [rooms] that isn't known freshly. A room forgotten while it was being asked about is
@@ -100,12 +103,12 @@ export function liveKit(config) {
           try {
             const listed = await call('ListRooms', { names: unasked }, { roomList: true });
             const busy = new Set((listed?.rooms ?? []).map(r => r.name));
-            await Promise.all(unasked.map(async room => {
-              const found = busy.has(room) ? await people(room) : [];
+            const results = await Promise.allSettled(unasked.map(async room => {
+              const found = busy.has(room) ? await listPeople(room) : [];
               if (asks.get(room) !== ask) return; // forgotten meanwhile
               occupantCache.set(room, { at: Date.now(), ids: found.map(p => p.identity), people: new Map(found.map(p => [p.identity, p])) });
             }));
-            return true;
+            return results.every(result => result.status === 'fulfilled');
           } catch {
             // LiveKit didn't answer: show the rooms as empty rather than not at all.
             return false;
@@ -187,11 +190,18 @@ export function liveKit(config) {
       return out;
     },
     // How many people are in voice right now, and in how many rooms and calls (null when LiveKit doesn't answer).
-    async inVoice() {
+    // How many people are in voice, in how many rooms. [ours]: whether a room (by name) is this site's, as the live
+    // and test sites share one LiveKit and would otherwise count each other's rooms.
+    async inVoice(ours = () => true) {
       if (!ready) return { people: 0, rooms: 0 };
       try {
         const listed = await call('ListRooms', {}, { roomList: true });
-        const busy = (listed?.rooms ?? []).map(r => r.num_participants ?? r.numParticipants ?? 0).filter(n => n > 0);
+        // Some self-hosted servers omit counts or report zero even in occupied rooms.
+        const counts = await Promise.all((listed?.rooms ?? []).filter(r => ours(r.name ?? '')).map(async room => {
+          const count = Number(room.num_participants ?? room.numParticipants);
+          return count > 0 ? count : (await listPeople(room.name)).length;
+        }));
+        const busy = counts.filter(n => n > 0);
         return { people: busy.reduce((a, b) => a + b, 0), rooms: busy.length };
       } catch {
         return null;
@@ -243,9 +253,17 @@ export function liveKit(config) {
       } catch {}
     },
     async removeParticipant(room, identity) {
-      if (!ready) return;
+      if (!ready) return false;
       forget(room);
-      await call('RemoveParticipant', { room, identity }, { room, roomAdmin: true }).catch(() => {});
+      try {
+        await call('RemoveParticipant', { room, identity }, { room, roomAdmin: true });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        // A read during removal may have cached the previous occupants.
+        forget(room);
+      }
     },
   };
 }

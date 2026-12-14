@@ -25,17 +25,47 @@ final windowShown = ValueNotifier<bool>(true);
 AppLifecycleListener? _listener;
 AppLifecycleState? _state;
 
+bool get _phone =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
+
+// Set by a touch on a phone while the app said it wasn't in front (see [_touched]), until the next real change.
+bool _touchedInFront = false;
+
 void _lifecycle(AppLifecycleState state) {
   _state = state;
-  windowActive.value = state == AppLifecycleState.resumed;
+  _touchedInFront = false;
+  _syncActive();
   _syncShown();
+}
+
+// On a phone "inactive" still means on screen (Control Center or the notifications pulled over it, a call banner, a
+// system sheet), and iPhones were sometimes left there after one went away: every GIF, the snow and the moving
+// profile cards stayed frozen until the app was closed and opened again. Only the background stops them there.
+void _syncActive() {
+  final state = _state;
+  windowActive.value =
+      _touchedInFront ||
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      (_phone && state == AppLifecycleState.inactive);
 }
 
 void _syncShown() {
   final state = _state;
   windowShown.value =
-      (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
+      (_touchedInFront || state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
       !Desktop.covered.value;
+}
+
+// A finger on a phone's screen means the app is in front, whatever the last lifecycle change said: if iOS never sent
+// the one back to "resumed", the first touch gets everything moving again.
+void _touched(PointerEvent event) {
+  if (event is! PointerDownEvent || (windowActive.value && windowShown.value)) return;
+  final now = WidgetsBinding.instance.lifecycleState;
+  if (now != null && now != _state) _state = now;
+  _touchedInFront = true;
+  _syncActive();
+  _syncShown();
 }
 
 /// Keeps [windowActive] and [windowShown] up to date. Called once when the app starts.
@@ -44,6 +74,7 @@ void watchWindowActive() {
     Desktop.watchCovered();
     Desktop.covered.addListener(_syncShown);
   }
+  if (_listener == null && _phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null) _lifecycle(now);
@@ -64,8 +95,9 @@ void noteChatScrolled() {
 
 /// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
 /// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
-/// [stillWhileScrolling] (pictures in a chat) also not while the chat scrolls. One that comes into view while it
-/// scrolls moves for a moment first, so it has its first frame to show rather than staying blank.
+/// [stillWhileScrolling] also pause during chat scrolling. On Windows,
+/// offscreen cached rows pause even when visible rows keep moving. Flutter
+/// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
   const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
   final Widget child;
@@ -76,24 +108,61 @@ class WhileActive extends StatefulWidget {
 }
 
 class _WhileActiveState extends State<WhileActive> {
-  bool _fresh = true;
-  Timer? _settle;
+  ScrollPosition? _position;
+  bool _visible = true;
+  bool _queued = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.stillWhileScrolling) {
-      _settle = Timer(const Duration(milliseconds: 400), () {
-        if (!mounted) return;
-        _fresh = false;
-        if (chatScrolling.value) setState(() {});
-      });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _watchViewport();
+  }
+
+  @override
+  void didUpdateWidget(WhileActive old) {
+    super.didUpdateWidget(old);
+    if (Desktop.available || widget.stillWhileScrolling || old.stillWhileScrolling) _watchViewport();
+  }
+
+  void _watchViewport() {
+    final position = widget.stillWhileScrolling || Desktop.available ? Scrollable.maybeOf(context)?.position : null;
+    if (position != null) MediaQuery.maybeSizeOf(context); // recheck on a window resize
+    if (_position != position) {
+      _position?.removeListener(_checkSoon);
+      chatScrolling.removeListener(_checkSoon);
+      _position = position;
+      _visible = true;
+      if (position != null) {
+        position.addListener(_checkSoon);
+        chatScrolling.addListener(_checkSoon);
+      }
     }
+    _checkSoon();
+  }
+
+  // Check geometry once after layout, never on every frame of a chat fling.
+  void _checkSoon() {
+    if (_position == null || _queued || chatScrolling.value) return;
+    _queued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      if (!mounted || _position == null || chatScrolling.value) return;
+      final view = Scrollable.maybeOf(context)?.context.findRenderObject();
+      final box = context.findRenderObject();
+      if (view is! RenderBox || box is! RenderBox || !view.attached || !box.attached ||
+          !view.hasSize || !box.hasSize) {
+        return;
+      }
+      final rect = MatrixUtils.transformRect(box.getTransformTo(view), Offset.zero & box.size);
+      final visible = rect.overlaps(Offset.zero & view.size);
+      if (visible != _visible) setState(() => _visible = visible);
+    });
   }
 
   @override
   void dispose() {
-    _settle?.cancel();
+    _position?.removeListener(_checkSoon);
+    if (_position != null) chatScrolling.removeListener(_checkSoon);
     super.dispose();
   }
 
@@ -107,8 +176,9 @@ class _WhileActiveState extends State<WhileActive> {
     ]),
     builder: (context, child) => TickerMode(
       enabled:
-          (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
-          (!widget.stillWhileScrolling || _fresh || !chatScrolling.value),
+          _visible && windowShown.value &&
+          (windowActive.value || Appearance.picturesMoveBehind.value) &&
+          (!widget.stillWhileScrolling || !chatScrolling.value),
       child: child!,
     ),
     child: widget.child,
@@ -130,6 +200,45 @@ class _Still implements Listenable {
   void removeListener(VoidCallback listener) {}
 }
 
+/// Reduce decorative redraws after sustained frame misses. A single slow
+/// navigation or shader compile should never switch the whole app to low rate.
+class EffectBudget {
+  static final shared = EffectBudget();
+  final reduced = ValueNotifier(false);
+  int _frames = 0, _slow = 0, _users = 0;
+
+  void watch(VoidCallback sync) {
+    reduced.addListener(sync);
+    if (_users++ == 0) SchedulerBinding.instance.addTimingsCallback(_measure);
+  }
+
+  void unwatch(VoidCallback sync) {
+    reduced.removeListener(sync);
+    if (--_users == 0) {
+      SchedulerBinding.instance.removeTimingsCallback(_measure);
+      _frames = _slow = 0;
+      reduced.value = false;
+    }
+  }
+
+  void _measure(List<FrameTiming> timings) {
+    for (final t in timings) {
+      record(math.max(t.buildDuration.inMicroseconds, t.rasterDuration.inMicroseconds));
+    }
+  }
+
+  void record(int costUs) {
+    if (costUs > 16667) _slow++;
+    if (++_frames < (reduced.value ? 96 : 24)) return;
+    if (!reduced.value && _slow >= 6) {
+      reduced.value = true;
+    } else if (reduced.value && _slow <= 2) {
+      reduced.value = false;
+    }
+    _frames = _slow = 0;
+  }
+}
+
 /// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
@@ -137,16 +246,25 @@ class _Still implements Listenable {
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
 /// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
 class SlowClock extends ChangeNotifier {
-  SlowClock(this.period, {this.fps = 30, this.effect = false});
+  SlowClock(this.period, {this.fps = 30, this.effect = false, this.displaySync = false});
   final Duration period;
   final int fps;
   final bool effect;
 
+  /// Use the display timestamp for continuous animation. All painters see
+  /// the same phase even when the frame takes a while to draw.
+  final bool displaySync;
+  Ticker? _ticker;
+  Duration _elapsed = Duration.zero;
+  Duration? _interval;
   Timer? _timer;
   final _watch = Stopwatch();
   int _users = 0;
 
-  double get value => (_watch.elapsedMicroseconds % period.inMicroseconds) / period.inMicroseconds;
+  double get value {
+    final micros = displaySync ? _elapsed.inMicroseconds : _watch.elapsedMicroseconds;
+    return (micros % period.inMicroseconds) / period.inMicroseconds;
+  }
 
   @override
   void addListener(VoidCallback listener) {
@@ -154,7 +272,9 @@ class SlowClock extends ChangeNotifier {
     if (_users++ == 0) {
       windowActive.addListener(_sync);
       if (effect) {
+        EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
+        chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -168,7 +288,9 @@ class SlowClock extends ChangeNotifier {
     if (--_users == 0) {
       windowActive.removeListener(_sync);
       if (effect) {
+        EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
+        chatScrolling.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
@@ -187,14 +309,36 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
-    if (run && _timer == null) {
-      _watch.start();
-      _timer = Timer.periodic(Duration(microseconds: 1000000 ~/ fps), (_) => notifyListeners());
-    } else if (!run && _timer != null) {
+    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    final run = _users > 0 && moving && !(effect && (DeviceHeat.hot || (phone && chatScrolling.value)));
+    final reduced = effect && (DeviceHeat.state.value == 1 || EffectBudget.shared.reduced.value);
+    final tick = run && displaySync && !reduced;
+    final rate = reduced ? math.min(fps, 20) : fps;
+    final interval = Duration(microseconds: 1000000 ~/ rate);
+    if (!tick) {
+      _ticker?.dispose();
+      _ticker = null;
+    }
+    if (!run || tick || _interval != interval) {
       _watch.stop();
-      _timer!.cancel();
+      _timer?.cancel();
       _timer = null;
+    }
+    if (tick && _ticker == null) {
+      final start = _elapsed;
+      _ticker = Ticker((elapsed) {
+        _elapsed = start + elapsed;
+        notifyListeners();
+      })..start();
+    } else if (run && !tick && _timer == null) {
+      _interval = interval;
+      final start = _elapsed;
+      if (displaySync) _watch.reset();
+      _watch.start();
+      _timer = Timer.periodic(interval, (_) {
+        if (displaySync) _elapsed = start + _watch.elapsed;
+        notifyListeners();
+      });
     }
   }
 }
@@ -306,8 +450,8 @@ class FrameAsks {
 }
 
 /// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
-/// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. While you move the mouse,
-/// scroll or type, frames still come at the screen's full rate, so the app feels as quick as it is. Otherwise frames
+/// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
+/// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
 class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
@@ -345,6 +489,7 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   final _clock = Stopwatch()..start();
   Duration _lastFrame = Duration.zero;
   Duration _fullUntil = Duration.zero;
+  Duration _hoverUntil = Duration.zero;
   Duration _scrollUntil = Duration.zero;
   Timer? _held;
 
@@ -379,7 +524,18 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
     // Keep delivering hover events, but don't unlock the monitor's full refresh rate behind a game.
-    if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
+    if (event is PointerHoverEvent && event.kind == PointerDeviceKind.mouse) {
+      // Deliver every hit test, but don't let a 1000 Hz mouse run all
+      // animations at 333 fps. Clicks, drags and keys retain full speed.
+      if (windowActive.value) {
+        final now = _clock.elapsed;
+        if (now.inMilliseconds + 150 >= _hoverUntil.inMilliseconds) {
+          final first = now >= _hoverUntil;
+          _hoverUntil = now + const Duration(milliseconds: 160);
+          if (first) _releaseHeld();
+        }
+      }
+    } else if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
       _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
     }
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
@@ -480,6 +636,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     final until = _clock.elapsed + grace;
     if (until > _fullUntil) _fullUntil = until;
     if (scrolling && until > _scrollUntil) _scrollUntil = until;
+    _releaseHeld();
+  }
+
+  void _releaseHeld() {
     if (_held != null) {
       _held!.cancel();
       _held = null;
@@ -492,6 +652,7 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   Duration _gap(Duration now) {
     if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
+    if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
     return _calmGap;
   }
 

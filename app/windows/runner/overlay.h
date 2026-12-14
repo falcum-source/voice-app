@@ -52,7 +52,7 @@ void SetPicture(const std::string& key, int width, int height, const std::vector
 void Update(const Settings& settings, const std::wstring& title, const std::vector<Member>& members);
 
 // Called when you've dragged it to a new spot (while Settings::moving): place_x and place_y as above.
-void SetOnPlaced(std::function<void(double x, double y)> placed);
+void SetOnPlaced(std::function<void(double x, double y)> callback);
 
 // Takes the overlay away (the app is closing).
 void Close();

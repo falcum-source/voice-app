@@ -4,7 +4,7 @@
 
 /// [liveKit]: rooms() (names of running rooms) and participants(room). [add](a, b, ms): a and b (a < b) were in a
 /// call together for ms more. Rooms with more than [maxPeople] aren't counted (too many pairs; a big event).
-export function togetherWatch({ liveKit, add, now = Date.now, maxStepMs = 2 * 60e3, maxPeople = 40 }) {
+export function togetherWatch({ liveKit, add, ownsRoom = () => true, now = Date.now, maxStepMs = 2 * 60e3, maxPeople = 40 }) {
   let lastAt = null;
   let checking = false;
   return {
@@ -19,6 +19,7 @@ export function togetherWatch({ liveKit, add, now = Date.now, maxStepMs = 2 * 60
         const names = (await liveKit.rooms()).filter(name => name.startsWith('room_') || name.startsWith('call_'));
         const pairs = new Set(); // someone in two places with the same person counts once
         for (const name of names) {
+          if (!ownsRoom(name)) continue;
           const ids = [...new Set(await liveKit.participants(name))].sort();
           if (ids.length < 2 || ids.length > maxPeople) continue;
           for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) pairs.add(`${ids[i]}\n${ids[j]}`);

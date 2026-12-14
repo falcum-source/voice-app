@@ -79,6 +79,53 @@ Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{
 ; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\destinova.exe"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent
-; Auto-updates run this installer silently: reopen the app straight away. --updated: it comes to the front (Windows
-; keeps an app the installer opens behind other windows, where the see-through glass shows grey).
-Filename: "{app}\destinova.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
+; The new app waits for this silent setup to finish before activating its acrylic window.
+; Keep nowait so setup can exit while the app waits.
+Filename: "{app}\destinova.exe"; Parameters: "--updated={code:SetupProcessId}"; Flags: nowait; Check: WizardSilent
+
+[Code]
+function CurrentSetupPid: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function SetupProcessId(Param: String): String;
+begin
+  Result := IntToStr(CurrentSetupPid());
+end;
+
+#ifdef TestApp
+// A slot such as "trial" can hold a different library after an update.
+// Keep an opt-in only when its release name and build commit still match.
+var
+  TrialNameFile: String;
+  PreviousTrial: AnsiString;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ChoiceFile, Slot: String;
+  Choice, NewTrial: AnsiString;
+  I: Integer;
+begin
+  ChoiceFile := ExpandConstant('{app}\webrtc-library.txt');
+  if CurStep = ssInstall then
+  begin
+    if not LoadStringFromFile(ChoiceFile, Choice) then Exit;
+    Slot := Trim(String(Choice));
+    if Pos('trial', Slot) <> 1 then Exit;
+    TrialNameFile := ExpandConstant('{app}\webrtc-trial\name.txt');
+    if Slot <> 'trial' then
+    begin
+      TrialNameFile := '';
+      for I := 2 to 9 do
+        if Slot = 'trial-' + IntToStr(I) then
+          TrialNameFile := ExpandConstant('{app}\webrtc-') + Slot + '\name.txt';
+    end;
+    if (TrialNameFile = '') or not LoadStringFromFile(TrialNameFile, PreviousTrial) then
+      DeleteFile(ChoiceFile);
+  end
+  else if (CurStep = ssPostInstall) and (TrialNameFile <> '') then
+  begin
+    if not LoadStringFromFile(TrialNameFile, NewTrial) or (PreviousTrial <> NewTrial) then
+      DeleteFile(ChoiceFile);
+  end;
+end;
+#endif

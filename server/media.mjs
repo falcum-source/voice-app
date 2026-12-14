@@ -34,7 +34,7 @@ const STEPS = [
 
 export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
   dir = resolve(dir);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   let key = db.prepare("SELECT value FROM server_keys WHERE name = 'media'").get()?.value;
   if (!key) {
@@ -206,7 +206,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   let busy = false;
   function compressLater(id, step = 1) {
     if (!compress) return;
-    const queued = queue.find(item => item[0] === id);
+    const queued = queue.find(item => item[0] === id && !item[2]);
     if (queued) queued[1] = Math.max(queued[1], step);
     else queue.push([id, step]);
     void next();
@@ -221,9 +221,13 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   async function next() {
     if (busy || !queue.length) return;
     busy = true;
-    const [id, step] = queue.shift();
+    const [id, step, done] = queue.shift();
     try {
-      if (await hasFfmpeg()) await compressOne(id, step);
+      if (done) done(await hideOne(id).catch(error => {
+        log.error(`Video ${id}'s kill feed couldn't be taken out:`, error.message);
+        return 'failed';
+      }));
+      else if (await hasFfmpeg()) await compressOne(id, step);
     } catch (error) {
       log.error('Making a video smaller failed:', error.message);
     } finally {
@@ -270,6 +274,138 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(() => {
       if (retired.delete(row.file)) remove(row.file);
     }, LINK_MS).unref?.();
+  }
+
+  // ---------- Hiding the kill feed (guess-the-rank clips) ----------
+  // Critical Ops lists kills at the top right ("[clan] Name  weapon  [clan] Name"), up to five lines under each
+  // other, and the names would give the player (and so the rank) away. While lines are on screen that corner is
+  // filled in from around it; the rest of the clip is left as it is. Found by its white text and weapon icons. All on this machine.
+  const FEED = { x: 'iw-min(iw,0.78*ih)', w: 'min(iw,0.78*ih)', y: '0.16*ih', h: '0.18*ih' };
+  const feedCrop = `crop=w='trunc(${FEED.w}/2)*2':h='trunc(${FEED.h}/2)*2':x='${FEED.x}':y='${FEED.y}'`;
+  const FEED_FPS = 6, FEED_W = 208, FEED_H = 48;
+  /** When the kill feed shows, as [from, to] seconds (padded, close ones joined); null when the video can't be read. */
+  function feedTimes(input, timeoutMs) {
+    return new Promise(resolve => {
+      let child;
+      try {
+        child = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
+          `fps=${FEED_FPS},${feedCrop},scale=${FEED_W}:${FEED_H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        { stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch {
+        return resolve(null);
+      }
+      const size = FEED_W * FEED_H * 3;
+      const shown = [];
+      let rest = Buffer.alloc(0);
+      child.stdout.on('data', chunk => {
+        rest = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+        while (rest.length >= size) {
+          let white = 0;
+          for (let p = 0; p < size; p += 3) {
+            const r = rest[p], g = rest[p + 1], b = rest[p + 2];
+            if (r > 190 && g > 190 && b > 190 && Math.max(r, g, b) - Math.min(r, g, b) < 45) white++;
+          }
+          shown.push(white / (FEED_W * FEED_H) > 0.004);
+          rest = rest.subarray(size);
+        }
+      });
+      const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+      child.on('error', () => { clearTimeout(timer); resolve(null); });
+      child.on('close', code => {
+        clearTimeout(timer);
+        if (code !== 0) return resolve(null);
+        const spans = [];
+        shown.forEach((on, i) => {
+          if (!on) return;
+          const from = Math.max(0, i / FEED_FPS - 0.4), to = (i + 1) / FEED_FPS + 0.6;
+          const last = spans.at(-1);
+          if (last && from <= last[1] + 0.5) last[1] = to;
+          else spans.push([from, to]);
+        });
+        resolve(spans);
+      });
+    });
+  }
+  // The video's size as it's shown (turned for a phone video that says so); null when it can't be read.
+  async function sizeOf(input) {
+    const { error } = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+    const [, w, h] = error.match(/Video:.*?\b(\d{2,5})x(\d{2,5})\b/) ?? [];
+    if (!w) return null;
+    const turned = /rotat\w* of -?(90|270)/.test(error) || /rotate\s*:\s*-?(90|270)/.test(error);
+    return turned ? { w: Number(h), h: Number(w) } : { w: Number(w), h: Number(h) };
+  }
+  // The clip, made as step 1 would make it, with the kill feed taken out in those spans: filled in from what's around
+  // it (ffmpeg's delogo), softened a little so the fill doesn't show.
+  const withoutFeed = (input, output, spans, { w: W, h: H }) => {
+    const { long, fps, crf, maxrate, preset, audio } = STEPS[1];
+    const side = `trunc(min(${long},max(iw,ih))/2)*2`;
+    const when = spans.map(([a, b]) => `between(t,${a.toFixed(2)},${b.toFixed(2)})`).join('+');
+    const even = n => Math.max(2, Math.floor(n / 2) * 2);
+    const w = even(Math.min(W - 4, 0.78 * H)), h = even(Math.min(H - 4, 0.18 * H));
+    const x = Math.max(2, W - w - 2), y = Math.max(2, Math.round(0.16 * H));
+    const radius = Math.max(1, Math.min(12, Math.floor(h / 8)));
+    return [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-sn', '-dn', '-map_metadata', '-1',
+      '-filter_complex', `[0:v:0]split[a][b];[b]delogo=x=${x}:y=${y}:w=${w}:h=${h},crop=${w}:${h}:${x}:${y},` +
+        `boxblur=luma_radius=${radius}:luma_power=2:chroma_radius=${Math.max(1, radius >> 1)}:chroma_power=2[c];` +
+        `[a][c]overlay=x=${x}:y=${y}:enable='${when}',` +
+        `scale=w='if(gte(iw,ih),${side},-2)':h='if(gte(iw,ih),-2,${side})':flags=lanczos[v]`,
+      '-map', '[v]', '-map', '0:a:0?',
+      '-fpsmax', String(fps), '-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-maxrate', maxrate,
+      '-bufsize', maxrate.replace(/\d+/, n => String(Number(n) * 2)),
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', audio, '-ac', '2', '-movflags', '+faststart', '-threads', '2',
+      '-f', 'mp4', output,
+    ];
+  };
+  /**
+   * Takes video `id`'s kill feed out where it shows (in the queue with the other videos, before them). 'hidden', 'clean'
+   * (nothing to hide), 'skipped' (no ffmpeg here, or an encrypted video) or 'failed' (it couldn't be read or made).
+   */
+  function hideKillFeed(id) {
+    if (!compress) return Promise.resolve('skipped');
+    return new Promise(resolve => {
+      queue.unshift([id, 0, resolve]);
+      void next();
+    });
+  }
+  async function hideOne(id) {
+    if (!(await hasFfmpeg())) return 'skipped';
+    for (let tries = 0; tries < 3; tries++) {
+      const row = q.row.get(id);
+      if (!row?.file) return 'failed';
+      if (row.enc || !row.video) return 'skipped';
+      const input = pathOf(row.file);
+      let before;
+      try {
+        before = statSync(input).size;
+      } catch {
+        return 'failed';
+      }
+      const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
+      const spans = await feedTimes(input, minutes * 60e3);
+      const size = spans?.length ? await sizeOf(input) : null;
+      if (!spans || (spans.length && (!size || size.w < 64 || size.h < 64))) return 'failed';
+      if (!spans.length) return 'clean';
+      const name = newName(id);
+      const out = pathOf(name + '.part');
+      const made = await run(withoutFeed(input, out, spans, size), minutes * 60e3);
+      if (!made.ok) {
+        rmSync(out, { force: true });
+        log.error(`Video ${id}'s kill feed couldn't be taken out: ${made.error.trim().split('\n').pop()}`);
+        return 'failed';
+      }
+      renameSync(out, pathOf(name));
+      // Changed meanwhile (made smaller): done again on the new file.
+      if (q.swap.run(name, statSync(pathOf(name)).size, 'video/mp4', Math.max(1, row.step ?? 0), id, row.file).changes === 0) {
+        remove(name);
+        continue;
+      }
+      // Nobody may play the one with names any more: gone at once, not kept for players part way through.
+      remove(row.file);
+      await makePoster(id).catch(() => {});
+      return 'hidden';
+    }
+    return 'failed';
   }
 
   // ---------- Frames, for the picture check ----------
@@ -391,5 +527,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, opened, send, frames, makePoster, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

@@ -23,8 +23,9 @@
   the iPhone: add `-f 'inputs[ios]=true'` to the release command. To build only the iPhone app that's live now (the
   newest release's code, live server, no site release): `-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`. Each build
   is signed and uploaded to App Store Connect (TestFlight) with the App Store Connect secrets (APPSTORE_KEY_ID,
-  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it runs on GitHub's Apple Silicon Macs (`macos-latest`, Xcode 26; free: the
-  repository is public; `-F 'inputs[intel_mac]=true'` for the Intel ones). The `xcode-27` image never started a job:
+  APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY, APPLE_TEAM_ID); it waits for every kind of GitHub Mac with Xcode 26 at once (`macos-latest`, `macos-26`, `macos-15`,
+  `macos-15-intel`; free: the repository is public) and the first that starts builds it (the job's Claim step, a
+  `ios-claim/<run>` tag); the others end in seconds. `-F 'inputs[intel_mac]=true'` for the Intel ones only. The `xcode-27` image never started a job:
   switch back to it once Xcode 27 is fully out there. Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
   Apple's version number for the iPhone stays fixed at 0.1.3 (build.yml's iOS Version step; a repository variable
@@ -39,6 +40,15 @@
   itself (`STORE_APP`); the Store updates it. **Every live Windows build makes it too** (a release with the Windows
   app, "Build on Windows only" included; not with `app_tag`), without `store`: tell the user the package is in that
   run's artifacts to upload. The release doesn't wait for it.
+- Google Play (Android): `-f 'inputs[play]=true'` builds `Destinova.aab` (live server; without `release`, the newest
+  release's app code), as the run's artifact `destinova-google-play`, signed with the same key as the site's APK (Play's
+  upload key). The Play copy doesn't update itself and has no install permission (`STORE_APP`; Play forbids both).
+  **Every live Android build makes it too** (a release with the Android app; not with `app_tag`): tell the user the
+  bundle is in that run's artifacts to upload in Play Console (app `com.destinovacall.app`; the user doesn't want
+  their name in it: the Android app moved off `com.falcum.destinova` in Dec 2026, `.github/android-app-id.sh`). The run's summary shows
+  the 16 KB page check Play requires. Joining Play App Signing with that same key (so the Play copy and the APK update
+  each other and invite links keep working): `-f 'inputs[play_key]=<text of Play Console's encryption_public_key.pem>'`
+  makes artifact `destinova-play-signing-key` (kept one day) to upload there.
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
   `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
@@ -59,11 +69,10 @@
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
 
-## Streaming to Twitch or YouTube from the phone — test builds only for now
-The user doesn't want it live until they've got it working (they say when). Until then keep it out of live builds:
-`StreamOut.available` (app/lib/stream_out.dart) is only true in a test app, and a live iPhone build leaves HaishinKit
-out (`TEST_APP` in app/ios/Podfile; SampleHandler.swift's `#if canImport(HaishinKit)`). Don't put it in the update
-notes before then. When it goes live, take both conditions away.
+## Streaming to Twitch or YouTube from the phone
+Live since Dec 14, 2026 (the user's OK): `StreamOut.available` (app/lib/stream_out.dart) is true on Android and the
+iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHandler.swift keeps its
+`#if canImport(HaishinKit)` fallback only for a build without the pod.
 
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:

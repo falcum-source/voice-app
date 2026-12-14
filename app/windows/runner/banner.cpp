@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cwctype>
 #include <memory>
+#include <vector>
 
 // GDI+'s headers use min and max, which NOMINMAX takes away.
 namespace Gdiplus {
@@ -13,6 +15,10 @@ using std::max;
 using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
+
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
 
 namespace banner {
 namespace {
@@ -99,6 +105,192 @@ void RoundedRect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h
   path.CloseFigure();
 }
 
+// The words (who, where, the message, the first letter) are drawn with Direct2D and DirectWrite: GDI+ has no font
+// fallback, so an emoji came out as an empty box. DirectWrite finds it in Segoe UI Emoji and draws it in colour.
+using Microsoft::WRL::ComPtr;
+
+IDWriteFactory* Writer() {
+  static IDWriteFactory* const made = [] {
+    IDWriteFactory* f = nullptr;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(&f)))) {
+      return static_cast<IDWriteFactory*>(nullptr);
+    }
+    return f;
+  }();
+  return made;
+}
+
+ID2D1Factory* Painter() {
+  static ID2D1Factory* const made = [] {
+    ID2D1Factory* f = nullptr;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &f))) return static_cast<ID2D1Factory*>(nullptr);
+    return f;
+  }();
+  return made;
+}
+
+D2D1_COLOR_F ColorOf(const Gdiplus::Color& c) {
+  return D2D1::ColorF(c.GetR() / 255.0f, c.GetG() / 255.0f, c.GetB() / 255.0f, c.GetA() / 255.0f);
+}
+
+// A custom emoji's picture in the message, a square on the line like a letter (DirectWrite asks it where it goes).
+class EmojiPicture : public IDWriteInlineObject {
+ public:
+  EmojiPicture(const Content::Emoji& emoji, float side) : side_(side) {
+    if (emoji.width <= 0 || emoji.height <= 0 || emoji.rgba.size() < static_cast<size_t>(emoji.width) * emoji.height * 4) {
+      return;
+    }
+    width_ = emoji.width;
+    height_ = emoji.height;
+    // Blue green red, alpha premultiplied, as Direct2D takes it.
+    pixels_.resize(emoji.rgba.size());
+    for (size_t i = 0; i + 3 < emoji.rgba.size(); i += 4) {
+      const unsigned a = emoji.rgba[i + 3];
+      pixels_[i] = static_cast<uint8_t>(emoji.rgba[i + 2] * a / 255);
+      pixels_[i + 1] = static_cast<uint8_t>(emoji.rgba[i + 1] * a / 255);
+      pixels_[i + 2] = static_cast<uint8_t>(emoji.rgba[i] * a / 255);
+      pixels_[i + 3] = static_cast<uint8_t>(a);
+    }
+  }
+  virtual ~EmojiPicture() = default;
+
+  // Where it's drawn (set before the text is drawn).
+  void DrawOn(ID2D1RenderTarget* target) {
+    target_ = target;
+    drawn_.Reset();
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    if (id == __uuidof(IUnknown) || id == __uuidof(IDWriteInlineObject)) {
+      *out = static_cast<IDWriteInlineObject*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left_refs = static_cast<ULONG>(InterlockedDecrement(&refs_));
+    if (left_refs == 0) delete this;
+    return left_refs;
+  }
+
+  HRESULT STDMETHODCALLTYPE Draw(void*, IDWriteTextRenderer*, FLOAT x, FLOAT y, BOOL, BOOL, IUnknown*) override {
+    if (!target_ || pixels_.empty()) return S_OK;
+    if (!drawn_) {
+      const D2D1_BITMAP_PROPERTIES props =
+          D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+      if (FAILED(target_->CreateBitmap(D2D1::SizeU(width_, height_), pixels_.data(), width_ * 4, props, &drawn_))) {
+        return S_OK;
+      }
+    }
+    // Its own shape, fitted in the square.
+    const float fit = side_ / static_cast<float>((std::max)(width_, height_));
+    const float w = static_cast<float>(width_) * fit, h = static_cast<float>(height_) * fit;
+    const float ox = x + (side_ - w) / 2, oy = y + (side_ - h) / 2;
+    target_->DrawBitmap(drawn_.Get(), D2D1::RectF(ox, oy, ox + w, oy + h), 1.0f,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS* metrics) override {
+    metrics->width = side_ + side_ * 0.1f;  // a little room after it, as a letter has
+    metrics->height = side_;
+    metrics->baseline = side_ * 0.84f;
+    metrics->supportsSideways = FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS* overhangs) override {
+    *overhangs = {0, 0, 0, 0};
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION* before, DWRITE_BREAK_CONDITION* after) override {
+    *before = *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+    return S_OK;
+  }
+
+ private:
+  LONG refs_ = 1;
+  float side_;
+  UINT32 width_ = 0, height_ = 0;
+  std::vector<uint8_t> pixels_;
+  ID2D1RenderTarget* target_ = nullptr;
+  ComPtr<ID2D1Bitmap> drawn_;
+};
+
+ComPtr<IDWriteTextFormat> FormatOf(float px, DWRITE_FONT_WEIGHT weight) {
+  ComPtr<IDWriteTextFormat> format;
+  if (!Writer() || FAILED(Writer()->CreateTextFormat(L"Segoe UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                                     DWRITE_FONT_STRETCH_NORMAL, px, L"", &format))) {
+    return nullptr;
+  }
+  return format;
+}
+
+// One line, cut with "…" where it doesn't fit.
+ComPtr<IDWriteTextLayout> OneLine(const std::wstring& words, IDWriteTextFormat* format, float width, float height) {
+  ComPtr<IDWriteTextLayout> layout;
+  if (FAILED(Writer()->CreateTextLayout(words.c_str(), static_cast<UINT32>(words.size()), format, (std::max)(width, 1.0f),
+                                        height, &layout))) {
+    return nullptr;
+  }
+  layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  ComPtr<IDWriteInlineObject> ellipsis;
+  if (SUCCEEDED(Writer()->CreateEllipsisTrimmingSign(layout.Get(), &ellipsis))) {
+    DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    layout->SetTrimming(&trimming, ellipsis.Get());
+  }
+  return layout;
+}
+
+// The message in up to [max_lines] lines of [line_h], cut after the last with "…". Its custom emojis are [emojis],
+// in the order of the U+FFFCs in it.
+ComPtr<IDWriteTextLayout> Lines(const std::wstring& words, IDWriteTextFormat* format, float width, float line_h,
+                                UINT32 max_lines, const std::vector<ComPtr<EmojiPicture>>& emojis) {
+  const auto make = [&](const std::wstring& t) {
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(Writer()->CreateTextLayout(t.c_str(), static_cast<UINT32>(t.size()), format, (std::max)(width, 1.0f),
+                                          100000.0f, &layout))) {
+      return layout;
+    }
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_h, line_h * 0.8f);
+    size_t next = 0;
+    for (UINT32 i = 0; i < t.size() && next < emojis.size(); i++) {
+      if (t[i] != L'\xFFFC') continue;
+      if (emojis[next]) layout->SetInlineObject(emojis[next].Get(), {i, 1});
+      next++;
+    }
+    return layout;
+  };
+  const auto line_count = [](IDWriteTextLayout* layout) {
+    DWRITE_TEXT_METRICS metrics = {};
+    return layout && SUCCEEDED(layout->GetMetrics(&metrics)) ? metrics.lineCount : 0;
+  };
+  auto layout = make(words);
+  if (!layout || line_count(layout.Get()) <= max_lines) return layout;
+  // Too long: keep what fits in the lines, then take words off the end until it and "…" fit.
+  std::vector<DWRITE_LINE_METRICS> lines(line_count(layout.Get()));
+  UINT32 got = 0;
+  if (FAILED(layout->GetLineMetrics(lines.data(), static_cast<UINT32>(lines.size()), &got))) return layout;
+  size_t keep = 0;
+  for (UINT32 i = 0; i < max_lines && i < got; i++) keep += lines[i].length;
+  std::wstring cut = words.substr(0, (std::min)(keep, words.size()));
+  for (int tries = 0; tries < 60 && !cut.empty(); tries++) {
+    while (!cut.empty() && (std::iswspace(cut.back()) || IS_HIGH_SURROGATE(cut.back()))) cut.pop_back();
+    auto shortened = make(cut + L"\x2026");
+    if (shortened && line_count(shortened.Get()) <= max_lines) return shortened;
+    const size_t space = cut.find_last_of(L" \t\r\n");
+    if (space != std::wstring::npos && space > 0) {
+      cut.resize(space);
+    } else {
+      cut.pop_back();
+    }
+  }
+  return make(cut + L"\x2026");
+}
+
 void FreeDrawing() {
   if (memory) {
     SelectObject(memory, old_bitmap);
@@ -157,7 +349,27 @@ bool Draw() {
   // The message's height: up to 3 lines.
   const float line_h = 18.5f * s;
   float text_h = line_h;
-  {
+  // With DirectWrite (emojis and all); GDI+ only if it can't be had.
+  ComPtr<IDWriteTextFormat> title_format, subtitle_format, text_format, letter_format;
+  ComPtr<IDWriteTextLayout> text_layout;
+  std::vector<ComPtr<EmojiPicture>> emojis;
+  const bool direct = Writer() && Painter();
+  if (direct) {
+    title_format = FormatOf(14.5f * s, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    subtitle_format = FormatOf(12.5f * s, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    text_format = FormatOf(13.5f * s, DWRITE_FONT_WEIGHT_REGULAR);
+    letter_format = FormatOf(d * 0.44f, DWRITE_FONT_WEIGHT_BOLD);
+    for (const auto& emoji : content.emojis) {
+      ComPtr<EmojiPicture> one;
+      one.Attach(new EmojiPicture(emoji, 17 * s));
+      emojis.push_back(one);
+    }
+    if (text_format) text_layout = Lines(content.text, text_format.Get(), text_w, line_h, 3, emojis);
+  }
+  if (text_layout) {
+    DWRITE_TEXT_METRICS metrics = {};
+    if (SUCCEEDED(text_layout->GetMetrics(&metrics))) text_h = std::clamp(metrics.height, line_h, line_h * 3 + 2 * s);
+  } else {
     HDC scratch = CreateCompatibleDC(nullptr);
     {
       Gdiplus::Graphics measure(scratch);
@@ -192,6 +404,24 @@ bool Draw() {
     return false;
   }
   old_bitmap = SelectObject(memory, bitmap);
+  // Where the words go (drawn after the rest, with DirectWrite).
+  Gdiplus::RectF title_box, subtitle_box, text_box, letter_box;
+  std::wstring letter_text;
+  ComPtr<ID2D1DCRenderTarget> target;
+  if (direct) {
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96, 96);
+    const RECT all = {0, 0, size.cx, size.cy};
+    if (FAILED(Painter()->CreateDCRenderTarget(&props, &target)) || FAILED(target->BindDC(memory, &all))) {
+      // Not to be had: GDI+ draws the words after all.
+      target.Reset();
+      title_format.Reset();
+      subtitle_format.Reset();
+      letter_format.Reset();
+      text_layout.Reset();
+    }
+  }
   {
     Gdiplus::Bitmap canvas(size.cx, size.cy, size.cx * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
     Gdiplus::Graphics g(&canvas);
@@ -231,6 +461,11 @@ bool Draw() {
       std::wstring initial = content.title.empty() ? L"?" : content.title.substr(0, 1);
       if (content.title.size() > 1 && IS_HIGH_SURROGATE(content.title[0])) initial = content.title.substr(0, 2);
       CharUpperBuffW(initial.data(), static_cast<DWORD>(initial.size()));
+      letter_box = Gdiplus::RectF(px, py + d * 0.03f, d, d);
+      letter_text = initial;
+    }
+    if (!picture && !letter_format) {
+      const std::wstring& initial = letter_text;
       Gdiplus::Font letter(&family, d * 0.44f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
       Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
       Gdiplus::StringFormat centre;
@@ -249,14 +484,22 @@ bool Draw() {
     if (!IsCall()) {
       g.DrawString(L"now", -1, &time_font, Gdiplus::PointF(x + card_w - pad - now_box.Width, ty + 2 * s), &muted);
     }
-    g.DrawString(content.title.c_str(), -1, &title_font, Gdiplus::RectF(tx, ty, text_w - now_w, title_h), &line, &ink);
+    title_box = Gdiplus::RectF(tx, ty, text_w - now_w, title_h);
     ty += title_h;
     if (!content.subtitle.empty()) {
-      g.DrawString(content.subtitle.c_str(), -1, &subtitle_font, Gdiplus::RectF(tx, ty, text_w, subtitle_h), &line,
-                   &muted);
+      subtitle_box = Gdiplus::RectF(tx, ty, text_w, subtitle_h);
       ty += subtitle_h;
     }
-    g.DrawString(content.text.c_str(), -1, &text_font, Gdiplus::RectF(tx, ty, text_w, text_h + 2 * s), &lines, &soft);
+    text_box = Gdiplus::RectF(tx, ty, text_w, text_h + 2 * s);
+    if (!title_format) {
+      g.DrawString(content.title.c_str(), -1, &title_font, title_box, &line, &ink);
+    }
+    if (!subtitle_format && !content.subtitle.empty()) {
+      g.DrawString(content.subtitle.c_str(), -1, &subtitle_font, subtitle_box, &line, &muted);
+    }
+    if (!text_layout) {
+      g.DrawString(content.text.c_str(), -1, &text_font, text_box, &lines, &soft);
+    }
 
     // A call: Decline (red, the phone put down) and Answer (green, the phone), in the middle of the card's height.
     answer_box = decline_box = Gdiplus::RectF();
@@ -286,6 +529,43 @@ bool Draw() {
         g.FillEllipse(&round, b.box);
         g.DrawString(b.glyph, -1, &glyph, b.box, &centre, &white);
       }
+    }
+  }
+
+  if (target) {
+    // The words, over what GDI+ drew (its Graphics is gone, so all of that is in the bitmap now).
+    {
+      target->BeginDraw();
+      target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);  // ClearType can't go on a see-through card
+      const auto draw = [&target](IDWriteTextLayout* layout, const Gdiplus::RectF& box, const Gdiplus::Color& color) {
+        if (!layout) return;
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(target->CreateSolidColorBrush(ColorOf(color), &brush))) return;
+        target->PushAxisAlignedClip(D2D1::RectF(box.X, box.Y, box.X + box.Width, box.Y + box.Height),
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
+        target->DrawTextLayout(D2D1::Point2F(box.X, box.Y), layout, brush.Get(),
+                               D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        target->PopAxisAlignedClip();
+      };
+      if (title_format) {
+        draw(OneLine(content.title, title_format.Get(), title_box.Width, title_box.Height).Get(), title_box, kInk);
+      }
+      if (subtitle_format && !content.subtitle.empty()) {
+        draw(OneLine(content.subtitle, subtitle_format.Get(), subtitle_box.Width, subtitle_box.Height).Get(),
+             subtitle_box, kMuted);
+      }
+      for (const auto& emoji : emojis) emoji->DrawOn(target.Get());
+      draw(text_layout.Get(), text_box, kSoft);
+      if (letter_format && !letter_text.empty()) {
+        auto letter = OneLine(letter_text, letter_format.Get(), letter_box.Width, letter_box.Height);
+        if (letter) {
+          letter->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+          letter->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        draw(letter.Get(), letter_box, Gdiplus::Color(255, 255, 255, 255));
+      }
+      target->EndDraw();
+      for (const auto& emoji : emojis) emoji->DrawOn(nullptr);
     }
   }
 

@@ -5,6 +5,10 @@
 // A backslash keeps a mark as it is (\*not italic\*). Web addresses are never formatted inside.
 // The words sent stay as typed: only how they show changes (older apps show the marks).
 
+import 'dart:typed_data';
+
+import 'core/core.dart';
+
 /// A part of a message: words (with headings and lists), a code block or a quote.
 sealed class MdBlock {
   const MdBlock();
@@ -103,13 +107,68 @@ List<MdBlock> parseBlocks(String text) {
   return blocks;
 }
 
+// A block can start with indentation, a fence, a heading, a quote or a
+// list marker. Leave Unicode whitespace and unusual prefixes to the parser.
+bool _plainLine(String text) {
+  if (text.isEmpty) return true;
+  final c = text.codeUnitAt(0);
+  if (c <= 32 || c >= 127 || c == 35 || c == 45 || c == 62 || c == 96 || (c >= 48 && c <= 57)) return false;
+  if (c == 42 && text.startsWith('* ')) return false;
+  return !text.contains('\n') && !text.contains('\r');
+}
+
 final _parsed = <String, List<MdBlock>>{};
 
+List<MdBlock>? _nativeBlocks(String text) {
+  if (!coreAvailable) return null;
+  final tokens = CoreOp.blocks.bytes(Uint8List.view(Uint16List.fromList(text.codeUnits).buffer));
+  if (tokens == null) return null;
+  final out = <MdBlock>[];
+  var lines = <MdLine>[];
+  var last = -1;
+  for (var i = 0; i < tokens.length; i += 7) {
+    final kind = tokens[i];
+    final value = text.substring(tokens[i + 1], tokens[i + 2]);
+    if (kind == 2) {
+      out.add(MdCode(value));
+    } else if (kind == 3) {
+      lines = [];
+      out.add(MdFold(value, lines));
+    } else {
+      if (kind != last && kind != 4) {
+        lines = [];
+        out.add(kind == 1 ? MdQuote(lines) : MdWords(lines));
+      }
+      final marker = text.substring(tokens[i + 4], tokens[i + 5]);
+      lines.add(
+        MdLine(
+          value,
+          heading: tokens[i + 3],
+          bullet: marker.isEmpty
+              ? null
+              : marker.length == 1
+              ? '•'
+              : marker,
+          indent: tokens[i + 6],
+        ),
+      );
+    }
+    last = kind;
+  }
+  return out;
+}
+
 List<MdBlock> _parseBlocks(String text) {
-  final blocks = <MdBlock>[];
+  // Single-line chat messages usually have no block syntax. Inline
+  // formatting is still parsed independently by parseInline.
+  if (_plainLine(text)) return [MdWords([MdLine(text)])];
   // Text pasted on Windows has \r\n line ends: a \r left on a line would stop >>> drop-downs, lists and headings from
   // matching (. and $ stop at it).
-  final lines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+  final normalized = !text.contains('\r') ? text : text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  final native = _nativeBlocks(normalized);
+  if (native != null) return native;
+  final blocks = <MdBlock>[];
+  final lines = normalized.split('\n');
   var words = <MdLine>[];
   var quote = <MdLine>[];
   void flush() {
@@ -212,9 +271,43 @@ List<MdSpan> parseInline(String text) {
   return spans;
 }
 
+// URLs also form separate spans even when they contain no styling.
+bool _hasInlineSyntax(String text) {
+  for (var i = 0; i < text.length; i++) {
+    switch (text.codeUnitAt(i)) {
+      case 42: // *
+      case 58: // :
+      case 92: // backslash
+      case 95: // _
+      case 96: // backtick
+      case 124: // |
+      case 126: // ~
+        return true;
+    }
+  }
+  return false;
+}
+
 final _inline = <String, List<MdSpan>>{};
 
 List<MdSpan> _parseInline(String text) {
+  if (text.isEmpty) return [];
+  if (!_hasInlineSyntax(text)) return [MdSpan(text)];
+  final runs = coreAvailable ? CoreOp.inline.bytes(Uint8List.view(Uint16List.fromList(text.codeUnits).buffer)) : null;
+  if (runs != null) {
+    return [
+      for (var i = 0; i < runs.length; i += 4)
+        MdSpan(
+          text.substring(runs[i], runs[i + 1]),
+          bold: runs[i + 2] & 1 != 0,
+          italic: runs[i + 2] & 2 != 0,
+          underline: runs[i + 2] & 4 != 0,
+          strike: runs[i + 2] & 8 != 0,
+          code: runs[i + 2] & 16 != 0,
+          spoiler: runs[i + 3] == 0 ? null : runs[i + 3] - 1,
+        ),
+    ];
+  }
   var spoilers = 0;
   List<MdSpan> walk(String s, MdSpan style) {
     final out = <MdSpan>[];

@@ -6,8 +6,9 @@
 import { readFileSync } from 'node:fs';
 
 // The normal app and the test app (its own app ID, see app/android/app/build.gradle.kts). Both are signed with the
-// same key; each one only asks for its own site's links (the AndroidManifest's linkHost).
-export const ANDROID_PACKAGES = ['com.falcum.destinova', 'com.falcum.destinova.test'];
+// same key; each one only asks for its own site's links (the AndroidManifest's linkHost). The app was
+// com.falcum.destinova until Dec 2026: kept for the copies still installed under that id.
+export const ANDROID_PACKAGES = ['com.destinovacall.app', 'com.destinovacall.app.test', 'com.falcum.destinova', 'com.falcum.destinova.test'];
 export const IOS_BUNDLE_ID = 'com.destinovacall.app';
 export const LINK_PATHS = ['/invite/*', '/add/*'];
 

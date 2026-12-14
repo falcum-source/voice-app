@@ -9,7 +9,7 @@ import '../phone_audio.dart' show PhoneAudio;
 import '../state.dart';
 import '../track_volume.dart' show maxPersonVolume;
 import '../visible_timer.dart';
-import '../voice.dart' show StreamHealth, StreamLevel, VoiceController, VoiceMember;
+import '../voice.dart' show SharedScreen, StreamHealth, StreamLevel, VoiceController, VoiceMember;
 import 'camera.dart';
 import 'phone_audio_sheet.dart';
 import 'chat_view.dart' show ChatScreen;
@@ -23,7 +23,7 @@ import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
-import 'window_active.dart' show windowActive;
+import 'window_active.dart' show whileShown, windowActive;
 import 'resize_edge.dart';
 import 'swipe_back.dart';
 
@@ -35,6 +35,45 @@ class VoiceView extends StatefulWidget {
 
   @override
   State<VoiceView> createState() => _VoiceViewState();
+}
+
+/// Speaker events arrive for the whole room. Keep the same widget for a person
+/// whose ring didn't change, including their video renderer and gesture handlers.
+class SpeakerBuilder extends StatefulWidget {
+  const SpeakerBuilder(this.voice, this.id, this.builder, {super.key});
+  final VoiceController voice;
+  final String id;
+  final Widget Function(bool speaking) builder;
+
+  @override
+  State<SpeakerBuilder> createState() => _SpeakerBuilderState();
+}
+
+class _SpeakerBuilderState extends State<SpeakerBuilder> {
+  late bool _speaking;
+  Listenable? _events;
+
+  void _changed() {
+    final speaking = widget.voice.speakingNow(widget.id);
+    if (_speaking != speaking) setState(() => _speaking = speaking);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final events = whileShown(context, widget.voice.speakers);
+    if (!identical(events, _events)) {
+      _events?.removeListener(_changed);
+      _events = events..addListener(_changed);
+    }
+    _speaking = widget.voice.speakingNow(widget.id);
+    return widget.builder(_speaking);
+  }
+
+  @override
+  void dispose() {
+    _events?.removeListener(_changed);
+    super.dispose();
+  }
 }
 
 class _VoiceViewState extends State<VoiceView> {
@@ -68,10 +107,9 @@ class _VoiceViewState extends State<VoiceView> {
     super.dispose();
   }
 
-  // Redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state.voice.speakers, screenFillsCallPanel]),
+    listenable: screenFillsCallPanel,
     builder: (context, _) => _build(context),
   );
 
@@ -81,10 +119,11 @@ class _VoiceViewState extends State<VoiceView> {
     // As in a DM's call panel: the stream you watch (someone's before your own) has its fill, full screen and stop
     // buttons in the call's row; filling the room, the people, soundboard and buttons hide and the call's buttons come
     // in a bar over the stream that slides away.
-    final watching = voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
+    final shared = voice.screens;
+    final watching = shared.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
     final docked =
-        voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
-        (voice.watchingOwnScreen ? voice.screens.where((s) => s.isYou).firstOrNull : null);
+        shared.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
+        (voice.watchingOwnScreen ? shared.where((s) => s.isYou).firstOrNull : null);
     final filled = watching && !voice.connecting && screenFillsCallPanel.value;
     // Watching nothing any more: the next stream starts back in the room as usual.
     if (!watching && screenFillsCallPanel.value) {
@@ -170,10 +209,9 @@ class _VoiceViewState extends State<VoiceView> {
                                     width: 72,
                                     child: Column(
                                       children: [
-                                        if (m.camera != null)
-                                          CameraBubble(m, size: 52)
-                                        else
-                                          Avatar(m.name, size: 52, speaking: m.speaking),
+                                        SpeakerBuilder(voice, m.id, (speaking) => m.camera != null
+                                            ? CameraBubble(m, size: 52, speaking: speaking)
+                                            : Avatar(m.name, size: 52, speaking: speaking)),
                                         const SizedBox(height: 6),
                                         if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
                                         Text(
@@ -212,12 +250,12 @@ class _VoiceViewState extends State<VoiceView> {
                           childAspectRatio: 1.15,
                           children: [
                             for (final m in members)
-                              _MemberTile(
+                              SpeakerBuilder(voice, m.id, (speaking) => _MemberTile(
                                 name: m.name,
                                 id: m.id,
                                 // A server's room: names in their role's colours, with its icon.
                                 group: !voice.dmCall && state.group?.id == voice.groupId ? state.group : null,
-                                speaking: m.speaking,
+                                speaking: speaking,
                                 muted: m.muted,
                                 deafened: m.deafened,
                                 sharing: m.sharing,
@@ -242,7 +280,7 @@ class _VoiceViewState extends State<VoiceView> {
                                         User(m.id, m.name),
                                         server: state.group?.id == state.voice.groupId ? state.group : null,
                                       ),
-                              ),
+                              )),
                           ],
                         ),
                       ),
@@ -676,9 +714,18 @@ class ConnectionSignal extends StatefulWidget {
 }
 
 class _ConnectionSignalState extends State<ConnectionSignal> {
-  // The ping is measured every few seconds; looking every two is plenty. Not while nobody can see it (the app in the
-  // background, or a page over it): each look draws a frame.
-  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 2), () => setState(() {}));
+  // Keep the existing sampling interval, but only schedule a frame when
+  // the bars, label or tooltip actually change.
+  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 2), () {
+    if (_signal != _drawn) setState(() {});
+  });
+  (bool, int?, int?)? _drawn;
+
+  (bool, int?, int?) get _signal {
+    final voice = widget.voice;
+    if (voice.connecting || voice.reconnecting) return (true, null, null);
+    return (false, voice.connectionLevel, voice.ping);
+  }
 
   @override
   void didChangeDependencies() {
@@ -694,11 +741,9 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
 
   @override
   Widget build(BuildContext context) {
-    final voice = widget.voice;
-    final waiting = voice.connecting || voice.reconnecting;
-    final level = waiting ? null : voice.connectionLevel;
+    final (waiting, level, ping) = _signal;
+    _drawn = (waiting, level, ping);
     final color = waiting ? Colors.amber : connectionColor(level);
-    final ping = voice.ping;
     final icon = switch (level) {
       3 || null => Icons.signal_cellular_alt,
       2 => Icons.signal_cellular_alt_2_bar,
@@ -1112,291 +1157,320 @@ class DmCallPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([state, state.voice, state.voice.speakers, screenFillsCallPanel, ?keyboard]),
+    listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
-      final voice = state.voice;
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
       final inIt = dm != null && state.inCallOf(dm);
-      const no = false;
-      final people = !inIt
-          ? [
-              for (final u in dm?.inCall ?? const <User>[])
-                (id: u.id, name: u.username, speaking: no, muted: no, deafened: no, sharing: no),
-            ]
-          : voice.connected
-          ? [
-              for (final m in voice.members)
-                (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
-            ]
-          : [
-              (id: state.user?.id ?? '', name: state.user?.username ?? '', speaking: no, muted: no, deafened: no, sharing: no),
-              for (final u in dm.inCall)
-                if (u.id != state.user?.id) (id: u.id, name: u.username, speaking: no, muted: no, deafened: no, sharing: no),
-            ];
-      final show = dm != null && (inIt || people.isNotEmpty);
-      // Who in the call has their camera on: their picture shows in place of their round one.
-      final cameras = {
-        if (inIt)
-          for (final m in voice.members)
-            if (m.camera != null) m.id: m,
-      };
-      // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
-      // the shared screens (or, without them, the people and their cameras) take the room. The height is only for
-      // this call: the next one starts at the standard size again (AppState resets it when you join or leave; here
-      // for a call you only looked at, once it's over).
-      if (!show && state.dmCallHeight != null && !(voice.dmCall && (voice.connected || voice.connecting))) {
+      final show = dm != null && (inIt || dm.inCall.isNotEmpty);
+      // An idle DM has no reason to follow the keyboard animation or another call's speakers.
+      if (!show && state.dmCallHeight != null && !(state.voice.dmCall && (state.voice.connected || state.voice.connecting))) {
         WidgetsBinding.instance.addPostFrameCallback((_) => state.setDmCallHeight(null));
       }
-      final screenHeight = MediaQuery.sizeOf(context).height;
-      final screens = inIt && voice.screens.isNotEmpty;
-      // A screen you watch (yours too) gets at least the room it has without a height set, on top of the people and
-      // the buttons (about 260): a height saved while nobody was live would leave it a thin strip.
-      final watching = screens && voice.screens.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
-      final minHeight = watching
-          ? (screenHeight * .45).clamp(180.0, 520.0) + 260
-          : screens
-          ? 260.0
-          : 170.0;
-      // A height dragged while watching a stream is the stream's: not watching, the panel fits what's in it again.
-      final height0 = watching || !state.dmCallHeightForStream
-          ? state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity))
-          : null;
-      // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
-      // takes the room of the people and the buttons too.
-      final filled = watching && screenFillsCallPanel.value;
-      // The stream whose sound, full screen and way back are in the sliding bar then (someone's before your own).
-      final docked =
-          voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
-          (voice.watchingOwnScreen ? voice.screens.where((s) => s.isYou).firstOrNull : null);
-      // Watching nothing any more: the next stream starts back in the panel as usual.
-      if (!watching && screenFillsCallPanel.value) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
-      }
-      final height1 = filled ? (height0 ?? minHeight) : height0;
-      // The on-screen keyboard up (a phone or iPad, typing a message): the panel keeps to under half of the room above
-      // it, so the message box and what's being sent (picked pictures) stay in sight. The panel's own minimum, and a
-      // stream's usual height, are for the whole screen: on an iPad they took all the room and pushed the message box
-      // under the keyboard.
-      final keyboardHeight = keyboard?.value ?? 0.0;
-      final typing = keyboardHeight > 0;
-      final typingHeight = ((screenHeight - keyboardHeight) * .45).clamp(150.0, double.infinity);
-      final height = typing && (height1 != null || watching)
-          ? math.min(height1 ?? double.infinity, typingHeight)
-          : height1;
-      // With screens shown they take the room, not the cameras. Screens nobody watches are only a bar each.
-      final cameraHeight = height == null || watching
-          ? 120.0
-          : (height - 150 - (screens ? 56.0 * voice.screens.length : 0)).clamp(90.0, 480.0);
-      final people0 = Wrap(
-        alignment: WrapAlignment.center,
-        spacing: 18,
-        runSpacing: 10,
-        children: [for (final p in people) _callPerson(context, state, voice, inIt, p, cameras[p.id], cameraHeight)],
-      );
       return AnimatedSize(
         duration: state.resizingDmCall ? Duration.zero : const Duration(milliseconds: 200),
         curve: Curves.easeOut,
         alignment: Alignment.topCenter,
         child: !show
             ? const SizedBox(width: double.infinity)
-            : ResizeEdge(
-                axis: Axis.vertical,
-                onResize: (h) => state.setDmCallHeight(
-                  h.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity)),
-                  resizing: true,
-                  forStream: watching,
-                ),
-                onDone: () => state.setDmCallHeight(state.dmCallHeight),
-                onReset: () => state.setDmCallHeight(null),
-                child: Container(
-                  width: double.infinity,
-                  height: height,
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                  decoration: BoxDecoration(
-                    color: railColor,
-                    border: const Border(bottom: BorderSide(color: Colors.black26)),
-                  ),
-                  child: filled
-                      // The call's buttons are hidden here, so they come in a bar over the stream that slides away
-                      // (as in full screen); its close button puts the panel back.
-                      ? CallDock(
-                          voice,
-                          title: 'Call',
-                          stream: docked == null || docked.isYou ? null : docked,
-                          closeLabel: 'Back to the call panel',
-                          closeIcon: Icons.close_fullscreen_rounded,
-                          onClose: () => screenFillsCallPanel.value = false,
-                          onFullScreen: docked == null ? null : () => openScreen(context, voice, docked),
-                          child: SharedScreens(voice, inCallPanel: true, docked: docked),
-                        )
-                      : Column(
-                    children: [
-                      // Screens shared in this call: one you watch (yours too) is big and takes the room.
-                      if (watching && height != null)
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            // Its fill, full screen, close and sound buttons are in the call's row, not on the stream.
-                            child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
-                          ),
-                        )
-                      else if (watching)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: SizedBox(
-                            height: (screenHeight * .45).clamp(180.0, 520.0),
-                            child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
-                          ),
-                        )
-                      // Watching none: only the notes (yours, and Watch for each other), as tall as they are, so
-                      // the room goes to the people and no empty space is kept for a stream.
-                      else if (screens)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: SharedScreens(voice, inCallPanel: true),
-                        ),
-                      if (height != null && !watching)
-                        Expanded(
-                          child: Center(child: SingleChildScrollView(child: people0)),
-                        )
-                      // Typing over a stream: the stream and the call's buttons keep the little room there is.
-                      else if (!(typing && watching))
-                        people0,
-                      const SizedBox(height: 10),
-                      if (inIt)
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (voice.connecting || voice.reconnecting)
-                              Text(
-                                voice.connecting ? 'Connecting…' : 'Reconnecting…',
-                                style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
-                              )
-                            else ...[
-                              const Icon(Icons.phone_in_talk_rounded, size: 16, color: speakingGreen),
-                              const SizedBox(width: 6),
-                              const Text(
-                                'In call',
-                                style: TextStyle(color: speakingGreen, fontWeight: FontWeight.w700),
-                              ),
-                              if (voice.since != null) ...[
-                                const Text('  ·  ', style: TextStyle(color: mutedText)),
-                                Elapsed(voice.since!, style: const TextStyle(color: mutedText)),
-                              ],
-                              const SizedBox(width: 10),
-                              ConnectionSignal(voice, size: 16),
-                            ],
-                          ],
-                        )
-                      else
-                        Text(
-                          people.length == 1
-                              ? '${shownName(people.first.name)} is in a call'
-                              : '${people.length} people are in a call',
-                          style: const TextStyle(color: mutedText),
-                        ),
-                      const SizedBox(height: 10),
-                      if (inIt)
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              DeviceMenu(
-                                input: true,
-                                builder: (context, toggle) => _RoundButton(
-                                  small: true,
-                                  icon: voice.micLive ? Icons.mic : Icons.mic_off,
-                                  label: voice.serverMuted
-                                      ? 'Muted by a moderator'
-                                      : voice.micLive
-                                      ? 'Mute'
-                                      : 'Unmute',
-                                  active: !(voice.micLive),
-                                  onTap: voice.toggleMic,
-                                  onHold: toggle,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              DeviceMenu(
-                                input: false,
-                                builder: (context, toggle) => _RoundButton(
-                                  small: true,
-                                  icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                                  label: voice.deafened ? 'Undeafen' : 'Deafen',
-                                  active: voice.deafened,
-                                  onTap: voice.toggleDeafen,
-                                  onHold: toggle,
-                                ),
-                              ),
-                              if (isPhone) ...[const SizedBox(width: 12), const _AudioRouteButton(small: true)],
-                              if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],
-                              if (VoiceController.canShareScreen && voice.connected) ...[
-                                const SizedBox(width: 12),
-                                _ShareButton(voice, small: true),
-                              ],
-                              const SizedBox(width: 12),
-                              _RoundButton(
-                                small: true,
-                                icon: Icons.call_end,
-                                label: 'Hang up',
-                                color: danger,
-                                onTap: voice.leave,
-                              ),
-                              // The stream you watch: fill the panel with it, full screen (as in the sliding bar
-                              // once it fills the panel) or stop watching, at the far right.
-                              if (watching && docked != null && !touchStreams) ...[
-                                Container(
-                                  width: 1,
-                                  height: 30,
-                                  margin: const EdgeInsets.symmetric(horizontal: 12),
-                                  color: Colors.white.withValues(alpha: .1),
-                                ),
-                                _RoundButton(
-                                  small: true,
-                                  icon: Icons.open_in_full_rounded,
-                                  label: 'Fill the call panel',
-                                  onTap: () => screenFillsCallPanel.value = true,
-                                ),
-                                const SizedBox(width: 12),
-                                _RoundButton(
-                                  small: true,
-                                  icon: Icons.fullscreen_rounded,
-                                  label: 'Full screen',
-                                  onTap: () => openScreen(context, voice, docked),
-                                ),
-                                const SizedBox(width: 12),
-                                _RoundButton(
-                                  small: true,
-                                  icon: Icons.close_rounded,
-                                  label: docked.isYou ? 'Hide your stream' : 'Stop watching',
-                                  onTap: () =>
-                                      docked.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(docked.id),
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      else
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(backgroundColor: speakingGreen, foregroundColor: Colors.black),
-                          onPressed: () => state.callDm(dm).then((_) {
-                            if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
-                          }),
-                          icon: const Icon(Icons.call),
-                          label: const Text('Join call'),
-                        ),
-                    ],
-                  ),
-                ),
+            : !inIt
+            ? _panel(context, dm, false)
+            : ListenableBuilder(
+                listenable: screenFillsCallPanel,
+                builder: (context, _) => _panel(context, dm, true),
               ),
       );
     },
   );
+
+  Widget _panel(BuildContext context, DmChat dm, bool inIt) {
+    final voice = state.voice;
+    const no = false;
+    final members = inIt ? voice.members : const <VoiceMember>[];
+    final people = !inIt
+        ? [
+            for (final u in dm.inCall)
+              (id: u.id, name: u.username, muted: no, deafened: no, sharing: no),
+          ]
+        : voice.connected
+        ? [
+            for (final m in members)
+              (id: m.id, name: m.name, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
+          ]
+        : [
+            (id: state.user?.id ?? '', name: state.user?.username ?? '', muted: no, deafened: no, sharing: no),
+            for (final u in dm.inCall)
+              if (u.id != state.user?.id) (id: u.id, name: u.username, muted: no, deafened: no, sharing: no),
+          ];
+    // Who in the call has their camera on: their picture shows in place of their round one.
+    final cameras = {
+      if (inIt)
+        for (final m in members)
+          if (m.camera != null) m.id: m,
+    };
+    // Dragged taller or shorter at its bottom edge (double-click: back to fitting what's in it). With a height set,
+    // the shared screens (or, without them, the people and their cameras) take the room. The height is only for
+    // this call: the next one starts at the standard size again (AppState resets it when you join or leave; here
+    // for a call you only looked at, once it's over).
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final shared = inIt ? voice.screens : const <SharedScreen>[];
+    final screens = shared.isNotEmpty;
+    // A screen you watch (yours too) gets at least the room it has without a height set, on top of the people and
+    // the buttons (about 260): a height saved while nobody was live would leave it a thin strip.
+    final watching = screens && shared.any((s) => s.isYou ? voice.watchingOwnScreen : voice.isWatching(s.id));
+    final minHeight = watching
+        ? (screenHeight * .45).clamp(180.0, 520.0) + 260
+        : screens
+        ? 260.0
+        : 170.0;
+    // A height dragged while watching a stream is the stream's: not watching, the panel fits what's in it again.
+    final height0 = watching || !state.dmCallHeightForStream
+        ? state.dmCallHeight?.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity))
+        : null;
+    // The stream filling the panel alone (its button on the stream): the panel keeps its height, and the stream
+    // takes the room of the people and the buttons too.
+    final filled = watching && screenFillsCallPanel.value;
+    // The stream whose sound, full screen and way back are in the sliding bar then (someone's before your own).
+    final docked =
+        shared.where((s) => !s.isYou && voice.isWatching(s.id)).firstOrNull ??
+        (voice.watchingOwnScreen ? shared.where((s) => s.isYou).firstOrNull : null);
+    // Watching nothing any more: the next stream starts back in the panel as usual.
+    if (inIt && !watching && screenFillsCallPanel.value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => screenFillsCallPanel.value = false);
+    }
+    final height1 = filled ? (height0 ?? minHeight) : height0;
+    // Keep the controls, elapsed timer and device menus intact while the
+    // keyboard moves. Only panel and camera geometry depends on the inset.
+    final controls = filled ? null : Column(mainAxisSize: MainAxisSize.min, children: [
+            if (inIt)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (voice.connecting || voice.reconnecting)
+                    Text(
+                      voice.connecting ? 'Connecting…' : 'Reconnecting…',
+                      style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
+                    )
+                  else ...[
+                    const Icon(Icons.phone_in_talk_rounded, size: 16, color: speakingGreen),
+                    const SizedBox(width: 6),
+                    const Text(
+                      'In call',
+                      style: TextStyle(color: speakingGreen, fontWeight: FontWeight.w700),
+                    ),
+                    if (voice.since != null) ...[
+                      const Text('  ·  ', style: TextStyle(color: mutedText)),
+                      Elapsed(voice.since!, style: const TextStyle(color: mutedText)),
+                    ],
+                    const SizedBox(width: 10),
+                    ConnectionSignal(voice, size: 16),
+                  ],
+                ],
+              )
+            else
+              Text(
+                people.length == 1
+                    ? '${shownName(people.first.name)} is in a call'
+                    : '${people.length} people are in a call',
+                style: const TextStyle(color: mutedText),
+              ),
+            const SizedBox(height: 10),
+            if (inIt)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    DeviceMenu(
+                      input: true,
+                      builder: (context, toggle) => _RoundButton(
+                        small: true,
+                        icon: voice.micLive ? Icons.mic : Icons.mic_off,
+                        label: voice.serverMuted
+                            ? 'Muted by a moderator'
+                            : voice.micLive
+                            ? 'Mute'
+                            : 'Unmute',
+                        active: !(voice.micLive),
+                        onTap: voice.toggleMic,
+                        onHold: toggle,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    DeviceMenu(
+                      input: false,
+                      builder: (context, toggle) => _RoundButton(
+                        small: true,
+                        icon: voice.deafened ? Icons.headset_off : Icons.headset,
+                        label: voice.deafened ? 'Undeafen' : 'Deafen',
+                        active: voice.deafened,
+                        onTap: voice.toggleDeafen,
+                        onHold: toggle,
+                      ),
+                    ),
+                    if (isPhone) ...[const SizedBox(width: 12), const _AudioRouteButton(small: true)],
+                    if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],
+                    if (VoiceController.canShareScreen && voice.connected) ...[
+                      const SizedBox(width: 12),
+                      _ShareButton(voice, small: true),
+                    ],
+                    const SizedBox(width: 12),
+                    _RoundButton(
+                      small: true,
+                      icon: Icons.call_end,
+                      label: 'Hang up',
+                      color: danger,
+                      onTap: voice.leave,
+                    ),
+                    // The stream you watch: fill the panel with it, full screen (as in the sliding bar
+                    // once it fills the panel) or stop watching, at the far right.
+                    if (watching && docked != null && !touchStreams) ...[
+                      Container(
+                        width: 1,
+                        height: 30,
+                        margin: const EdgeInsets.symmetric(horizontal: 12),
+                        color: Colors.white.withValues(alpha: .1),
+                      ),
+                      _RoundButton(
+                        small: true,
+                        icon: Icons.open_in_full_rounded,
+                        label: 'Fill the call panel',
+                        onTap: () => screenFillsCallPanel.value = true,
+                      ),
+                      const SizedBox(width: 12),
+                      _RoundButton(
+                        small: true,
+                        icon: Icons.fullscreen_rounded,
+                        label: 'Full screen',
+                        onTap: () => openScreen(context, voice, docked),
+                      ),
+                      const SizedBox(width: 12),
+                      _RoundButton(
+                        small: true,
+                        icon: Icons.close_rounded,
+                        label: docked.isYou ? 'Hide your stream' : 'Stop watching',
+                        onTap: () =>
+                            docked.isYou ? voice.setWatchingOwnScreen(false) : voice.stopWatching(docked.id),
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: speakingGreen, foregroundColor: Colors.black),
+                onPressed: () => state.callDm(dm).then((_) {
+                  if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+                }),
+                icon: const Icon(Icons.call),
+                label: const Text('Join call'),
+              ),
+    ]);
+    Widget layout(BuildContext context, Widget? controls) {
+    // The on-screen keyboard up (a phone or iPad, typing a message): the panel keeps to under half of the room above
+    // it, so the message box and what's being sent (picked pictures) stay in sight. The panel's own minimum, and a
+    // stream's usual height, are for the whole screen: on an iPad they took all the room and pushed the message box
+    // under the keyboard.
+    final keyboardHeight = inIt ? keyboard?.value ?? 0.0 : 0.0;
+    final typing = keyboardHeight > 0;
+    final typingHeight = ((screenHeight - keyboardHeight) * .45).clamp(150.0, double.infinity);
+    final height = typing && (height1 != null || watching)
+        ? math.min(height1 ?? double.infinity, typingHeight)
+        : height1;
+    // With screens shown they take the room, not the cameras. Screens nobody watches are only a bar each.
+    final cameraHeight = height == null || watching
+        ? 120.0
+        : (height - 150 - (screens ? 56.0 * shared.length : 0)).clamp(90.0, 480.0);
+    final people0 = Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 18,
+      runSpacing: 10,
+      children: [
+        for (final p in people)
+          if (inIt)
+            SpeakerBuilder(voice, p.id, (speaking) =>
+                _callPerson(context, state, voice, true, p, cameras[p.id], cameraHeight, speaking))
+          else
+            _callPerson(context, state, voice, false, p, null, cameraHeight, false),
+      ],
+    );
+    return ResizeEdge(
+      axis: Axis.vertical,
+      onResize: (h) => state.setDmCallHeight(
+        h.clamp(minHeight, (screenHeight * .8).clamp(minHeight, double.infinity)),
+        resizing: true,
+        forStream: watching,
+      ),
+      onDone: () => state.setDmCallHeight(state.dmCallHeight),
+      onReset: () => state.setDmCallHeight(null),
+      child: Container(
+        width: double.infinity,
+        height: height,
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+        decoration: BoxDecoration(
+          color: railColor,
+          border: const Border(bottom: BorderSide(color: Colors.black26)),
+        ),
+        child: filled
+            // The call's buttons are hidden here, so they come in a bar over the stream that slides away
+            // (as in full screen); its close button puts the panel back.
+            ? CallDock(
+                voice,
+                title: 'Call',
+                stream: docked == null || docked.isYou ? null : docked,
+                closeLabel: 'Back to the call panel',
+                closeIcon: Icons.close_fullscreen_rounded,
+                onClose: () => screenFillsCallPanel.value = false,
+                onFullScreen: docked == null ? null : () => openScreen(context, voice, docked),
+                child: SharedScreens(voice, inCallPanel: true, docked: docked),
+              )
+            : Column(
+          children: [
+            // Screens shared in this call: one you watch (yours too) is big and takes the room.
+            if (watching && height != null)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  // Its fill, full screen, close and sound buttons are in the call's row, not on the stream.
+                  child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
+                ),
+              )
+            else if (watching)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: SizedBox(
+                  height: (screenHeight * .45).clamp(180.0, 520.0),
+                  child: SharedScreens(voice, inCallPanel: true, docked: docked, closeInRow: true),
+                ),
+              )
+            // Watching none: only the notes (yours, and Watch for each other), as tall as they are, so
+            // the room goes to the people and no empty space is kept for a stream.
+            else if (screens)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: SharedScreens(voice, inCallPanel: true),
+              ),
+            if (height != null && !watching)
+              Expanded(
+                child: Center(child: SingleChildScrollView(child: people0)),
+              )
+            // Typing over a stream: the stream and the call's buttons keep the little room there is.
+            else if (!(typing && watching))
+              people0,
+            const SizedBox(height: 10),
+            controls!,
+          ],
+        ),
+      ),
+    );
+    }
+    if (!inIt || keyboard == null || (height1 == null && !watching)) return layout(context, controls);
+    return ListenableBuilder(listenable: keyboard!, builder: layout, child: controls);
+
+  }
 }
 
-typedef _CallPerson = ({String id, String name, bool speaking, bool muted, bool deafened, bool sharing});
+typedef _CallPerson = ({String id, String name, bool muted, bool deafened, bool sharing});
 
 /// One person in [DmCallPanel]: their round picture, or their camera ([cameraHeight] tall) while it's on.
 Widget _callPerson(
@@ -1407,6 +1481,7 @@ Widget _callPerson(
   _CallPerson p,
   VoiceMember? camera,
   double cameraHeight,
+  bool speaking,
 ) => GestureDetector(
   // Someone's camera opens bigger; otherwise their profile (with mute and volume while
   // they're in your call).
@@ -1435,8 +1510,8 @@ Widget _callPerson(
             Opacity(
               opacity: state.isBlocked(p.id) ? .35 : 1,
               child: camera == null
-                  ? Avatar(p.name, size: 56, speaking: p.speaking)
-                  : _CallCamera(voice, camera, height: cameraHeight),
+                  ? Avatar(p.name, size: 56, speaking: speaking)
+                  : _CallCamera(voice, camera, speaking: speaking, height: cameraHeight),
             ),
             if (p.muted || p.deafened)
               Positioned(
@@ -1465,11 +1540,11 @@ Widget _callPerson(
         // The name turns green (and back) as smoothly as the ring.
         TweenAnimationBuilder<Color?>(
           tween: ColorTween(
-            end: p.speaking
+            end: speaking
                 ? speakingGreen
                 : DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
           ),
-          duration: Duration(milliseconds: p.speaking ? 220 : 450),
+          duration: Duration(milliseconds: speaking ? 220 : 450),
           curve: Curves.easeOutCubic,
           builder: (context, color, _) => Text(
             shownName(p.name),
@@ -1484,14 +1559,15 @@ Widget _callPerson(
 
 /// Someone's camera in a DM or group call, in place of their round picture: wider, ringed green while they talk.
 class _CallCamera extends StatelessWidget {
-  const _CallCamera(this.voice, this.member, {this.height = 120});
+  const _CallCamera(this.voice, this.member, {required this.speaking, this.height = 120});
+  final bool speaking;
   final VoiceController voice;
   final VoiceMember member;
   final double height;
 
   @override
   Widget build(BuildContext context) => SpeakingFade(
-    speaking: member.speaking,
+    speaking: speaking,
     builder: (context, t, child) => Container(
       width: height * 4 / 3,
       height: height,
@@ -1617,7 +1693,12 @@ Future<void> showVoicePersonMenu(
       : memberActions(server, state.user?.id ?? '', id)
           .where((a) => a.action == 'move' || a.action == 'disconnect')
           .toList();
+  // A group chat's call: its owner can take people out of it (they stay in the chat).
+  final ownCallChat = voice.dmCall
+      ? state.dms.where((d) => d.id == voice.groupId && d.isGroup && d.isOwner).firstOrNull
+      : null;
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -1637,8 +1718,15 @@ Future<void> showVoicePersonMenu(
       ),
       const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
-      if (actions.isNotEmpty) ...[
+      if (actions.isNotEmpty || ownCallChat != null) ...[
         const PopupMenuDivider(),
+        if (ownCallChat != null)
+          const PopupMenuItem(
+            value: 'callDisconnect',
+            child: Row(
+              children: [Icon(Icons.phone_disabled_outlined, size: 18), SizedBox(width: 10), Text('Disconnect from call')],
+            ),
+          ),
         for (final a in actions)
           PopupMenuItem(
             value: 'act:${a.action}',
@@ -1652,6 +1740,14 @@ Future<void> showVoicePersonMenu(
   if (!context.mounted) return;
   if (picked != null && picked.startsWith('act:') && server != null) {
     await actOnMember(context, state, server, User(id, name), picked.substring(4));
+  }
+  if (picked == 'callDisconnect' && ownCallChat != null) {
+    try {
+      await state.api.disconnectFromCall(ownCallChat.id, id);
+      if (context.mounted) showMessage(context, '$name was disconnected from the call');
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
   }
   if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);

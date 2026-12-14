@@ -20,12 +20,14 @@ import '../main.dart' show AppScope;
 import '../page_title.dart' show setPageFullScreen;
 import '../stream_out.dart';
 import '../track_volume.dart' show maxStreamVolume;
+import '../visible_timer.dart';
 import '../voice.dart';
 import '../voice_library.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 import 'voice_view.dart' show CallControls, StreamHealthRow;
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog]. While you're live it opens [showLiveMenu] above the
@@ -38,7 +40,7 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
   }
   // The phone records the screen for one thing at a time: not while it streams to Twitch or YouTube.
   if (StreamOut.instance.on) {
-    showMessage(context, 'Stop streaming to ${StreamOut.instance.site.label} first: the screen is recorded for one at a time.');
+    showMessage(context, 'Stop the current capture before sharing your screen.');
     return;
   }
   // The iPhone: the system's "Start Broadcast" sheet.
@@ -75,6 +77,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
     ),
   );
   return showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(Rect.fromLTWH(at.left, top, at.width, 0), Offset.zero & overlay.size),
     items: [
@@ -90,6 +93,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
+  if (choice.sharpen case final on?) await voice.setSharpenScreen(on);
   final live = voice.liveSource;
   if (!kIsWeb &&
       live != null &&
@@ -119,12 +123,14 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
+    this.sharpen,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
+  final bool? sharpen;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
@@ -150,9 +156,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   /// The chosen window's size, checked when it's picked (see [_checkWindow]).
   ({String id, double short})? _window;
 
-  /// In the Windows app, nothing bigger than what you share is offered: for a screen your biggest screen's size, for
-  /// a window that window's (a 1080p screen or window can't go out at 1440p). A camera goes out at most at its own
-  /// size once live (see VoiceController._sentAt).
+  double? get _heightLimit => widget.voice.canUpscaleScreen && _kind != _ShareKind.camera ? null : _screenHeight;
+
+  /// Keep the native size for the explanation even when an admin can upscale.
   double? get _screenHeight => switch (_kind) {
     _ShareKind.screen => VoiceController.biggestScreen,
     _ShareKind.window => _window?.id == _selected ? _window?.short : null,
@@ -163,6 +169,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   String _sizeNote() {
     final h = _screenHeight;
     if (h == null || h + 8 >= _quality.height) return '';
+    if (_heightLimit == null && _quality == ScreenQuality.p1440fps60) {
+      return ' Upscaled from ${h.round()}p to 1440p. This uses extra processing.';
+    }
     return ' Goes out at ${h.round()}p, the size of ${_kind == _ShareKind.window ? 'this window' : 'your screen'}.';
   }
 
@@ -175,8 +184,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     setState(() => _window = (id: id, short: math.min(size.width, size.height).toDouble()));
   }
 
-  ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
+  ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _heightLimit);
   late bool _sound = widget.voice.shareScreenSound;
+  late bool _sharpen = widget.voice.sharpenScreen;
   bool _canBetter = false;
   bool _canAv1 = false;
   bool _canH265 = false;
@@ -185,7 +195,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   List<MediaDevice>? _cameras;
   String? _selected; // a source id or a camera id, depending on [_kind]
   final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
-  Timer? _refresh;
+  VisibleTimer? _refresh;
+  bool _updatingSources = false;
   int _sourceRequest = 0;
 
   @override
@@ -234,7 +245,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   @override
   void dispose() {
-    _refresh?.cancel();
+    _refresh?.dispose();
     for (final s in _subscriptions) {
       unawaited(s.cancel());
     }
@@ -245,7 +256,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   // The previews update every few seconds while the list is open.
   Future<void> _loadSources() async {
-    _refresh?.cancel();
+    _refresh?.dispose();
     final request = ++_sourceRequest;
     final type = _sourceType;
     try {
@@ -261,10 +272,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         // One screen: picked already.
         if (_kind == _ShareKind.screen && list.length == 1) _selected = list.first.id;
       });
-      _refresh = Timer.periodic(
-        const Duration(seconds: 3),
-        (_) => unawaited(desktopCapturer.updateSources(types: [_sourceType]).catchError((_) => false)),
-      );
+      _refresh = VisibleTimer(windowShown, const Duration(seconds: 3), () async {
+        if (_updatingSources || !mounted || request != _sourceRequest) return;
+        _updatingSources = true;
+        try {
+          await desktopCapturer.updateSources(types: [type]);
+        } catch (e) {
+          debugPrint('Refreshing screens and windows: $e');
+        } finally {
+          _updatingSources = false;
+        }
+      }, refreshOnResume: true);
     } catch (e) {
       debugPrint('Screens and windows: $e');
     }
@@ -287,7 +305,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     });
     if (kind == _ShareKind.camera) {
       _sourceRequest++;
-      _refresh?.cancel();
+      _refresh?.dispose();
       _sources.clear();
       unawaited(_loadCameras());
     } else if (!kIsWeb) {
@@ -316,6 +334,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
+          sharpen: Desktop.available ? _sharpen : null,
         );
     }
   }
@@ -391,10 +410,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                     value: q,
                     label: Text(q.label),
                     icon: _lockedFor(context, q) ? const Icon(Icons.lock_outline_rounded, size: 16) : null,
-                    enabled: !VoiceController.tallerThan(q, _screenHeight) && !_lockedFor(context, q),
+                    enabled: !VoiceController.tallerThan(q, _heightLimit) && !_lockedFor(context, q),
                     tooltip: _lockedFor(context, q)
                         ? 'For members (Settings → Shop)'
-                        : VoiceController.tallerThan(q, _screenHeight)
+                        : VoiceController.tallerThan(q, _heightLimit)
                         ? 'Bigger than ${_kind == _ShareKind.window ? 'this window' : 'your screen'}'
                         : null,
                   ),
@@ -404,7 +423,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} About ${_uploadMbps(widget.voice, _quality)} Mbit/s upload. '
+              '${_quality.hint} About ${widget.voice.uploadMbpsFor(_quality, camera: _kind == _ShareKind.camera)} Mbit/s upload. '
               'Viewers with slower internet get a smaller copy.'
               '${_sizeNote()}',
               style: const TextStyle(color: mutedText, fontSize: 12),
@@ -466,21 +485,39 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ],
             if (_kind != _ShareKind.camera) ...[
               const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                value: _sound,
-                onChanged: (on) => setState(() => _sound = on ?? true),
-                title: const Text('Share sound'),
-                subtitle: Text(
-                  kIsWeb
-                      ? 'Your browser may also ask whether to share the sound.'
-                      : _kind == _ShareKind.window
-                      ? "The window's own sound."
-                      : 'Everything you hear except this app.',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      dense: true,
+                      value: _sound,
+                      onChanged: (on) => setState(() => _sound = on ?? true),
+                      title: const Text('Share sound'),
+                      subtitle: Text(
+                        kIsWeb
+                            ? 'Your browser may also ask whether to share the sound.'
+                            : _kind == _ShareKind.window
+                            ? "The window's own sound."
+                            : 'Everything you hear except this app.',
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                    ),
+                  ),
+                  if (Desktop.available && isTestApp)
+                    Expanded(
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        dense: true,
+                        value: _sharpen,
+                        onChanged: (on) => setState(() => _sharpen = on ?? false),
+                        title: const Text('Sharpen shared screens'),
+                        subtitle: const Text('Clearer edges, extra CPU use.', style: TextStyle(color: mutedText, fontSize: 12)),
+                      ),
+                    ),
+                ],
               ),
             ] else
               const SizedBox(height: 16),
@@ -777,10 +814,6 @@ class SharedScreens extends StatelessWidget {
   }
 }
 
-/// About how much upload sharing at [q] takes with the bitrate picked (see VoiceController.screenKbps), in Mbit/s.
-int _uploadMbps(VoiceController voice, ScreenQuality q) =>
-    ((voice.kbpsFor(q) + q.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
-
 /// Changes your live screen's quality and bitrate while you're live (see VoiceController.setLiveScreenQuality and
 /// VoiceController.setScreenKbps).
 class _LiveQualityButton extends StatelessWidget {
@@ -790,10 +823,11 @@ class _LiveQualityButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = voice.liveScreenQuality;
-    final source = voice.liveSourceHeight;
+    final source = voice.canUpscaleScreen && voice.liveSource?.cameraId == null ? null : voice.liveSourceHeight;
     final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
     Widget check(bool on) => SizedBox(width: 26, child: on ? const Icon(Icons.check_rounded, size: 18) : null);
     return PopupMenuButton<Object>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'Stream quality',
       onSelected: (picked) => switch (picked) {
         ScreenQuality q => voice.setLiveScreenQuality(q),
@@ -816,7 +850,7 @@ class _LiveQualityButton extends StatelessWidget {
                       ? 'For members'
                       : VoiceController.tallerThan(q, source)
                       ? 'Bigger than what you share'
-                      : '~${_uploadMbps(voice, q)} Mbit/s',
+                      : '~${voice.uploadMbpsFor(q, camera: voice.liveSource?.cameraId != null)} Mbit/s',
                   style: hint,
                 ),
               ],
@@ -1191,14 +1225,17 @@ class _HevcHintState extends State<_HevcHint> {
 }
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.
-void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) => openVideo(
-  context,
-  voice,
-  screen.track,
-  _screenTitle(screen),
-  stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
-  stream: screen.isYou ? null : screen,
-);
+void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) {
+  if (!screen.isYou) voice.preferScreen(screen.id);
+  openVideo(
+    context,
+    voice,
+    screen.track,
+    _screenTitle(screen),
+    stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
+    stream: screen.isYou ? null : screen,
+  );
+}
 
 /// Right-click (or press and hold) on someone's shared screen: mute its sound, set how loud it plays for you
 /// (apart from their voice), or watch a smaller copy that's lighter on the processor.
@@ -1206,6 +1243,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
   final id = screen.id;
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -1478,7 +1516,7 @@ class _FullScreen extends StatelessWidget {
                   child: InteractiveViewer(
                     minScale: 1,
                     maxScale: 5,
-                    child: AtChosenCopy(
+                    child: RepaintBoundary(child: AtChosenCopy(
                       voice,
                       stream == null || stream!.isYou ? null : stream!.id,
                       VideoTrackRenderer(
@@ -1486,7 +1524,7 @@ class _FullScreen extends StatelessWidget {
                         fit: VideoViewFit.contain,
                         mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
                       ),
-                    ),
+                    )),
                   ),
                 ),
               ),
@@ -2060,7 +2098,8 @@ class ScreensOnView extends StatefulWidget {
   /// Whether a page fully covers this one (a stream opened full screen): its streams and cameras then let go of their
   /// pictures, so the same stream isn't drawn twice (each copy holds its own frames, tens of MB at 1440p).
   static bool hidden(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_Hidden>()?.notifier?.value ?? false;
+      (Desktop.available && !TickerMode.valuesOf(context).enabled) ||
+      (context.dependOnInheritedWidgetOfExactType<_Hidden>()?.notifier?.value ?? false);
 
   @override
   State<ScreensOnView> createState() => _ScreensOnViewState();
@@ -2168,7 +2207,10 @@ class _SmoothVolumeSliderState extends State<SmoothVolumeSlider> {
 
 /// Whether 1440p streaming is open to you: the shop holds it back for those it applies to (for now only admins looking
 /// at it as a new account) unless they're members or in their trial.
-bool _members1440(BuildContext context) => AppScope.of(context).shop?.stream1440 ?? true;
+bool _members1440(BuildContext context) {
+  final state = AppScope.of(context);
+  return state.voice.canUpscaleScreen || (state.shop?.stream1440 ?? true);
+}
 
 /// Whether [q] is only for members, for you.
 bool _lockedFor(BuildContext context, ScreenQuality q) => q == ScreenQuality.p1440fps60 && !_members1440(context);

@@ -11,7 +11,6 @@ import ReplayKit
 import OSLog
 
 private enum Constants {
-    static let bufferMaxLength = 10240
     // The app sends the screen at 1080p and 30 fps at most, so nothing bigger or faster is passed on: an iPad's
     // screen is up to 2732x2048, and every frame at full size (as a top-quality JPEG) made iPads overheat.
     static let maxLongSide = 1920.0
@@ -26,7 +25,7 @@ class SampleUploader {
     @Atomic private var isReady = false
     private var connection: SocketConnection
   
-    private var dataToSend: Data?
+    private var dataToSend: ScreenPacket?
     private var byteIndex = 0
     private var lastSent = CMTime.invalid
   
@@ -81,22 +80,12 @@ private extension SampleUploader {
         // A writable socket during JPEG preparation must not admit another frame.
         guard let dataToSend else { return }
       
-        var bytesLeft = dataToSend.count - byteIndex
-        var length = bytesLeft > Constants.bufferMaxLength ? Constants.bufferMaxLength : bytesLeft
-
-        length = dataToSend.withUnsafeBytes {
-            guard let ptr = $0.bindMemory(to: UInt8.self).baseAddress else {
-                return 0
-            }
-
-            return connection.writeToStream(buffer: ptr.advanced(by: byteIndex), maxLength: length)
+        let length = dataToSend.write(from: byteIndex) { ptr, length in
+            connection.writeToStream(buffer: ptr, maxLength: length)
         }
-
         if length > 0 {
             byteIndex += length
-            bytesLeft -= length
-
-            if bytesLeft == 0 {
+            if byteIndex == dataToSend.count {
                 self.dataToSend = nil
                 byteIndex = 0
                 isReady = true
@@ -107,7 +96,7 @@ private extension SampleUploader {
       
     }
     
-    func prepare(sample buffer: CMSampleBuffer) -> Data? {
+    func prepare(sample buffer: CMSampleBuffer) -> ScreenPacket? {
         guard let imageBuffer = CMSampleBufferGetImageBuffer(buffer) else {
             os_log(.debug, log: broadcastLogger, "image buffer not available")
             return nil
@@ -130,17 +119,7 @@ private extension SampleUploader {
             return nil
         }
               
-        let httpResponse = CFHTTPMessageCreateResponse(nil, 200, nil, kCFHTTPVersion1_1).takeRetainedValue()
-        CFHTTPMessageSetHeaderFieldValue(httpResponse, "Content-Length" as CFString, String(messageData.count) as CFString)
-        CFHTTPMessageSetHeaderFieldValue(httpResponse, "Buffer-Width" as CFString, String(width) as CFString)
-        CFHTTPMessageSetHeaderFieldValue(httpResponse, "Buffer-Height" as CFString, String(height) as CFString)
-        CFHTTPMessageSetHeaderFieldValue(httpResponse, "Buffer-Orientation" as CFString, String(orientation) as CFString)
-        
-        CFHTTPMessageSetBody(httpResponse, messageData as CFData)
-        
-        let serializedMessage = CFHTTPMessageCopySerializedMessage(httpResponse)?.takeRetainedValue() as Data?
-      
-        return serializedMessage
+        return ScreenPacket(jpeg: messageData, width: width, height: height, orientation: orientation)
     }
     
     func jpegData(from buffer: CVPixelBuffer, scale scaleTransform: CGAffineTransform) -> Data? {

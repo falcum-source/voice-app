@@ -17,12 +17,56 @@ if (-not (Test-Path $source) -or -not (Test-Path $header)) {
 
 $code = Get-Content $source -Raw
 $h = Get-Content $header -Raw
+# The CI cache may already have the frame counters. Apply the same incremental
+# change to that version and to a clean plugin after the base patch below.
+function Update-TextureNotifications {
+  if ($h.Contains('unread_frames_')) { return }
+  $fields = '  mutable std::mutex mutex_;'
+  $read = '  scoped_refptr<RTCVideoFrame> frame = frame_;'
+  $write = '  frame_ = frame;'
+  $wake = '  registrar_->MarkTextureFrameAvailable(texture_id_);'
+  if (-not ($h.Contains($fields) -and $code.Contains($read) -and $code.Contains($write) -and $code.Contains($wake))) {
+    throw 'Unexpected Windows texture notification code'
+  }
+  $members = @'
+  mutable std::mutex mutex_;
+  mutable unsigned unread_frames_ = 0;
+  std::chrono::steady_clock::time_point last_retry_{};
+'@
+  $arrival = @'
+  frame_ = frame;
+  // Covered textures still receive every frame. Keep the latest picture, but
+  // stop waking Flutter at video rate after six consecutive unread frames.
+  // Any read restores normal delivery immediately. Retry even for static video.
+  bool wake = unread_frames_ < 6;
+  if (wake) {
+    ++unread_frames_;
+  } else {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_retry_ >= std::chrono::milliseconds(100)) {
+      last_retry_ = now;
+      wake = true;
+    }
+  }
+'@
+  $updated = $code.Replace($read, "$read`n  unread_frames_ = 0;").Replace($write, $arrival).Replace($wake, '  if (wake) registrar_->MarkTextureFrameAvailable(texture_id_);')
+  Set-Content $source $updated -NoNewline
+  Set-Content $header ("#include <chrono>`n" + $h.Replace($fields, $members)) -NoNewline
+  Write-Host 'Video drawing: coalescing redraws for unread textures.'
+}
+
+if ($h.Contains('EncodableMap TextureCounts() const')) {
+  Update-TextureNotifications
+  Write-Host 'Video drawing already patched.'
+  exit 0
+}
 $start = $code.IndexOf('const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(')
 $end = $code.IndexOf('void FlutterVideoRenderer::OnFrame(')
 $member = 'mutable std::shared_ptr<uint8_t[]> rgb_buffer_;'
-if ($start -lt 0 -or $end -le $start -or -not $code.Contains('frame_->ConvertToARGB(') -or -not $h.Contains($member)) {
-  Write-Host "::warning::flutter_webrtc's video renderer has changed: drawing stays as it was."
-  exit 0
+# The Windows runner can restore the previous drawing patch in its pub cache.
+$cached = $code.Contains('converted_ = frame;') -and $h.Contains('converted_;')
+if ($start -lt 0 -or $end -le $start -or (-not $cached -and -not $code.Contains('frame_->ConvertToARGB(')) -or -not $h.Contains($member)) {
+  throw "Unknown renderer: start=$start end=$end member=$($h.Contains($member)) cached=$cached"
 }
 
 $copy = @'
@@ -80,13 +124,53 @@ $firstOnce = @'
 $first = $first.Replace("`r`n", "`n")
 $firstOnce = $firstOnce.Replace("`r`n", "`n")
 $lf = $code.Replace("`r`n", "`n")
-if ($lf.Contains($first)) {
+if ($cached) {
+  Write-Host 'Video drawing: keeping the cached pixel buffer setup.'
+} elseif ($lf.Contains($first)) {
   $code = $lf.Replace($first, $firstOnce)
   Write-Host "Video drawing: the picture's buffer is made once, under the lock."
 } else {
   Write-Host "::warning::flutter_webrtc's first-frame code has changed: its buffer is made as before."
 }
-$h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
-Set-Content $source $code -NoNewline
-Set-Content $header $h -NoNewline
+if (-not $cached) {
+  $h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
+}
+# Measure distinct frames supplied to Flutter, excluding repeat texture reads.
+# OnFrame and CopyPixelBuffer run on different threads. Read both counters
+# from the plugin's platform thread, which owns the renderer map.
+$plugin = Join-Path $root 'common\cpp\src\flutter_webrtc.cc'
+$methods = Get-Content $plugin -Raw
+$dispatch = '  } else if (method_call.method_name().compare("createVideoRenderer") == 0) {'
+if (-not $methods.Contains('destinovaTextureCounts') -and $methods.Contains($dispatch) -and
+    $code.Contains('  frame_ = frame;') -and $h.Contains('  int64_t texture_id()') -and
+    $h.Contains('  void CreateVideoRendererTexture(')) {
+  $fields = @'
+  mutable std::atomic<int64_t> copied_{0};
+  std::atomic<int64_t> received_{0};
+  int64_t texture_id()
+'@
+  $counts = @'
+  EncodableMap TextureCounts() const {
+    EncodableMap counts;
+    for (const auto& entry : renderers_) {
+      const auto* renderer = entry.second.get();
+      counts[EncodableValue(std::to_string(entry.first))] = EncodableValue(EncodableList{
+          EncodableValue(renderer->received_.load()), EncodableValue(renderer->copied_.load())});
+    }
+    return counts;
+  }
+  void CreateVideoRendererTexture(
+'@
+  $handler = @'
+  } else if (method_call.method_name().compare("destinovaTextureCounts") == 0) {
+    result->Success(EncodableValue(TextureCounts()));
+'@
+  $h = "#include <atomic>`n" + $h.Replace('  int64_t texture_id()', $fields).Replace('  void CreateVideoRendererTexture(', $counts)
+  $code = $code.Replace('  frame_ = frame;', "  frame_ = frame;`n  ++received_;").Replace('  converted_ = frame;', "  converted_ = frame;`n  ++copied_;")
+  Set-Content $plugin ($methods.Replace($dispatch, $handler + "`n" + $dispatch)) -NoNewline
+}
+if (-not $h.Contains('EncodableMap TextureCounts() const') -or -not $code.Contains('++received_;') -or -not $code.Contains('++copied_;')) {
+  throw 'Video frame counters missing from Windows renderer'
+}
+Update-TextureNotifications
 Write-Host "Video drawing: frames converted outside the decoder's lock, once each."

@@ -15,7 +15,7 @@ const call = async (method, path, token, body) => {
   return { status: response.status, body: await response.json().catch(() => null) };
 };
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, adminEmails: ['boss@example.com'],
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'],
     testersBefore: 0 }).listen(0); // as after Destinova goes public: only marked testers
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -60,7 +60,7 @@ test('admins and testers can show a badge on their profile card', async () => {
 
 test('until Destinova goes public every account is a tester, until an admin takes it off', async () => {
   const early = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    adminEmails: ['boss@example.com'] }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => early.once('listening', resolve));
   const at = base;
   base = `http://127.0.0.1:${early.address().port}`;
@@ -119,4 +119,27 @@ test('an admin gives the Supporter badge, which shows on the card until they tur
   await call('DELETE', `/api/admin/supporters/${sam.user.id}`, boss.token);
   assert.equal(await card(), undefined);
   assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.supporters.length, 0);
+});
+
+test('an owner gives the Developer badge; admins and others can\'t', async () => {
+  const signUp = async (email, username) =>
+    (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+  const boss = (await call('POST', '/api/login', null, { login: 'boss@example.com', password: 'hunter2hunter2' })).body;
+  const dev = await signUp('dev@example.com', 'dev');
+  const helper = await signUp('helper@example.com', 'helper');
+  await call('POST', '/api/admin/admins', boss.token, { name: 'helper' });
+  assert.equal((await call('POST', '/api/admin/developers', helper.token, { name: 'dev' })).status, 403);
+  assert.equal((await call('POST', '/api/admin/developers', dev.token, { name: 'dev' })).status, 403);
+  await call('PUT', '/api/me/badges', dev.token, { badges: ['developer'] });
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges.shown, []);
+
+  const given = await call('POST', '/api/admin/developers', boss.token, { name: 'dev' });
+  assert.equal(given.status, 200);
+  assert.deepEqual(given.body.developers.map(d => d.id), [dev.user.id]);
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: ['developer'], shown: ['developer'] });
+  // Admins see the list too, but can't take it.
+  assert.equal((await call('GET', '/api/admin/admins', helper.token)).body.developers.length, 1);
+  assert.equal((await call('DELETE', `/api/admin/developers/${dev.user.id}`, helper.token)).status, 403);
+  await call('DELETE', `/api/admin/developers/${dev.user.id}`, boss.token);
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: [], shown: [] });
 });

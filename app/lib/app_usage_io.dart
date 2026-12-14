@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'airplay_stats.dart';
 import 'app_usage.dart';
 import 'desktop.dart';
 import 'device_heat.dart';
@@ -16,7 +17,15 @@ Future<AppUsage?> readAppUsage() async {
   if (Platform.isWindows) {
     Map<Object?, Object?>? got;
     try {
-      got = await Desktop.usage();
+      final receiver = AirPlayStats.active;
+      got = await Desktop.usage(receiverPid: receiver?.pid);
+      if (receiver != null && got != null) {
+        receiver.sample('CPU % of PC', _number(got['receiverCpu']));
+        receiver.sample('private RAM MB', _number(got['receiverRam']));
+        receiver.sample('commit MB', _number(got['receiverCommit']));
+        receiver.sample('GPU decode %', _number(got['receiverDecode']));
+        receiver.sample('GPU 3D %', _number(got['receiverRender']));
+      }
     } catch (e) {
       usageProblem = 'Windows gave no reading: $e';
       return null;
@@ -127,6 +136,7 @@ Future<AppUsage?> _fromProc() async {
       cpu: (ticks - before.ticks) / 100 / seconds / cores * 100,
       cores: cores,
       memoryMb: memoryMb,
+      heat: DeviceHeat.androidReading,
     );
   } catch (_) {
     return null;

@@ -1,5 +1,6 @@
-// The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number on its taskbar
-// button, flashing it, push to talk heard even while a game has the keyboard, and the microphone's level in Windows.
+// The Windows app's reach outside its window (see windows/runner/desktop.cpp): the unread number and being in a
+// voice channel on its taskbar button, flashing it, push to talk heard even while a game has the keyboard, and the
+// microphone's level in Windows.
 // Everywhere else these do nothing.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,9 @@ import 'package:flutter/services.dart';
 /// An app with a window open (windows/runner/games.cpp): [name] is the program's own name for itself ("" if it has
 /// none); [game] is true when Windows itself takes it for a game (Game Bar's list of games, or it runs full screen with
 /// DirectX in front).
+/// A custom emoji's picture in a notification (see [Desktop.showBanner]): red green blue alpha, top row first.
+typedef BannerEmoji = ({Uint8List rgba, int width, int height});
+
 typedef RunningApp = ({String path, String title, bool foreground, bool fullscreen, String name, bool game});
 
 class Desktop {
@@ -78,9 +82,10 @@ class Desktop {
     return (width: (size[0] as num).toInt(), height: (size[1] as num).toInt());
   }
 
-  /// Shows [count] in a red dot on the taskbar button (none for 0).
-  static Future<void> badge(int count) async {
-    final problem = await _call<String>('badge', {'count': count});
+  /// Shows [count] in a red dot on the taskbar button (none for 0). [inCall]: you're in a voice channel or call,
+  /// shown as a green dot with headphones (a green ring round the red dot when there's unread too).
+  static Future<void> badge(int count, {bool inCall = false}) async {
+    final problem = await _call<String>('badge', {'count': count, 'inCall': inCall});
     badgeProblem = problem == null || problem.isEmpty ? null : problem;
   }
 
@@ -135,7 +140,8 @@ class Desktop {
   /// A notification in the app's own style at the top of the screen (windows/runner/banner.cpp), in place of the one
   /// showing: [title] who it's from, [subtitle] where ("" for a DM), [text] the message, the sender's picture
   /// ([rgba], [width] x [height]; none: a circle of [color] with the title's first letter). Clicking it gives
-  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. A call ringing for you has [answer] and
+  /// [target] to [onClick]; [hideBanner] with its [about] takes it away. Each U+FFFC in [text] is the next of
+  /// [emojis] (custom emojis' pictures). A call ringing for you has [answer] and
   /// [decline]: its Answer and Decline buttons give those to [onClick] instead, and it stays while the call rings.
   static Future<void> showBanner({
     required String title,
@@ -149,6 +155,7 @@ class Desktop {
     int height = 0,
     String answer = '',
     String decline = '',
+    List<BannerEmoji> emojis = const [],
     required void Function(String target) onClick,
   }) async {
     if (!available) return;
@@ -166,6 +173,7 @@ class Desktop {
       'height': height,
       'answer': answer,
       'decline': decline,
+      if (emojis.isNotEmpty) 'emojis': [for (final e in emojis) {'pixels': e.rgba, 'width': e.width, 'height': e.height}],
     });
   }
 
@@ -291,6 +299,26 @@ class Desktop {
     return ((got['formFactor'] as num?)?.toInt() ?? -1, got['name'] as String? ?? '');
   }
 
+  static Future<Map<String, (int, int)>> textureCounts() async {
+    if (!available) return {};
+    try {
+      final counts = await const MethodChannel('FlutterWebRTC.Method').invokeMapMethod<String, dynamic>('destinovaTextureCounts');
+      return {
+        for (final entry in counts?.entries ?? const <MapEntry<String, dynamic>>[])
+          if (entry.value case [final int received, final int copied]) entry.key: (received, copied),
+      };
+    } on MissingPluginException {
+      return {};
+    } on PlatformException {
+      return {};
+    }
+  }
+
+  static Future<void> screenSharpen(bool on, {required bool gentle}) =>
+      _call('screenSharpen', {'on': on, 'gentle': gentle});
+
+  static Future<void> screenUpscale(bool on) => _call('screenUpscale', {'on': on});
+
   /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
@@ -339,8 +367,11 @@ class Desktop {
   /// How much the app uses now (windows/runner/usage.cpp): read every 2 seconds while asked for. Keys: ready, cpu
   /// (of the whole processor), systemCpu, cores, memoryMb, gpuMemoryMb, gpu (a list of {adapter, engine, percent}).
   /// Throws when the Windows side failed (so the report can say why there are no numbers).
-  static Future<Map<Object?, Object?>?> usage() async =>
-      available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
+  static Future<Map<Object?, Object?>?> usage({int? receiverPid}) async => available
+      ? await _channel.invokeMethod<Map<Object?, Object?>>('usage', {
+          'receiverPid': ?receiverPid,
+        })
+      : null;
 
   /// Where the app's processor time (per thread) and memory go (windows/runner/usage.cpp, ReadUsageDetail): dearer
   /// than [usage], so only asked for while the performance report records. Null where that can't be read.
@@ -358,6 +389,10 @@ class Desktop {
       return null;
     }
   }
+
+  /// The Spotify app's window title while it plays a song ("Artist - Song"; windows/runner/games.cpp), else "" (or
+  /// null from an app from before this).
+  static Future<String?> spotifyTitle() => _call<String>('spotifyTitle');
 
   /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
   /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.

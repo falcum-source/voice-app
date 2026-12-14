@@ -109,8 +109,8 @@ you as a JSON file (GDPR right of access).
   the report. Suspended people are signed out and told why, until when and where to appeal. Reporters see the outcome.
 - Picture check (`server/scanner.mjs`): profile pictures, server icons, emoji, and pictures, picture files and videos
   (a few frames each, with ffmpeg) that aren't end-to-end encrypted are checked on the server with the open-source
-  nsfwjs model (nothing leaves the server), in a thread of its own so it doesn't slow the server. With the optional
-  `@tensorflow/tfjs-node` it takes about 0.05 s a picture, else about 1 s. In server channels, any that look sexual
+  Marqo ViT and nsfwjs MobileNetV2 models in Rust. Without the Rust program, a worker runs MobileNetV2
+  locally using WebAssembly, with JavaScript as a fallback. In server channels, any that look sexual
   (clearly or borderline) are removed, and the sender can appeal (the admins accept it, so it can be sent, or keep it
   removed; see `server/moderation.mjs`). Elsewhere clearly sexual ones are refused; borderline ones go through and are
   reported. It needs the optional packages `npm install` adds; if they can't load, pictures
@@ -142,7 +142,64 @@ Every push to `main` builds the Android app (`Destinova.apk`), the Windows insta
 version on GitHub (Actions → Build → Artifacts).
 The iPhone build is checked on demand (Run workflow → "Also check the iPhone build").
 
+## Rust components
+
+See the [app-wide migration review](app/RUST_AUDIT.md) for remaining candidates and platform boundaries.
+
+Flutter owns the screens, rendering, plugin callbacks and platform I/O. The
+[shared app core](app/native/core) handles rich Markdown, message ordering, optimistic poll
+counts, server folders, live refresh selection, JPEG dimensions, desktop pixel conversion, installed font matching,
+animated GIF resizing and palette mapping,
+emoji bounds, cache eviction, voice waveforms, packet loss and stream health. Dart counts unread messages and finds the
+first unread in one pass over live objects. It also checks fixed media signatures directly
+to avoid copying data across the bridge. Downloads and file deletion run outside Rust.
+
+The [Dart bridge](app/lib/core) calls the same Rust functions through native FFI on Windows,
+arm64 Android and iOS, or [app-core.wasm](app/web/app-core.wasm) in the browser. The existing
+Dart implementations cover other builds and browser startup. The versioned interface allocates
+each request separately, copies the result before freeing it and never retains Dart pointers.
+When adding an operation, keep existing operation numbers and result layouts stable.
+
+The native microphone cleanup and sound chain live in [app/native/dfn/src](app/native/dfn/src).
+The existing DeepFilterNet builds link them on Windows, arm64 Android and iPhone.
+Windows and Android builds without that library keep their original audio processors.
+The platform code owns audio devices, threading and model loading. RNNoise uses the bundled C library.
+
+On iPhone, [screen_echo.rs](app/native/dfn/src/screen_echo.rs) removes call playback from ReplayKit
+audio before mixing it into the outgoing microphone track. The same Rust resampler writes microphone
+audio for broadcasts. If LiveKit reports a remote speaker and the playback reference is missing, the
+screen mix pauses temporarily. The microphone still follows the user's mute setting.
+
+The browser runs the Rust chain and gate in AudioWorklets, with JavaScript fallbacks.
+Node loads [server/core.wasm](server/core.wasm) for media signatures and durations, invite frame timing,
+growth chart statistics, XP and Linux counters. Keep that file beside the server modules when packaging the server.
+The WebAssembly files are included so running the app and server needs no extra Rust installation.
+
+After changing [app/native/core](app/native/core), [server/core](server/core), [worklet.rs](app/native/worklet.rs) or the shared
+[microphone chain](app/native/dfn/src/mic_chain.rs), rebuild from the repository root on Linux.
+CI checks all three binaries against their sources with Rust 1.90.0.
+
+```sh
+rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+RUSTUP_TOOLCHAIN=1.90.0 bash server/core/build.sh
+RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-worklet.sh
+RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
+```
+
 ## Tests
+
+- From `app/`, run `flutter pub get` and `bash native/test/core.sh` on Linux with Rust,
+  Flutter and Node 24. This exercises the native bridge, Dart compiled to JavaScript and
+  WebAssembly, 20,000 Markdown comparisons and Flutter integration tests. Run `flutter test`
+  separately for the Dart fallback on Linux.
+
+- Run `bash app/native/test/cleanup_rs.sh` and `bash app/native/test/run_rs.sh` on Linux with
+  Rust, C and C++ compilers to compare native samples without downloading the DeepFilterNet models.
+- Run `bash app/native/test/run_echo.sh --mix` to test the iPhone audio interface on Linux.
+  Omit `--mix` to run 13 more scenarios with synthesized speech (requires FFmpeg with flite).
+  For an iPhone check, share with sound and mute the streamer. A viewer should hear game audio
+  without hearing their own voice returned. Repeat after changing outputs and restarting the share.
+- Run `node app/native/test/worklet.cjs` to compare browser processors with their fallbacks.
 
 - `cd server && npm test`: the API (sign-up, servers, invites, bans, blocks, reports, account deletion, voice passes,
   text channels and messages, DMs, group chats and profiles).

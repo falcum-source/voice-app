@@ -8,11 +8,12 @@ import { liveKit, signToken } from '../livekit.mjs';
 
 const lkUrl = process.env.LIVEKIT_TEST_URL || 'ws://127.0.0.1:7880';
 const lkConfig = { url: lkUrl, apiKey: 'devkey', apiSecret: 'secret' };
+const voiceService = liveKit(lkConfig);
 let server, base, lkUp = false;
 
 before(async () => {
   lkUp = await fetch(lkUrl.replace('ws', 'http')).then(() => true, () => false);
-  const app = createApp({ db: openDatabase(':memory:'), liveKit: liveKit(lkConfig), adminEmails: ['admin@example.com'], attemptsPerMinute: 1000 });
+  const app = createApp({ db: openDatabase(':memory:'), liveKit: voiceService, mail: { ready: false, trustTestOwners: true }, adminEmails: ['admin@example.com'], attemptsPerMinute: 1000 });
   server = app.listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -144,7 +145,7 @@ test('an app that opens clears a call it left behind on the same device', async 
   assert.equal((await api('POST', '/api/voice/leave', { body: { device: 'abcdefgh12345678' } })).status, 401);
 });
 
-test('someone with a group open hears straight away when another person joins or leaves voice', async () => {
+test('someone with a group open hears straight away when another person joins or leaves voice', async t => {
   const a = await signup('livea');
   const b = await signup('liveb');
   const { group } = (await api('POST', '/api/groups', { token: a.token, body: { name: 'Live' } })).body;
@@ -152,10 +153,19 @@ test('someone with a group open hears straight away when another person joins or
   const { mark } = (await api('GET', `/api/groups/${group.id}`, { token: a.token })).body;
   assert.ok(mark);
 
+  // HTTP notifications alone don't put b on a real WebRTC connection. Supply the
+  // corresponding occupancy change so this test works with a dev server too.
+  let present = false;
+  const room = 'room_' + group.rooms[0].id;
+  t.mock.method(voiceService, 'occupants', async names =>
+    new Map(names.map(name => [name, name === room && present ? [b.user.id] : []])));
+  t.mock.method(voiceService, 'known', () => true);
   // a's app waits for a change; b joins voice 200 ms later.
   const started = Date.now();
   const waiting = api('GET', `/api/groups/${group.id}?mark=${mark}`, { token: a.token });
-  setTimeout(() => api('POST', `/api/rooms/${group.rooms[0].id}/joined`, { token: b.token }), 200);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  present = true;
+  await api('POST', `/api/rooms/${group.rooms[0].id}/joined`, { token: b.token });
   const woke = await waiting;
   assert.equal(woke.status, 200);
   assert.notEqual(woke.body.mark, mark);
@@ -163,7 +173,9 @@ test('someone with a group open hears straight away when another person joins or
 
   // And again when b leaves.
   const leaving = api('GET', `/api/groups/${group.id}?mark=${woke.body.mark}`, { token: a.token });
-  setTimeout(() => api('POST', '/api/voice/leave', { token: b.token, body: { device: 'deviceofb1234' } }), 200);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  present = false;
+  await api('POST', '/api/voice/leave', { token: b.token, body: { device: 'deviceofb1234' } });
   assert.notEqual((await leaving).body.mark, woke.body.mark);
 
   // Someone outside the group can't wait on it.
@@ -259,6 +271,17 @@ test('server roles, automatic roles, and join and leave messages', async () => {
   await api('POST', '/api/groups/join', { token: joiner.token, body: { code: group.inviteCode } });
   g = (await api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group;
   assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, [member.id]);
+
+  // A join line can be replied to: with the reply's ping on it tags whoever joined, with it off it doesn't.
+  const joinLine = (await api('GET', `/api/channels/${general}/messages`, { token: owner.token })).body.messages.at(-1);
+  assert.equal(joinLine.kind, 'join');
+  const mentionsOfJoiner = async () => (await api('GET', `/api/groups/${group.id}`, { token: joiner.token })).body.group
+    .channels.find(c => c.id === general).mentions;
+  await api('POST', `/api/channels/${general}/messages`, { token: owner.token, body: { text: 'quiet hello', replyTo: joinLine.id, replyPing: false } });
+  assert.equal(await mentionsOfJoiner(), 0);
+  const answer = (await api('POST', `/api/channels/${general}/messages`, { token: owner.token, body: { text: 'welcome!', replyTo: joinLine.id } })).body.message;
+  assert.equal(answer.replyTo.id, joinLine.id);
+  assert.equal(await mentionsOfJoiner(), 1);
   g = (await api('DELETE', `/api/roles/${member.id}`, { token: owner.token })).body.group;
   assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, []);
 
@@ -387,7 +410,7 @@ test('role permissions: admins, kicks, bans, channels, messages, and who is abov
   assert.deepEqual((await api('DELETE', `/api/groups/${group.id}/bans/${sam.user.id}`, { token: admin.token })).body.bans, []);
   assert.equal((await api('POST', '/api/groups/join', { token: sam.token, body: { code: group.inviteCode } })).status, 200);
   assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: mod.token })).status, 403);
-  assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: admin.token })).status, 200);
+  assert.equal((await api('POST', `/api/groups/${group.id}/members/${joe.user.id}/disconnect`, { token: admin.token })).status, lkUp ? 200 : 503);
 });
 
 test('invite links and friend links', async () => {

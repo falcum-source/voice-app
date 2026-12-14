@@ -1,8 +1,8 @@
-// iPhone and iPad: how hot iOS says the device is (ProcessInfo.thermalState, from AppDelegate.swift's
-// "destinova/device" channel), and the app's own processor and memory use for the performance report there.
+// Phone heat from iOS ProcessInfo or Android PowerManager, via the
+// "destinova/device" channel, and the app's own processor and memory use for the performance report there.
 //
 // While the device is hot (iOS says "serious" or "critical", when it starts slowing everything down), the app does
-// less until it cools down again: the lighter noise removal instead of DeepFilterNet, the smallest copy of any stream
+// less until it cools down again: lighter noise removal on iOS, the smallest copy of any stream
 // you watch, who's talking checked less often, and no animations (the snow included). Nothing is saved: everything
 // goes back by itself.
 import 'dart:async';
@@ -13,14 +13,14 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
-import 'audio_mode.dart' show isIOS;
+import 'audio_mode.dart' show isAndroid, isIOS;
 
 class DeviceHeat {
   DeviceHeat._();
 
   static const _channel = MethodChannel('destinova/device');
 
-  /// iOS's thermal state: 0 normal, 1 warm (fair), 2 hot (serious), 3 very hot (critical).
+  /// Normalized thermal state: 0 normal, 1 warm (fair), 2 hot (serious), 3 very hot (critical).
   static final state = ValueNotifier<int>(0);
 
   /// Hot enough that the app does less (see above).
@@ -34,24 +34,42 @@ class DeviceHeat {
 
   static bool _started = false;
 
-  /// Starts following it (the iPhone app; elsewhere it stays normal).
+  // PowerManager has seven states. Only severe or worse pauses decorative work.
+  static int androidLevel(int status) => switch (status) {
+    1 || 2 => 1,
+    3 => 2,
+    4 || 5 || 6 => 3,
+    _ => 0,
+  };
+
+  static int? androidReading;
+
+  static void _update(int raw) {
+    final level = isAndroid ? androidLevel(raw) : raw;
+    if (isAndroid) androidReading = level;
+    state.value = level;
+  }
+
+  /// Listen for thermal transitions on phones without polling.
   static void start() {
-    if (!isIOS || _started) return;
+    if ((!isIOS && !isAndroid) || _started) return;
     _started = true;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'thermal' && call.arguments is int) state.value = call.arguments as int;
+      if (call.method == 'thermal' && call.arguments is int) _update(call.arguments as int);
       if (call.method == 'redraw') redraw();
     });
-    AppLifecycleListener(onResume: redraw);
+    if (isIOS) AppLifecycleListener(onResume: redraw);
     unawaited(
       _channel
           .invokeMethod<int>('thermal')
           .then((s) {
-            if (s != null) state.value = s;
+            if (s != null) _update(s);
           })
           .catchError((Object e) => debugPrint('Device heat: $e')),
     );
   }
+
+  static final _redraws = <Timer>[];
 
   /// Draws the whole screen again, now and a few times shortly after. Coming back to the app or taking a screenshot
   /// (iOS takes its own picture of the app for both) could leave only the dark background showing until something on
@@ -64,9 +82,15 @@ class DeviceHeat {
       SchedulerBinding.instance.scheduleForcedFrame();
     }
 
+    // Flutter resume and the native activation callback often arrive in the same frame.
+    // Keep an immediate repaint and just one set of follow-up frames.
+    for (final timer in _redraws) {
+      timer.cancel();
+    }
+    _redraws.clear();
     frame();
     for (final ms in const [150, 600, 1500]) {
-      Timer(Duration(milliseconds: ms), frame);
+      _redraws.add(Timer(Duration(milliseconds: ms), frame));
     }
   }
 

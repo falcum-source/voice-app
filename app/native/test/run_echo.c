@@ -2,15 +2,15 @@
 // the call plays come back in the phone's sound a moment later (through iOS's 44.1 kHz and the screen extension's way
 // back to 48 kHz, in pieces of 1024 samples that arrive unevenly), on top of a game's sound, and are taken out again.
 // The voices are a recording given as raw 16-bit mono at 48 kHz. Run (from app/native):
-//   cc -O2 -I. test/run_echo.c -lm -o /tmp/run_echo
-//   ffmpeg -loglevel error -y -f lavfi -i "flite=text='Hello, can you hear me? I am watching your screen right now. Go
-//     left, there is someone behind the wall. Nice shot! Wait, do not go in there yet. Okay, now push. That was close.
-//     I think we can win this round if we stay together. Did you see that? He jumped right over you.':voice=slt"
-//     -ar 48000 -ac 1 -f s16le /tmp/voice.raw            (twice or more in a row for a longer run: cat it together)
-//   /tmp/run_echo /tmp/voice.raw            (add -v for each second of each case, and a number for only that case)
-// Exits 1 if something is off.
+//   bash test/run_echo.sh                     (generate 40 s of speech using ffmpeg with flite)
+//   bash test/run_echo.sh /tmp/voice.raw       (at least 30 s, add -v for per-second results)
+//   bash test/run_echo.sh --mix                (only the final mix, no ffmpeg needed)
+#include <assert.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
+#define ECHO_TEST
 #include "../screen_echo.h"
 
 static unsigned seed = 7;
@@ -97,6 +97,8 @@ typedef struct {
   int stallAt;     // the call stops playing for two seconds at this second (0: never)
   int louderAt;    // the voices come back twice as loud from this second (0: never)
   double want;     // dB the voices must be down by, in the last third (0: they aren't there, nothing may change)
+  int slip; // additional playback clock drift, parts per million
+  int gaps; // one dropped ReplayKit packet every this many seconds
 } Case;
 
 static int run(const Case *c, const float *voice, int n, int verbose) {
@@ -113,7 +115,7 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
   }
   // Played a little later, with a touch of what a sound system does to it.
   for (int i = playLatency + 2; i < n; i++) {
-    const float *p = played + i - playLatency;
+    const float *p = played + i - playLatency - (int)((double)i * c->slip / 1e6);
     const float level = c->louderAt > 0 && i >= c->louderAt * kRate ? 2 * c->voice : c->voice;
     echoIn[i] = level * (0.85f * p[0] + 0.12f * p[-1] - 0.05f * p[-2]);
   }
@@ -138,6 +140,7 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
   for (int k = 0; k < 300; k++) screen_echo_played(e, before, kBlock, kRate);
   free(before);
   float *down = malloc(sizeof(float) * kBlock);
+  ScreenEchoStats stats = {0};
   int piece = 0, firstLock = -1;
   for (int k = 0; (k + 1) * kBlock <= n; k++) {
     const int now = k * kBlock;
@@ -159,7 +162,8 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
     while (piece < pieces && arrives[piece] <= now + 133) {
       const int a = piece == 0 ? 0 : ends[piece - 1], b = ends[piece];
       const int dropped = c->dropAt > 0 && piece > 0 && arrives[piece] >= c->dropAt * kRate && arrives[piece - 1] < c->dropAt * kRate;
-      if (!dropped) {
+      const int gap = c->gaps && piece > 0 && arrives[piece] / (c->gaps * kRate) != arrives[piece - 1] / (c->gaps * kRate);
+      if (!dropped && !gap) {
         for (int i = a; i < b; i++) {
           gameKept[kept] = gameApp[i];
           echoKept[kept] = echoApp[i];
@@ -169,10 +173,10 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
       }
       piece++;
     }
-    e->gains = gain + from;
-    if (kept > from) screen_echo_clean(e, out + from, kept - from);
+    if (kept > from) screen_echo_test_clean(e, out + from, kept - from, gain + from);
     if (screen_echo_apart(e, 50)) screen_echo_restart(e);
-    if (e->locked && firstLock < 0) firstLock = now;
+    stats = screen_echo_take_stats(e);
+    if (stats.locked && firstLock < 0) firstLock = now;
   }
 
   // Each second: how loud the voices came in, and what's left of them (what went out, less the game).
@@ -213,8 +217,8 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
   const double down_db = db(echoEnd) - db(leftEnd);
   printf("%-34s", c->name);
   if (c->want > 0) {
-    printf(" found after %4.1f s (%d times, let go %d), voices down %5.1f dB, game down %4.1f dB", firstLock < 0 ? -1.0 : (double)firstLock / kRate, e->locks,
-           e->letGo, down_db, gameEnd > 0 ? db(gameEnd) - db(gameKeptEnd) : 0.0);
+    printf(" found after %4.1f s (%d times, let go %d), voices down %5.1f dB, game down %4.1f dB", firstLock < 0 ? -1.0 : (double)firstLock / kRate, stats.locks,
+           stats.letGo, down_db, gameEnd > 0 ? db(gameEnd) - db(gameKeptEnd) : 0.0);
     // The game may dip while the voices are taken out, but not by much.
     if (firstLock < 0 || down_db < c->want || (gameEnd > 0 && db(gameEnd) - db(gameKeptEnd) > 10)) bad = 1;
   } else {
@@ -223,7 +227,7 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
     double gameSum = 0;
     for (int i = 0; i < kept; i++) gameSum += (double)gameKept[i] * gameKept[i];
     const double differs = db(unchangedEnd / (kept / 3 + 1)) - db(gameSum / (kept + 1));
-    printf(" delays taken: %d, samples changed: %.0f, changed by %6.1f dB of the game", e->locks, changed, unchangedEnd > 0 ? differs : -200.0);
+    printf(" delays taken: %d, samples changed: %.0f, changed by %6.1f dB of the game", stats.locks, changed, unchangedEnd > 0 ? differs : -200.0);
     if (unchangedEnd > 0 && differs > -30) bad = 1;
   }
   printf("%s\n", bad ? "   <-- OFF" : "");
@@ -233,7 +237,89 @@ static int run(const Case *c, const float *voice, int n, int verbose) {
   return bad;
 }
 
+// Exercise the same ABI and shared-file layout as ScreenSoundMixer.
+static void check_mix(void) {
+  ScreenEcho *e = screen_echo_new();
+  assert(e);
+  float *ring = malloc(kRate * sizeof(float));
+  for (int i = 0; i < kRate; ++i) ring[i] = 30000;
+  float mic[160] = {0};
+  uint64_t written = kRate - 100;
+  screen_echo_start(e, written);
+  screen_echo_mix(e, ring, written, mic, 160, 0);
+  for (int i = 0; i < 160; ++i) assert(mic[i] == 0);
+  // Cross the end of the ring, priming only from freshly published audio.
+  for (int i = 0; i < 2400; ++i) ring[written++ % kRate] = i;
+  screen_echo_mix(e, ring, written, mic, 160, 0);
+  for (int i = 0; i < 160; ++i) assert(fabsf(mic[i] - 3 * i * 0.6f) < 0.001f);
+  for (int i = 0; i < 160; ++i) mic[i] = 32760;
+  screen_echo_mix(e, ring, written, mic, 160, 0);
+  for (int i = 0; i < 160; ++i) assert(mic[i] == 32767);
+  // A speaker with no playback reference must leave the microphone alone.
+  for (int i = 0; i < 160; ++i) mic[i] = 42;
+  screen_echo_mix(e, ring, written, mic, 160, 1);
+  screen_echo_mix(e, ring, written + 2400, mic, 160, 0);
+  for (int i = 0; i < 160; ++i) assert(mic[i] == 42);
+  assert(screen_echo_take_stats(e).protectedBlocks == 2);
+  // Restart, overrun and counter rewind must discard the whole backlog.
+  screen_echo_start(e, written);
+  screen_echo_mix(e, ring, written + kRate, mic, 160, 0);
+  screen_echo_mix(e, ring, 0, mic, 160, 0);
+  for (int i = 0; i < 160; ++i) assert(mic[i] == 42);
+  // A 16 kHz microphone writes three samples per frame, even across a wrap.
+  VoiceResampler state = {0};
+  for (int i = 0; i < 160; ++i) mic[i] = 3 * (i + 1);
+  written = stream_voice_write(&state, ring, kRate - 2, mic, 160);
+  assert(written == kRate + 478);
+  for (int i = 0; i < 480; ++i) assert(fabsf(ring[(i + kRate - 2) % kRate] - i) < 0.001f);
+  stream_voice_write(&state, ring, written, mic, 160);
+  assert(fabsf(ring[478] - 480) < 0.001f);
+  screen_echo_free(e);
+  free(ring);
+  puts("Screen audio mix passed");
+}
+
+// Feed a delayed copy of the call through both production callbacks.
+// The microphone itself must remain audible to the viewer.
+static void check_viewer(void) {
+  ScreenEcho *e = screen_echo_new();
+  assert(e);
+  float *ring = calloc(kRate, sizeof(float));
+  float delay[18][kBlock] = {{0}}, playback[kBlock], mic[kBlock];
+  uint64_t written = kRate - 123;
+  unsigned rng = 91;
+  double input = 0, residual = 0;
+  screen_echo_start(e, written);
+  for (int k = 0; k < 800; ++k) {
+    for (int i = 0; i < kBlock; ++i) {
+      rng = rng * 1664525u + 1013904223u;
+      playback[i] = ((int)(rng >> 16) - 32768) * 0.2f;
+      float echo = delay[k % 18][i];
+      ring[written++ % kRate] = echo;
+      delay[k % 18][i] = playback[i];
+      mic[i] = 100;
+      if (k >= 500) input += echo * echo;
+    }
+    // Lose one 10 ms ReplayKit packet while the viewer is speaking.
+    if (k == 600) written -= kBlock;
+    screen_echo_played(e, playback, kBlock, kRate);
+    screen_echo_mix(e, ring, written, mic, kBlock, 1);
+    if (k >= 500) {
+      for (int i = 0; i < kBlock; ++i) residual += (mic[i] - 100) * (mic[i] - 100);
+    }
+  }
+  ScreenEchoStats stats = screen_echo_take_stats(e);
+  assert(stats.locked && stats.locks >= 2 && !stats.protectedBlocks);
+  assert(input > 0 && residual < 0.01 * 0.36 * input);
+  screen_echo_free(e);
+  free(ring);
+  puts("Viewer echo test passed");
+}
+
 int main(int argc, char **argv) {
+  check_mix();
+  check_viewer();
+  if (argc == 2 && !strcmp(argv[1], "--mix")) return 0;
   if (argc < 2) {
     fprintf(stderr, "usage: run_echo voice.raw [-v]\n");
     return 2;
@@ -272,6 +358,8 @@ int main(int argc, char **argv) {
     {"the call stops playing at 20 s", 0.7f, 1, 180, 48000, 0, 20, 0, 20},
     {"twice as loud from 20 s", 0.35f, 1, 180, 48000, 0, 0, 20, 20},
     {"the voices aren't in the sound", 0, 1, 180, 48000, 0, 0, 0, 0},
+    {"a 50 ppm playback clock offset", 0.7f, 1, 180, 48000, 0, 0, 0, 20, 50, 0},
+    {"repeated missing audio packets", 0.7f, 1, 180, 48000, 0, 0, 0, 20, 0, 3},
   };
   int bad = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

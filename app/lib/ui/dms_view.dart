@@ -17,6 +17,7 @@ import 'inbox_view.dart';
 import 'message_search.dart' show showMessageSearch, SearchShortcut;
 import 'theme.dart';
 import 'swipe_back.dart';
+import 'role_name.dart' show StreakFlame;
 
 const _section = TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8);
 bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 820;
@@ -31,10 +32,11 @@ void openDm(BuildContext context, AppState state, DmChat dm) {
   }
 }
 
-/// The search bar in Home's header: opens the search, as its shortcut does.
+/// The search bar in Home's header: as wide as the room it has. Pressed, it first widens smoothly over the whole
+/// header ([onOpen] runs that), then the search opens growing out of it; closed, it shrinks back.
 class _HomeSearchBar extends StatelessWidget {
-  const _HomeSearchBar(this.state);
-  final AppState state;
+  const _HomeSearchBar(this.onOpen);
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -43,44 +45,34 @@ class _HomeSearchBar extends StatelessWidget {
       final tip = key == null ? 'Search' : 'Search (${key.label})';
       return LayoutBuilder(
         builder: (context, box) {
-          // The search opens right here, growing out of this bar, rather than in the middle as Ctrl+F's does.
-          void open() {
-            final bar = context.findRenderObject();
-            final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
-            unawaited(showMessageSearch(context, state, null, from: from));
-          }
-
           if (box.maxWidth < 96) {
-            return IconButton(tooltip: tip, onPressed: open, icon: const Icon(Icons.search));
+            return IconButton(tooltip: tip, onPressed: onOpen, icon: const Icon(Icons.search));
           }
-          return ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 200),
-            child: Tooltip(
-              message: tip,
-              child: Material(
-                color: Colors.black26,
+          return Tooltip(
+            message: tip,
+            child: Material(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
                 borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: open,
-                  child: const SizedBox(
-                    height: 32,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        children: [
-                          Icon(Icons.search, size: 18, color: mutedText),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Search',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: mutedText, fontSize: 13),
-                            ),
+                onTap: onOpen,
+                child: const SizedBox(
+                  height: 32,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.search, size: 18, color: mutedText),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Search',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: mutedText, fontSize: 13),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -90,6 +82,108 @@ class _HomeSearchBar extends StatelessWidget {
         },
       );
     },
+  );
+}
+
+/// Home's header: its title, the search bar and the inbox. While the search is open the bar spans the whole header
+/// (the title and the inbox slide out of its way).
+class _HomeHeader extends StatefulWidget {
+  const _HomeHeader(this.state);
+  final AppState state;
+
+  @override
+  State<_HomeHeader> createState() => _HomeHeaderState();
+}
+
+class _HomeHeaderState extends State<_HomeHeader> with SingleTickerProviderStateMixin {
+  late final _wide = AnimationController(vsync: this, duration: const Duration(milliseconds: 200));
+  late final _t = CurvedAnimation(parent: _wide, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+  final _barKey = GlobalKey();
+  bool _opening = false;
+
+  @override
+  void dispose() {
+    _t.dispose();
+    _wide.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      final still = MediaQuery.disableAnimationsOf(context);
+      if (still) {
+        _wide.value = 1;
+        await WidgetsBinding.instance.endOfFrame;
+      } else {
+        await _wide.forward();
+      }
+      if (!mounted) return;
+      final bar = _barKey.currentContext?.findRenderObject();
+      final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
+      // The search opens right here, growing out of this bar, rather than in the middle as Ctrl+F's does.
+      await showMessageSearch(context, widget.state, _isWide(context) ? widget.state.chat : null, from: from);
+      if (!mounted) return;
+      if (still) {
+        _wide.value = 0;
+      } else {
+        await _wide.reverse();
+      }
+    } finally {
+      _opening = false;
+    }
+  }
+
+  /// [child] squeezed to nothing and faded out as the bar widens over it.
+  Widget _giveWay(Widget child, Alignment alignment) => ClipRect(
+    child: Align(
+      alignment: alignment,
+      widthFactor: 1 - _t.value,
+      child: Opacity(opacity: (1 - _t.value).clamp(0, 1).toDouble(), child: child),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _t,
+    builder: (context, _) => Container(
+      height: 56,
+      padding: EdgeInsets.only(left: 16 - 8 * _t.value, right: 8),
+      alignment: Alignment.centerLeft,
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.black26)),
+      ),
+      child: Row(
+        children: [
+          _giveWay(
+            const Padding(
+              padding: EdgeInsets.only(right: 12),
+              child: Text('Home', maxLines: 1, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            ),
+            Alignment.centerLeft,
+          ),
+          // The search the shortcut (Ctrl+F) and the two-thumb swipe open, for those who'd rather click: a bar as
+          // wide as there's room for, only its icon in a narrow column.
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: KeyedSubtree(key: _barKey, child: _HomeSearchBar(_open)),
+            ),
+          ),
+          // The inbox: messages that tagged you in your servers. No count here: the Home button and the servers
+          // already show them, and two would be too many.
+          _giveWay(
+            IconButton(
+              tooltip: 'Inbox: messages that tagged you',
+              onPressed: () => showInbox(context, widget.state),
+              icon: const Icon(Icons.alternate_email),
+            ),
+            Alignment.centerRight,
+          ),
+        ],
+      ),
+    ),
   );
 }
 
@@ -105,32 +199,7 @@ class HomeSidebar extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          height: 56,
-          padding: const EdgeInsets.only(left: 16, right: 8),
-          alignment: Alignment.centerLeft,
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Colors.black26)),
-          ),
-          child: Row(
-            children: [
-              const Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(width: 12),
-              // The search the shortcut (Ctrl+F) and the two-thumb swipe open, for those who'd rather click: a small
-              // bar while there's room, only its icon in a narrow column.
-              Expanded(
-                child: Align(alignment: Alignment.centerRight, child: _HomeSearchBar(state)),
-              ),
-              // The inbox: messages that tagged you in your servers. No count here: the Home button and the servers
-              // already show them, and two would be too many.
-              IconButton(
-                tooltip: 'Inbox: messages that tagged you',
-                onPressed: () => showInbox(context, state),
-                icon: const Icon(Icons.alternate_email),
-              ),
-            ],
-          ),
-        ),
+        _HomeHeader(state),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
           child: Material(
@@ -291,6 +360,53 @@ class _MessageRequestBarState extends State<MessageRequestBar> {
   );
 }
 
+/// Above the composer in a DM with someone you restricted: they don't know, and it's undone here.
+class RestrictedBar extends StatefulWidget {
+  const RestrictedBar(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+
+  @override
+  State<RestrictedBar> createState() => _RestrictedBarState();
+}
+
+class _RestrictedBarState extends State<RestrictedBar> {
+  bool busy = false;
+
+  Future<void> _unrestrict() async {
+    final other = widget.dm.other(widget.state.user?.id ?? '');
+    if (other == null) return;
+    setState(() => busy = true);
+    try {
+      await widget.state.setRestricted(other.id, false);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: panelColor,
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Row(
+      children: [
+        const Icon(Icons.visibility_off_outlined, size: 18, color: mutedText),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            'You restricted ${widget.dm.title}. They don’t know, and can’t see when you’re online or have read this.',
+            style: const TextStyle(color: mutedText, fontSize: 13),
+          ),
+        ),
+        TextButton(onPressed: busy ? null : _unrestrict, child: const Text('Unrestrict')),
+      ],
+    ),
+  );
+}
+
 /// The emoji a message without words starts with in the list ("📷 Photo", see `preview` in server/chat.mjs), and the
 /// icon drawn in its place.
 const _attachmentSigns = {
@@ -406,6 +522,8 @@ class DmTile extends StatelessWidget {
                               ),
                             ),
                           ),
+                          // Your streak with them: days in a row you've both talked here (from 3).
+                          if (dm.streak > 0) ...[const SizedBox(width: 4), StreakFlame(dm.streak, size: 15)],
                           if (dm.isGroup ? null : dm.other(me) case final other?)
                             if (state.customStatusOf(other) case final custom?) ...[
                               const SizedBox(width: 6),
@@ -668,6 +786,7 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
   final other = dm.other(me);
   final pinned = state.isDmPinned(dm);
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -689,6 +808,23 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
               title: const Text('Profile'),
               onTap: () => Navigator.pop(context, 'profile'),
             ),
+          if (other != null && !state.isRestricted(other.id))
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Restrict'),
+              subtitle: const Text('Their messages go to Restricted, and they won’t know'),
+              onTap: () => Navigator.pop(context, 'restrict'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.close_rounded),
+            title: const Text('Close DM'),
+            onTap: () => Navigator.pop(context, 'close'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: danger),
+            title: const Text('Delete conversation', style: TextStyle(color: danger)),
+            onTap: () => Navigator.pop(context, 'delete'),
+          ),
         ],
       ),
     ),
@@ -700,16 +836,41 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
         state.togglePinDm(dm);
       case 'profile':
         if (other != null) await personMenu(context, state, other);
+      case 'restrict':
+        if (other != null && await confirmRestrict(context, other.name)) await state.setRestricted(other.id, true);
+      case 'close':
+        await _closeDm(context, state, dm);
+      case 'delete':
+        if (await confirm(
+          context,
+          title: 'Delete your conversation with ${dm.title}?',
+          message:
+              'All its messages will be deleted for you, on all your devices. This can’t be undone. '
+              '${dm.title} keeps their copy, and isn’t told.',
+          action: 'Delete',
+        )) {
+          if (context.mounted) await _closeDm(context, state, dm, delete: true);
+        }
     }
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
 }
 
+/// Closes [dm] (or deletes it for you), leaving the open chat on a phone.
+Future<void> _closeDm(BuildContext context, AppState state, DmChat dm, {bool delete = false}) async {
+  final wasOpen = state.chat?.channelId == dm.channelId;
+  await state.closeDm(dm, delete: delete);
+  if (!context.mounted) return;
+  if (wasOpen && !_isWide(context)) Navigator.of(context).popUntil((route) => route.isFirst);
+  showMessage(context, delete ? 'Conversation deleted' : 'Closed. It comes back when there’s a new message.');
+}
+
 /// A group chat's people and options: tap someone for their card; add friends, rename, or leave.
 Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) async {
   final me = state.user?.id;
   final choice = await showModalBottomSheet<Object>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     isScrollControlled: true,
     builder: (context) => SafeArea(
@@ -751,6 +912,12 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
                 onTap: m.id == me ? null : () => Navigator.pop(context, m),
               ),
             const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.close_rounded),
+              title: const Text('Close group chat'),
+              subtitle: const Text('Hides it from your list until there’s a new message', style: TextStyle(color: mutedText)),
+              onTap: () => Navigator.pop(context, 'close'),
+            ),
             ListTile(
               leading: const Icon(Icons.logout, color: danger),
               title: const Text('Leave group chat', style: TextStyle(color: danger)),
@@ -803,6 +970,8 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
         if (name == null) return;
         await state.api.renameDm(dm.id, name);
         await state.loadDms();
+      case 'close':
+        await _closeDm(context, state, dm);
       case 'leave':
         if (context.mounted &&
             await confirm(

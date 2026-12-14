@@ -16,7 +16,7 @@ import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
 import 'picture_full.dart';
 import 'theme.dart';
-import 'window_active.dart';
+import 'chat_preview.dart';
 import 'settled.dart';
 
 /// Cards (and their pictures) already fetched, kept for the next time the message is drawn.
@@ -46,41 +46,65 @@ class LinkCards {
 
   (int, int)? sizeOf(String path) => _sizes[path];
 
+  // Tie measurements to the actual response: a later download at the same
+  // URL may have new dimensions. The weak key doesn't retain image data.
+  final _dimensions = Expando<(int, int)>();
+
+  (int, int)? dimensions(String path, Uint8List bytes) {
+    final size = _dimensions[bytes] ?? pictureSizeOf(bytes);
+    if (size == null) return null;
+    _dimensions[bytes] = size;
+    rememberSize(path, size);
+    return size;
+  }
+
   void rememberSize(String path, (int, int) size) {
-    if (_sizes.containsKey(path)) return;
+    if (_sizes[path] == size) return;
     _sizes[path] = size;
     if (_sizes.length > _keepSizes) _sizes.remove(_sizes.keys.first);
   }
 
   Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
   Future<Uint8List?> picture(Api api, String path) {
-    final had = _pictures.containsKey(path);
-    final picture = _remember(_pictures, path, _keepPictures, () => api.linkImage(path));
-    if (!had) {
-      unawaited(
-        picture.then((bytes) {
-          if (bytes == null || !identical(_pictures[path], picture)) return;
-          _pictureBytes[path] = bytes.length;
-          var total = _pictureBytes.values.fold(0, (a, b) => a + b);
-          // The oldest go first; the newest always stays.
-          while (_pictures.length > 1 && total > _keepPictureBytes) {
-            final oldest = _pictures.keys.first;
-            _pictures.remove(oldest);
-            total -= _pictureBytes.remove(oldest) ?? 0;
-          }
-          _pictureBytes.removeWhere((key, _) => !_pictures.containsKey(key));
-          Pictures.linkPictureBytes = total;
-        }),
-      );
+    final had = _pictures.remove(path);
+    if (had != null) {
+      _pictures[path] = had;
+      return had;
     }
+    final picture = keepSettled(api.linkImage(path).catchError((Object _) => null));
+    _pictures[path] = picture;
+    _trimPictures();
+    unawaited(picture.then((bytes) {
+      if (!identical(_pictures[path], picture)) return;
+      if (bytes == null) {
+        _pictures.remove(path);
+        return;
+      }
+      _pictureBytes[path] = bytes.length;
+      Pictures.linkPictureBytes += bytes.length;
+      _trimPictures();
+    }));
     return picture;
+  }
+
+  void _trimPictures() {
+    while (_pictures.length > 1 &&
+        (_pictures.length > _keepPictures || Pictures.linkPictureBytes > _keepPictureBytes)) {
+      final oldest = _pictures.keys.first;
+      _pictures.remove(oldest);
+      Pictures.linkPictureBytes -= _pictureBytes.remove(oldest) ?? 0;
+    }
   }
 
   static Future<T?> _remember<T>(Map<String, Future<T?>> map, String key, int keep, Future<T?> Function() load) {
     final had = map.remove(key);
     final value = had ?? keepSettled(load().catchError((Object _) => null));
     map[key] = value; // most recently used last
-    if (had == null) unawaited(value.then((v) => v == null ? map.remove(key) : null)); // tried again next time
+    if (had == null) {
+      unawaited(value.then((v) {
+        if (v == null && identical(map[key], value)) map.remove(key);
+      }));
+    }
     while (map.length > keep) {
       map.remove(map.keys.first);
     }
@@ -328,11 +352,12 @@ class _Picture extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = (MediaQuery.devicePixelRatioOf(context) * (quiet ? 16 : 420)).round();
-    final picture = LinkCards.instance.picture(api, path);
-    return FutureBuilder(
-      future: picture,
-      initialData: settledValue(picture),
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    final width = (ratio * (quiet ? 16 : 420)).round();
+    return PreviewBytes(
+      key: ValueKey((api, path)),
+      available: LinkCards.instance._pictures.containsKey(path),
+      load: () => LinkCards.instance.picture(api, path),
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null) {
@@ -345,20 +370,24 @@ class _Picture extends StatelessWidget {
             child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
           );
         }
-        Widget image = Image.memory(
+        final natural = quiet ? null : LinkCards.instance.dimensions(path, bytes);
+        Widget decode(int pixels) => chatPreviewImage(
           bytes,
-          cacheWidth: width,
+          pixels,
           fit: cover ? BoxFit.cover : BoxFit.contain,
-          gaplessPlayback: true,
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
-        image = WhileActive(stillWhileScrolling: true, child: image);
+        Widget image = natural == null
+            ? decode(width)
+            : LayoutBuilder(builder: (_, box) {
+                final heightAsWidth = box.maxHeight * natural.$1 / natural.$2;
+                final across = cover ? math.max(box.maxWidth, heightAsWidth) : math.min(box.maxWidth, heightAsWidth);
+                return decode(across.isFinite ? (across * ratio).ceil().clamp(1, width) : width);
+              });
         // Not filling a box of its own (a big picture under a card, a GIF): it takes the size it's drawn at from the
         // first frame, read from its header. Otherwise it was 0 high until decoded a frame or more later, then grew
         // up to 300, which pushed the whole chat along: a jump each time the card scrolled into view.
-        final natural = cover ? null : pictureSizeOf(bytes);
-        if (natural != null) {
-          LinkCards.instance.rememberSize(path, natural);
+        if (!cover && natural != null) {
           image = _naturalSize(image, natural, width);
         }
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);

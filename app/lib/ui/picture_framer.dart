@@ -1,6 +1,6 @@
 // Framing a new profile picture or banner before it goes up: drag it to move it, pinch, scroll or use the slider to
 // zoom. For a profile picture the circle shows what people will see and the square around it is what's kept; for a
-// banner ([aspect] 16:9) the whole wide frame is kept. A moving picture (a GIF) is loaded whole first and plays while
+// banner ([aspect] 16:9) the whole wide frame is kept. A moving picture (a GIF) plays while
 // it's framed, so you see the animation you're cutting; "Use this" waits until it has loaded.
 import 'dart:async';
 import 'dart:math';
@@ -10,7 +10,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'framing_animation.dart';
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Asks how to frame [bytes]. Gives the part to keep (a square, or [aspect] times as wide as it's tall), as fractions
 /// of the picture's width and height (for squarePicture or widePicture), or null when cancelled.
@@ -19,9 +21,13 @@ import 'theme.dart';
 Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect = 1, bool emoji = false}) async {
   // Throws when it isn't a picture the app can read.
   final codec = await ui.instantiateImageCodec(bytes);
-  final image = (await codec.getNextFrame()).image;
+  late final ui.Image image;
   final animated = codec.frameCount > 1;
-  codec.dispose();
+  try {
+    image = (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
   if (!context.mounted) {
     image.dispose();
     return null;
@@ -74,15 +80,9 @@ class _FramerState extends State<_Framer> {
   // Screen pixels per picture pixel: at zoom 1 the picture just covers the frame.
   double get _scale => max(_view.width / _w, _view.height / _h) * zoom;
 
-  // A moving picture's frames, once loaded (made only as big as the frame needs, so a long GIF fits in memory; at most
-  // [maxFrames] of them, which is plenty to see it move).
-  static const maxFrames = 150;
-  final _frames = <(ui.Image, Duration)>[];
+  FramingAnimation? _animation;
   bool _loading = false;
-  double _loaded = 0; // 0 to 1
-  int _shown = 0;
-  Timer? _next;
-  bool _gone = false;
+  double _loaded = 0;
 
   @override
   void initState() {
@@ -96,54 +96,31 @@ class _FramerState extends State<_Framer> {
   }
 
   Future<void> _load() async {
-    ui.Codec? codec;
-    try {
-      // Sharp enough at twice the zoom it opens at; never bigger than the picture itself.
-      final ratio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
-      final wanted = (_w * max(_view.width / _w, _view.height / _h) * ratio * 2).ceil(); // its width at zoom 1, x2
-      codec = await ui.instantiateImageCodec(
-        widget.animation!,
-        targetWidth: wanted < widget.image.width ? wanted : null,
-      );
-      final count = min(codec.frameCount, maxFrames);
-      for (var i = 0; i < count; i++) {
-        final frame = await codec.getNextFrame();
-        if (_gone) {
-          frame.image.dispose();
-          return;
-        }
-        // Some GIFs give no delay: shown as browsers do, at 10 frames a second.
-        final delay = frame.duration.inMilliseconds < 20 ? const Duration(milliseconds: 100) : frame.duration;
-        _frames.add((frame.image, delay));
-        setState(() => _loaded = (i + 1) / count);
-      }
-    } catch (_) {
-      // Can't be played here: it's framed from its first picture, which is what was shown.
-    } finally {
-      codec?.dispose();
-    }
-    if (_gone) return;
-    setState(() => _loading = false);
-    if (_frames.length > 1) _play();
-  }
-
-  void _play() {
-    _next = Timer(_frames[_shown].$2, () {
-      if (_gone) return;
-      setState(() => _shown = (_shown + 1) % _frames.length);
-      _play();
-    });
+    if (!mounted) return;
+    // Sharp enough at twice the zoom it opens at, never upscaled.
+    final ratio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
+    final wanted = (_w * max(_view.width / _w, _view.height / _h) * ratio * 2).ceil();
+    final bytes = widget.animation!;
+    final width = wanted < widget.image.width ? wanted : null;
+    final animation = _animation = FramingAnimation(
+      () => ui.instantiateImageCodec(bytes, targetWidth: width),
+      windowShown,
+    );
+    await animation.load((fraction) => setState(() => _loaded = fraction));
+    if (mounted) setState(() => _loading = false);
   }
 
   @override
   void dispose() {
-    _gone = true;
-    _next?.cancel();
-    for (final (image, _) in _frames) {
-      image.dispose();
-    }
+    _animation?.dispose();
     super.dispose();
   }
+
+  Widget _preview(ui.Image? image) => RawImage(
+    image: image ?? widget.image,
+    fit: BoxFit.fill,
+    filterQuality: FilterQuality.medium,
+  );
 
   // Keeps the picture covering the whole frame.
   Offset _clamp(Offset o) =>
@@ -197,11 +174,12 @@ class _FramerState extends State<_Framer> {
                       top: offset.dy,
                       width: _w * _scale,
                       height: _h * _scale,
-                      child: RawImage(
-                        image: _frames.isEmpty ? widget.image : _frames[_shown].$1,
-                        fit: BoxFit.fill,
-                        filterQuality: FilterQuality.medium,
-                      ),
+                      child: _animation == null
+                          ? _preview(null)
+                          : ValueListenableBuilder<ui.Image?>(
+                              valueListenable: _animation!,
+                              builder: (_, image, _) => _preview(image),
+                            ),
                     ),
                     // A moving picture loading: how far along, over its first picture.
                     if (_loading)

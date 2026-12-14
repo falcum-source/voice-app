@@ -16,8 +16,8 @@
   },
   "optionalDependencies": {
     "@tensorflow/tfjs": "^4.22.0",
-    "@tensorflow/tfjs-node": "^4.22.0",
     "nsfwjs": "^4.3.0",
+    "onnxruntime-web": "1.31.1",
     "sharp": "^0.35.6"
   }
 }

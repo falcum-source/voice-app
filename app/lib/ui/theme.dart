@@ -15,7 +15,10 @@ import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
+import 'small_picture.dart';
 import 'window_active.dart' show WhileActive;
+
+export 'motion.dart';
 
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
 /// title bar.
@@ -801,6 +804,9 @@ Future<T?> showAppDialog<T>({
   Color? barrierColor,
 }) => showDialog<T>(
   context: context,
+  animationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(duration: Duration(milliseconds: 180), curve: Curves.easeOutCubic, reverseCurve: Curves.easeInQuad),
   barrierDismissible: barrierDismissible,
   barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
@@ -1516,16 +1522,7 @@ class Avatar extends StatelessWidget {
                         builder: (context) {
                           // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
                           // would blend in from its still frame. This swaps at once.
-                          // Decoded at about the size it's shown (fitting in twice that, so one that isn't square
-                          // still covers the circle sharply), not at full size: a big moving picture would keep
-                          // every frame at full size in memory.
-                          final across = (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil();
-                          ImageProvider sized(Uint8List bytes) => ResizeImage(
-                            MemoryImage(bytes),
-                            width: across,
-                            height: across,
-                            policy: ResizeImagePolicy.fit,
-                          );
+                          ImageProvider sized(Uint8List bytes) => smallPicture(context, bytes, size);
                           Widget show(ImageProvider image) => ClipOval(
                             child: Image(
                               image: image,
@@ -1543,7 +1540,10 @@ class Avatar extends StatelessWidget {
                             builder: (context, always, _) {
                               // Isolate each animated picture so its next frame doesn't repaint the whole row.
                               if (always || GifsPlay.of(context)) {
-                                return WhileActive(child: RepaintBoundary(child: show(sized(picture))));
+                                return WhileActive(
+                                  stillWhileScrolling: mobilePictures,
+                                  child: RepaintBoundary(child: show(sized(picture))),
+                                );
                               }
                               // Forget the playing GIF, so next time it plays from the start rather than where it
                               // stopped.
@@ -1680,7 +1680,9 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    final curve = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : controller.drive(CurveTween(curve: Curves.easeOutCubic));
     final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
@@ -1808,11 +1810,12 @@ class _SoftTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final curve = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final curve = animation.drive(CurveTween(curve: Curves.easeOutCubic));
     return FadeTransition(
       opacity: curve,
       child: SlideTransition(
-        position: Tween(begin: const Offset(.04, 0), end: Offset.zero).animate(curve),
+        position: Tween(begin: const Offset(.015, 0), end: Offset.zero).animate(curve),
         child: child,
       ),
     );

@@ -95,3 +95,8 @@ The apps don't need an update: they use the same addresses.
   redirect URL `http://localhost`, category "Application Integration", client type "Confidential"), then add
   `TWITCH_CLIENT_ID=` and `TWITCH_CLIENT_SECRET=` (Manage → New Secret) to `test.env` and `live.env` and restart that
   site. Without them the channels' public pages are read instead (see `server/live-channels.mjs`).
+- Spotify ("Listening on Spotify", Settings → Privacy & safety → Activity): make an app at
+  developer.spotify.com/dashboard (any name; API "Web API"; redirect URIs `https://destinovacall.com/spotify-auth`
+  and `https://test.destinovacall.com/spotify-auth`), then add `SPOTIFY_CLIENT_ID=` and `SPOTIFY_CLIENT_SECRET=` to
+  `test.env` and `live.env` and restart that site. While the app is in Spotify's development mode, only the Spotify
+  accounts added under its User Management can link (see `server/spotify.mjs`).

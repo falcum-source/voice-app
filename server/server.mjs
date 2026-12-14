@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
+import { createSpotify } from './spotify.mjs';
 import { createLiveChannels } from './live-channels.mjs';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
@@ -14,7 +15,7 @@ import { machineStats } from './machine.mjs';
 import { mailer } from './mail.mjs';
 import { apnsSender } from './push.mjs';
 import { pictureScanner } from './scanner.mjs';
-import { MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
+import { GOOGLE_REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
@@ -75,9 +76,9 @@ const app = createApp({
   updateNotes: readUpdateNotes,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
-  // The accounts app reviewers sign in with (Apple's, Microsoft's), the only ones made without an email (see
+  // The accounts app reviewers sign in with (Apple's, Microsoft's, Google's), the only ones made without an email (see
   // review-account.mjs).
-  reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT],
+  reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, GOOGLE_REVIEW_ACCOUNT],
   // The GIF picker searches GIPHY with this key (see gifs.mjs); without it the picker says GIFs aren't set up.
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // /search looks up Critical Ops players with this token (see cops.mjs); without it the old token-free API is tried.
@@ -85,6 +86,9 @@ const app = createApp({
   // Whether linked Twitch channels are live is asked from Twitch's own API with a Twitch app's keys (made at
   // dev.twitch.tv, see live-channels.mjs); without them the channels' public pages are read.
   liveChannels: createLiveChannels({ twitchClientId: env.TWITCH_CLIENT_ID?.trim() || null, twitchClientSecret: env.TWITCH_CLIENT_SECRET?.trim() || null }),
+  // "Listening on Spotify": a Spotify app's keys (made at developer.spotify.com/dashboard, with
+  // https://<site>/spotify-auth as a redirect URI; see spotify.mjs). Without them, linking Spotify says it isn't set up.
+  spotify: createSpotify({ clientId: env.SPOTIFY_CLIENT_ID?.trim() || null, clientSecret: env.SPOTIFY_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Signing in with Streamlabs on the phone (the app's alerts): the secret of Destinova's Streamlabs app.
@@ -97,6 +101,9 @@ const app = createApp({
   // How the machine is doing, for Statistics: traffic this month against the host's allowance (TRAFFIC_LIMIT_TB,
   // 20 TB on Hetzner's CCX13), speed, CPU, memory, disk (see machine.mjs).
   machine: machineStats({ dataDir, trafficLimitTB: Number(env.TRAFFIC_LIMIT_TB) || 20 }),
+  // The owners get a push and an email when the disk or the month's traffic gets full (see size-alerts.mjs): on the live
+  // site only (the test site shares its machine), unless SIZE_ALERTS=1 or 0.
+  sizeAlerts: env.SIZE_ALERTS?.trim() ? env.SIZE_ALERTS.trim() === '1' : !env.ACCOUNTS_FROM?.trim(),
   // iPhone push notifications through Apple (see push.mjs): the key made on Apple's developer site (Keys → APNs).
   apns: apns = apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
     topic: env.APNS_TOPIC?.trim() || undefined }),
@@ -120,5 +127,5 @@ app.listen(port, () => {
   console.log(`Destinova server on http://localhost:${port}`);
   console.log(apns ? 'iPhone push notifications are on.'
     : 'iPhone push notifications are off: APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_FILE (or APNS_KEY) are not all set.');
-  scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${{ rust: 'Rust', tensorflow: 'native TensorFlow' }[scanner.backend] ?? 'JavaScript'}).`));
+  scanner.warm().then(() => scanner.enabled && console.log(`Picture checking is on (${{ rust: 'Rust', wasm: 'WebAssembly' }[scanner.backend] ?? 'JavaScript'}).`));
 });

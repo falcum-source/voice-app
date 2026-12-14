@@ -679,6 +679,8 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   settings = given;
   room_title = title;
   members = list;
+  // Dart sends fresh bitmaps when the overlay is enabled or a new call starts.
+  if (!settings.on || members.empty()) pictures.clear();
   changed = true;
   // Switched between the overlay and a window: the other kind is made.
   if (window && window_mode != settings.as_window) {
@@ -702,7 +704,7 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   Render();
 }
 
-void SetOnPlaced(std::function<void(double x, double y)> placed) { on_placed = std::move(placed); }
+void SetOnPlaced(std::function<void(double x, double y)> callback) { on_placed = std::move(callback); }
 
 void Close() {
   if (window) DestroyWindow(window);

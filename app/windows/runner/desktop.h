@@ -8,12 +8,15 @@
 #include <string>
 #include <vector>
 
-// What the Windows app does outside its own window: the unread number on its taskbar button, flashing the button,
-// the push-to-talk key (heard even while a game has the keyboard) and the microphone's level in Windows.
+// What the Windows app does outside its own window: the unread number and being in a voice channel on its taskbar
+// button, flashing the button, the push-to-talk key (heard even while a game has the keyboard) and the microphone's
+// level in Windows.
 namespace desktop {
 
-// Shows [count] in a red dot on the window's taskbar button (none when 0). Gives what went wrong, or "" if it worked.
-std::string SetBadge(HWND window, int count);
+// Shows [count] in a red dot on the window's taskbar button (none when 0). [in_call]: you're in a voice channel or
+// call, shown as a green dot with headphones, or a green ring round the red one when there's unread too. Gives what
+// went wrong, or "" if it worked.
+std::string SetBadge(HWND window, int count, bool in_call);
 
 // Puts the badge back once the taskbar button exists (Windows' "TaskbarButtonCreated" message).
 void TaskbarButtonCreated(HWND window);
@@ -113,7 +116,14 @@ struct Usage {
   double gpu_memory_mb = -1;     // this app's memory on graphics cards (dedicated)
   std::vector<GpuEngineUse> gpu;  // empty where Windows has no GPU counters (before Windows 10 1709)
 };
-Usage ReadUsage();
+struct ReceiverUsage {
+  double cpu = -1;
+  double ram = -1;
+  double commit = -1;
+  double decode = -1;
+  double render = -1;
+};
+Usage ReadUsage(DWORD receiver_pid, ReceiverUsage& receiver);
 
 // Where the app's processor time and memory go, for the performance report while it records (dearer than ReadUsage:
 // it looks at every thread and at all of the app's memory, a few milliseconds).
@@ -178,6 +188,10 @@ struct RunningApp {
   bool game = false;  // Windows takes it for a game: on Game Bar's list, or full screen with DirectX in front
 };
 std::vector<RunningApp> RunningApps();
+
+// The Spotify app's window title while it plays a song ("Artist - Song"), hidden windows included (closed to the
+// tray, Spotify keeps playing in a hidden window); "" when it isn't running or nothing plays.
+std::wstring SpotifyTitle();
 
 // The icon of the program at [path] (as Explorer shows it), about [size] pixels: [pixels] blue, green, red, alpha, top
 // row first. False when it has none that can be read. [from_window]: the icon its open window shows (the taskbar's)

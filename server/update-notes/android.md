@@ -1,19 +1,12 @@
-<!-- id: 2026-12-13-release -->
+<!-- id: 2026-12-14-release -->
 ## Added
-- Search bar next to the @ button on Home.
-- Settings: "Keep profile pictures moving" keeps them animated all the time.
-- Profile cards can be pure white with dark text.
+- Stream your screen to Twitch or YouTube.
+- Search inside a DM by words, links or file type.
+- Group chat owners can disconnect people from the chat's call.
+- More profile card designs and colours. Frame effects can now reach past the card.
+
+## Changed
+- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
 
 ## Fixed
-- Uses less battery and memory in the background.
-- The @ suggestions stay right above the typing row when pictures are attached.
-- Custom emojis show as pictures in DM previews and pinned messages.
-- Cropped GIFs keep their colours. The picture check no longer flags anime and drawings, and a banner it wrongly took down comes back.
-
-## Removed
-- The count on the @ button.
-
-## To test
-- The search bar on Home.
-- The white profile card.
-- Keep profile pictures moving.
+- Faster chat and navigation. Messages that fail to send are retried.

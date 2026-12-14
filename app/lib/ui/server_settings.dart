@@ -16,6 +16,7 @@ import 'custom_emoji.dart';
 import 'dialogs.dart';
 import 'emoji_picker.dart' show pickEmoji;
 import 'levels_view.dart';
+import 'onboarding.dart' show OnboardingSettings;
 import 'picture_framer.dart';
 import 'my_emojis.dart' show pickEmojiPicture;
 import 'profile_card.dart' show actOnMember, memberActions;
@@ -70,6 +71,8 @@ class ServerSettingsScreen extends StatelessWidget {
               title: 'Welcome & goodbye',
               onTap: () => open(const _NoticeSettings()),
             ),
+          if (group.can(ServerPermission.manageServer))
+            SettingsNavRow(icon: Icons.how_to_reg_outlined, title: 'Onboarding', onTap: () => open(const OnboardingSettings())),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.military_tech_outlined, title: 'Levels', onTap: () => open(const _LevelSettings())),
           if (group.can(ServerPermission.manageServer))
@@ -346,6 +349,7 @@ class _EmojiSettings extends StatelessWidget {
             leading: SizedBox.square(dimension: 36, child: Center(child: CustomEmojiImage(e, size: 32))),
             title: Text(e.code),
             trailing: PopupMenuButton<String>(
+              popUpAnimationStyle: popupMotion(context),
               tooltip: 'More',
               icon: const Icon(Icons.more_vert),
               onSelected: (action) => action == 'rename' ? _rename(context, state, e) : _delete(context, state, e),
@@ -473,6 +477,7 @@ class _SoundboardSettings extends StatelessWidget {
                   onPressed: () => state.roomSounds.soundboard.preview(sound),
                 ),
                 PopupMenuButton<String>(
+                  popUpAnimationStyle: popupMotion(context),
                   tooltip: 'More',
                   icon: const Icon(Icons.more_vert),
                   onSelected: (action) => switch (action) {
@@ -1680,6 +1685,7 @@ class _RoleRow extends StatelessWidget {
               children: [
                 ?handle,
                 PopupMenuButton<String>(
+              popUpAnimationStyle: popupMotion(context),
               tooltip: 'Role options',
               onSelected: (choice) => switch (choice) {
                 'edit' => _edit(context),
@@ -1767,6 +1773,7 @@ class _RoleRow extends StatelessWidget {
     final chosen = {...had};
     final search = TextEditingController();
     final save = await showModalBottomSheet<bool>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
@@ -2624,6 +2631,7 @@ class _MemberRow extends StatelessWidget {
     final canPick = _canPickRoles;
     final actions = memberActions(group, me, member.id);
     final picked = await showModalBottomSheet<String>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
@@ -2672,6 +2680,7 @@ class _MemberRow extends StatelessWidget {
     final chosen = {...member.roleIds};
     final me = state.user?.id ?? '';
     final save = await showModalBottomSheet<bool>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
@@ -2929,6 +2938,7 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
 
   final actions = memberActions(group, me, person.id);
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [

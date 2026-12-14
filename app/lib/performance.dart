@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:livekit_client/livekit_client.dart' as lk show LoggerLevel, logger, setLoggingLevel;
 
+import 'airplay_stats.dart';
 import 'api.dart';
 import 'app_usage.dart';
 import 'audio_mode.dart' show isIOS, readMicTiming;
@@ -141,6 +142,7 @@ class PerfSample {
     this.captured,
     this.sent = const [],
     this.watched = const [],
+    this.textureRates = const [],
     this.frames,
     this.inFront,
     this.context,
@@ -174,6 +176,7 @@ class PerfSample {
   final ({int? width, int? height, double? fps})? captured;
   final List<SentCopy> sent;
   final List<WatchedStream> watched;
+  final List<String> textureRates;
 }
 
 /// Where an encoder or decoder named [implementation] runs: one entry per encoder it's made of (a shared screen's
@@ -229,14 +232,46 @@ int? _int(Object? v) => _num(v)?.round();
 /// reports a thousand times too small); a time in milliseconds since 1970 is far below 1e14, one in microseconds above.
 double _millis(double t) => t > 1e14 ? t / 1000 : t;
 
+// Keep only the counters and last relevant reading for each watched stream.
+class _WatchSummary {
+  WatchedStream? last;
+  String? why;
+  int missing = 0, arrived = 0, notDecoded = 0, dropped = 0;
+  int fpsCount = 0, decodeCount = 0;
+  double fpsSum = 0, decodeSum = 0;
+
+  void add(WatchedStream stream) {
+    if (!stream.arriving) {
+      missing++;
+      why = stream.why;
+      return;
+    }
+    last = stream;
+    arrived++;
+    if (stream.framesDecoded == 0) notDecoded++;
+    dropped += stream.dropped;
+    if (stream.fps case final fps?) {
+      fpsSum += fps;
+      fpsCount++;
+    }
+    if (stream.decodeMs case final ms?) {
+      decodeSum += ms;
+      decodeCount++;
+    }
+  }
+}
+
 class PerformanceRecorder extends ChangeNotifier {
   PerformanceRecorder._();
 
   static final instance = PerformanceRecorder._();
 
-  /// Whether reports are sent to us. Not from the App Store iPhone app (only from its test app), so it collects no
-  /// diagnostics; there a report can still be copied or saved.
-  static bool get sends => !(isIOS && !isTestApp);
+  // The live iPhone app keeps recordings local unless this account opts in.
+  static bool get sendsByDefault => !(isIOS && !isTestApp);
+  static String sharingKey(String account) => 'performance.share.$account';
+
+  static bool canSend({required bool optedIn, required String? session, required String? current}) =>
+      optedIn && session != null && session.isNotEmpty && session == current;
 
   /// Readings kept while recording: two hours' worth.
   static const maxSamples = 3600;
@@ -268,6 +303,7 @@ class PerformanceRecorder extends ChangeNotifier {
   // ---------- Sending the report to us ----------
   static const sendEvery = Duration(minutes: 1);
   Api? _api;
+  String? _session;
   Timer? _sendTimer;
   String? _reportId;
   bool _sending = false;
@@ -290,14 +326,18 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   /// Starts recording; with [api], the report is sent to us every minute and when it stops.
-  void start(VoiceController voice, {Api? api}) {
+  void start(VoiceController voice, {Api? api, bool? share}) {
     _voice = voice;
-    _api = api;
-    _reportId = _newId();
+    _api = (share ?? sendsByDefault) ? api : null;
+    _session = _api?.token;
+    final id = _reportId = _newId();
+    voice.onJoinTiming = (phase) {
+      if (recording && _reportId == id) _event(DateTime.now(), phase);
+    };
     sentAt = null;
     sendError = null;
     _sendTimer?.cancel();
-    _sendTimer = api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
+    _sendTimer = _api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
     samples.clear();
     events.clear();
     _lastEncoder.clear();
@@ -311,6 +351,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastPath = null;
     _pathReadings.clear();
     _pings.clear();
+    _textureCounts = {};
     _lastScreenSound = null;
     _lastSoundSessions = null;
     _windowsDuckingNoted = null;
@@ -334,6 +375,7 @@ class PerformanceRecorder extends ChangeNotifier {
   void stop() {
     if (!recording) return;
     recording = false;
+    _voice?.onJoinTiming = null;
     FrameAsks.on = false;
     recordingStopped = DateTime.now();
     _stopListeningToVoiceLibrary();
@@ -410,8 +452,9 @@ class PerformanceRecorder extends ChangeNotifier {
   /// goes after it, so the last one sent is always the newest.
   Future<void> _send({required bool done}) async {
     final api = _api, voice = _voice, id = _reportId;
-    if (!sends) return;
     if (api == null || voice == null || id == null || samples.isEmpty) return;
+    bool allowed() => _reportId == id && canSend(optedIn: _api != null, session: _session, current: api.token);
+    if (!allowed()) return;
     if (_sending) {
       _sendAgain = true;
       return;
@@ -419,7 +462,10 @@ class PerformanceRecorder extends ChangeNotifier {
     _sending = true;
     try {
       await StreamOut.instance.loadStats();
-      await api.sendPerformanceReport(id, report(voice), done: done, version: appVersion);
+      if (!allowed()) return;
+      final text = await report(voice);
+      if (!allowed()) return;
+      await api.sendPerformanceReport(id, text, done: done, version: appVersion);
       if (_reportId != id) return; // a new recording started meanwhile
       sentAt = DateTime.now();
       sendError = null;
@@ -430,11 +476,12 @@ class PerformanceRecorder extends ChangeNotifier {
       if (_reportId == id) sendError = '$e';
     } finally {
       _sending = false;
-      notifyListeners();
-    }
-    if (_sendAgain) {
+      final again = _sendAgain;
       _sendAgain = false;
-      await _send(done: !recording);
+      notifyListeners();
+      // A replacement session may have queued its final report while
+      // the previous snapshot was formatting or uploading.
+      if (again) await _send(done: !recording);
     }
   }
 
@@ -504,6 +551,8 @@ class PerformanceRecorder extends ChangeNotifier {
   String? _lastPath;
   final _pathReadings = <String, int>{};
   final _pings = <int>[];
+  Map<String, (int, int)> _textureCounts = {};
+  final _textureClock = Stopwatch();
   String? _lastScreenSound;
   int _screenEchoReadings = 0;
   String? _lastSoundSessions;
@@ -523,6 +572,31 @@ class PerformanceRecorder extends ChangeNotifier {
     final a = _num(_before[id]?[key]);
     final b = _num(now[key]);
     return a == null || b == null ? null : b - a;
+  }
+
+  // Texture reads are per renderer. A tile and a full-screen view can show the same track.
+  Future<List<String>> _textureRates(bool watching) async {
+    if (!watching || !recording || !Desktop.available) {
+      _textureCounts = {};
+      return const [];
+    }
+    final counts = await Desktop.textureCounts();
+    final elapsed = _textureClock.elapsedMilliseconds;
+    _textureClock
+      ..reset()
+      ..start();
+    final rates = <String>[];
+    for (final entry in counts.entries) {
+      final before = _textureCounts[entry.key];
+      if (before == null || elapsed <= 0) continue;
+      final received = entry.value.$1 - before.$1;
+      final copied = entry.value.$2 - before.$2;
+      if (received == 0 && copied == 0) continue;
+      rates.add('Video texture ${entry.key}: ${(received * 1000 / elapsed).round()} fps received, '
+          '${(copied * 1000 / elapsed).round()} fps picked up by Flutter');
+    }
+    _textureCounts = counts;
+    return rates;
   }
 
   Future<void> _sample() async {
@@ -658,6 +732,7 @@ class PerformanceRecorder extends ChangeNotifier {
         captured: mine == null ? null : captured,
         sent: mine == null ? const [] : sent,
         watched: watched,
+        textureRates: await _textureRates(watched.isNotEmpty),
         frames: _framesPerSecond(),
         inFront: windowActive.value,
         context: PerfContextCollector.instance.take(),
@@ -1039,6 +1114,8 @@ class PerformanceRecorder extends ChangeNotifier {
       const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
           : 'codec chosen by the app',
+      if (Desktop.available && isTestApp) 'higher bitrate for motion ${voice.highMotionScreen ? "on" : "off"}',
+      if (Desktop.available) 'sharpening ${!voice.sharpenScreen ? "off" : voice.gentleSharpen ? "gentle" : "on"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }
@@ -1061,7 +1138,7 @@ class PerformanceRecorder extends ChangeNotifier {
   static String _ms(double? ms) => ms == null ? '' : '${ms.toStringAsFixed(1)} ms/frame';
 
   /// A copy in one line: "full 1920x1080 60 fps 9.8 Mbit/s, graphics card, 3.1 ms/frame".
-  static String copyLine(SentCopy c) {
+  static String copyLine(SentCopy c, {String Function(String?) describe = codecPlace}) {
     final name = switch (c.rid) {
       'f' => 'full',
       'h' => '720p',
@@ -1073,7 +1150,7 @@ class PerformanceRecorder extends ChangeNotifier {
       '$name ${_size(c.width, c.height)} ${_fps(c.fps)}',
       if (c.kbps != null) _kbps(c.kbps),
       if (c.codec != null) c.codec!,
-      codecPlace(c.encoder),
+      describe(c.encoder),
       if (c.encodeMs != null) _ms(c.encodeMs),
       if (c.qp != null) 'QP ${c.qp!.round()}',
       if (c.keyFrames != null) '${c.keyFrames} key frames${c.keyFrameRequests == null ? '' : ', ${c.keyFrameRequests} asked for'}',
@@ -1081,7 +1158,7 @@ class PerformanceRecorder extends ChangeNotifier {
     ].join(', ');
   }
 
-  static String streamLine(WatchedStream w) => !w.arriving
+  static String streamLine(WatchedStream w, {String Function(String?) describe = codecPlace}) => !w.arriving
       ? '${w.name}: no video arriving'
       : [
     '${w.name}: ${_size(w.width, w.height)} ${_fps(w.fps)}',
@@ -1091,7 +1168,7 @@ class PerformanceRecorder extends ChangeNotifier {
     if (w.framesDecoded == 0)
       '${w.packets ?? '?'} packets in, ${w.framesIn ?? '?'} frames in, none decoded'
           '${w.keyFrameRequests == null ? '' : ', ${w.keyFrameRequests} key frames asked for'}',
-    'decoded on ${codecPlace(w.decoder)}',
+    'decoded on ${describe(w.decoder)}',
     if (w.decodeMs != null) _ms(w.decodeMs),
     if (w.dropped > 0) '${w.dropped} frames dropped',
     if (w.lost > 0) '${w.lost} packets lost',
@@ -1099,9 +1176,15 @@ class PerformanceRecorder extends ChangeNotifier {
   ].join(', ');
 
   static ({double avg, double top})? _stats(Iterable<double?> values) {
-    final got = [for (final v in values) ?v];
-    if (got.isEmpty) return null;
-    return (avg: got.reduce((a, b) => a + b) / got.length, top: got.reduce(max));
+    var sum = 0.0, top = double.negativeInfinity;
+    var count = 0;
+    for (final value in values) {
+      if (value == null) continue;
+      sum += value;
+      top = max(top, value);
+      count++;
+    }
+    return count == 0 ? null : (avg: sum / count, top: top);
   }
 
   static String _avgTop(({double avg, double top})? s) =>
@@ -1199,8 +1282,11 @@ class PerformanceRecorder extends ChangeNotifier {
       (by[placeOf(c)] ??= []).add(s);
     }
     if (by.isEmpty) return;
-    double cost(List<PerfSample> some) => some.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0));
-    final places = by.entries.toList()..sort((a, b) => cost(b.value).compareTo(cost(a.value)));
+    // Compute once per place, outside the sort comparator.
+    final costs = {
+      for (final e in by.entries) e.key: e.value.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0)),
+    };
+    final places = by.entries.toList()..sort((a, b) => costs[b.key]!.compareTo(costs[a.key]!));
     b.writeln('Where the time went (in front only; busiest first)');
     for (final e in places.take(20)) {
       final some = e.value;
@@ -1220,9 +1306,21 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   /// The recorded readings as a plain-text report.
-  String report(VoiceController voice) {
+  Future<String> report(VoiceController voice, {bool userGesture = false}) async {
+    // Capture the recording before yielding. Starting another recording or
+    // dropping the oldest sample must never mix data from two snapshots.
+    final list = List.of(samples, growable: false);
+    final recordedEvents = List.of(events, growable: false);
+    final broadcast = StreamOut.instance.lastStats;
+    // Keep web clipboard and download calls in the original browser gesture.
+    final slice = Stopwatch()..start();
+    bool due() => !(kIsWeb && userGesture) && slice.elapsedMilliseconds >= 3;
+    Future<void> pause() async {
+      await Future<void>.delayed(Duration.zero);
+      slice.reset();
+    }
+
     final b = StringBuffer();
-    final list = samples;
     final started = recordingStarted ?? (list.isEmpty ? DateTime.now() : list.first.time);
     final ended = recordingStopped ?? (list.isEmpty ? DateTime.now() : list.last.time);
     final length = ended.difference(started);
@@ -1258,7 +1356,8 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
-    b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    AirPlayStats.writeReport(b);
+    b.writeln('In-call screen sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
       final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';
       b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on$until: ${failed.value}');
@@ -1284,6 +1383,7 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln();
 
     b.writeln('Summary');
+    final engines = _engines(list);
     final cpuOne = _stats(list.map((s) => s.usage?.cpuOfOneCore));
     final cpuAll = _stats(list.map((s) => s.usage?.cpu));
     final pc = _stats(list.map((s) => s.usage?.systemCpu));
@@ -1294,7 +1394,7 @@ class PerformanceRecorder extends ChangeNotifier {
       b.writeln('  App processor (one core = 100%): ${_avgTop(cpuOne)}');
       b.writeln('  App processor (whole processor = 100%, as Task Manager): ${_avgTop(cpuAll)}');
       if (pc != null) b.writeln('  Whole computer\'s processor: ${_avgTop(pc)}');
-      for (final engine in _engines(list)) {
+      for (final engine in engines) {
         b.writeln('  App graphics card, $engine: ${_avgTop(_stats(list.map((s) => s.usage?.gpuEngine(engine))))}');
       }
       final memory = _stats(list.map((s) => s.usage?.memoryMb));
@@ -1319,7 +1419,9 @@ class PerformanceRecorder extends ChangeNotifier {
         '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}',
       );
     }
+    if (due()) await pause();
     _contextSummary(b, list);
+    if (due()) await pause();
     _detailSummary(b, list);
     // iPhone and iPad: how hot iOS said the device was (from "hot" on, the app does less: device_heat.dart).
     final heats = list.map((s) => s.usage?.heat).whereType<int>().toList();
@@ -1332,8 +1434,8 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
     // The same while sharing, while watching, and while doing neither.
-    void part(String label, bool Function(PerfSample) when) {
-      final some = list.where(when).toList();
+    if (due()) await pause();
+    void part(String label, List<PerfSample> some) {
       if (some.isEmpty || cpuOne == null) return;
       b.writeln(
         '  $label (${some.length} readings): app processor ${_avgTop(_stats(some.map((s) => s.usage?.cpuOfOneCore)))}'
@@ -1343,10 +1445,29 @@ class PerformanceRecorder extends ChangeNotifier {
       );
     }
 
-    part('While sharing', (s) => s.sent.isNotEmpty);
-    part('While watching', (s) => s.watched.isNotEmpty);
-    part('Neither', (s) => s.sent.isEmpty && s.watched.isEmpty);
-    final sharing = list.where((s) => s.sent.isNotEmpty).toList();
+    // Keep insertion order, including paused copies and streams that
+    // never arrived. Summaries only count active copies.
+    final sharing = <PerfSample>[], watching = <PerfSample>[], neither = <PerfSample>[];
+    final sent = <String, List<SentCopy>>{};
+    final watched = <String, _WatchSummary>{};
+    final encoders = <String>{}, decoders = <String>{};
+    for (final sample in list) {
+      if (sample.sent.isNotEmpty) sharing.add(sample);
+      if (sample.watched.isNotEmpty) watching.add(sample);
+      if (sample.sent.isEmpty && sample.watched.isEmpty) neither.add(sample);
+      for (final c in sample.sent) {
+        if (c.sending) (sent[c.rid] ??= []).add(c);
+        if (c.encoder case final encoder?) encoders.add(encoder);
+      }
+      for (final w in sample.watched) {
+        (watched[w.name] ??= _WatchSummary()).add(w);
+        if (w.decoder case final decoder?) decoders.add(decoder);
+      }
+    }
+    part('While sharing', sharing);
+    part('While watching', watching);
+    part('Neither', neither);
+    if (due()) await pause();
     if (sharing.isNotEmpty) {
       final cap = sharing.map((s) => s.captured).whereType<({int? width, int? height, double? fps})>().toList();
       if (cap.isNotEmpty) {
@@ -1356,8 +1477,8 @@ class PerformanceRecorder extends ChangeNotifier {
         );
       }
       for (final rid in ['f', 'h', 'q', '']) {
-        final copies = [for (final s in sharing) ...s.sent.where((c) => c.rid == rid && c.sending)];
-        if (copies.isEmpty) continue;
+        final copies = sent[rid];
+        if (copies == null) continue;
         final fps = _stats(copies.map((c) => c.fps));
         final ms = _stats(copies.map((c) => c.encodeMs));
         final kbps = _stats(copies.map((c) => c.kbps));
@@ -1375,40 +1496,34 @@ class PerformanceRecorder extends ChangeNotifier {
         );
       }
     }
-    final names = {
-      for (final s in list)
-        for (final w in s.watched) w.name,
-    };
-    for (final name in names) {
-      final all = [for (final s in list) ...s.watched.where((w) => w.name == name)];
-      final streams = all.where((w) => w.arriving).toList();
-      if (streams.isEmpty) {
-        b.writeln('  Watching $name: no video arrived in any reading${all.last.why == null ? '' : ' (${all.last.why})'}');
+    for (final MapEntry(key: name, value: totals) in watched.entries) {
+      if (due()) await pause();
+      final last = totals.last;
+      if (last == null) {
+        b.writeln('  Watching $name: no video arrived in any reading${totals.why == null ? '' : ' (${totals.why})'}');
         continue;
       }
-      final last = streams.last;
-      final notDecoded = streams.where((w) => w.framesDecoded == 0).length;
-      final fps = _stats(streams.map((w) => w.fps));
-      final ms = _stats(streams.map((w) => w.decodeMs));
-      final dropped = streams.fold(0, (a, w) => a + w.dropped);
+      final fps = totals.fpsCount == 0 ? null : totals.fpsSum / totals.fpsCount;
+      final ms = totals.decodeCount == 0 ? null : totals.decodeSum / totals.decodeCount;
       b.writeln(
-        '  Watching $name: ${_size(streams.last.width, streams.last.height)}, ${fps?.avg.round() ?? '?'} fps average'
-        '${ms == null ? '' : ', ${ms.avg.toStringAsFixed(1)} ms per frame to decode'}'
-        ', decoded on ${codecPlace(last.decoder)}, $dropped frames dropped, ${last.freezes} freezes'
+        '  Watching $name: ${_size(last.width, last.height)}, ${fps?.round() ?? '?'} fps average'
+        '${ms == null ? '' : ', ${ms.toStringAsFixed(1)} ms per frame to decode'}'
+        ', decoded on ${codecPlace(last.decoder)}, ${totals.dropped} frames dropped, ${last.freezes} freezes'
         '${last.codec == null ? '' : ', in ${last.codec}'}'
         '${last.keyFrames == null ? '' : ', ${last.keyFrames} key frames decoded'}'
         '${last.keyFrameRequests == null ? '' : ', ${last.keyFrameRequests} key frames asked for'}'
-        '${notDecoded == 0 ? '' : ', nothing decoded in $notDecoded of ${streams.length} readings'}'
-        '${streams.length < all.length ? ', no video arriving in ${all.length - streams.length} readings' : ''}',
+        '${totals.notDecoded == 0 ? '' : ', nothing decoded in ${totals.notDecoded} of ${totals.arrived} readings'}'
+        '${totals.missing == 0 ? '' : ', no video arriving in ${totals.missing} readings'}',
       );
     }
     b.writeln();
 
+    if (due()) await pause();
     _placesSummary(b, list);
 
     b.writeln('What happened');
-    if (events.isEmpty) b.writeln('  Nothing changed.');
-    for (final (at, what) in events) {
+    if (recordedEvents.isEmpty) b.writeln('  Nothing changed.');
+    for (final (at, what) in recordedEvents) {
       b.writeln('  ${_clock(at)} $what');
     }
     b.writeln();
@@ -1420,60 +1535,58 @@ class PerformanceRecorder extends ChangeNotifier {
       ' blurs: see-through blurs on screen; req: requests to the server; "on" shows where you went)',
     );
     String? shownPlace;
-    final engines = _engines(list);
+    final descriptions = <String?, String>{};
+    String describe(String? name) => descriptions[name] ??= codecPlace(name);
+    var index = 0;
     for (final s in list) {
+      if (index++ % 32 == 0 && due()) await pause();
       final u = s.usage;
-      final line = StringBuffer(_clock(s.time));
+      b.write(_clock(s.time));
       if (u != null) {
-        line.write(' | app ${_pct(u.cpuOfOneCore)} | PC ${_pct(u.systemCpu)}');
+        b.write(' | app ${_pct(u.cpuOfOneCore)} | PC ${_pct(u.systemCpu)}');
         for (final e in engines) {
-          line.write(' | $e ${_pct(u.gpuEngine(e))}');
+          b.write(' | $e ${_pct(u.gpuEngine(e))}');
         }
-        if (u.privateRamMb != null) line.write(' | RAM ${u.privateRamMb!.round()} MB');
-        if (u.memoryMb != null) line.write(' | ${u.privateRamMb == null ? '' : 'commit '}${u.memoryMb!.round()} MB');
+        if (u.privateRamMb != null) b.write(' | RAM ${u.privateRamMb!.round()} MB');
+        if (u.memoryMb != null) b.write(' | ${u.privateRamMb == null ? '' : 'commit '}${u.memoryMb!.round()} MB');
       }
-      if (s.frames != null) line.write(' | ${s.frames!.round()} frames/s');
-      if (s.inFront == false) line.write(' | behind');
+      if (s.frames != null) b.write(' | ${s.frames!.round()} frames/s');
+      if (s.inFront == false) b.write(' | behind');
       final c = s.context;
       if (c != null) {
         if (c.frameMs != null) {
-          line.write(
+          b.write(
             ' | frame ${c.frameMs!.toStringAsFixed(1)} ms (app ${c.buildMs!.toStringAsFixed(1)},'
             ' drawing ${c.rasterMs!.toStringAsFixed(1)}), worst ${c.worstFrameMs!.round()}',
           );
-          if (c.slowFrames > 0) line.write(', ${c.slowFrames} slow');
+          if (c.slowFrames > 0) b.write(', ${c.slowFrames} slow');
         }
         if (c.hadInput) {
-          line.write(
+          b.write(
             ' | in: ${[if (c.moves > 0) '${c.moves} moves', if (c.wheel > 0) '${c.wheel} wheel', if (c.clicks > 0) '${c.clicks} clicks', if (c.keys > 0) '${c.keys} keys'].join(' ')}',
           );
         }
-        if (c.pictureCacheMb != null) line.write(' | pictures ${c.pictureCacheMb!.round()} MB');
-        if (c.blurs > 0) line.write(' | blurs ${c.blurs}');
-        if (c.requests > 0) line.write(' | req ${c.requests} ${c.receivedKb} KB');
+        if (c.pictureCacheMb != null) b.write(' | pictures ${c.pictureCacheMb!.round()} MB');
+        if (c.blurs > 0) b.write(' | blurs ${c.blurs}');
+        if (c.requests > 0) b.write(' | req ${c.requests} ${c.receivedKb} KB');
         final place = placeOf(c);
-        if (place != shownPlace) line.write(' | on $place');
+        if (place != shownPlace) b.write(' | on $place');
         shownPlace = place;
       }
       if (s.captured != null) {
-        line.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
+        b.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
       }
       for (final c in s.sent) {
-        line.write(' | ${copyLine(c)}');
+        b.write(' | ${copyLine(c, describe: describe)}');
       }
       for (final w in s.watched) {
-        line.write(' | ${streamLine(w)}');
+        b.write(' | ${streamLine(w, describe: describe)}');
       }
-      b.writeln(line);
+      for (final rate in s.textureRates) {
+        b.write(' | $rate');
+      }
+      b.writeln();
     }
-    final encoders = {
-      for (final s in list)
-        for (final c in s.sent) ?c.encoder,
-    };
-    final decoders = {
-      for (final s in list)
-        for (final w in s.watched) ?w.decoder,
-    };
     if (encoders.isNotEmpty || decoders.isNotEmpty) {
       b.writeln();
       b.writeln('Encoders and decoders seen (as WebRTC names them)');
@@ -1485,15 +1598,19 @@ class PerformanceRecorder extends ChangeNotifier {
       }
     }
     // The last stream to Twitch or YouTube from the phone (the screen extension's own readings, every 2 s).
-    if (StreamOut.instance.lastStats case final stats? when stats.trim().isNotEmpty) {
+    if (broadcast case final stats? when stats.trim().isNotEmpty) {
       b.writeln();
-      b.writeln('Last stream from the phone (the screen extension: frames in from iOS and sent, time to draw each, '
-          'what was sent, its memory; iOS closes it past about 50 MB)');
+      b.writeln('Last external broadcast from iOS (separate from in-call sharing). RTMP fps counts frames packaged '
+          'for upload. Socket throughput does not measure viewer playback.');
       final lines = stats.trim().split('\n');
-      // Long streams: the start, then every few readings.
+      // Preserve connection failures and stutters even between regular samples.
       final every = (lines.length / 150).ceil().clamp(1, 1000);
+      final incidents = [for (var i = 1; i < lines.length; i++) if (lines[i].contains(' | incident')) i];
+      final stride = max(1, (incidents.length / 120).ceil());
+      final keep = {0, 1, lines.length - 1, for (var i = 0; i < incidents.length; i += stride) incidents[i]};
+      if (incidents.isNotEmpty) keep.add(incidents.last);
       for (var i = 0; i < lines.length; i++) {
-        if (i == 0 || i % every == 0 || i == lines.length - 1) b.writeln('  ${lines[i]}');
+        if (keep.contains(i) || i % every == 0) b.writeln('  ${lines[i]}');
       }
     }
     return b.toString();

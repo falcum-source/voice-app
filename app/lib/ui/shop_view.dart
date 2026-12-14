@@ -155,7 +155,7 @@ class _ShopScreenState extends State<ShopScreen> {
               title: Text('Member · ${euros(shop.membershipPrice)} a month', style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text(shop.membershipPerks.join(' · ')),
               trailing: shop.memberUntil != null
-                  ? Text('Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
+                  ? Text(shop.memberUntil!.year >= 2100 ? 'No end' : 'Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
                   : FilledButton(
                       onPressed: busy
                           ? null
@@ -163,6 +163,14 @@ class _ShopScreenState extends State<ShopScreen> {
                               shop.membershipApple),
                       child: Text('Join · ${_price(shop.membershipApple, shop.membershipPrice)}'),
                     ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                'Streams from the iPhone show “Powered by Destinova” for 12 seconds every 5 minutes, and so do replays '
+                'saved while streaming. A member’s don’t.',
+                style: TextStyle(color: mutedText, fontSize: 13),
+              ),
             ),
             // What Apple (and buyers) need to know about a subscription before buying it.
             Padding(
@@ -269,7 +277,11 @@ class _ShopScreenState extends State<ShopScreen> {
         'Free trial: ${_left(shop.trialUntil!)} left',
         'Every style and 1440p streaming are yours until ${_date(shop.trialUntil!)}. Keep what you like after.',
       ),
-      'member' => (Icons.workspace_premium_rounded, 'You\'re a member', 'Every paid style and 1440p streaming, until ${_date(shop.memberUntil!)}.'),
+      'member' => (
+        Icons.workspace_premium_rounded,
+        'You\'re a member',
+        'Every paid style, 1440p streaming and no “Powered by Destinova”, ${_until(shop.memberUntil!)}.',
+      ),
       'basic' => (
         Icons.lock_outline_rounded,
         'Your free trial is over',
@@ -386,6 +398,9 @@ class _ShopScreenState extends State<ShopScreen> {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return '${at.day} ${months[at.month - 1]}';
   }
+
+  /// 'until 3 Jan', or 'with no end' for a membership an admin gave for good (shop.mjs GIFT_FOREVER).
+  static String _until(DateTime at) => at.year >= 2100 ? 'with no end' : 'until ${_date(at)}';
 
   static String _left(DateTime until) {
     final left = until.difference(DateTime.now());

@@ -14,11 +14,19 @@ bool get _touch => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetP
 class SwipeBackRoute<T> extends PhonePageRoute<T> {
   SwipeBackRoute({required super.builder});
 
-  @override
-  Duration get transitionDuration => _touch ? const Duration(milliseconds: 300) : super.transitionDuration;
+  CurvedAnimation? _slide;
 
   @override
-  Duration get reverseTransitionDuration => _touch ? const Duration(milliseconds: 300) : super.reverseTransitionDuration;
+  void dispose() {
+    _slide?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Duration get transitionDuration => _touch ? const Duration(milliseconds: 265) : super.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => _touch ? const Duration(milliseconds: 220) : super.reverseTransitionDuration;
 
   @override
   Widget buildTransitions(
@@ -29,9 +37,10 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
   ) {
     if (!_touch) return super.buildTransitions(context, animation, secondaryAnimation, child);
     // Follows the finger as it is while swiping; eased when it opens or closes by itself.
-    final moving = navigator?.userGestureInProgress ?? false
-        ? animation
-        : CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    final dragging = navigator?.userGestureInProgress ?? false;
+    final still = !dragging && MediaQuery.disableAnimationsOf(context);
+    _slide ??= CurvedAnimation(parent: animation, curve: surfaceCurve, reverseCurve: Curves.easeInCubic);
+    final moving = dragging ? animation : (still ? kAlwaysCompleteAnimation : _slide!);
     final page = SlideTransition(
       position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(moving),
       child: DecoratedBox(
@@ -43,7 +52,7 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
     // With the glass look the page is see-through: the page under it would show through it as it slides. So the
     // page under it is blurred and covered by the app's own background as this one comes in, and only clears near
     // the end as you swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap).
-    final cover = CurvedAnimation(parent: animation, curve: const Interval(0, .55, curve: Curves.easeOut));
+    final cover = animation.drive(CurveTween(curve: const Interval(0, .55, curve: Curves.easeOut)));
     return Stack(
       children: [
         Positioned.fill(
@@ -51,14 +60,17 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
             child: AnimatedBuilder(
               animation: animation,
               builder: (context, _) {
-                final shown = cover.value;
+                final shown = still ? 1.0 : cover.value;
                 if (shown <= .001) return const SizedBox.shrink();
                 final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
                 // Fully in: the background covers it all, no blur needed (and none to pay for).
-                if (animation.value >= .999) return background;
+                if (shown >= .999) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
-                  child: BackdropFilter(filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: background),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                    child: Opacity(opacity: shown, child: background),
+                  ),
                 );
               },
             ),

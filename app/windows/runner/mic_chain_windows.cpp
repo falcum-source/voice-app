@@ -13,21 +13,26 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "../../native/mic_chain.h"
+#include "../../native/mic_level.h"
+#include "../../native/mic_settle.h"
 #ifdef DESTINOVA_DFN
 #include "../../native/mic_chain_rs.h"
+#include "../../native/gif_palette.h"
+#include "../../native/attachment.h"
 #endif
 #include "../../native/mic_cleanup.h"
 #include "../../native/mic_denoise.h"
 
 namespace {
+
+// Lives for the process so Dart can read safely even before the processor attaches.
+MicLevel g_mic_level;
 
 // The sound chain: the Rust copy (native/dfn/src/mic_chain.rs, the same sound sample for sample, less work per
 // sample) when the Rust library is linked, which the build workflow makes sure of; else the C one (native/mic_chain.h).
@@ -37,14 +42,13 @@ class SoundChain {
   ~SoundChain() { mic_chain_rs_free(rs_); }
   float rate() const { return rs_ ? mic_chain_rs_rate(rs_) : 0; }
   void Init(float rate, const MicChainSettings& s) {
-    mic_chain_rs_free(rs_);
-    rs_ = mic_chain_rs_new(rate, 32768, &s);
+    mic_chain_rs_reset(rs_, rate, &s);
   }
   void Set(const MicChainSettings& s) { mic_chain_rs_set(rs_, &s); }
   void Process(float* samples, int n) { mic_chain_rs_process(rs_, samples, n); }
 
  private:
-  MicChainRs* rs_ = nullptr;
+  MicChainRs* rs_ = mic_chain_rs_new(48000, 32768, nullptr);
 };
 #else
 class SoundChain {
@@ -113,7 +117,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (!cleanup_.Process(buffer, num_frames)) Settle(buffer, num_frames);
     const Clock::time_point cleaned = Clock::now();
     chain_.Process(buffer, num_frames);
-    Listen(buffer, num_frames, now);
+    g_mic_level.Listen(buffer, num_frames, now);
     // For the performance report: how long the clean-up and the chain took (this runs 100 times a second).
     const Clock::time_point done = Clock::now();
     const int64_t cleanup_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(cleaned - now).count();
@@ -122,20 +126,6 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     chain_ns_.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(done - cleaned).count(),
                         std::memory_order_relaxed);
     if (cleanup_ns > worst_ns_.load(std::memory_order_relaxed)) worst_ns_.store(cleanup_ns, std::memory_order_relaxed);
-  }
-
-  // Whether you're talking, for your own green ring (Dart's micLoudAgo): how long ago (ms) the sound going out was
-  // last loud enough to count as talking, -1 if not since the microphone opened; null (Dart) once no sound has come
-  // for a while (a muted or closed microphone). Read straight from the sound, so the ring lights within a block or
-  // two instead of waiting for the voice engine's stats (read a few times a second, an average over that time).
-  struct Loudness {
-    int64_t loud_ago_ms, heard_ago_ms;
-  };
-  Loudness TakeLoudness() {
-    const int64_t now = NowMs();
-    const int64_t loud = loud_ms_.load(std::memory_order_relaxed);
-    const int64_t heard = heard_ms_.load(std::memory_order_relaxed);
-    return {loud == 0 ? -1 : now - loud, heard == 0 ? -1 : now - heard};
   }
 
   // Since the last call: 10 ms blocks processed, the time the clean-up and the chain took in all, the clean-up's
@@ -196,21 +186,15 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   void Settle(float* buffer, int num_frames) {
     const double left = std::chrono::duration<double>(settle_until_ - Clock::now()).count();
     if (left <= 0) return;
-    std::copy(buffer, buffer + num_frames, raw_);
+    const bool handover = left < kHandOverSeconds;
+    if (handover) std::copy(buffer, buffer + num_frames, raw_);
     if (!mic_denoise_process(&denoise_, buffer, num_frames)) return;
     // How much of the cleaned-up sound is in the voice's range (roughly 300 to 3400 Hz).
     const float rate = num_frames * 100.0f;
     const float k_low = 1.0f - std::exp(-2.0f * 3.14159265f * 300.0f / rate);
     const float k_high = 1.0f - std::exp(-2.0f * 3.14159265f * 3400.0f / rate);
-    double all = 0, voice = 0;
-    for (int i = 0; i < num_frames; i++) {
-      band_high_ += k_high * (buffer[i] - band_high_);  // below 3400 Hz
-      band_low_ += k_low * (band_high_ - band_low_);    // and of that, below 300 Hz
-      const float v = band_high_ - band_low_;
-      all += static_cast<double>(buffer[i]) * buffer[i];
-      voice += static_cast<double>(v) * v;
-    }
-    const bool voice_like = all > 0 && voice / all > kVoiceShare && denoise_.vad >= kVoiceChance;
+    const bool voice_like = mic_settle_band(buffer, num_frames, &band_low_, &band_high_, k_low, k_high, kVoiceShare)
+                            && denoise_.vad >= kVoiceChance;
     voice_blocks_ = voice_like ? voice_blocks_ + 1 : 0;
     if (voice_blocks_ >= kNeedBlocks || (gate_hold_ > 0 && denoise_.vad >= kKeepChance)) {
       gate_hold_ = kGateHoldBlocks;
@@ -221,13 +205,9 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     const float gate_to = gate_hold_ > 0 ? 1.0f : 0.0f;
     const float gate_step = (gate_to - gate_) / num_frames * (gate_to > gate_ ? 1.0f : 0.2f);
     // How far the engine's own clean-up has taken over (0 to 1 over the last kHandOverSeconds).
-    const float from = left >= kHandOverSeconds ? 0.0f : static_cast<float>(1.0 - left / kHandOverSeconds);
-    const float step = left >= kHandOverSeconds ? 0.0f : static_cast<float>(0.01 / kHandOverSeconds) / num_frames;
-    for (int i = 0; i < num_frames; i++) {
-      gate_ += gate_step;
-      const float own = std::min(1.0f, from + step * i);
-      buffer[i] = buffer[i] * gate_ * (1.0f - own) + raw_[i] * own;
-    }
+    const float from = handover ? static_cast<float>(1.0 - left / kHandOverSeconds) : 0.0f;
+    const float step = handover ? static_cast<float>(0.01 / kHandOverSeconds) / num_frames : 0.0f;
+    gate_ = mic_settle_fade(buffer, handover ? raw_ : nullptr, num_frames, gate_, gate_step, from, step);
   }
 
   std::atomic<int64_t> blocks_{0}, cleanup_ns_{0}, chain_ns_{0}, worst_ns_{0};
@@ -239,24 +219,6 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   Clock::time_point settle_until_{};
   Clock::time_point last_sound_{}, opened_until_{};
   static constexpr std::chrono::milliseconds kBreak{300};
-  // The same loudness as Dart's _loudEnough (root mean square, 0 to 1), over two blocks in a row so one click
-  // doesn't light the ring.
-  static constexpr float kLoudEnough = 0.012f;
-  static int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() + 1;
-  }
-  void Listen(const float* buffer, int num_frames, Clock::time_point now) {
-    double sum = 0;
-    for (int i = 0; i < num_frames; i++) sum += static_cast<double>(buffer[i]) * buffer[i];
-    const double rms = std::sqrt(sum / num_frames) / 32768.0;
-    loud_blocks_ = rms >= kLoudEnough ? loud_blocks_ + 1 : 0;
-    const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() + 1;
-    heard_ms_.store(ms, std::memory_order_relaxed);
-    if (loud_blocks_ >= 2) loud_ms_.store(ms, std::memory_order_relaxed);
-  }
-
-  std::atomic<int64_t> loud_ms_{0}, heard_ms_{0};
-  int loud_blocks_ = 0;
   MicDenoise denoise_{};
   MicCleanup cleanup_;
   float raw_[MIC_DENOISE_MAX_BLOCK] = {};
@@ -265,20 +227,6 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   int voice_blocks_ = 0;
   float band_low_ = 0, band_high_ = 0;
 };
-
-// Reads a file for native/mic_cleanup.h (DeepFilterNet's models): its path is UTF-8, which Windows takes as wide
-// characters (a user folder's name may have letters outside the local code page).
-bool ReadFileUtf8(const std::string& path, std::vector<unsigned char>* bytes) {
-  const int length = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-  if (length <= 0) return false;
-  std::wstring wide(static_cast<size_t>(length), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wide[0], length);
-  wide.resize(static_cast<size_t>(length) - 1);
-  std::ifstream in(wide, std::ios::binary);
-  if (!in) return false;
-  bytes->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  return !bytes->empty();
-}
 
 std::string Text(const flutter::EncodableMap& map, const char* key) {
   auto it = map.find(flutter::EncodableValue(key));
@@ -325,8 +273,12 @@ bool Attach() {
 
 }  // namespace
 
+// Dart leaf call. Only read the monotonic clock and two atomic timestamps.
+extern "C" __declspec(dllexport) int64_t destinova_mic_loud_ago() {
+  return g_mic_level.Read().ForDart();
+}
+
 void StartMicChain(flutter::BinaryMessenger* messenger) {
-  MicCleanup::SetFileReader(ReadFileUtf8);
   if (!g_processor) g_processor = new MicChainProcessor();  // kept for the app's life: the engine holds on to it
   g_channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "destinova/mic", &flutter::StandardMethodCodec::GetInstance());
@@ -357,7 +309,7 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
       return;
     }
     if (call.method_name() == "loudness") {
-      const MicChainProcessor::Loudness l = g_processor->TakeLoudness();
+      const auto l = g_mic_level.Read();
       result->Success(flutter::EncodableValue(flutter::EncodableMap{
           {flutter::EncodableValue("loudAgo"), flutter::EncodableValue(l.loud_ago_ms)},
           {flutter::EncodableValue("heardAgo"), flutter::EncodableValue(l.heard_ago_ms)},

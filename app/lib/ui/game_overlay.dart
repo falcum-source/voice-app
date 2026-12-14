@@ -131,8 +131,11 @@ class GameOverlay extends ChangeNotifier {
     if (!available || _voice != null) return;
     _prefs = prefs;
     _voice = voice;
-    voice.addListener(_push);
-    voice.speakers.addListener(_push);
+    void refresh() {
+      if (on) _push();
+    }
+    voice.addListener(refresh);
+    voice.speakers.addListener(refresh);
     voice.addListener(_pushSharing);
     _push();
   }
@@ -149,13 +152,13 @@ class GameOverlay extends ChangeNotifier {
   }
 
   String? _sent; // what the overlay was last told, so the same isn't sent again on every speaker change
-  final _pictureKeys = <String, String>{}; // the picture sent for each person (by name)
+  final _pictureKeys = <String>{}; // current members with an uploaded bitmap
   final _watched = <String, (ValueListenable<Uint8List?>, VoidCallback)>{};
 
   void _push() {
     final voice = _voice;
     if (voice == null) return;
-    final members = voice.connected ? voice.members : const <VoiceMember>[];
+    final members = on && voice.connected ? voice.members : const <VoiceMember>[];
     final inCall = on && members.isNotEmpty;
     // Being placed outside a call: a few made-up people, so there's something to drag.
     final sample = on && moving && !inCall;
@@ -166,7 +169,7 @@ class GameOverlay extends ChangeNotifier {
         for (final m in members)
           {
             'name': m.name,
-            'picture': _pictureKeys[m.name.toLowerCase()] ?? '',
+            'picture': _pictureKeys.contains(m.name.toLowerCase()) ? m.name.toLowerCase() : '',
             'color': Avatar.colorFor(m.name).toARGB32(),
             'speaking': m.speaking,
             'muted': m.muted,
@@ -213,38 +216,60 @@ class GameOverlay extends ChangeNotifier {
     for (final gone in _watched.keys.where((k) => !names.containsKey(k)).toList()) {
       final (picture, listener) = _watched.remove(gone)!;
       picture.removeListener(listener);
+      _pictureKeys.remove(gone);
     }
     names.forEach((key, name) {
       if (_watched.containsKey(key)) return;
       final picture = Avatars.instance.of(name);
-      void changed() => unawaited(_sendPicture(key, picture.value));
+      void changed() {
+        final bytes = picture.value;
+        if (bytes == null) {
+          if (_pictureKeys.remove(key)) _push();
+          return;
+        }
+        // A late decode must not restore a previous picture or a departed member.
+        bool current() => identical(_watched[key]?.$2, changed) && identical(picture.value, bytes);
+        unawaited(_sendPicture(key, bytes, current));
+      }
       _watched[key] = (picture, changed);
       picture.addListener(changed);
       changed();
     });
   }
 
-  Future<void> _sendPicture(String name, Uint8List? bytes) async {
-    if (bytes == null) return;
-    final key = '$name#${identityHashCode(bytes)}';
-    if (_pictureKeys[name] == key) return;
+  Future<void> _sendPicture(String name, Uint8List bytes, bool Function() current) async {
     try {
-      // Pictures are square (avatars.dart); a moving one shows its first frame.
-      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 96, targetHeight: 96);
-      final frame = await codec.getNextFrame();
-      final image = frame.image;
-      final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-      final (width, height) = (image.width, image.height);
-      image.dispose();
-      codec.dispose();
-      if (pixels == null) return;
-      await Desktop.overlayPicture(key, width, height, pixels.buffer.asUint8List());
-      _pictureKeys[name] = key;
+      final picture = await decodeOverlayPicture(bytes, current);
+      if (picture == null || !current()) return;
+      final (width, height, pixels) = picture;
+      // Replace the same bitmap when someone changes their avatar.
+      await Desktop.overlayPicture(name, width, height, pixels);
+      if (!current() || !_pictureKeys.add(name)) return;
       _sent = null; // the rows name the new picture
       _push();
     } catch (e) {
       debugPrint('Overlay picture for $name: $e');
     }
+  }
+}
+
+/// Pictures are square. Animated avatars show only their first frame.
+@visibleForTesting
+Future<(int, int, Uint8List)?> decodeOverlayPicture(Uint8List bytes, bool Function() current) async {
+  final codec = await ui.instantiateImageCodec(bytes, targetWidth: 96, targetHeight: 96);
+  try {
+    if (!current()) return null;
+    final image = (await codec.getNextFrame()).image;
+    try {
+      if (!current()) return null;
+      final pixels = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      if (pixels == null || !current()) return null;
+      return (image.width, image.height, Uint8List.sublistView(pixels));
+    } finally {
+      image.dispose();
+    }
+  } finally {
+    codec.dispose();
   }
 }
 

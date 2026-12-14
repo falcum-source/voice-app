@@ -6,6 +6,7 @@
 // device, each with its own process loopback, mixed together.
 
 #include "application_loopback_capturer.h"
+#include "loopback_buffer.h"
 
 #include <audiopolicy.h>
 #include <avrt.h>
@@ -204,14 +205,7 @@ struct ApplicationLoopbackCapturer::Source {
   std::thread thread;
 
   std::mutex ring_mutex;
-  std::vector<int16_t> ring = std::vector<int16_t>(50 * kFramesPer10ms * kChannelsIn, 0);  // 500 ms
-  // In frames (one sample per channel).
-  size_t write = 0;
-  size_t read = 0;
-  size_t avail = 0;
-  // Held back until enough is buffered to ride out Windows' capture hiccups (up to about 70 ms), again after running
-  // dry. The numbers match .github/shorter-screen-sound-delay.ps1's.
-  bool prebuffering = true;
+  LoopbackBuffer ring;
 
   ~Source() {
     running = false;
@@ -254,18 +248,7 @@ struct ApplicationLoopbackCapturer::Source {
         const int16_t* in = reinterpret_cast<const int16_t*>(data);
         {
           std::lock_guard<std::mutex> lock(ring_mutex);
-          const size_t capacity = ring.size() / kChannelsIn;
-          for (UINT32 f = 0; f < frames; ++f) {
-            if (avail >= capacity) {
-              read = (read + 1) % capacity;
-              --avail;
-            }
-            for (int c = 0; c < kChannelsIn; ++c) {
-              ring[write * kChannelsIn + c] = silent ? 0 : in[f * kChannelsIn + c];
-            }
-            write = (write + 1) % capacity;
-            ++avail;
-          }
+          ring.Write(silent ? nullptr : in, frames);
         }
         capture->ReleaseBuffer(frames);
       }
@@ -721,14 +704,15 @@ void ApplicationLoopbackCapturer::FeederThread() {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
   int64_t delivered = 0;
+  static_assert(kChannelsIn == 2 && max_buffered <= LoopbackBuffer::kCapacity);
 
+  std::vector<std::shared_ptr<Source>> sources;
   while (running_) {
     if (WaitForSingleObject(timer, 40) == WAIT_FAILED) break;
     if (!running_) break;
     const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
     if (delivered > static_cast<int64_t>(elapsed * kSampleRate) + static_cast<int64_t>(frames_per_10ms)) continue;
 
-    std::vector<std::shared_ptr<Source>> sources;
     {
       std::lock_guard<std::mutex> lock(sources_mutex_);
       sources = sources_;
@@ -736,31 +720,14 @@ void ApplicationLoopbackCapturer::FeederThread() {
     std::fill(mix.begin(), mix.end(), 0);
     for (auto& s : sources) {
       std::lock_guard<std::mutex> lock(s->ring_mutex);
-      const size_t capacity = s->ring.size() / kChannelsIn;
-      if (s->avail > max_buffered) {
-        const size_t drop = s->avail - max_buffered;
-        s->read = (s->read + drop) % capacity;
-        s->avail -= drop;
-      }
-      if (s->prebuffering) {
-        if (s->avail < target_prebuf) continue;
-        s->prebuffering = false;
-      }
-      const size_t take = (std::min)(s->avail, frames_per_10ms);
-      for (size_t f = 0; f < take; ++f) {
-        for (int c = 0; c < kChannelsIn; ++c) mix[f * kChannelsIn + c] += s->ring[s->read * kChannelsIn + c];
-        s->read = (s->read + 1) % capacity;
-      }
-      s->avail -= take;
-      if (s->avail == 0) s->prebuffering = true;
+      s->ring.Mix(mix.data(), frames_per_10ms, target_prebuf, max_buffered);
     }
-    for (size_t i = 0; i < mix.size(); ++i) {
-      feed[i] = static_cast<int16_t>(std::clamp<int32_t>(mix[i], -32768, 32767));
-    }
+    loopback_finish(mix.data(), feed.data(), mix.size());
     if (source_) {
       source_->CaptureFrame(feed.data(), 16, kSampleRate, kChannelsIn, frames_per_10ms);
       delivered += static_cast<int64_t>(frames_per_10ms);
     }
+    sources.clear();  // Release outside the lock and reuse the storage next tick.
   }
 
   CancelWaitableTimer(timer);
