@@ -174,7 +174,7 @@ class _GuessViewState extends State<GuessView> {
   Future<void> _post() async {
     final list = this.list;
     if (list == null) return;
-    final posted = await showDialog<GuessClip>(
+    final posted = await showAppDialog<GuessClip>(
       context: context,
       builder: (_) => _PostClipDialog(widget.state.api, widget.chat.channelId, list.settings),
     );
@@ -1291,153 +1291,625 @@ class _PostClipDialogState extends State<_PostClipDialog> {
     }
   }
 
-  /// Your Critical Ops name, checked with the game: then only the ranks it says you have (now, or your highest this
-  /// season) can be chosen. Nobody can say they're higher than they are.
-  List<Widget> _checked() {
-    final found = player;
-    final choices = <(int, String)>[
-      if (found?.current != null) (found!.current!, 'Now'),
-      if (found?.highest != null && found!.highest != found.current) (found.highest!, 'Highest this season'),
-    ];
-    return [
-      const Text('Your Critical Ops name', style: TextStyle(fontWeight: FontWeight.w700)),
-      const SizedBox(height: 6),
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: ign,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _lookUp(),
-              onChanged: (_) {
-                if (player != null) setState(() => player = null);
-              },
-              decoration: const InputDecoration(
-                hintText: 'As it is in the game',
-                helperText: 'Your rank is checked with Critical Ops. Others only see your name after they guess.',
-                helperMaxLines: 2,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: FilledButton.tonal(
-              onPressed: looking ? null : _lookUp,
-              child: looking
-                  ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Check'),
-            ),
-          ),
-        ],
-      ),
-      if (found != null) ...[
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            const Icon(Icons.verified_rounded, size: 18, color: Color(0xFF4CD787)),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                '${found.name} · level ${found.level}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (choices.isEmpty)
-          const Text('No rank yet this season, so this clip can’t be posted.', style: TextStyle(color: danger))
-        else ...[
-          const Text('Which rank is this clip from?', style: TextStyle(color: mutedText, fontSize: 13)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final (i, label) in choices)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _RankChoice(
-                      name: i < widget.ranks.length ? widget.ranks[i] : '?',
-                      index: i,
-                      count: widget.ranks.length,
-                      selected: rank == i,
-                      onTap: () => setState(() => rank = i),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(label, style: const TextStyle(fontSize: 11, color: mutedText)),
-                  ],
-                ),
-            ],
-          ),
-        ],
-      ],
-    ];
-  }
+  bool get _ready => draft.videoCount == 1 && rank != null && (!widget.settings.checkCops || player != null);
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Post a clip'),
-    content: SizedBox(
-      width: 480,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'A clip from a ranked match (up to 250 MB). Your rank stays hidden until someone guesses.',
-              style: TextStyle(color: mutedText, fontSize: 13),
+  Widget build(BuildContext context) {
+    final check = widget.settings.checkCops;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: TicketPictureListener(
+          draft: draft,
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF1A1C22), Color(0xFF121317)],
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+              ),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: Colors.white.withValues(alpha: .07)),
+              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 40, offset: Offset(0, 18))],
             ),
-            const SizedBox(height: 12),
-            ListenableBuilder(
-              listenable: draft,
-              builder: (context, _) => draft.videoCount > 0 || draft.adding
-                  ? TicketPictureDraftView(draft, api: widget.api, button: false)
-                  : OutlinedButton.icon(
-                      onPressed: () => draft.pick(context),
-                      icon: const Icon(Icons.video_file_outlined),
-                      label: const Text('Choose a video'),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _header(),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+                      child: ListenableBuilder(
+                        listenable: draft,
+                        builder: (context, _) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _Step('01', 'Clip'),
+                            _clipZone(),
+                            if (check) ...[
+                              const _Step('02', 'Player'),
+                              _playerField(),
+                              if (player != null) ...[const SizedBox(height: 10), _playerCard(player!)],
+                              if (player != null) ...[const _Step('03', 'Rank'), _checkedRanks(player!)],
+                            ] else ...[
+                              const _Step('02', 'Rank'),
+                              _RankLadder(ranks: widget.ranks, picked: rank, onPick: (i) => setState(() => rank = i)),
+                            ],
+                            const SizedBox(height: 18),
+                            _Field(
+                              icon: Icons.notes_rounded,
+                              child: TextField(
+                                controller: note,
+                                maxLength: 300,
+                                maxLines: 3,
+                                minLines: 1,
+                                style: const TextStyle(fontSize: 14),
+                                decoration: const InputDecoration.collapsed(
+                                  hintText: 'Note: map, side, what to watch for (optional)',
+                                ).copyWith(counterText: ''),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                        ),
+                      ),
                     ),
-            ),
-            const SizedBox(height: 16),
-            if (widget.settings.checkCops)
-              ..._checked()
-            else ...[
-              const Text('Your rank in this clip', style: TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              _RankLadder(ranks: widget.ranks, picked: rank, onPick: (i) => setState(() => rank = i)),
-            ],
-            const SizedBox(height: 14),
-            TextField(
-              controller: note,
-              maxLength: 300,
-              maxLines: 2,
-              minLines: 1,
-              decoration: const InputDecoration(
-                labelText: 'Note (optional)',
-                hintText: 'Map, side, what to watch for. Don’t give your rank away!',
+                  ),
+                  _footer(),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _header() => Container(
+    padding: const EdgeInsets.fromLTRB(24, 22, 14, 14),
+    child: Row(
+      children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(13),
+            gradient: LinearGradient(
+              colors: [accent, Color.lerp(accent, const Color(0xFF3FD0C9), .6)!],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            boxShadow: [BoxShadow(color: accent.withValues(alpha: .35), blurRadius: 16)],
+          ),
+          child: const Icon(Icons.movie_filter_rounded, color: Colors.black87),
+        ),
+        const SizedBox(width: 14),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Post a clip', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -.3)),
+              SizedBox(height: 2),
+              Text('Your rank stays hidden until someone guesses.', style: TextStyle(color: mutedText, fontSize: 13)),
+            ],
+          ),
+        ),
+        IconButton(
+          tooltip: 'Close',
+          onPressed: sending ? null : () => Navigator.pop(context),
+          icon: const Icon(Icons.close_rounded, color: mutedText),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(onPressed: sending ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(
-        onPressed: sending ? null : _send,
-        child: sending
-            ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
-            : const Text('Post'),
+  );
+
+  /// Where the clip goes: a drop zone, or the chosen clip with Replace and Remove.
+  Widget _clipZone() {
+    final added = draft.added.where((p) => p.video).firstOrNull;
+    if (draft.adding) {
+      return const _DropZone(child: SizedBox.square(dimension: 26, child: CircularProgressIndicator(strokeWidth: 2.4)));
+    }
+    if (added == null) {
+      return _DropZone(
+        onTap: () => draft.pick(context),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: accent.withValues(alpha: .14)),
+              child: Icon(Icons.cloud_upload_rounded, color: accent, size: 26),
+            ),
+            const SizedBox(height: 12),
+            const Text('Drop a clip here, or click to choose', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            const Text('MP4, MOV or WebM · up to 250 MB', style: TextStyle(color: mutedText, fontSize: 12)),
+          ],
+        ),
+      );
+    }
+    final mb = added.bytes.length / (1024 * 1024);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: .04),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: .08)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 112,
+            height: 64,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              gradient: LinearGradient(
+                colors: [accent.withValues(alpha: .35), const Color(0xFF0D0E11)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: const Icon(Icons.play_circle_fill_rounded, size: 30, color: Colors.white),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF4CD787)),
+                    SizedBox(width: 6),
+                    Text('Clip ready', style: TextStyle(fontWeight: FontWeight.w700)),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${added.width}×${added.height} · ${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB',
+                  style: const TextStyle(color: mutedText, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          _Ghost('Replace', () {
+            draft.clear();
+            draft.pick(context);
+          }),
+          _Ghost('Remove', draft.clear),
+        ],
+      ),
+    );
+  }
+
+  Widget _playerField() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _Field(
+        icon: Icons.person_search_rounded,
+        trailing: _Pill(label: 'Check', busy: looking, onTap: looking ? null : _lookUp),
+        child: TextField(
+          controller: ign,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _lookUp(),
+          onChanged: (_) {
+            if (player != null) {
+              setState(() {
+                player = null;
+                rank = null;
+              });
+            }
+          },
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          decoration: const InputDecoration.collapsed(hintText: 'Your Critical Ops name'),
+        ),
+      ),
+      const SizedBox(height: 8),
+      const Row(
+        children: [
+          Icon(Icons.lock_outline_rounded, size: 13, color: mutedText),
+          SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              'Your rank is checked with Critical Ops. Others see your name only after they guess.',
+              style: TextStyle(color: mutedText, fontSize: 12),
+            ),
+          ),
+        ],
       ),
     ],
   );
+
+  Widget _playerCard(GuessPlayer found) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    decoration: BoxDecoration(
+      color: const Color(0xFF4CD787).withValues(alpha: .07),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: const Color(0xFF4CD787).withValues(alpha: .25)),
+    ),
+    child: Row(
+      children: [
+        CircleAvatar(
+          radius: 17,
+          backgroundColor: const Color(0xFF4CD787).withValues(alpha: .18),
+          child: Text(
+            found.name.isEmpty ? '?' : found.name.characters.first.toUpperCase(),
+            style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF4CD787)),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                found.name,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text('Level ${found.level}', style: const TextStyle(color: mutedText, fontSize: 12)),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFF4CD787).withValues(alpha: .15),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.verified_rounded, size: 14, color: Color(0xFF4CD787)),
+              SizedBox(width: 4),
+              Text(
+                'Verified',
+                style: TextStyle(color: Color(0xFF4CD787), fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// Only the ranks Critical Ops says the player has: now, and their highest this season.
+  Widget _checkedRanks(GuessPlayer found) {
+    final choices = <(int, String)>[
+      if (found.current != null) (found.current!, 'Current rank'),
+      if (found.highest != null && found.highest != found.current) (found.highest!, 'Season high'),
+    ];
+    if (choices.isEmpty) {
+      return const Text('No rank yet this season, so this clip can’t be posted.', style: TextStyle(color: danger));
+    }
+    return Row(
+      children: [
+        for (final (n, (i, label)) in choices.indexed) ...[
+          if (n > 0) const SizedBox(width: 10),
+          Expanded(
+            child: _RankTile(
+              name: i < widget.ranks.length ? widget.ranks[i] : '?',
+              label: label,
+              index: i,
+              count: widget.ranks.length,
+              selected: rank == i,
+              onTap: () => setState(() => rank = i),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _footer() => Container(
+    padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
+    decoration: BoxDecoration(
+      border: Border(top: BorderSide(color: Colors.white.withValues(alpha: .06))),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            !draft.isEmpty && rank != null ? 'Ready to post' : 'Add your clip and rank',
+            style: const TextStyle(color: mutedText, fontSize: 12),
+          ),
+        ),
+        TextButton(
+          onPressed: sending ? null : () => Navigator.pop(context),
+          style: TextButton.styleFrom(foregroundColor: mutedText),
+          child: const Text('Cancel'),
+        ),
+        const SizedBox(width: 8),
+        AnimatedOpacity(
+          duration: const Duration(milliseconds: 200),
+          opacity: _ready || sending ? 1 : .45,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: sending ? null : _send,
+              child: Ink(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: LinearGradient(colors: [accent, Color.lerp(accent, Colors.white, .25)!]),
+                  boxShadow: _ready ? [BoxShadow(color: accent.withValues(alpha: .35), blurRadius: 14)] : null,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (sending)
+                      const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black87),
+                      )
+                    else
+                      const Icon(Icons.send_rounded, size: 17, color: Colors.black87),
+                    const SizedBox(width: 8),
+                    Text(
+                      sending ? 'Posting…' : 'Post clip',
+                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A numbered step's label in the post screen ("01  CLIP").
+class _Step extends StatelessWidget {
+  const _Step(this.number, this.label);
+  final String number;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 18, bottom: 10),
+    child: Row(
+      children: [
+        Text(
+          number,
+          style: TextStyle(color: accent, fontWeight: FontWeight.w800, fontSize: 12),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          label.toUpperCase(),
+          style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 11, letterSpacing: 1.4),
+        ),
+        const SizedBox(width: 10),
+        Expanded(child: Container(height: 1, color: Colors.white.withValues(alpha: .06))),
+      ],
+    ),
+  );
+}
+
+/// A quiet input: an icon, the field, and something after it, in a soft rounded box that lights up when typed in.
+class _Field extends StatefulWidget {
+  const _Field({required this.icon, required this.child, this.trailing});
+  final IconData icon;
+  final Widget child;
+  final Widget? trailing;
+
+  @override
+  State<_Field> createState() => _FieldState();
+}
+
+class _FieldState extends State<_Field> {
+  bool focused = false;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (v) => setState(() => focused = v),
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: EdgeInsets.fromLTRB(14, 6, widget.trailing == null ? 14 : 6, 6),
+      constraints: const BoxConstraints(minHeight: 50),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: focused ? .06 : .04),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: focused ? accent.withValues(alpha: .7) : Colors.white.withValues(alpha: .08)),
+      ),
+      child: Row(
+        children: [
+          Icon(widget.icon, size: 19, color: focused ? accent : mutedText),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: widget.child),
+          ),
+          if (widget.trailing != null) ...[const SizedBox(width: 8), widget.trailing!],
+        ],
+      ),
+    ),
+  );
+}
+
+/// A small filled button inside a field ("Check").
+class _Pill extends StatelessWidget {
+  const _Pill({required this.label, required this.onTap, this.busy = false});
+  final String label;
+  final VoidCallback? onTap;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: accent.withValues(alpha: .16),
+    borderRadius: BorderRadius.circular(10),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: busy
+            ? SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2, color: accent))
+            : Text(
+                label,
+                style: TextStyle(color: accent, fontWeight: FontWeight.w800),
+              ),
+      ),
+    ),
+  );
+}
+
+/// A plain text button for small actions (Replace, Remove).
+class _Ghost extends StatelessWidget {
+  const _Ghost(this.label, this.onTap);
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: onTap,
+    style: TextButton.styleFrom(
+      foregroundColor: mutedText,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+    ),
+    child: Text(label),
+  );
+}
+
+/// The empty clip spot: a dashed box that lights up under the mouse.
+class _DropZone extends StatefulWidget {
+  const _DropZone({required this.child, this.onTap});
+  final Widget child;
+  final VoidCallback? onTap;
+
+  @override
+  State<_DropZone> createState() => _DropZoneState();
+}
+
+class _DropZoneState extends State<_DropZone> {
+  bool hover = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: widget.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
+    onEnter: (_) => setState(() => hover = true),
+    onExit: (_) => setState(() => hover = false),
+    child: GestureDetector(
+      onTap: widget.onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        height: 160,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          color: hover ? accent.withValues(alpha: .07) : Colors.white.withValues(alpha: .025),
+        ),
+        child: CustomPaint(
+          painter: _DashedBorder(hover ? accent.withValues(alpha: .8) : Colors.white.withValues(alpha: .16)),
+          child: Center(child: widget.child),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DashedBorder extends CustomPainter {
+  _DashedBorder(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(.75), const Radius.circular(16)));
+    for (final metric in path.computeMetrics()) {
+      for (var d = 0.0; d < metric.length; d += 13) {
+        canvas.drawPath(metric.extractPath(d, math.min(d + 7, metric.length)), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorder old) => old.color != color;
+}
+
+/// A rank to choose in the post screen: its badge big, its name, and which one it is (current, season high).
+class _RankTile extends StatelessWidget {
+  const _RankTile({
+    required this.name,
+    required this.label,
+    required this.index,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+  final String name;
+  final String label;
+  final int index;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = rankColor(index, count);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.fromLTRB(14, 14, 10, 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: LinearGradient(
+              colors: selected
+                  ? [color.withValues(alpha: .28), color.withValues(alpha: .06)]
+                  : [Colors.white.withValues(alpha: .04), Colors.white.withValues(alpha: .02)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            border: Border.all(
+              color: selected ? color : Colors.white.withValues(alpha: .08),
+              width: selected ? 1.6 : 1,
+            ),
+            boxShadow: selected ? [BoxShadow(color: color.withValues(alpha: .25), blurRadius: 18)] : null,
+          ),
+          child: Row(
+            children: [
+              _RankBadge(index: index, count: count, size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: selected ? color : null),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(label, style: const TextStyle(color: mutedText, fontSize: 12)),
+                  ],
+                ),
+              ),
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 150),
+                opacity: selected ? 1 : 0,
+                child: Icon(Icons.check_circle_rounded, color: color, size: 20),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The ranks (lowest first, one a line) and the words shown above the game.
