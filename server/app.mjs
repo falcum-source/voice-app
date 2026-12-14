@@ -1678,7 +1678,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/logout-all', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(403, 'That password is not right.');
-    if (!q.session.get(req.tokenHash)) fail(401, 'Please sign in again.');
+    if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     q.deleteSessionsOf.run(req.user.id);
     pieces.discard(req);
   }));
