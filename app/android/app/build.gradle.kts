@@ -9,6 +9,12 @@ android {
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
+    // Compress native libraries in the dual-ABI APK to fit GitHub's 100 MiB file limit.
+    // Android extracts them at install time. Play bundles have separate packaging settings.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
     compileOptions {
         // Needed by flutter_local_notifications (message and ping notifications).
         isCoreLibraryDesugaringEnabled = true
