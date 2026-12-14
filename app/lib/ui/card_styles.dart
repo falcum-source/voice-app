@@ -895,37 +895,54 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
     // it worked out again for every frame.
     final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
-    final body = widget.blur
-        ? ClipRect(
-            child: BackdropFilter(enabled: !solid, filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
-          )
-        : box;
+    final body = ClipRRect(
+      borderRadius: BorderRadius.circular(widget.radius),
+      child: widget.blur && !solid
+          ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)
+          : box,
+    );
     final frame = style.frame;
     if (frame == null && decor == CardDecor.none) return body;
     // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
     // one of them moves (an effect behind the text draws itself, above).
     final moving = (style.turning && frame != null) || (decor != CardDecor.none && !behind);
-    // Its own layer: a moving card redraws only itself, not the whole page around it.
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: Listenable.merge([if (moving && _onScreen) whileShown(context, _turn), _roll]),
-        builder: (context, child) => CustomPaint(
-          foregroundPainter: _Frame(
-            frame,
-            style.turning ? style.edge.timeAt(_turn.value) : 0,
-            glow: style.glow,
-            edge: style.edge,
-            radius: widget.radius,
-            decor: behind ? CardDecor.none : decor,
-            time: behind ? 0 : decor.timeAt(_turn.value),
-            roll: _roll.value,
-            face: _face,
-            seed: _seed,
+    // Give the painter real space for the halo without enlarging the card or its hit target.
+    final outside = frame != null && (style.glow || (style.edge != FrameKind.line && style.edge != FrameKind.pixel));
+    final margin = outside ? 48.0 : 0.0;
+    return Stack(
+      fit: StackFit.passthrough,
+      clipBehavior: Clip.none,
+      children: [
+        body,
+        Positioned.fill(
+          left: -margin,
+          top: -margin,
+          right: -margin,
+          bottom: -margin,
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: Listenable.merge([if (moving && _onScreen) whileShown(context, _turn), _roll]),
+                builder: (context, child) => CustomPaint(
+                  painter: _Frame(
+                    frame,
+                    style.turning ? style.edge.timeAt(_turn.value) : 0,
+                    margin: margin,
+                    glow: style.glow,
+                    edge: style.edge,
+                    radius: widget.radius,
+                    decor: behind ? CardDecor.none : decor,
+                    time: behind ? 0 : decor.timeAt(_turn.value),
+                    roll: _roll.value,
+                    face: _face,
+                    seed: _seed,
+                  ),
+                ),
+              ),
+            ),
           ),
-          child: child,
         ),
-        child: body,
-      ),
+      ],
     );
   }
 }
@@ -1111,6 +1128,7 @@ class _Frame extends CustomPainter {
     this.colors,
     this.turn, {
     required this.glow,
+    this.margin = 0,
     this.edge = FrameKind.line,
     required this.radius,
     this.decor = CardDecor.none,
@@ -1121,6 +1139,7 @@ class _Frame extends CustomPainter {
   });
   final List<Color>? colors;
   final double turn;
+  final double margin;
   final bool glow;
   final FrameKind edge;
   final double radius;
@@ -1140,6 +1159,13 @@ class _Frame extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(margin, margin);
+    _paintCard(canvas, Size(size.width - 2 * margin, size.height - 2 * margin));
+    canvas.restore();
+  }
+
+  void _paintCard(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
@@ -1214,29 +1240,26 @@ class _Frame extends CustomPainter {
       case FrameKind.pixel:
         _pixelFrame(canvas, size, colors);
         return;
-      default:
-        // Drawn like an effect: kept inside the card's corners.
-        canvas.save();
-        canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
-        switch (edge) {
-          case FrameKind.glow:
-            _glowEdge(canvas, size, colors);
-          case FrameKind.darkflame:
-            _darkFlameEdge(canvas, size, colors);
-          case FrameKind.voidedge:
-            _voidEdge(canvas, size, colors);
-          case FrameKind.blaze:
-            _blazeEdge(canvas, size, colors);
-          case FrameKind.crackle:
-            _crackleEdge(canvas, size, colors);
-          case FrameKind.tide:
-            _tideEdge(canvas, size, colors);
-          case FrameKind.ink:
-            _inkEdge(canvas, size, colors);
-          case FrameKind.line || FrameKind.pixel:
-            break;
-        }
-        canvas.restore();
+      case FrameKind.glow:
+        _glowEdge(canvas, size, colors);
+        return;
+      case FrameKind.darkflame:
+        _darkFlameEdge(canvas, size, colors);
+        return;
+      case FrameKind.voidedge:
+        _voidEdge(canvas, size, colors);
+        return;
+      case FrameKind.blaze:
+        _blazeEdge(canvas, size, colors);
+        return;
+      case FrameKind.crackle:
+        _crackleEdge(canvas, size, colors);
+        return;
+      case FrameKind.tide:
+        _tideEdge(canvas, size, colors);
+        return;
+      case FrameKind.ink:
+        _inkEdge(canvas, size, colors);
         return;
     }
     final shader = SweepGradient(
@@ -1246,12 +1269,12 @@ class _Frame extends CustomPainter {
     final border = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
     if (glow) {
       canvas.drawRRect(
-        border.deflate(2),
+        border,
         Paint()
           ..shader = shader
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 6
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+          ..strokeWidth = 9
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
       );
     }
     canvas.drawRRect(
@@ -2885,7 +2908,7 @@ class _Frame extends CustomPainter {
   }
 
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
-  /// out-of-focus lights going round the edge both ways, and petals drifting off it into the card.
+  /// out-of-focus lights going round the edge both ways, and petals drifting across both sides of the border.
   void _glowEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final color = colors.first, light = colors.last;
@@ -2916,14 +2939,14 @@ class _Frame extends CustomPainter {
       canvas.drawCircle(p, r * 2, Paint()..shader = _softDisc(p, r, color.withValues(alpha: .85)));
       canvas.drawCircle(p, 1.4 * scale + .8, Paint()..color = light);
     }
-    // Petals coming off the edge, drifting in and up, turning, fading out.
+    // Petals coming off the edge, drifting up, turning, fading out.
     final random = Random(57);
     final count = (points.length / 14).clamp(8, 30).round();
     for (var i = 0; i < count; i++) {
       final from = random.nextDouble(), phase = random.nextDouble();
       final life = (t * 2 + phase) % 1;
       final (p, inward) = points[(from * points.length).floor()];
-      final at = p + inward * life * 26 * scale + Offset(sin((life + phase) * 2 * pi) * 5 * scale, -life * 12 * scale);
+      final at = p + inward * life * (i.isEven ? 26.0 : -18.0) * scale + Offset(sin((life + phase) * 2 * pi) * 5 * scale, -life * 12 * scale);
       final len = (3 + random.nextDouble() * 3.5) * scale + .8;
       final spin = phase * 2 * pi + life * 2 * pi * (random.nextBool() ? 1 : -1);
       final squash = .35 + .3 * cos(spin * 2).abs();
@@ -2971,6 +2994,9 @@ class _Frame extends CustomPainter {
       final length = ((9 + 30 * low * low) * scale + 4) * flicker * (.7 + r.nextDouble() * .6);
       final width = (7 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 4 + phase) * 2 * pi);
+      if (i % 3 == 0) {
+        flames.addPath(_tongue(p, _flameWay(-inward, .5), (7 + 10 * flicker) * scale, width * .7, sway), Offset.zero);
+      }
       flames.addPath(_tongue(p, _flameWay(inward, .9), length, width, sway), Offset.zero);
     }
     canvas.drawPath(
@@ -3103,6 +3129,10 @@ class _Frame extends CustomPainter {
       final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
       final way = _flameWay(inward, .8);
       for (final (k, f) in bands.indexed) {
+        if (i.isEven) {
+          final reach = (8 + 9 * boil + 4 * sway) * scale;
+          layers[k].addPath(_tongue(p, _flameWay(-inward, .5), reach * f, width * .7 * f, sway), Offset.zero);
+        }
         layers[k].addPath(_tongue(p, way, length * f, width * (.35 + .65 * f), sway), Offset.zero);
       }
     }
@@ -3160,7 +3190,7 @@ class _Frame extends CustomPainter {
       final length = 5 + r.nextInt(burst ? 14 : 9);
       for (var j = 0; j <= length; j++) {
         final (p, inward) = points[(start + j) % n];
-        final q = p + inward * (r.nextDouble() * 9 * scale);
+        final q = p + inward * (r.nextDouble() * 16 - 7) * scale;
         j == 0 ? arcs.moveTo(q.dx, q.dy) : arcs.lineTo(q.dx, q.dy);
         // Now and then a fork reaching into the card.
         if (j > 0 && j < length && r.nextDouble() < .18) {
@@ -3555,6 +3585,8 @@ class _Frame extends CustomPainter {
 
   @override
   bool shouldRepaint(_Frame old) =>
+      old.margin != margin ||
+      old.radius != radius ||
       old.turn != turn ||
       old.time != time ||
       old.roll != roll ||
@@ -3591,6 +3623,8 @@ class CardStyleSample extends StatelessWidget {
           children: [
             Container(
               height: 64,
+              // Leave space for the outer glow within each tile so it stays clear of neighbouring options.
+              padding: const EdgeInsets.all(5),
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
@@ -3604,8 +3638,8 @@ class CardStyleSample extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    CardEffectOver(child: Container(height: 22, color: banner)),
-                    const SizedBox(height: 8),
+                    CardEffectOver(child: Container(height: 18, color: banner)),
+                    const SizedBox(height: 5),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: Container(

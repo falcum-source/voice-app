@@ -229,7 +229,7 @@ class _Preview extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     width: 240,
     height: 140,
-    clipBehavior: Clip.antiAlias,
+    clipBehavior: Clip.none,
     decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white12)),
     child: StyledCard(
       // A new card for each effect, so one that plays when the card opens (the die, the reels) plays again.

@@ -10,6 +10,47 @@ import 'package:destinova/ui/card_styles.dart';
 import 'profile_scope.dart';
 
 void main() {
+  testWidgets('only the frame spills outside the rounded card', (tester) async {
+    for (final frame in [null, 'neon', 'glowedge-purple', 'blazeedge']) {
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: StyledCard(
+                  style: CardParts(frame: frame).style,
+                  banner: Colors.red,
+                  blur: false,
+                  child: Container(width: 240, height: 160, color: Colors.red),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getSize(find.byType(StyledCard)), const Size(240, 160));
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final data = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return bytes!;
+      });
+      int alpha(int x, int y) => data!.getUint8((y * 304 + x) * 4 + 3);
+      expect(alpha(152, 112), 255);
+      if (frame == null) {
+        expect(alpha(32, 32), 0);
+        expect(alpha(152, 28), 0);
+      } else {
+        expect([for (var x = 56; x < 248; x++) alpha(x, 28)], contains(greaterThan(5)), reason: frame);
+      }
+    }
+  });
+
   testWidgets('samples move only on screen', (tester) async {
     var rebuilds = 0;
     await tester.pumpWidget(

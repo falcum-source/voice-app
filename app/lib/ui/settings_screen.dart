@@ -2199,7 +2199,7 @@ class _ProfileState extends State<_Profile> {
     // Quieter words: dark grey on a white card (its other words are dark already, see CardTone).
     final muted = style.light(banner) ? CardTone.lightMuted : mutedText;
     return Container(
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.none,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: Colors.white10),

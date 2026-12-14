@@ -60,7 +60,7 @@ Future<void> showProfile(
       ? await showAppDialog<_After>(
           context: context,
           builder: (context) => Dialog(
-            clipBehavior: Clip.antiAlias,
+            clipBehavior: Clip.none,
             insetPadding: const EdgeInsets.all(24),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
             child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 380, maxHeight: 640), child: card),
@@ -69,7 +69,7 @@ Future<void> showProfile(
       : await showModalBottomSheet<_After>(
           context: context,
           isScrollControlled: true,
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.none,
           shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
@@ -152,9 +152,9 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: math.max(200.0, math.min(640.0, screen.height - bottom - 16))),
             child: Material(
-              // The card paints its own box; this only rounds and shadows it.
+              // The card paints its own box; this only adds the shadow.
               color: Colors.transparent,
-              clipBehavior: Clip.antiAlias,
+              clipBehavior: Clip.none,
               elevation: 12,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: card,
@@ -237,10 +237,9 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
     onNotification: _scrolled,
-    // Rounded here too: the sheet only rounds its own top, which stays put while the card moves down.
     child: Transform.translate(
       offset: Offset(0, pulled),
-      child: ClipRRect(borderRadius: const BorderRadius.vertical(top: Radius.circular(18)), child: widget.child),
+      child: widget.child,
     ),
   );
 }
