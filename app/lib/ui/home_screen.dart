@@ -139,6 +139,9 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(showMessageSearch(context, AppScope.of(context), null));
   }
 
+  Widget? _layout;
+  bool _layoutWide = false;
+
   /// Where you are, for the performance report: only the kind of place, no names.
   static String _place(AppState state) {
     final chat = state.chat;
@@ -161,7 +164,13 @@ class _HomeScreenState extends State<HomeScreen> {
         state.wideLayout = wide;
         // Joined a server with onboarding and not gone through it yet: it opens (once).
         offerOnboarding(context, state);
-        return wide ? _WideLayout(state) : _PhoneLayout(state);
+        // Under another page (an open chat on a phone, settings, a stream watched full screen) nobody sees this one:
+        // it's kept as it was instead of being built again for everything the app hears. Flutter turns [TickerMode]
+        // off under a page and back on the moment this one shows (also while swiping back), which builds it afresh.
+        final kept = _layout;
+        if (kept != null && _layoutWide == wide && !TickerMode.valuesOf(context).enabled) return kept;
+        _layoutWide = wide;
+        return _layout = wide ? _WideLayout(state) : _PhoneLayout(state);
       },
     );
   }
