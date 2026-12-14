@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -34,6 +34,7 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
+             '      "src/win/game_cursor_composer.h",\n'
              '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
              '      "src/win/wmf_rate_cap.h",\n'
@@ -548,6 +549,13 @@ replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
 
+replace_once(capturer,
+             '        capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(\n'
+             '            webrtc::DesktopCapturer::CreateScreenCapturer(options_), options_);\n',
+             '        options_.set_prefer_cursor_embedded(false);\n'
+             '        capturer_ = std::make_unique<GameCursorComposer>(\n'
+             '            webrtc::DesktopCapturer::CreateScreenCapturer(options_), options_, nullptr);\n')
+
 # The SDK already honours showCursor for whole screens, but always draws
 # a second cursor over window captures, even when WGC omitted it.
 replace_once(capturer,
@@ -556,7 +564,8 @@ replace_once(capturer,
              '      options_.set_prefer_cursor_embedded(false);\n'
              '      auto window = webrtc::DesktopCapturer::CreateWindowCapturer(options_);\n'
              '      if (showCursor) {\n'
-             '        capturer_ = std::make_unique<webrtc::DesktopAndCursorComposer>(std::move(window), options_);\n'
+             '        capturer_ = std::make_unique<GameCursorComposer>(\n'
+             '            std::move(window), options_, reinterpret_cast<HWND>(source_id_));\n'
              '      } else {\n'
              '        capturer_ = webrtc::DesktopAndCursorComposer::CreateWithoutMouseCursorMonitor(std::move(window));\n'
              '      }\n')
@@ -565,6 +574,7 @@ replace_once(capturer,
 replace_once(capturer, '#include "rtc_desktop_capturer_impl.h"\n',
              '#include "rtc_desktop_capturer_impl.h"\n'
              '#include <windows.h>\n'
+             '#include "src/win/game_cursor_composer.h"\n'
              '#include "src/win/screen_sharpen.h"\n')
 replace_once(capturer, 'namespace libwebrtc {\n', '''namespace libwebrtc {
 
