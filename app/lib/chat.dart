@@ -14,6 +14,7 @@ import 'api.dart';
 import 'live.dart';
 import 'message_outbox.dart';
 import 'pictures.dart';
+import 'ui/window_active.dart' show windowActive;
 import 'video_source.dart';
 import 'voice_messages.dart';
 
@@ -94,8 +95,10 @@ class ChannelChat extends ChangeNotifier {
     return left.isNegative ? Duration.zero : left;
   }
 
-  /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
-  bool visible = true;
+  /// False while the chat isn't on screen (app in the background, minimized, in the tray or behind another window), so
+  /// arriving messages stay unread and the other side doesn't see them as read. Taken from [windowActive] each time,
+  /// not only when the app's state changes: a chat opened (or opened again) while the app is away starts unseen too.
+  bool get visible => windowActive.value;
 
   /// How far you had read when the chat opened (null until the server's first page says, or from a server too old to
   /// say). The chat is marked read as soon as it shows, so this is kept from before that: the "New messages" line

@@ -783,6 +783,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     super.initState();
     _restoreDraft(chat);
     WidgetsBinding.instance.addObserver(this);
+    windowActive.addListener(_activeChanged);
     scroll.addListener(_scrolled);
     input.addListener(() {
       _findMention();
@@ -984,6 +985,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
     WidgetsBinding.instance.removeObserver(this);
+    windowActive.removeListener(_activeChanged);
     _showJump.dispose();
     scroll.dispose();
     input.dispose();
@@ -1018,11 +1020,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.requestFocus();
   }
 
+  // Back in the app: what arrived while you were away is read now.
+  void _activeChanged() {
+    if (windowActive.value) chat.markRead();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
-    chat.visible = lifecycle == AppLifecycleState.resumed;
-    if (chat.visible) chat.markRead();
-    if (!chat.visible) {
+    if (lifecycle != AppLifecycleState.resumed) {
       _places.flush(ChatCache.prefs);
       if (_draftTimer?.isActive ?? false) _keepDraft(chat);
     }
