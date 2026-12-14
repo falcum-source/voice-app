@@ -470,15 +470,23 @@ String? _learnName(Map json) {
   if (username is! String) return null;
   final font = json['nameFont'];
   if (font is String && font.isNotEmpty) {
+    if (_nameFonts[username] != font) namesTurn++;
     _nameFonts[username] = font;
-  } else {
-    _nameFonts.remove(username);
+  } else if (_nameFonts.remove(username) != null) {
+    namesTurn++;
   }
   final shown = json['displayName'];
-  if (shown is String && shown.isNotEmpty) return _displayNames[username] = shown;
-  _displayNames.remove(username);
+  if (shown is String && shown.isNotEmpty) {
+    if (_displayNames[username] != shown) namesTurn++;
+    return _displayNames[username] = shown;
+  }
+  if (_displayNames.remove(username) != null) namesTurn++;
   return null;
 }
+
+/// Goes up each time someone's display name or name font really changed: what shows names without listening for
+/// them (the chat beside the channels on a PC) is built again only then.
+int namesTurn = 0;
 
 /// Goes through an answer from the server for everyone it names (see _learnName).
 void learnNames(Object? json) {
