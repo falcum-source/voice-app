@@ -182,6 +182,10 @@ struct RunningApp {
 };
 std::vector<RunningApp> RunningApps();
 
+// The Spotify app's window title while it plays a song ("Artist - Song"), hidden windows included (closed to the
+// tray, Spotify keeps playing in a hidden window); "" when it isn't running or nothing plays.
+std::wstring SpotifyTitle();
+
 // The icon of the program at [path] (as Explorer shows it), about [size] pixels: [pixels] blue, green, red, alpha, top
 // row first. False when it has none that can be read. [from_window]: the icon its open window shows (the taskbar's)
 // comes first: an emulator's window shows the game's icon, its program the emulator's.

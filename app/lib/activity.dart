@@ -184,6 +184,8 @@ class _ActivityWatcher {
   // behind other windows too, for as long as they run.
   final _windowsGames = <String>{};
   bool _checking = false;
+  String? _music; // the Spotify window title the server was last told (null: nothing)
+  DateTime _musicAt = DateTime(0);
   bool _on = true;
   String _apps = '';
 
@@ -210,6 +212,15 @@ class _ActivityWatcher {
   }
 
   Future<void> _check() async {
+    if (state.signedIn) {
+      try {
+        await _checkMusic();
+      } catch (e) {
+        debugPrint('Spotify: $e');
+      }
+    } else {
+      _music = null;
+    }
     if (!state.signedIn) {
       _sent = null;
       _recent.clear(); // the next account starts clean
@@ -266,6 +277,19 @@ class _ActivityWatcher {
     if (current != null && !identical(next, current)) _recent.ended(current, DateTime.now());
     state.setMyActivity(next);
     await _send(next);
+  }
+
+  // What the Spotify app is playing (its window says "Artist - Song"), for "Listening to" on your card: told when it
+  // changes and again every minute while it lasts (the server takes it as over after a few minutes without). Whether
+  // it shows is the server's (Settings → Privacy & safety → Activity → Spotify), so it's always sent.
+  Future<void> _checkMusic() async {
+    final title = await Desktop.spotifyTitle();
+    if (title == null) return; // an app from before this
+    final now = title.contains(' - ') ? title : null;
+    if (now == _music && (now == null || DateTime.now().difference(_musicAt) < const Duration(minutes: 1))) return;
+    await state.api.setListening(now);
+    _music = now;
+    _musicAt = DateTime.now();
   }
 
   // Only when it changed, and again every 3 minutes while it lasts (the server forgets it when it restarts).

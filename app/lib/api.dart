@@ -2811,6 +2811,9 @@ class Api {
     await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube, 'show': ?show}, const Duration(seconds: 40)),
   );
 
+  /// What the Spotify app on this computer is playing: its window title ("Artist - Song"; null: nothing).
+  Future<void> setListening(String? window) => _send('PUT', '/api/me/listening', {'window': ?window});
+
   /// Your Spotify link: whether it's linked, the account and whether what you play shows.
   Future<MySpotify> mySpotify() async => MySpotify.fromJson(await _send('GET', '/api/me/spotify'));
 
