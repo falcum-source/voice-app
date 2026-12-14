@@ -1,11 +1,10 @@
-<!-- id: 2026-12-14-account-security -->
+<!-- id: 2026-12-14-chat-and-sharing -->
 ## Added
-- Sign out everywhere from Your account.
-- Restrict people, close DMs or delete a conversation for yourself.
-- Set up server onboarding with rules and role questions.
-- Play Guess the Rank with Critical Ops clips.
+- Mute DMs and group chats while keeping calls on.
+- Moderators can mute people from the call menu.
 
 ## Fixed
-- Better protection for sign-ins and encrypted chat keys.
-- More reliable voice reconnections and message loading.
-- Resume interrupted installer downloads.
+- Better spam protection across chats and servers.
+- Videos download before playback for smoother seeking.
+- Screen sharing uses the original bitrates and restores 1440p for admins.
+- AirPlay Auto adjusts for fast motion.
