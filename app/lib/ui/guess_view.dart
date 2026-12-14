@@ -704,7 +704,8 @@ class _GuessCardState extends State<_GuessCard> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '${clip.mine ? 'Your clip' : 'by ${shownName(clip.authorName)}'} · ${_ago(clip.createdAt)}',
+                  // Who posted it isn't shown: it would give the rank away.
+                  clip.mine ? 'Your clip · ${_ago(clip.createdAt)}' : _ago(clip.createdAt),
                   style: const TextStyle(color: mutedText),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1251,7 +1252,7 @@ class _ClipTile extends StatelessWidget {
                     ),
                   Expanded(
                     child: Text(
-                      '#${clip.number} · ${clip.mine ? 'yours' : shownName(clip.authorName)}',
+                      clip.mine ? '#${clip.number} · yours' : '#${clip.number}',
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
