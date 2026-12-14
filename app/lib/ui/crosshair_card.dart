@@ -96,42 +96,36 @@ class _CrosshairPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final centre = size.center(Offset.zero);
-    final reach = c.gap + c.length + 1;
-    // Twice the game's size when it fits, smaller when it's a big one.
-    final scale = (size.shortestSide * .42 / (reach < 1 ? 1 : reach)).clamp(.5, 2.0);
-    final t = c.thickness * scale;
-    final gap = c.gap * scale;
-    final length = c.length * scale;
-    final outline = c.outline ? 1.0 * scale : 0.0;
-
-    final arms = <Rect>[
-      if (length > 0) ...[
-        if (!c.tStyle) Rect.fromLTRB(centre.dx - t / 2, centre.dy - gap - length, centre.dx + t / 2, centre.dy - gap),
+    // On screen each slider step is the crosshair size (27%: 0.27) of a pixel. Drawn 3 times bigger, or smaller if
+    // it wouldn't fit.
+    final reach = ((c.arms ? c.gap + c.length + c.outline : 0) + (c.dot ? c.dotSize / 2 + c.dotOutline : 0)) * c.size;
+    final zoom = reach <= 0 ? 3.0 : (size.shortestSide * .45 / reach).clamp(.2, 3.0);
+    final step = c.size * zoom;
+    if (c.arms && c.length > 0 && c.thickness > 0) {
+      final t = c.thickness * step, gap = c.gap * step, length = c.length * step, outline = c.outline * step;
+      final arms = [
+        Rect.fromLTRB(centre.dx - t / 2, centre.dy - gap - length, centre.dx + t / 2, centre.dy - gap),
         Rect.fromLTRB(centre.dx - t / 2, centre.dy + gap, centre.dx + t / 2, centre.dy + gap + length),
         Rect.fromLTRB(centre.dx - gap - length, centre.dy - t / 2, centre.dx - gap, centre.dy + t / 2),
         Rect.fromLTRB(centre.dx + gap, centre.dy - t / 2, centre.dx + gap + length, centre.dy + t / 2),
-      ],
-    ];
-    final outlinePaint = Paint()..color = Color(c.outlineColor).withValues(alpha: c.outlineOpacity);
-    final armPaint = Paint()..color = Color(c.color);
-    if (outline > 0) {
-      for (final arm in arms) {
-        canvas.drawRect(arm.inflate(outline), outlinePaint);
+      ];
+      if (outline > 0) {
+        final paint = Paint()..color = Color(c.outlineColor);
+        for (final arm in arms) {
+          canvas.drawRect(arm.inflate(outline), paint);
+        }
       }
-    }
-    for (final arm in arms) {
-      canvas.drawRect(arm, armPaint);
+      final paint = Paint()..color = Color(c.color);
+      for (final arm in arms) {
+        canvas.drawRect(arm, paint);
+      }
     }
     if (c.dot && c.dotSize > 0) {
-      final half = c.dotSize * scale / 2;
-      final dot = Rect.fromCenter(center: centre, width: half * 2, height: half * 2);
-      if (outline > 0) {
-        canvas.drawRect(
-          dot.inflate(outline),
-          Paint()..color = Color(c.dotOutlineColor).withValues(alpha: c.outlineOpacity),
-        );
-      }
-      canvas.drawRect(dot, Paint()..color = Color(c.dotColor));
+      final dot = Rect.fromCenter(center: centre, width: c.dotSize * step, height: c.dotSize * step);
+      void draw(Rect r, Color colour) =>
+          c.roundDot ? canvas.drawOval(r, Paint()..color = colour) : canvas.drawRect(r, Paint()..color = colour);
+      if (c.dotOutline > 0) draw(dot.inflate(c.dotOutline * step), Color(c.dotOutlineColor));
+      draw(dot, Color(c.dotColor));
     }
   }
 

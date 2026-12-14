@@ -11,12 +11,29 @@ const niko =
 void main() {
   test('reads a Critical Ops crosshair code', () {
     final c = CopsCrosshair.parse(falcum)!;
-    expect(c.settings, hasLength(31));
     expect(c.color, 0xFF00FF00); // green
     expect(c.outlineColor, 0xFF000000);
-    expect(c.thickness, 2);
+    expect((c.gap, c.length, c.thickness), (7, 5, 5));
     final n = CopsCrosshair.parse(' $niko\n')!;
     expect(n.color, 0xFF24FF89);
+  });
+
+  test('reads the sliders as the game shows them (1.90, some colour slots empty)', () {
+    // Size 27%, gap 16, length 20, thickness 6, outline 2; dot on: square, size 6, outline 2; no custom colour.
+    final c = CopsCrosshair.parse(
+      'BGgEuqcQpM6hqJgcscACXM92JLFLiw0aDVTKDL7z2A3SNVFOIOIk2rVokYq093goj6JZiZ3CVkvpsnzDF1Z81MjH5AgkK',
+    )!;
+    expect(c.size, closeTo(.27, .001));
+    expect((c.gap, c.length, c.thickness, c.outline), (16, 20, 6, 2));
+    expect((c.dot, c.roundDot, c.dotSize, c.dotOutline), (true, false, 6, 2));
+    expect(c.color, 0xFFFFFFFF);
+    // Only the length changed: 43.
+    expect(
+      CopsCrosshair.parse(
+        'BGgEuqcQpM6hqJgcscACXNvnmjQrvVchllB1CGt5MhMJwBtJboC8GX9zqTzFii93EzRpNz3ErTsbsdASck7JRMJmnIlX6',
+      )!.length,
+      43,
+    );
   });
 
   test('other text is not a crosshair', () {

@@ -2,35 +2,40 @@
 // that is only such a code: the chat draws the crosshair.
 //
 // A code is a number written in base 62 (0-9, A-Z, a-z), whose bytes are raw deflate, which inflates to MessagePack:
-// [[31 settings...], [hit marker: on, seconds, ?, colour, headshot colour]]. Colours are 0xRRGGBBAA.
-// Critical Force doesn't publish what each setting is: the places below were worked out from shared codes, and
-// [CopsCrosshair.fromSettings] is the only place that says which is which.
+// [[about 30 settings...], [hit marker: on, seconds, ?, colour, headshot colour]]. Colours are 0xRRGGBBAA.
+// Critical Force doesn't publish what each setting is: [CopsCrosshair.fromSettings] says which is which, as found by
+// changing one setting at a time in the game.
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show Inflate;
 
-/// A decoded crosshair, in the game's own units (about a screen pixel each).
+/// A decoded crosshair: the game's slider values (as Settings > Crosshair shows them) and its colours.
 class CopsCrosshair {
   const CopsCrosshair({
+    required this.size,
+    required this.arms,
+    required this.gap,
+    required this.length,
+    required this.thickness,
+    required this.outline,
+    required this.dot,
+    required this.roundDot,
+    required this.dotSize,
+    required this.dotOutline,
     required this.color,
     required this.outlineColor,
     required this.dotColor,
     required this.dotOutlineColor,
-    required this.length,
-    required this.gap,
-    required this.thickness,
-    required this.outline,
-    required this.outlineOpacity,
-    required this.dot,
-    required this.dotSize,
-    required this.tStyle,
     required this.settings,
   });
 
+  /// Crosshair size (0.27 is 27%): every length below is multiplied by it.
+  final double size;
+  final bool arms, dot, roundDot;
+  final double gap, length, thickness, outline, dotSize, dotOutline;
+
   /// 0xAARRGGBB, ready for Flutter's Color.
   final int color, outlineColor, dotColor, dotOutlineColor;
-  final double length, gap, thickness, outlineOpacity, dotSize;
-  final bool outline, dot, tStyle;
 
   /// Every setting as the code has it (for working out the rest).
   final List<Object?> settings;
@@ -60,27 +65,33 @@ class CopsCrosshair {
   static bool looksLikeCode(String text) => _shape.hasMatch(text.trim());
   static final _shape = RegExp(r'^[0-9A-Za-z]{40,600}$');
 
-  /// The crosshair from the game's list of settings.
+  /// The crosshair from the game's list of settings. Worked out by changing one slider at a time in the game
+  /// (1.90): 4 crosshair size, 5 arms on, 6 gap, 7 length, 8 thickness, 9 arms' outline, 10 dot on, 11 dot type
+  /// (false: square), 12 dot size, 13 dot's outline, 22 custom colour on, then colours (some slots empty): 23 arms,
+  /// 25 arms' outline, 27 dot, 29 dot's outline.
   static CopsCrosshair? fromSettings(List<Object?> s) {
-    if (s.length < 31) return null;
-    bool flag(int i) => s[i] == true;
-    double number(int i) => s[i] is num ? (s[i] as num).toDouble() : 0;
-    int? colour(int i) => s[i] is int ? _argb(s[i] as int) : null;
-    final colours = [for (var i = 23; i <= 30; i++) colour(i)];
-    if (colours.contains(null)) return null;
+    if (s.length < 24 || s[4] is! num || s[6] is! num || s[7] is! num || s[8] is! num) return null;
+    Object? at(int i) => i < s.length ? s[i] : null;
+    bool flag(int i) => at(i) == true;
+    double number(int i, double most) => at(i) is num ? (at(i) as num).toDouble().clamp(0, most) : 0;
+    int colour(int i, int otherwise) => at(i) is int ? _argb(at(i) as int) : otherwise;
+    const white = 0xFFFFFFFF, black = 0xFF000000;
+    final custom = flag(22);
     return CopsCrosshair(
-      tStyle: flag(1),
-      outline: flag(2),
-      outlineOpacity: number(4).clamp(0, 1),
-      dot: flag(5),
-      length: number(7).clamp(0, 200),
-      gap: number(8).clamp(-50, 200),
-      dotSize: number(13).clamp(0, 50),
-      thickness: number(17).clamp(.5, 50),
-      color: colours[0]!,
-      outlineColor: colours[2]!,
-      dotColor: colours[4]!,
-      dotOutlineColor: colours[6]!,
+      size: number(4, 4),
+      arms: flag(5),
+      gap: number(6, 500),
+      length: number(7, 500),
+      thickness: number(8, 500),
+      outline: number(9, 100),
+      dot: flag(10),
+      roundDot: flag(11),
+      dotSize: number(12, 500),
+      dotOutline: number(13, 100),
+      color: custom ? colour(23, white) : white,
+      outlineColor: colour(25, black),
+      dotColor: custom ? colour(27, white) : white,
+      dotOutlineColor: colour(29, black),
       settings: List.unmodifiable(s),
     );
   }
