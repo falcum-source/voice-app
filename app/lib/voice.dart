@@ -433,15 +433,26 @@ class MicProcessing {
   // headset's microphone chosen in game audio mode, which uses Apple's call processing too (audio_mode.dart).
   bool get _engineNoise => noiseSuppression && !(isIOS && (!iphoneGameAudio.value || iphoneBluetoothMic));
 
-  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
-    deviceId: deviceId,
-    noiseSuppression: _engineNoise && filter == null,
-    echoCancellation: echoCancellation,
-    autoGainControl: iphoneFix('appleGain'),
-    highPassFilter: _engineNoise,
-    typingNoiseDetection: _engineNoise && filter == null,
-    processor: filter,
-  );
+  // The website: [WebMicOptions], which keeps these settings when a microphone is picked in Settings.
+  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => kIsWeb
+      ? WebMicOptions(
+          deviceId: deviceId,
+          noiseSuppression: _engineNoise && filter == null,
+          echoCancellation: echoCancellation,
+          autoGainControl: iphoneFix('appleGain'),
+          highPassFilter: _engineNoise,
+          typingNoiseDetection: _engineNoise && filter == null,
+          processor: filter,
+        )
+      : AudioCaptureOptions(
+          deviceId: deviceId,
+          noiseSuppression: _engineNoise && filter == null,
+          echoCancellation: echoCancellation,
+          autoGainControl: iphoneFix('appleGain'),
+          highPassFilter: _engineNoise,
+          typingNoiseDetection: _engineNoise && filter == null,
+          processor: filter,
+        );
 
   // ignore: experimental_member_use
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
@@ -449,6 +460,81 @@ class MicProcessing {
     echoCancellation: echoCancellation,
     autoGainControl: iphoneFix('appleGain'),
     highPassFilter: _engineNoise,
+  );
+}
+
+/// The website's microphone settings. With a microphone picked in Settings, the voice library asks the browser for
+/// that device only and leaves the clean-up settings out (a browser takes no "optional" list next to a device), so
+/// the browser turned its own noise suppression, automatic volume and echo cancelling back on: under the app's own
+/// noise removal that pumped and hissed, and echo cancelling stayed on with headphones. Here they're asked for as
+/// plain wishes beside the device, which every browser takes (one it doesn't know is ignored).
+/// Every microphone track on the website uses this class: the library refuses to restart a track with settings of
+/// another class, and changes them through [copyWith].
+class WebMicOptions extends AudioCaptureOptions {
+  const WebMicOptions({
+    super.deviceId,
+    super.noiseSuppression,
+    super.echoCancellation,
+    super.autoGainControl,
+    super.highPassFilter,
+    super.echoCancellationMode,
+    super.noiseSuppressionMode,
+    super.autoGainControlMode,
+    super.highPassFilterMode,
+    super.voiceIsolation,
+    super.typingNoiseDetection,
+    super.stopAudioCaptureOnMute,
+    super.processor,
+  });
+
+  @override
+  Map<String, dynamic> toMediaConstraintsMap() {
+    final map = super.toMediaConstraintsMap();
+    if (map.containsKey('optional')) return map;
+    return {
+      ...map,
+      'echoCancellation': echoCancellation,
+      'noiseSuppression': noiseSuppression,
+      'autoGainControl': autoGainControl,
+      'voiceIsolation': noiseSuppression,
+    };
+  }
+
+  @override
+  WebMicOptions copyWith({
+    String? deviceId,
+    bool? noiseSuppression,
+    bool? echoCancellation,
+    bool? autoGainControl,
+    bool? highPassFilter,
+    // ignore: experimental_member_use
+    AudioProcessingMode? echoCancellationMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? noiseSuppressionMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? autoGainControlMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? highPassFilterMode,
+    // ignore: experimental_member_use
+    AudioProcessingOptions? processing,
+    bool? voiceIsolation,
+    bool? typingNoiseDetection,
+    bool? stopAudioCaptureOnMute,
+    TrackProcessor<AudioProcessorOptions>? processor,
+  }) => WebMicOptions(
+    deviceId: deviceId ?? this.deviceId,
+    noiseSuppression: processing?.noiseSuppression ?? noiseSuppression ?? this.noiseSuppression,
+    echoCancellation: processing?.echoCancellation ?? echoCancellation ?? this.echoCancellation,
+    autoGainControl: processing?.autoGainControl ?? autoGainControl ?? this.autoGainControl,
+    highPassFilter: processing?.highPassFilter ?? highPassFilter ?? this.highPassFilter,
+    echoCancellationMode: processing?.echoCancellationMode ?? echoCancellationMode ?? this.echoCancellationMode,
+    noiseSuppressionMode: processing?.noiseSuppressionMode ?? noiseSuppressionMode ?? this.noiseSuppressionMode,
+    autoGainControlMode: processing?.autoGainControlMode ?? autoGainControlMode ?? this.autoGainControlMode,
+    highPassFilterMode: processing?.highPassFilterMode ?? highPassFilterMode ?? this.highPassFilterMode,
+    voiceIsolation: voiceIsolation ?? this.voiceIsolation,
+    typingNoiseDetection: typingNoiseDetection ?? this.typingNoiseDetection,
+    stopAudioCaptureOnMute: stopAudioCaptureOnMute ?? this.stopAudioCaptureOnMute,
+    processor: processor ?? this.processor,
   );
 }
 
