@@ -2,7 +2,8 @@
 // Destinova's server isn't involved and the stream key never leaves the phone (it's kept in the app's own settings).
 // The screen, the phone's sound (the game, and friends in the call in game audio mode) and your voice.
 //  * Android: StreamService.kt and StreamSound.kt. It answers "started" once Android's prompt is answered, and sends
-//    what the stream is doing ("state").
+//    what the stream is doing ("state") and, with the replay buffer or the full recording on (ReplayRecorder.kt),
+//    what they hold every second ("replay").
 //  * iPhone: the screen extension streams (StreamOut in ios/Broadcast/SampleHandler.swift). The app writes down where
 //    to (StreamOutBridge in ios/Runner/AppDelegate.swift) and opens iOS's Start Broadcast sheet; what the stream is
 //    doing is asked every second ("status"), as iOS doesn't say whether the sheet was cancelled.
@@ -67,6 +68,12 @@ const twitchBitrate = 6000000;
 class StreamOut extends ChangeNotifier {
   StreamOut._() {
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'replay') {
+        final info = Map<String, Object?>.from(call.arguments as Map)['replay'];
+        if (info is Map) _replayInfo(info);
+        notifyListeners();
+        return;
+      }
       if (call.method != 'state') return;
       final map = Map<String, Object?>.from(call.arguments as Map);
       final next = map['state'] as String? ?? 'off';
@@ -189,7 +196,11 @@ class StreamOut extends ChangeNotifier {
           await _check();
         }
       }
-      if (isAndroid && await _channel.invokeMethod<bool>('streaming') == true && state == 'off') state = 'live';
+      if (isAndroid && await _channel.invokeMethod<bool>('streaming') == true && state == 'off') {
+        localOnly = await _channel.invokeMethod<bool>('local') == true;
+        state = localOnly ? 'local' : 'live';
+        since ??= DateTime.now();
+      }
     } catch (_) {}
     notifyListeners();
   }
@@ -320,8 +331,8 @@ class StreamOut extends ChangeNotifier {
         if (!localOnly) 'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS && !localOnly) 'name': url.substring(cut + 1),
         if (isIOS) 'localOnly': localOnly,
-        if (isIOS) 'replaySeconds': replayEnabled ? replaySeconds : 0,
-        if (isIOS) 'fullRecording': fullRecording,
+        'replaySeconds': replayEnabled ? replaySeconds : 0,
+        'fullRecording': fullRecording,
         if (isIOS) 'savePhotos': savePhotos,
         // Out of voice your voice comes from the sheet's own microphone button.
         if (isIOS) 'micButton': mic && !inVoice,
@@ -431,16 +442,7 @@ class StreamOut extends ChangeNotifier {
     }
     final before = _display;
     clipStatus = status['clip'] as String?;
-    if (status['replay'] case final Map<Object?, Object?> info) {
-      buffered = info['buffered'] as int? ?? 0;
-      final duration = info['seconds'] as int? ?? 0;
-      replayEnabled = duration > 0;
-      if (replayEnabled) replaySeconds = duration;
-      fullRecording = info['full'] == true;
-      savePhotos = info['photos'] == true;
-      replayStatus = info['message'] as String?;
-      replayFailed = info['failed'] == true;
-    }
+    if (status['replay'] case final Map<Object?, Object?> info) _replayInfo(info);
     final next = status['state'] as String? ?? 'off';
     final at = (status['at'] as num?)?.toDouble() ?? 0;
     if (next == 'off') return _ended(status['error'] as String?);
@@ -451,6 +453,20 @@ class StreamOut extends ChangeNotifier {
     if (status['bitrate'] case final num b) bitrate = b.toInt();
     state = next;
     if (_display != before) notifyListeners();
+  }
+
+  /// What the replay buffer and the full recording hold and say (from the iPhone's extension or Android's service).
+  void _replayInfo(Map<Object?, Object?> info) {
+    replayStatus = info['message'] as String?;
+    // Android: the full recording's last word comes after the capture ended; the settings stay as they were.
+    if (isAndroid && !on) return;
+    buffered = info['buffered'] as int? ?? 0;
+    final duration = info['seconds'] as int? ?? 0;
+    replayEnabled = duration > 0;
+    if (replayEnabled) replaySeconds = duration;
+    fullRecording = info['full'] == true;
+    if (isIOS) savePhotos = info['photos'] == true;
+    replayFailed = info['failed'] == true;
   }
 
   void _ended(String? why) {

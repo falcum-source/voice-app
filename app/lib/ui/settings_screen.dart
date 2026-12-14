@@ -95,7 +95,7 @@ class SettingsScreen extends StatelessWidget {
           if (StreamOut.available)
             SettingsNavRow(
               icon: Icons.sensors_rounded,
-              title: isIOS ? 'Streaming & replays' : 'Stream to Twitch or YouTube',
+              title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
             ),
           if (canStartWithWindows) const _StartWithWindowsTile(),
