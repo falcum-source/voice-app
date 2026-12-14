@@ -220,12 +220,14 @@ print("Audio buffer wrap, eviction and drain passed")
 // Reusing the scratch array must leave silence on a microphone underrun.
 var voice = [Float](repeating: 999, count: 8)
 var cursor = 47998.0
-VoiceRing.read(&voice, written: 48003, readAt: &cursor, step: 1) { Float($0 + 1) }
-precondition(voice == [47999, 48000, 1, 2, 0, 0, 0, 0])
-VoiceRing.read(&voice, written: 48003, readAt: &cursor, step: 1) { Float($0 + 1) }
-precondition(voice.allSatisfy { $0 == 0 })
-VoiceRing.read(&voice, written: 48008, readAt: &cursor, step: 0.5) { Float($0) }
-precondition(voice == [2, 2, 3, 3, 4, 4, 5, 5])
+VoiceRing.read(&voice, written: 48003, readAt: &cursor, step: 1, cushion: 4) { Float($0 + 1) }
+precondition(voice == [47999, 48000, 1, 0, 0, 0, 0, 0])
+// Dry: it waits (a negative cursor) until four samples are there again, then carries on where it stopped.
+precondition(cursor == -48002)
+VoiceRing.read(&voice, written: 48003, readAt: &cursor, step: 1, cushion: 4) { Float($0 + 1) }
+precondition(voice.allSatisfy { $0 == 0 } && cursor == -48002)
+VoiceRing.read(&voice, written: 48008, readAt: &cursor, step: 0.5, cushion: 4) { Float($0) }
+precondition(voice == [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5] && cursor == 48005)
 print("Microphone ring wrap, silence and resampling passed")
 
 // Hold completion open to simulate a slow storage device. The writer must
@@ -307,27 +309,37 @@ bigEndianPCM.withUnsafeMutableBufferPointer {
 }
 precondition(bigEndianPCM == pcmValues.map { Int16(Float($0)) })
 
-// Compare the native-rate loop against the previous per-sample reader.
+// The reader against a plain per-sample one: skipping ahead, waiting for the cushion and running dry.
 for end in [0, 1, 47999, 48000, 48001, 50000, 96005] {
-    for lag in [-1.0, 0, 1, 1.5, 2, 481, 2879, 9600, 9601] {
-        var position = Double(end) - lag
-        var reference = position
-        if reference < 0 || reference > Double(end) || Double(end) - reference > 9600 {
-            reference = max(0, Double(end) - 2880)
-        }
-        var actual = [Float](repeating: -1, count: 1024)
-        VoiceRing.read(&actual, written: UInt64(end), readAt: &position, step: 1) { Float($0 + 1) }
-        for sample in actual {
-            if reference + 1 >= Double(end) { precondition(sample == 0) }
-            else {
-                precondition(sample == Float(Int(reference) % VoiceRing.ring + 1))
-                reference += 1
+    for lag in [-1.0, 0, 1, 1.5, 2, 3, 481, 3839, 3840, 13440, 13441] {
+        for held in [false, true] {
+            let start = Double(end) - lag
+            guard start >= 0 else { continue }
+            var position = held ? -start - 1 : start
+            var reference = start, waiting = held
+            if reference > Double(end) || Double(end) - reference > VoiceRing.cushion + VoiceRing.slack {
+                reference = max(0, Double(end) - VoiceRing.cushion)
+                waiting = true
             }
+            if waiting && Double(end) - reference >= VoiceRing.cushion { waiting = false }
+            var actual = [Float](repeating: -1, count: 1024)
+            VoiceRing.read(&actual, written: UInt64(end), readAt: &position, step: 1, cushion: VoiceRing.cushion) { Float($0 + 1) }
+            func at(_ i: Int) -> Float { Float((i + VoiceRing.ring) % VoiceRing.ring + 1) }
+            for sample in actual {
+                if waiting || reference + 2 >= Double(end) {
+                    waiting = true
+                    precondition(sample == 0)
+                } else {
+                    let whole = Int(reference), f = Float(reference - Double(whole))
+                    precondition(sample == VoiceRing.hermite(at(whole - 1), at(whole), at(whole + 1), at(whole + 2), f))
+                    reference += 1
+                }
+            }
+            precondition(position == (waiting ? -reference - 1 : reference))
         }
-        precondition(position == reference)
     }
 }
-print("PCM16 byte order and native-rate microphone equivalence passed")
+print("PCM16 byte order and microphone reader equivalence passed")
 
 func testCameraSharing() {
     var registry = CameraInset.Registry()

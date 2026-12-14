@@ -1815,7 +1815,7 @@ final class StreamOut: NSObject {
         for (i, camera) in cameras.enumerated() {
             cameraText += " | camera\(cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report(seconds: seconds))"
         }
-        let full = cameraText.isEmpty ? line : String(line.dropLast()) + cameraText + "\n"
+        let full = String(line.dropLast()) + " | " + voice.report() + cameraText + "\n"
         if statsLines >= 1800, let text = try? String(contentsOf: statsFile, encoding: .utf8) {
             let kept = compactBroadcast(text.split(separator: "\n").map(String.init))
             do {
@@ -3581,35 +3581,49 @@ enum VoiceRing {
         for i in 0..<(frames * 2) { samples[i] = samples[i].byteSwapped }
     }
 
-    /// The next samples of a ring written at 48 kHz, read about 60 ms behind what's written.
-    static func read(_ out: inout [Float], written: UInt64, readAt: inout Double, step: Double, _ at: (Int) -> Float) {
+    /// How far behind what's written a ring is read: 80 ms at first, at most 300 ms (StreamVoice reads further
+    /// behind once packets have come late), and how far past that the reader may fall before it skips ahead.
+    static let cushion = 3840.0
+    static let mostCushion = 14400.0
+    static let slack = 9600.0
+
+    /// The curve through four neighbouring samples, between the two in the middle (as hermite in
+    /// native/broadcast/audio.rs).
+    static func hermite(_ y0: Float, _ y1: Float, _ y2: Float, _ y3: Float, _ f: Float) -> Float {
+        let c1 = 0.5 * (y2 - y0)
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+        return ((c3 * f + c2) * f + c1) * f + y1
+    }
+
+    /// The next samples of a ring written at 48 kHz, read [cushion] samples behind what's written (the same as
+    /// broadcast_mix in native/broadcast/audio.rs). A negative [readAt] means waiting for the cushion to fill, at
+    /// position -readAt - 1: at the start, and after the ring ran dry. Reading at the ring's very edge left a short
+    /// hole in the voice on every packet, which made it sound robotic.
+    static func read(_ out: inout [Float], written: UInt64, readAt: inout Double, step: Double, cushion: Double,
+                     _ at: (Int) -> Float) {
         let end = Double(written)
-        if readAt < 0 || readAt > end || end - readAt > rate / 5 {
-            readAt = max(0, end - rate * 0.06)
+        var waiting = readAt < 0
+        var t = waiting ? -readAt - 1 : readAt
+        if t > end || end - t > cushion + slack {
+            t = max(0, end - cushion)
+            waiting = true
         }
-        // At native rate, compute the position once per contiguous span.
-        // Keep the last sample in reserve just like the resampling path.
-        if step == 1, readAt.rounded(.down) == readAt {
-            let count = min(out.count, max(0, Int(end - readAt) - 1))
-            var index = Int(UInt64(readAt) % UInt64(ring))
-            for i in 0..<count {
-                out[i] = at(index)
-                index += 1
-                if index == ring { index = 0 }
-            }
-            for i in count..<out.count { out[i] = 0 }
-            readAt += Double(count)
-            return
-        }
+        if waiting && end - t >= cushion { waiting = false }
+        let size = UInt64(ring)
         for i in 0..<out.count {
-            if readAt + 1 >= end {
+            if waiting || t + 2 >= end {
                 // A short read must never repeat voice from the previous callback.
-                for j in i..<out.count { out[j] = 0 }
-                break
+                waiting = true
+                out[i] = 0
+                continue
             }
-            out[i] = at(Int(UInt64(readAt) % UInt64(ring)))
-            readAt += step
+            let k = UInt64(t), f = Float(t - Double(k))
+            out[i] = hermite(at(Int((k + size - 1) % size)), at(Int(k % size)),
+                             at(Int((k + 1) % size)), at(Int((k + 2) % size)), f)
+            t += step
         }
+        readAt = waiting ? -t - 1 : t
     }
 }
 
@@ -3633,6 +3647,20 @@ final class StreamVoice {
     private var mic: [Float] = []
     private var micWritten: UInt64 = 0
     private var micReadAt = -1.0
+    // Its packets are one stream: the fraction of a sample and the last three samples carried to the next packet
+    // (starting each packet afresh put a small jump in the voice 43 times a second).
+    private var micRate = 0.0
+    private var micPhase = 0.0
+    private var micHistory = [Float](repeating: 0, count: 3)
+    // How far behind each ring's end it is read, and when it last ran dry (see settle).
+    private var callCushion = VoiceRing.cushion
+    private var micCushion = VoiceRing.cushion
+    private var callDryAt = 0.0
+    private var micDryAt = 0.0
+    // For the stream's report.
+    private var source = "none"
+    private var soundRate = 0.0
+    private var late = 0
     // The volumes set in the app (0 to 2; stream_levels.json, read every two seconds while streaming).
     private var voiceGain: Float = 1
     private var soundGain: Float = 1
@@ -3753,40 +3781,80 @@ final class StreamVoice {
         return (out, format.mSampleRate)
     }
 
+    /// A microphone packet at [rate]: where the one before left off, or a fresh start when the rate changed.
+    private func micStart(_ rate: Double) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        if rate != micRate {
+            micRate = rate
+            micPhase = 0
+            micHistory = [0, 0, 0]
+        }
+        return micPhase
+    }
+
     /// The extension's own microphone: kept at 48 kHz, mono.
     func microphone(_ sampleBuffer: CMSampleBuffer) {
         guard wanted else { return }
-        var t = 0.0
         #if canImport(DestinovaBroadcastAudio)
         if withBroadcastPCM(sampleBuffer, { pcm, rate in
+            var t = micStart(rate)
             let step = rate / StreamVoice.rate
-            appendMic { broadcast_mic(&pcm, $0, $1, &t, step) }
+            appendMic { broadcast_mic(&pcm, $0, $1, &t, step, micHistory) }
+            micPhase = max(0, t - Double(pcm.frames))
+            broadcast_mic_done(&pcm, &micHistory)
         }) { return }
         #endif
         guard let got = StreamVoice.samples(sampleBuffer), let first = got.channels.first else { return }
         let second = got.channels.count > 1 ? got.channels[1] : first
+        var t = micStart(got.rate)
         let step = got.rate / StreamVoice.rate
+        let history = micHistory
+        func at(_ k: Int) -> Float { k < 0 ? history[3 + k] : (first[k] + second[k]) * 0.5 }
         appendMic { output, room in
             var count = 0
             while count < room && t < Double(first.count) {
                 let i = Int(t), f = Float(t - Double(i))
-                let j = min(i + 1, first.count - 1)
-                let a = (first[i] + second[i]) * 0.5, b = (first[j] + second[j]) * 0.5
-                output[count] = a + (b - a) * f
+                output[count] = VoiceRing.hermite(at(i - 3), at(i - 2), at(i - 1), at(i), f)
                 count += 1
                 t += step
             }
             return count
         }
+        micPhase = max(0, t - Double(first.count))
+        for i in max(0, first.count - 3)..<first.count { micHistory = [micHistory[1], micHistory[2], at(i)] }
+    }
+
+    /// After a read. A ring that ran dry and was being read again within half a second had only come late (it wasn't
+    /// stopped or muted): from then on it is read further behind, so the same delay leaves no hole next time.
+    private func settle(before: Double, after: Double, dryAt: inout Double, cushion: inout Double, now: Double) {
+        if before >= 0 && after < 0 {
+            dryAt = now
+        } else if before < 0 && after >= 0 && now - dryAt < 0.5 {
+            late += 1
+            cushion = min(VoiceRing.mostCushion, cushion * 1.5)
+        }
+    }
+
+    /// For the stream's report: where the voice comes from, the rates and how often it came late.
+    func report() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard wanted else { return "voice off" }
+        let behind = Int(((source == "call" ? callCushion : micCushion) / StreamVoice.rate * 1000).rounded())
+        let from = source == "call" ? "the call" : source == "mic" ? "the microphone at \(Int(micRate)) Hz" : "nowhere yet"
+        return "voice from \(from), sound at \(Int(soundRate)) Hz, read \(behind) ms behind, late \(late) times"
     }
 
     // Select the cleaned call when it has published samples within the last
     // three seconds. Keep the chosen ring and its cursor under the same lock.
-    private func withVoice(_ use: (UnsafePointer<Float>?, UInt64, inout Double, Float, Float) -> Void) {
+    // [use] gets the ring, how much is written, where it's read (to move on), how far behind to read, and the volumes.
+    private func withVoice(rate: Double, _ use: (UnsafePointer<Float>?, UInt64, inout Double, Double, Float, Float) -> Void) {
         lock.lock()
         defer { lock.unlock() }
+        soundRate = rate
+        let now = ProcessInfo.processInfo.systemUptime
         if wanted, let map = map {
-            let now = ProcessInfo.processInfo.systemUptime
             let written = map.load(as: UInt64.self)
             if written != callSeen {
                 callSeen = written
@@ -3794,16 +3862,21 @@ final class StreamVoice {
             }
             if callSeenAt > 0, now - callSeenAt < 3 {
                 let ring = (map + MemoryLayout<UInt64>.size).assumingMemoryBound(to: Float.self)
-                use(UnsafePointer(ring), written, &callReadAt, soundGain, voiceGain)
+                let before = callReadAt
+                use(UnsafePointer(ring), written, &callReadAt, callCushion, soundGain, voiceGain)
+                settle(before: before, after: callReadAt, dryAt: &callDryAt, cushion: &callCushion, now: now)
+                source = "call"
                 return
             }
         }
         if wanted && micWritten > 0 {
-            mic.withUnsafeBufferPointer { use($0.baseAddress, micWritten, &micReadAt, soundGain, voiceGain) }
+            let before = micReadAt
+            mic.withUnsafeBufferPointer { use($0.baseAddress, micWritten, &micReadAt, micCushion, soundGain, voiceGain) }
+            settle(before: before, after: micReadAt, dryAt: &micDryAt, cushion: &micCushion, now: now)
+            source = "mic"
         } else {
-            if wanted { micReadAt = 0 } // The original empty-ring read starts at zero.
             var unused = -1.0
-            use(nil, 0, &unused, soundGain, voiceGain)
+            use(nil, 0, &unused, VoiceRing.cushion, soundGain, voiceGain)
         }
     }
 
@@ -3815,8 +3888,9 @@ final class StreamVoice {
         var result: CMSampleBuffer?
         if withBroadcastPCM(sampleBuffer, { pcm, rate in
             result = StreamVoice.buffer(frames: pcm.frames, rate: rate, at: time) { output in
-                withVoice { ring, written, cursor, sound, voice in
-                    cursor = broadcast_mix(&pcm, output, ring, written, cursor, StreamVoice.rate / rate, sound, voice)
+                withVoice(rate: rate) { ring, written, cursor, cushion, sound, voice in
+                    cursor = broadcast_mix(&pcm, output, ring, written, cursor, StreamVoice.rate / rate, sound, voice,
+                                           cushion)
                 }
                 alert?.mix(into: output, frames: pcm.frames, rate: rate)
             }
@@ -3827,11 +3901,12 @@ final class StreamVoice {
         let frames = left.count
         var voice = [Float](repeating: 0, count: frames)
         var soundGain: Float = 1, voiceGain: Float = 1
-        withVoice { ring, written, cursor, sound, gain in
+        withVoice(rate: got.rate) { ring, written, cursor, cushion, sound, gain in
             soundGain = sound
             voiceGain = gain
             if let ring = ring {
-                VoiceRing.read(&voice, written: written, readAt: &cursor, step: StreamVoice.rate / got.rate) { ring[$0] }
+                VoiceRing.read(&voice, written: written, readAt: &cursor, step: StreamVoice.rate / got.rate,
+                               cushion: cushion) { ring[$0] }
             }
         }
         return StreamVoice.buffer(frames: frames, rate: got.rate, at: time) { mix in

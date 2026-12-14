@@ -144,13 +144,26 @@ pub unsafe extern "C" fn broadcast_write(
     written
 }
 
+/// The curve through four neighbouring samples, between the two in the middle (f from 0 to 1). A straight line
+/// between samples dulled the voice and left a metallic edge on it; taking the nearest one was worse still.
+#[inline(always)]
+fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, f: f32) -> f32 {
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * f + c2) * f + c1) * f + y1
+}
+
 /// Resample the extension microphone into the next writable portion of the
-/// ring. Unlike app sound, ReplayKit microphone packets start at position 0
-/// and interpolate forward, repeating the last sample at the packet edge.
+/// ring. One stream across packets: position starts at the fraction carried
+/// from the packet before, and history holds that packet's last three samples
+/// (oldest first), so nothing jumps at a packet edge. Output is two input
+/// samples late.
 ///
 /// # Safety
 /// Both input channels contain frames samples. Output holds capacity disjoint
-/// floats, position is nonnegative, and step is the input rate divided by 48000.
+/// floats, history three, position is nonnegative, and step is the input rate
+/// divided by 48000.
 #[no_mangle]
 pub unsafe extern "C" fn broadcast_mic(
     pcm: &BroadcastPCM,
@@ -158,31 +171,47 @@ pub unsafe extern "C" fn broadcast_mic(
     capacity: usize,
     position: &mut f64,
     step: f64,
+    history: *const f32,
 ) -> usize {
     let mut count = 0;
     let mut t = *position;
-    // appendMic can split a packet at the ring boundary. Resume at the
-    // caller's exact frame, and keep interpolating for fractional positions.
-    let start = t as usize;
-    if step == 1.0 && pcm.floating == 0 && t == start as f64 && start < pcm.frames {
-        count = capacity.min(pcm.frames - start);
-        for i in 0..count {
-            output.add(i).write(pcm.mono(start + i));
+    // Sample k of the stream, where 0 is this packet's first.
+    let at = |k: isize| {
+        if k < 0 {
+            history.offset(3 + k).read()
+        } else {
+            pcm.mono(k as usize)
         }
-        *position = (start + count) as f64;
-        return count;
-    }
+    };
+    // appendMic can split a packet at the ring boundary or an RNNoise block:
+    // resume at the caller's exact position.
     while count < capacity && t < pcm.frames as f64 {
         let i = t as usize;
         let f = (t - i as f64) as f32;
-        let a = pcm.mono(i);
-        let b = pcm.mono((i + 1).min(pcm.frames - 1));
-        output.add(count).write(a + (b - a) * f);
+        let k = i as isize;
+        output
+            .add(count)
+            .write(hermite(at(k - 3), at(k - 2), at(k - 1), at(k), f));
         t += step;
         count += 1;
     }
     *position = t;
     count
+}
+
+/// After a whole packet went through broadcast_mic: its last samples become
+/// the history for the next one.
+///
+/// # Safety
+/// Both input channels contain frames samples, and history holds three floats.
+#[no_mangle]
+pub unsafe extern "C" fn broadcast_mic_done(pcm: &BroadcastPCM, history: *mut f32) {
+    let first = pcm.frames.saturating_sub(3);
+    for i in first..pcm.frames {
+        history.write(history.add(1).read());
+        history.add(1).write(history.add(2).read());
+        history.add(2).write(pcm.mono(i));
+    }
 }
 
 #[inline(always)]
@@ -196,6 +225,17 @@ fn clip(x: f32) -> i16 {
     }
 }
 
+/// How far past its cushion the reader may fall behind before it skips ahead (200 ms).
+const SLACK: f64 = 9600.0;
+
+/// The phone's sound with your voice from the ring added.
+///
+/// The voice is read `cushion` samples behind what's written, so a packet that
+/// comes a little late doesn't leave a hole. A negative read_at means "waiting
+/// for the cushion to fill" (at position -read_at - 1): the start, and after
+/// the ring ran dry. Riding the ring's edge instead left a short hole in the
+/// voice on every packet, which made it sound robotic.
+///
 /// # Safety
 /// Output is writable for frames stereo pairs and separate from both inputs.
 /// A nonnull ring contains 48000 floats. The producer publishes written
@@ -206,21 +246,35 @@ pub unsafe extern "C" fn broadcast_mix(
     output: *mut i16,
     ring: *const f32,
     written: u64,
-    mut read_at: f64,
+    read_at: f64,
     step: f64,
     sound_gain: f32,
     voice_gain: f32,
+    cushion: f64,
 ) -> f64 {
     let end = written as f64;
-    if !ring.is_null() && (read_at < 0.0 || read_at > end || end - read_at > 9600.0) {
-        read_at = (end - 2880.0).max(0.0);
+    let mut waiting = read_at < 0.0;
+    let mut at = if waiting { -read_at - 1.0 } else { read_at };
+    if !ring.is_null() {
+        if at > end || end - at > cushion + SLACK {
+            at = (end - cushion).max(0.0);
+            waiting = true;
+        }
+        if waiting && end - at >= cushion {
+            waiting = false;
+        }
     }
     for i in 0..pcm.frames {
-        let voice = if !ring.is_null() && read_at + 1.0 < end {
-            let v = ring.add((read_at as u64 % RING) as usize).read();
-            read_at += step;
-            v * voice_gain
+        let voice = if ring.is_null() || waiting {
+            0.0
+        } else if at + 2.0 < end {
+            let k = at as u64;
+            let f = (at - k as f64) as f32;
+            let s = |d: u64| ring.add(((k + RING - 1 + d) % RING) as usize).read();
+            at += step;
+            hermite(s(0), s(1), s(2), s(3), f) * voice_gain
         } else {
+            waiting = true;
             0.0
         };
         let left = pcm.sample(pcm.left, i);
@@ -234,5 +288,11 @@ pub unsafe extern "C" fn broadcast_mix(
             .add(2 * i + 1)
             .write(clip(right * sound_gain + voice));
     }
-    read_at
+    if ring.is_null() {
+        read_at
+    } else if waiting {
+        -at - 1.0
+    } else {
+        at
+    }
 }
