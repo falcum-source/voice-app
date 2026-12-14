@@ -44,9 +44,29 @@ test('the profile card says your messages in the DM and time in calls together',
     await call('POST', `/api/channels/${dm.channelId}/messages`, who.token, { text });
   }
   assert.deepEqual((await card()).dmMessages, { mine: 1, theirs: 2 });
+  db.prepare('UPDATE messages SET deleted = 1 WHERE channel_id = ? AND user_id = ?').run(dm.channelId, ben.user.id);
+  assert.deepEqual((await card()).dmMessages, { mine: 1, theirs: 0 });
+  assert.deepEqual((await call('GET', `/api/users/${ana.user.id}`, ben.token)).dmMessages, { mine: 0, theirs: 1 });
   const [a, b] = [ana.user.id, ben.user.id].sort();
   db.prepare('INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)').run(a, b, 2.5 * 3600e3);
   assert.equal((await card()).callTimeTogether, 2.5 * 3600e3);
   assert.equal((await call('GET', `/api/users/${ana.user.id}`, ana.token)).callTimeTogether, undefined); // your own card
   server.closeAllConnections(); server.close();
+});
+
+test('call time ignores rooms and calls belonging to the other site', async () => {
+  let t = 0;
+  const queried = [];
+  const added = [];
+  const watch = togetherWatch({
+    now: () => t, ownsRoom: name => name.endsWith('_ours'),
+    liveKit: { ready: true, rooms: async () => ['room_other', 'call_other', 'call_ours'],
+      participants: async name => { queried.push(name); return ['a', 'b']; } },
+    add: (...args) => added.push(args),
+  });
+  await watch.check();
+  t = 60000;
+  await watch.check();
+  assert.deepEqual(queried, ['call_ours']);
+  assert.deepEqual(added, [['a', 'b', 60000]]);
 });

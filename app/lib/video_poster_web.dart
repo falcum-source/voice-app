@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -31,9 +30,12 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
       ..width = (w * scale).round()
       ..height = (h * scale).round();
     canvas.context2D.drawImage(player, 0, 0, canvas.width, canvas.height);
-    final data = canvas.toDataURL('image/jpeg', 0.8.toJS);
-    final comma = data.indexOf(',');
-    return comma < 0 || !data.startsWith('data:image/jpeg') ? null : base64Decode(data.substring(comma + 1));
+    // Encode asynchronously and avoid a full base64 string and decode.
+    final done = Completer<web.Blob?>();
+    canvas.toBlob(((web.Blob? blob) => done.complete(blob)).toJS, 'image/jpeg', 0.8.toJS);
+    final jpeg = await done.future.timeout(const Duration(seconds: 10));
+    if (jpeg == null || jpeg.type != 'image/jpeg') return null;
+    return (await jpeg.arrayBuffer().toDart).toDart.asUint8List();
   } catch (_) {
     return null;
   } finally {

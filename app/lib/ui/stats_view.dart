@@ -1,13 +1,14 @@
 // For Destinova's admins: how many people signed up, are online, in voice and active, the sign-ups of the last 30
 // days, and growth charts over time (growth_view.dart). Refreshes itself every 15 seconds while open.
-import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../visible_timer.dart';
 import 'growth_view.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 class StatsScreen extends StatefulWidget {
   const StatsScreen({super.key});
@@ -19,19 +20,21 @@ class StatsScreen extends StatefulWidget {
 class _StatsScreenState extends State<StatsScreen> {
   Map<String, dynamic>? stats;
   Object? error;
-  Timer? timer;
+  late final VisibleTimer timer;
 
   @override
   void initState() {
     super.initState();
     // After the first frame: _load looks up AppScope, which can't be done during initState.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-    timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
+    timer = VisibleTimer(windowShown, const Duration(seconds: 15), _load, refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    timer.dispose();
     super.dispose();
   }
 
@@ -63,53 +66,137 @@ class _StatsScreenState extends State<StatsScreen> {
                   child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()),
                 )
         else ...[
-          if (s['machine'] case final Map<String, dynamic> m) ..._machine(m, s['voiceServer'] as String?),
-          _Tiles('Right now', [
-            ('Online', s['online'], Icons.circle, speakingGreen),
-            ('In voice', s['voice']?['people'] ?? '?', Icons.headset_mic_rounded, accent),
-            ('Voice rooms in use', s['voice']?['rooms'] ?? '?', Icons.graphic_eq_rounded, accent),
-          ]),
-          _Tiles('Accounts', [
-            ('Registered', s['users']['total'], Icons.people_alt_rounded, accent),
-            ('New today', s['users']['today'], Icons.person_add_alt_1_rounded, accent),
-            ('New this week', s['users']['week'], Icons.date_range_rounded, accent),
-            ('New this month', s['users']['month'], Icons.calendar_month_rounded, accent),
-            ('Signing up (code not entered)', s['users']['unverified'], Icons.mark_email_unread_outlined, mutedText),
-            ('Suspended', s['users']['suspended'], Icons.block, danger),
-          ]),
-          _Tiles('Using it', [
-            ('Active today', s['active']['day'], Icons.today_rounded, accent),
-            ('Active this week', s['active']['week'], Icons.view_week_rounded, accent),
-            ('Active this month', s['active']['month'], Icons.insights_rounded, accent),
-            ('Messages today', s['messages']['today'], Icons.chat_bubble_outline_rounded, accent),
-            ('Messages in all', s['messages']['total'], Icons.forum_outlined, accent),
-            ('Servers', s['servers'], Icons.dns_rounded, accent),
-            ('Group chats', s['groupChats'], Icons.groups_rounded, accent),
-            ('DMs', s['dms'], Icons.person_rounded, accent),
-          ]),
-          SettingsSection('Sign-ups, last 30 days', [
-            _SignupChart([
-              for (final d in s['signupsPerDay'] as List) (d['day'] as String, (d['count'] as num).toInt()),
-            ]),
-          ]),
-          const GrowthSection(),
-          SettingsSection('Newest accounts', [
-            for (final u in s['newest'] as List)
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.person_outline),
-                title: Text(u['username'] as String),
-                trailing: Text(_ago((u['joinedAt'] as num).toInt()), style: const TextStyle(color: mutedText)),
-              ),
-          ]),
-          const Text(
-            '“Online” is whose app is open now. “Active” is who used Destinova in that time (to within an hour).',
-            style: TextStyle(color: mutedText, fontSize: 12),
-          ),
+          if (error != null)
+            const Text('Refresh failed. Showing the last available figures.', style: TextStyle(color: danger)),
+          StatsDashboard(stats: s),
         ],
       ],
     );
   }
+}
+
+class StatsDashboard extends StatefulWidget {
+  const StatsDashboard({super.key, required this.stats});
+  final Map<String, dynamic> stats;
+
+  @override
+  State<StatsDashboard> createState() => _StatsDashboardState();
+}
+
+enum _Page { overview, growth, server }
+
+class _StatsDashboardState extends State<StatsDashboard> {
+  _Page page = _Page.overview;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.stats;
+    final machine = s['machine'] as Map<String, dynamic>?;
+    final voice = s['voiceServer'] as String?;
+    final warnings = [
+      ...(machine?['warnings'] as List? ?? const []).cast<String>(),
+      if (voice != null && voice != 'ok') 'Voice server unavailable ($voice).',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SegmentedButton<_Page>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: _Page.overview, label: Text('Overview')),
+            ButtonSegment(value: _Page.growth, label: Text('Growth')),
+            ButtonSegment(value: _Page.server, label: Text('Server')),
+          ],
+          selected: {page},
+          onSelectionChanged: (selection) => setState(() => page = selection.single),
+        ),
+        const SizedBox(height: 16),
+        if (warnings.isNotEmpty)
+          SettingsSection('Needs attention', [
+            for (final warning in warnings)
+              ListTile(
+                leading: const Icon(Icons.warning_amber_rounded, color: danger),
+                title: Text(warning),
+                trailing: page == _Page.server ? null : const Icon(Icons.chevron_right),
+                onTap: page == _Page.server ? null : () => setState(() => page = _Page.server),
+              ),
+          ])
+        else if (page != _Page.growth)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Row(
+              children: [
+                Icon(
+                  machine == null || voice == null ? Icons.info_outline : Icons.check_circle_rounded,
+                  size: 18,
+                  color: machine == null || voice == null ? mutedText : speakingGreen,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    machine == null
+                        ? 'Server metrics unavailable'
+                        : voice == null
+                        ? 'Voice status unavailable'
+                        : 'Server healthy',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (page == _Page.overview) ..._overview(s),
+        if (page == _Page.growth) const GrowthSection(),
+        if (page == _Page.server && machine != null) ..._machine(machine, voice),
+      ],
+    );
+  }
+}
+
+List<Widget> _overview(Map<String, dynamic> s) {
+  final users = s['users'];
+  final active = s['active'];
+  return [
+    _Highlights([
+      ('Online', s['online'], Icons.circle, speakingGreen),
+      ('In voice', s['voice']?['people'], Icons.headset_mic_rounded, accent),
+      ('Voice rooms', s['voice']?['rooms'], Icons.graphic_eq_rounded, accent),
+    ]),
+    SettingsSection('User activity', [
+      _Metric('Active users · last 24 hours', active['day']),
+      _Metric('Active users · last 7 days', active['week']),
+      _Metric('Active users · last 30 days', active['month']),
+      const Padding(
+        padding: EdgeInsets.all(14),
+        child: Text(
+          'Online users have the app open. Active users used the app during the period shown, tracked to the nearest hour.',
+          style: TextStyle(color: mutedText, fontSize: 12),
+        ),
+      ),
+    ]),
+    SettingsSection('Accounts', [
+      _Metric('Registered', users['total']),
+      _Metric('Awaiting verification', users['unverified']),
+      _Metric('Suspended', users['suspended']),
+    ]),
+    SettingsSection('Sign-ups', [
+      _Metric('Today (UTC)', users['today']),
+      _Metric('Last 7 days', users['week']),
+      _Metric('Last 30 days', users['month']),
+      if ((s['signupsPerDay'] as List).isNotEmpty)
+        _SignupChart([for (final d in s['signupsPerDay'] as List) (d['day'] as String, (d['count'] as num).toInt())]),
+    ]),
+    SettingsSection('Messages and conversations', [
+      _Metric('Messages today (UTC)', s['messages']['today']),
+      _Metric('All messages', s['messages']['total']),
+      _Metric('Servers', s['servers']),
+      _Metric('Group chats', s['groupChats']),
+      _Metric('Direct chats', s['dms']),
+    ]),
+    SettingsSection('Newest accounts', [
+      for (final u in s['newest'] as List) _Metric(u['username'] as String, _ago((u['joinedAt'] as num).toInt())),
+      if ((s['newest'] as List).isEmpty) const ListTile(title: Text('No accounts yet')),
+    ]),
+  ];
 }
 
 String _bytes(num n) {
@@ -130,141 +217,139 @@ String _duration(int seconds) {
   return '${d.inMinutes} min';
 }
 
-/// The server section: warnings first (or that all is well), then its numbers.
 List<Widget> _machine(Map<String, dynamic> m, String? voiceServer) {
-  final warnings = [
-    ...(m['warnings'] as List? ?? const []).cast<String>(),
-    if (voiceServer != null && voiceServer != 'ok') 'The voice server isn’t working: $voiceServer.',
-  ];
   final traffic = m['traffic'] as Map<String, dynamic>?;
   final speed = m['speed'] as Map<String, dynamic>?;
   final memory = m['memory'] as Map<String, dynamic>;
   final disk = m['disk'] as Map<String, dynamic>?;
-  int percent(num used, num total) => total == 0 ? 0 : (used / total * 100).round();
+  final cpu = (m['cpuMinute'] ?? m['cpu']) as num;
   return [
-    Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: warnings.isEmpty ? cardColor : danger.withValues(alpha: .18),
-        borderRadius: BorderRadius.circular(14),
+    SettingsSection('Resources', [
+      _usage(
+        'CPU',
+        cpu,
+        100,
+        85,
+        detail: m['cpuMinute'] == null
+            ? "${m['cores']} cores · current usage"
+            : "${m['cores']} cores · 1 min average · ${m['cpu']}% now",
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (warnings.isEmpty)
-            const Row(
-              children: [
-                Icon(Icons.check_circle_rounded, color: speakingGreen),
-                SizedBox(width: 10),
-                Expanded(child: Text('Everything looks fine.', style: TextStyle(fontWeight: FontWeight.w600))),
-              ],
-            )
-          else
-            for (final w in warnings)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, color: danger, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(w, style: const TextStyle(fontWeight: FontWeight.w600))),
-                  ],
-                ),
-              ),
-        ],
-      ),
-    ),
-    _Tiles('Server', [
-      if (traffic != null) ...[
-        (
-          'Traffic left this month (${_bytes(traffic['out'] as num)} of ${_bytes(traffic['limit'] as num)} used)',
-          _bytes(((traffic['limit'] as num) - (traffic['out'] as num)).clamp(0, double.infinity)),
-          Icons.data_usage_rounded,
-          accent,
-        ),
-        (
-          'Traffic by the month’s end, at this pace',
-          _bytes(traffic['expected'] as num),
-          Icons.trending_up_rounded,
-          (traffic['expected'] as num) > (traffic['limit'] as num) ? danger : accent,
-        ),
-      ],
-      if (speed != null) ...[
-        ('Sending now (Mbit/s)', speed['outMbps'], Icons.upload_rounded, accent),
-        ('Receiving now (Mbit/s)', speed['inMbps'], Icons.download_rounded, accent),
-      ],
-      // Older servers only send `cpu` (the last 5 seconds).
-      if (m['cpuMinute'] case final num minute)
-        ('Processor, last minute (${m['cores']} cores; now ${m['cpu']}%)', '$minute%', Icons.memory_rounded, minute > 85 ? danger : accent)
-      else
-        ('Processor (${m['cores']} cores)', '${m['cpu']}%', Icons.memory_rounded, (m['cpu'] as num) > 85 ? danger : accent),
+      _usage('Memory', memory['used'], memory['total'], 90),
+      if (disk != null) _usage('Disk', disk['used'], disk['total'], 85),
       if (m['cpuBackground'] case final num background)
-        ('Background work now (videos; gives way to voice)', '$background%', Icons.hourglass_bottom_rounded, accent),
+        _Metric('Background CPU', '$background%', detail: 'Video processing yields to voice'),
       if (m['load'] case [final num one, final num five, final num fifteen])
-        (
-          'Load, 1 / 5 / 15 min (${m['cores']} = all cores busy)',
+        _Metric(
+          'Load average',
           '${_loadText(one)} / ${_loadText(five)} / ${_loadText(fifteen)}',
-          Icons.speed_rounded,
-          five > (m['cores'] as num) ? danger : accent,
+          detail: "1 / 5 / 15 min · ${m['cores']} cores",
+          alert: five > (m['cores'] as num),
         ),
-      (
-        'Memory (${_bytes(memory['used'] as num)} of ${_bytes(memory['total'] as num)})',
-        '${percent(memory['used'] as num, memory['total'] as num)}%',
-        Icons.developer_board_rounded,
-        accent,
-      ),
-      if (disk != null)
-        (
-          'Disk (${_bytes(disk['used'] as num)} of ${_bytes(disk['total'] as num)})',
-          '${percent(disk['used'] as num, disk['total'] as num)}%',
-          Icons.storage_rounded,
-          accent,
-        ),
-      (
+    ]),
+    if (traffic != null || speed != null)
+      SettingsSection('Network', [
+        if (traffic != null) ...[
+          _usage('Monthly traffic used', traffic['out'], traffic['limit'], 80),
+          _Metric(
+            'Remaining this month',
+            _bytes(((traffic['limit'] as num) - (traffic['out'] as num)).clamp(0, double.infinity)),
+          ),
+          _Metric(
+            'Projected month-end usage',
+            _bytes(traffic['expected']),
+            alert: (traffic['expected'] as num) > (traffic['limit'] as num),
+          ),
+        ],
+        if (speed != null) ...[
+          _Metric('Sending', "${speed['outMbps']} Mbit/s"),
+          _Metric('Receiving', "${speed['inMbps']} Mbit/s"),
+        ],
+      ]),
+    SettingsSection('Services', [
+      _Metric(
         'Voice server',
-        voiceServer == 'ok' ? 'OK' : (voiceServer ?? '?'),
-        Icons.graphic_eq_rounded,
-        voiceServer == 'ok' ? speakingGreen : danger,
+        voiceServer == 'ok' ? 'OK' : voiceServer,
+        alert: voiceServer != null && voiceServer != 'ok',
       ),
-      ('Running for (machine)', _duration((m['uptime'] as num).toInt()), Icons.timer_outlined, accent),
-      ('Since the last update', _duration((m['serverUptime'] as num).toInt()), Icons.update_rounded, accent),
+      _Metric('Machine uptime', _duration((m['uptime'] as num).toInt())),
+      _Metric('Since last update', _duration((m['serverUptime'] as num).toInt())),
     ]),
     if (m['programs'] case final List programs when programs.isNotEmpty)
-      _Tiles('Busiest programs now (share of the whole processor)', [
-        for (final p in programs.cast<Map<String, dynamic>>())
-          (_programName(p['name'] as String), '${p['cpu']}%', Icons.apps_rounded, (p['cpu'] as num) > 70 ? danger : accent),
+      SettingsSection('CPU by program · now', [
+        for (final p in programs) _Metric(_programName(p['name']), "${p['cpu']}%", alert: (p['cpu'] as num) > 70),
       ]),
-    // When the processor stayed busy in the last two weeks, and what was busy then (older servers don't send it).
     if (m['busyTimes'] case final List busy when busy.isNotEmpty)
-      _Tiles('Busy times, last two weeks (processor average; busiest programs then)', [
-        for (final b in busy.cast<Map<String, dynamic>>())
-          (
-            _busyLabel(b),
-            '${b['cpu']}%',
-            b['to'] == null ? Icons.warning_amber_rounded : Icons.history_rounded,
-            b['to'] == null ? danger : accent,
-          ),
+      SettingsSection('Average CPU during spikes · last 14 days', [
+        for (final b in busy.cast<Map<String, dynamic>>()) _busyEvent(b),
       ]),
   ];
 }
 
-/// "Dec 11, 23:22 to 23:39 (17 min): Test site server (node) 48%, Voice server (livekit-server) 30%".
-String _busyLabel(Map<String, dynamic> b) {
+Widget _usage(String label, num used, num total, int threshold, {String? detail}) {
+  final ratio = total > 0 ? used / total : null;
+  return _Metric(
+    label,
+    ratio == null ? null : '${(ratio * 100).round()}%',
+    detail: detail ?? '${_bytes(used)} of ${_bytes(total)}',
+    progress: ratio?.clamp(0.0, 1.0).toDouble(),
+    alert: ratio != null && ratio * 100 > threshold,
+  );
+}
+
+class _Metric extends StatelessWidget {
+  const _Metric(this.label, this.value, {this.detail, this.progress, this.alert = false});
+  final String label;
+  final Object? value;
+  final String? detail;
+  final double? progress;
+  final bool alert;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          children: [
+            Text(label),
+            Text(
+              '${value ?? '—'}',
+              textAlign: TextAlign.end,
+              style: TextStyle(fontWeight: FontWeight.w700, color: alert ? danger : null),
+            ),
+          ],
+        ),
+        if (progress != null) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: progress, color: alert ? danger : accent, backgroundColor: Colors.white10),
+        ],
+        if (detail != null) ...[
+          const SizedBox(height: 5),
+          Text(detail!, style: const TextStyle(fontSize: 12, color: mutedText)),
+        ],
+      ],
+    ),
+  );
+}
+
+Widget _busyEvent(Map<String, dynamic> b) {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   String two(int n) => n.toString().padLeft(2, '0');
   final from = DateTime.fromMillisecondsSinceEpoch((b['from'] as num).toInt());
   final toMs = b['to'] as num?;
   final to = toMs == null ? null : DateTime.fromMillisecondsSinceEpoch(toMs.toInt());
   final minutes = (to ?? DateTime.now()).difference(from).inMinutes;
-  final when = '${months[from.month - 1]} ${from.day}, ${two(from.hour)}:${two(from.minute)} '
+  final when =
+      '${months[from.month - 1]} ${from.day}, ${two(from.hour)}:${two(from.minute)} '
       '${to == null ? 'until now' : 'to ${two(to.hour)}:${two(to.minute)}'} ($minutes min)';
   final programs = [
     for (final p in ((b['programs'] as List?) ?? const []).cast<Map<String, dynamic>>().take(3))
       '${_programName(p['name'] as String)} ${p['cpu']}%',
   ];
-  return programs.isEmpty ? when : '$when: ${programs.join(', ')}';
+  return _Metric(when, "${b['cpu']}%", detail: programs.isEmpty ? null : programs.join('\n'), alert: to == null);
 }
 
 String _loadText(num n) => n.toStringAsFixed(n >= 10 ? 0 : 1);
@@ -287,54 +372,40 @@ String _ago(int ms) {
   return '${d.inDays} day${d.inDays == 1 ? '' : 's'} ago';
 }
 
-class _Tiles extends StatelessWidget {
-  const _Tiles(this.title, this.tiles);
-  final String title;
+class _Highlights extends StatelessWidget {
+  const _Highlights(this.tiles);
+
   final List<(String, Object?, IconData, Color)> tiles;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-          child: Text(
-            title,
-            style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600),
-          ),
-        ),
-        LayoutBuilder(
-          builder: (context, box) {
-            final columns = box.maxWidth > 560 ? 3 : 2;
-            final width = (box.maxWidth - 10 * (columns - 1)) / columns;
-            return Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (final (label, value, icon, color) in tiles)
-                  Container(
-                    width: width,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(14)),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(icon, size: 18, color: color),
-                        const SizedBox(height: 8),
-                        Text('$value', style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
-                        Text(label, style: const TextStyle(color: mutedText, fontSize: 12)),
-                      ],
-                    ),
+  Widget build(BuildContext context) => SettingsSection('Right now', [
+    Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (label, value, icon, color) in tiles)
+            Expanded(
+              child: Column(
+                children: [
+                  Icon(icon, size: 18, color: color),
+                  const SizedBox(height: 6),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('${value ?? '—'}', style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
                   ),
-              ],
-            );
-          },
-        ),
-      ],
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: mutedText, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     ),
-  );
+  ]);
 }
 
 /// A bar per day; hover or hold a bar for its date and count.
@@ -348,6 +419,7 @@ class _SignupChart extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
             height: 120,
@@ -374,12 +446,12 @@ class _SignupChart extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
             children: [
               Text(days.first.$1.substring(5), style: const TextStyle(color: mutedText, fontSize: 11)),
-              const Spacer(),
-              Text('most in a day: $most', style: const TextStyle(color: mutedText, fontSize: 11)),
-              const Spacer(),
+              Text('Peak $most', style: const TextStyle(color: mutedText, fontSize: 11)),
               Text('today', style: const TextStyle(color: mutedText, fontSize: 11)),
             ],
           ),

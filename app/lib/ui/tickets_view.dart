@@ -13,7 +13,9 @@ import '../audio_mode.dart';
 import '../chat.dart';
 import '../state.dart';
 import '../updater.dart';
+import '../visible_timer.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 import 'ticket_pictures.dart';
 import 'ticket_settings.dart';
 
@@ -236,6 +238,7 @@ class _TicketsViewState extends State<TicketsView> {
                 ),
               ),
               PopupMenuButton<String>(
+                popUpAnimationStyle: popupMotion(context),
                 tooltip: 'Sort',
                 icon: const Icon(Icons.sort),
                 initialValue: sort,
@@ -701,7 +704,7 @@ class _TicketScreenState extends State<TicketScreen> {
   final reply = TextEditingController();
   final replyPictures = TicketPictureDraft();
   bool sending = false;
-  Timer? _poll;
+  late final VisibleTimer _poll;
 
   Api get api => widget.state.api;
 
@@ -716,12 +719,12 @@ class _TicketScreenState extends State<TicketScreen> {
     loaded = known != null;
     _load();
     // Replies from others show while it's open.
-    _poll = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+    _poll = VisibleTimer(windowShown, const Duration(seconds: 15), _load, refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _poll.dispose();
     reply.dispose();
     replyPictures.dispose();
     super.dispose();
@@ -744,7 +747,7 @@ class _TicketScreenState extends State<TicketScreen> {
       }
     } on ApiException catch (e) {
       if (e.status == 404) {
-        _poll?.cancel();
+        _poll.dispose();
         _tickets.remove(widget.ticketId);
         if (mounted) setState(() => detail = null);
       }
@@ -841,6 +844,7 @@ class _TicketScreenState extends State<TicketScreen> {
         actions: [
           if (ticket != null && (detail!.mine || detail.canManage))
             PopupMenuButton<String>(
+              popUpAnimationStyle: popupMotion(context),
               onSelected: (choice) => switch (choice) {
                 'edit' => _edit(ticket),
                 'delete' => _delete(ticket),
@@ -937,6 +941,7 @@ class _TicketScreenState extends State<TicketScreen> {
                   _Badge(kindName, kindColor, icon: kindIcon),
                   if (detail.canManage)
                     PopupMenuButton<String>(
+                      popUpAnimationStyle: popupMotion(context),
                       tooltip: 'Change status',
                       onSelected: (s) => _do(() => api.changeTicket(ticket.id, status: s)),
                       itemBuilder: (context) => [

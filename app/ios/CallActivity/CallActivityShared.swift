@@ -86,3 +86,46 @@ struct CallLeaveIntent: LiveActivityIntent {
   }
 }
 #endif
+
+// The intent runs in the host app. A session-specific marker lets the ReplayKit
+// process handle the request even when the Flutter screen is suspended.
+enum ReplayRequest {
+  static var container: URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.destinovacall.app")
+  }
+
+  static func current() -> [String: Any]? {
+    guard let file = container?.appendingPathComponent("stream_out_status.json"),
+          let data = try? Data(contentsOf: file),
+          let map = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let state = map["state"] as? String, ["live", "local", "reconnecting"].contains(state),
+          let at = map["at"] as? Double, abs(Date().timeIntervalSince1970 - at) < 10,
+          let info = map["replay"] as? [String: Any], info["failed"] as? Bool != true else { return nil }
+    return info
+  }
+
+  static func save() -> Bool {
+    guard let info = current(), (info["seconds"] as? Int ?? 0) > 0,
+          let id = info["session"] as? String, UUID(uuidString: id) != nil,
+          let url = container?.appendingPathComponent("save-" + id) else { return false }
+    do { try Data().write(to: url, options: .atomic); return true }
+    catch { return false }
+  }
+}
+
+@available(iOS 16.1, *)
+struct ReplayActivityAttributes: ActivityAttributes {
+  struct ContentState: Codable, Hashable { var seconds: Int }
+  let session: String
+}
+
+@available(iOS 17.0, *)
+struct SaveReplayIntent: LiveActivityIntent {
+  static let title: LocalizedStringResource = "Save Destinova Replay"
+  static let openAppWhenRun = false
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    if ReplayRequest.save() { return .result(dialog: "Replay requested") }
+    return .result(dialog: "Start the replay buffer in Destinova first.")
+  }
+}

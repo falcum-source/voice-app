@@ -6,6 +6,25 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Android heat backs off at severe and recovers when the device cools', () {
+    expect([0, 1, 2, 3, 4, 5, 6, 2, 0].map(DeviceHeat.androidLevel), [0, 1, 1, 2, 3, 3, 3, 1, 0]);
+  });
+
+  testWidgets('a hidden status panel wakes once and resumes its interval', (tester) async {
+    final active = ValueNotifier(true);
+    var ticks = 0;
+    final timer = VisibleTimer(active, const Duration(seconds: 15), () => ticks++, refreshOnResume: true);
+    active.value = false;
+    await tester.pump(const Duration(minutes: 5));
+    expect(ticks, 0);
+    active.value = true;
+    expect(ticks, 1);
+    await tester.pump(const Duration(seconds: 15));
+    expect(ticks, 2);
+    timer.dispose();
+    active.dispose();
+  });
+
   test(
     'iPhone microphone drops both DeepFilterNet models only at serious heat',
     () {

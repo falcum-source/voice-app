@@ -24,15 +24,17 @@ const appVersion = String.fromEnvironment('APP_VERSION');
 /// before release numbers (they compared [appVersion], then 0.1.(build)).
 const appBuild = int.fromEnvironment('APP_BUILD');
 
-/// The Microsoft Store's copy (STORE_APP, see the "store" job in build.yml): the Store updates it, so it never runs
-/// the site's installer.
+/// A store's copy (STORE_APP): the Microsoft Store's (the "store" job in build.yml) or Google Play's (the "play" job).
+/// The store updates it, so it never runs the site's installer or downloads the site's APK (Google Play doesn't allow
+/// an app to update itself any other way).
 const storeApp = bool.fromEnvironment('STORE_APP');
 
 bool get canAutoUpdate =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows && appVersion.isNotEmpty && !storeApp;
 
 /// The Android app updates itself too, but in the background, after it has opened.
-bool get canUpdateInBackground => !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty;
+bool get canUpdateInBackground =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty && !storeApp;
 
 /// Windows: whether this is the app's first start in this Windows session (since the computer started or someone
 /// signed in), from the `--session=<sign-in id>:<boot time>` the runner passes (main.cpp). Only then does the app look
@@ -123,3 +125,17 @@ Future<bool> canInstallUpdates() => install.canInstall();
 
 /// Android: opens the setting that allows Destinova to install its updates.
 Future<void> openInstallSettings() => install.openInstallSettings();
+
+/// Android: whether the copy from before the app id changed (com.falcum.destinova) is still on the phone. It installed
+/// this one as its update, so the phone has both.
+Future<bool> oldAndroidAppInstalled() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+  try {
+    return await install.oldAppInstalled();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Android: opens the old copy's App info page, where Uninstall is.
+Future<void> openOldAndroidApp() => install.openOldApp();

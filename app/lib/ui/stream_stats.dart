@@ -8,10 +8,10 @@ import 'dart:async';
 import 'package:livekit_client/livekit_client.dart' show RemoteVideoTrack, VideoTrack;
 import 'package:material_ui/material_ui.dart';
 
-import '../audio_mode.dart' show isIOS;
+import '../audio_mode.dart' show isPhone;
 import '../visible_timer.dart';
 import '../voice.dart';
-import 'window_active.dart' show windowActive;
+import 'window_active.dart' show windowActive, windowShown;
 
 /// Whether stream stats are shown over the streams you watch.
 final streamStatsShown = ValueNotifier<bool>(false);
@@ -45,48 +45,46 @@ class _Box extends StatefulWidget {
 }
 
 class _BoxState extends State<_Box> {
-  Timer? _timer;
-  VisibleTimer? _visible;
+  int _generation = 0;
+  late final _visible = VisibleTimer(
+    isPhone ? windowActive : windowShown,
+    const Duration(seconds: 1),
+    () => unawaited(_read()),
+    initialVisibility: false,
+    onPause: () {
+      _generation++;
+      _before = null;
+      _empty = 0;
+    },
+  );
   Map<String, Object?>? _before;
   List<String> _lines = const ['Reading…'];
   bool _reading = false;
   int _empty = 0;
 
   @override
-  void initState() {
-    super.initState();
-    if (isIOS) {
-      _visible = VisibleTimer(windowActive, const Duration(seconds: 1), () => unawaited(_read()),
-          initialVisibility: false, onPause: () => _before = null);
-      return;
-    }
-    unawaited(_read());
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_read()));
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_visible == null) return;
-    final shown = TickerMode.valuesOf(context).enabled;
-    _visible!.shown = shown;
-    if (shown && windowActive.value && _before == null) unawaited(_read());
+    _visible.shown = TickerMode.valuesOf(context).enabled;
+    if (_visible.running && _before == null) unawaited(_read());
   }
 
   @override
   void dispose() {
-    _visible?.dispose();
-    _timer?.cancel();
+    _visible.dispose();
     super.dispose();
   }
 
   Future<void> _read() async {
-    final receiver = widget.track.receiver;
+    final generation = _generation;
+    final track = widget.track;
+    bool stale() => !mounted || generation != _generation || widget.track != track;
+    final receiver = track.receiver;
     if (receiver == null || _reading) return;
     _reading = true;
     try {
       final reports = await receiver.getStats();
-      final byId = {for (final r in reports) r.id: r};
+      if (stale()) return;
       Map<String, Object?>? found;
       for (final r in reports) {
         if (r.type != 'inbound-rtp') continue;
@@ -96,13 +94,12 @@ class _BoxState extends State<_Box> {
           ..['timestamp'] = _millis(_num(r.values['timestamp']) ?? r.timestamp);
         break;
       }
-      if (!mounted) return;
       if (found == null) {
         // WebRTC lists a stream only once something has come in for it: none after a couple of readings means the
         // voice server sends this app nothing for it.
         if (++_empty < 2) return;
         final arrival = await widget.voice.streamArrival(widget.track);
-        if (!mounted) return;
+        if (stale()) return;
         setState(() {
           _before = null;
           _lines = ['No video arriving (${_empty}s)', ...?arrival?.lines];
@@ -119,7 +116,7 @@ class _BoxState extends State<_Box> {
       }
 
       final ms = delta('timestamp');
-      final codecReport = byId[v['codecId']]?.values;
+      final codecReport = reports.where((r) => r.id == v['codecId']).firstOrNull?.values;
       final mime = codecReport?['mimeType'] as String?;
       final fmtp = codecReport?['sdpFmtpLine'] as String?;
       final decoder = v['decoderImplementation'] as String?;

@@ -1,7 +1,7 @@
 // Styles people pick for their profile card (Settings > Profile): a background behind the card and, for some, a frame
 // around it that glows or slowly turns. Saved by name on the server; a style this app doesn't know shows as Plain.
 import 'dart:math';
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
@@ -9,10 +9,35 @@ import 'package:material_ui/material_ui.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
-/// Something drawn over a card, moving: snow falling, a string of lights twinkling along the top, lightning striking,
-/// smoke drifting up, flames along the bottom, waves along the bottom, a die that rolls each time the card opens, a slot
-/// machine that spins, a royal flush dealt, a roulette wheel spun, bullets shot across the card, or a pixel-art scene
-/// (twinkling stars, drifting clouds and a spinning coin; its blocky border is the Pixel frame).
+part 'card_motifs.dart';
+part 'card_anime.dart';
+
+/// Stable names are also used in saved mixes.
+enum CardTint {
+  red('Red', 0xFFFF3030),
+  orange('Orange', 0xFFFF8037),
+  gold('Gold', 0xFFFFC94A),
+  lime('Lime', 0xFFC6F54C),
+  green('Green', 0xFF5CF0A0),
+  mint('Mint', 0xFF28E2C2),
+  cyan('Cyan', 0xFF36E4FF),
+  blue('Blue', 0xFF5AA8FF),
+  purple('Purple', 0xFFB57BFF),
+  pink('Pink', 0xFFFF6FC8),
+  rose('Rose', 0xFFFF417C),
+  white('Pearl', 0xFFEDE8DE);
+
+  const CardTint(this.label, this.rgb);
+  final String label;
+  final int rgb;
+  Color get color => Color(rgb);
+  Color get flame => switch (this) {
+    purple => const Color(0xFFA54CFF),
+    blue => const Color(0xFF3D8CFF),
+    _ => color,
+  };
+}
+
 enum CardDecor {
   none,
   snow,
@@ -22,19 +47,22 @@ enum CardDecor {
   inksmoke,
   voidorb,
   blaze,
-  waterdragon,
-  firedragon,
-  thunderdragon,
-  glowpurple,
-  glowblue,
-  glowpink,
-  glowgold,
-  glowgreen,
+  dragon,
+  glow,
   sadrain,
   darkflame,
-  darkflamered,
-  darkflamepurple,
-  darkflameblue,
+  aura,
+  seal,
+  wings,
+  vortex,
+  crescent,
+  shards,
+  fox,
+  lotusbloom,
+  eclipse,
+  speedlines,
+  feathers,
+  wisps,
   redglare,
   fire,
   water,
@@ -43,6 +71,26 @@ enum CardDecor {
   cards,
   roulette,
   bullets,
+  meteors,
+  fireflies,
+  blossoms,
+  bubbles,
+  borealis,
+  peaks,
+  synth,
+  stars,
+  koi,
+  jellies,
+  butterflies,
+  leaves,
+  lanterns,
+  hearts,
+  confetti,
+  fireworks,
+  skyline,
+  equalizer,
+  planets,
+  ripples,
   pixels;
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
@@ -56,26 +104,52 @@ enum CardDecor {
 
   /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
   bool get behind => const {
-        fire, water, voidorb, blaze, waterdragon, firedragon, thunderdragon, //
-        glowpurple, glowblue, glowpink, glowgold, glowgreen, darkflame, darkflamered, darkflamepurple, darkflameblue,
-        redglare,
-      }.contains(this);
+    smoke, inksmoke, sadrain, fire, water, voidorb, blaze, dragon, glow, darkflame,
+    aura, seal, wings, vortex, crescent, shards, fox, lotusbloom, eclipse, speedlines, feathers, wisps,
+    koi, jellies, butterflies, leaves, lanterns, hearts, confetti, fireworks, skyline, equalizer, planets, ripples,
+    redglare, meteors, fireflies, blossoms, bubbles, borealis, peaks, synth, stars,
+  }.contains(this);
 
-  /// How many frames its loop has, for an effect that's drawn frame by frame like hand-drawn animation (12 or 8 a
-  /// second); null: it moves smoothly. Such a card is only drawn again when its next frame is due, not on every
-  /// tick of the clock (the flames were drawn 30 times a second for 12 different pictures).
-  int? get steps => switch (this) {
-    blaze || lightning || darkflame || darkflamered || darkflamepurple || darkflameblue => 72,
-    fire || water || inksmoke => _Frame._frames,
+  CardTint? get defaultTint => switch (this) {
+    glow => CardTint.purple,
+    darkflame => CardTint.white,
+    dragon => CardTint.blue,
+    aura => CardTint.blue,
+    seal => CardTint.gold,
+    wings => CardTint.purple,
+    vortex => CardTint.cyan,
+    crescent => CardTint.pink,
+    shards => CardTint.blue,
+    fox => CardTint.red,
+    lotusbloom => CardTint.pink,
+    eclipse => CardTint.orange,
+    speedlines => CardTint.green,
+    feathers => CardTint.white,
+    wisps => CardTint.mint,
     _ => null,
   };
 
-  /// Where its loop is when the clock is at [clock] (0 to 1): the middle of the frame it's on, for one drawn frame
-  /// by frame.
-  double timeAt(double clock) {
-    final steps = this.steps;
-    return steps == null ? clock : (((clock * steps).floor() % steps) + .5) / steps;
+  // Keep the original names for every colour that older apps can display.
+  String savedName(CardTint? choice) {
+    final tint = choice ?? defaultTint;
+    if (tint == null || defaultTint == null) return name;
+    return switch (this) {
+      glow => 'glow${tint.name}',
+      darkflame => tint == CardTint.white ? name : 'darkflame${tint.name}',
+      dragon when tint == CardTint.blue => 'waterdragon',
+      dragon when tint == CardTint.orange => 'firedragon',
+      dragon when tint == CardTint.purple => 'thunderdragon',
+      _ => tint == defaultTint ? name : '$name-${tint.name}',
+    };
   }
+
+  static final _saved = {
+    for (final effect in values)
+      if (effect.defaultTint == null)
+        effect.name: (effect, null)
+      else
+        for (final tone in CardTint.values) effect.savedName(tone): (effect, tone),
+  };
 
   /// The effect whose styles also unlock this one (a hand-drawn take on an effect comes with that effect).
   CardDecor get unlockedBy => this == inksmoke ? smoke : this;
@@ -83,6 +157,27 @@ enum CardDecor {
   /// Its name in the Customise menu.
   String get label => switch (this) {
     none => 'None',
+    meteors => 'Meteors',
+    fireflies => 'Fireflies',
+    blossoms => 'Blossoms',
+    bubbles => 'Bubbles',
+    borealis => 'Polar lights',
+    peaks => 'Moonrise',
+    synth => 'Retro grid',
+    stars => 'Star map',
+    koi => 'Koi pond',
+    jellies => 'Jellyfish',
+    butterflies => 'Butterflies',
+    leaves => 'Autumn leaves',
+    lanterns => 'Sky lanterns',
+    hearts => 'Hearts',
+    confetti => 'Confetti',
+    fireworks => 'Fireworks',
+    skyline => 'City lights',
+    equalizer => 'Equalizer',
+    planets => 'Solar system',
+    ripples => 'Raindrops',
+
     snow => 'Snow',
     lights => 'Fairy lights',
     lightning => 'Lightning',
@@ -90,19 +185,22 @@ enum CardDecor {
     inksmoke => 'Hand-drawn smoke',
     voidorb => 'Purple orb',
     blaze => 'Blazing fire',
-    waterdragon => 'Water dragon',
-    firedragon => 'Fire dragon',
-    thunderdragon => 'Lightning dragon',
-    glowpurple => 'Purple glow',
-    glowblue => 'Blue glow',
-    glowpink => 'Pink glow',
-    glowgold => 'Gold glow',
-    glowgreen => 'Green glow',
+    dragon => 'Dragon',
+    glow => 'Glow',
     sadrain => 'Sad rain',
     darkflame => 'Dark flames',
-    darkflamered => 'Red dark flames',
-    darkflamepurple => 'Purple dark flames',
-    darkflameblue => 'Blue dark flames',
+    aura => 'Spirit aura',
+    seal => 'Arcane seal',
+    wings => 'Astral wings',
+    vortex => 'Vortex',
+    crescent => 'Crescent rush',
+    shards => 'Crystal storm',
+    fox => 'Spirit mask',
+    lotusbloom => 'Lotus bloom',
+    eclipse => 'Solar eclipse',
+    speedlines => 'Flash step',
+    feathers => 'Feathers',
+    wisps => 'Soul lights',
     redglare => 'Red glare',
     fire => 'Flames',
     water => 'Waves',
@@ -142,27 +240,27 @@ enum FrameKind {
   /// Waves running round the edge with foam and bubbles, like the water dragon.
   tide,
 
-  /// A hand-drawn line (its first colour, outlined in its last) that boils from drawing to drawing, like the
-  /// hand-drawn smoke.
-  ink;
-
-  /// How many drawings its loop has, for one drawn frame by frame like hand-drawn animation (see [CardDecor.steps]);
-  /// null: it moves smoothly.
-  int? get steps => switch (this) {
-    darkflame || blaze || crackle => 72,
-    ink => 24,
-    _ => null,
-  };
-
-  /// Where its loop is when the clock is at [clock] (0 to 1).
-  double timeAt(double clock) {
-    final steps = this.steps;
-    return steps == null ? clock : (((clock * steps).floor() % steps) + .5) / steps;
-  }
+  deco,
+  circuit,
+  stitch,
+  orbit,
+  ink,
+  diamonds,
+  pearls,
+  chain,
+  rosettes,
+  beats,
+  chevron,
+  piano,
+  braid,
+  ivy,
+  lotus,
+  frostleaf,
+  sunburst,
 }
 
 class CardStyle {
-  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.edge = FrameKind.line, this.fromBanner = false, this.decor = CardDecor.none});
+  const CardStyle(this.id, this.name, {this.colors, this.frame, this.turning = false, this.glow = false, this.edge = FrameKind.line, this.fromBanner = false, this.decor = CardDecor.none, this.tint});
   final String id;
   final String name;
 
@@ -187,6 +285,7 @@ class CardStyle {
 
   /// Drawn over the card.
   final CardDecor decor;
+  final CardTint? tint;
 
   /// Your own gradient (see [customCardStyle]).
   bool get custom => id == 'custom' || id.startsWith('custom-');
@@ -276,17 +375,17 @@ const _rainbow = [
 const cardStyles = [
   CardStyle('plain', 'Plain'),
   CardStyle('banner', 'Banner colour', fromBanner: true),
-  CardStyle('midnight', 'Midnight', colors: [Color(0xFF1B2140), Color(0xFF07080F)]),
-  CardStyle('sunset', 'Sunset', colors: [Color(0xFF7A2E4A), Color(0xFF2B1236)]),
-  CardStyle('ocean', 'Ocean', colors: [Color(0xFF0E4D64), Color(0xFF0A1A2F)]),
-  CardStyle('forest', 'Forest', colors: [Color(0xFF1E4D2B), Color(0xFF0B1A10)]),
+  CardStyle('midnight', 'Midnight', colors: [Color(0xFF27355C), Color(0xFF161C36), Color(0xFF080B19)]),
+  CardStyle('sunset', 'Sunset', colors: [Color(0xFFA04E43), Color(0xFF772D55), Color(0xFF30153D)]),
+  CardStyle('ocean', 'Ocean', colors: [Color(0xFF16637A), Color(0xFF0B405B), Color(0xFF081B34)]),
+  CardStyle('forest', 'Forest', colors: [Color(0xFF206042), Color(0xFF123E31), Color(0xFF091F1C)]),
   // Your own gradient; this one is only its sample before you pick colours.
   CardStyle('custom', 'Custom gradient', colors: [Color(0xFF5A2F78), Color(0xFF1A0E26)]),
-  CardStyle('sakura', 'Sakura', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFFB7D5), Color(0xFFFFE3EF)]),
+  CardStyle('sakura', 'Sakura', colors: [Color(0xFF6E3550), Color(0xFF26141F)], frame: [Color(0xFFFF9FC7), Color(0xFFFFE3EF), Color(0xFFFF9FC7)]),
   CardStyle(
     'gold',
     'Gold',
-    colors: [Color(0xFF2A2210), Color(0xFF0F0C06)],
+    colors: [Color(0xFF634122), Color(0xFF392517), Color(0xFF1D140E)],
     frame: [Color(0xFFFFE39A), Color(0xFFB8860B), Color(0xFFFFF4CF), Color(0xFFB8860B), Color(0xFFFFE39A)],
     turning: true,
   ),
@@ -294,7 +393,7 @@ const cardStyles = [
     'neon',
     'Neon',
     colors: [Color(0xFF12051F), Color(0xFF05020A)],
-    frame: [Color(0xFF00F0FF), Color(0xFFFF00E5), Color(0xFF00F0FF)],
+    frame: [Color(0xFF4EEAFF), Color(0xFF8975FF), Color(0xFFFF69D2), Color(0xFF8975FF), Color(0xFF4EEAFF)],
     turning: true,
     glow: true,
   ),
@@ -302,7 +401,7 @@ const cardStyles = [
   CardStyle(
     'ember',
     'Ember',
-    colors: [Color(0xFF3A1206), Color(0xFF120503)],
+    colors: [Color(0xFF812D21), Color(0xFF4A161B), Color(0xFF210B12)],
     frame: [Color(0xFFFF4500), Color(0xFFFFB347), Color(0xFFFF4500)],
     turning: true,
     glow: true,
@@ -351,7 +450,7 @@ const cardStyles = [
   CardStyle(
     'aurora',
     'Aurora',
-    colors: [Color(0xFF0B2A2E), Color(0xFF060A14)],
+    colors: [Color(0xFF11615A), Color(0xFF10363F), Color(0xFF11152A)],
     frame: [Color(0xFF3DFFB0), Color(0xFF2FC4FF), Color(0xFFA66BFF), Color(0xFF2FC4FF), Color(0xFF3DFFB0)],
     turning: true,
     glow: true,
@@ -365,7 +464,7 @@ const cardStyles = [
     glow: true,
     decor: CardDecor.lightning,
   ),
-  CardStyle('smoke', 'Smoke', colors: [Color(0xFF3A3A42), Color(0xFF101013)], decor: CardDecor.smoke),
+  CardStyle('smoke', 'Smoke', colors: [Color(0xFF495162), Color(0xFF2A303D), Color(0xFF131721)], decor: CardDecor.smoke),
   CardStyle(
     'inferno',
     'Inferno',
@@ -411,12 +510,60 @@ const cardStyles = [
   CardStyle(
     'pixel',
     'Pixel',
-    colors: [Color(0xFF2E1F66), Color(0xFF0D0A26)],
+    colors: [Color(0xFF49338C), Color(0xFF282060), Color(0xFF0D0A26)],
     frame: [Color(0xFFFF4FA3), Color(0xFF8A5CFF), Color(0xFFFFE066)],
     turning: true,
     edge: FrameKind.pixel,
     decor: CardDecor.pixels,
   ),
+  CardStyle('eclipse', 'Eclipse', colors: [Color(0xFF59295F), Color(0xFF25183E), Color(0xFF08091D)]),
+  CardStyle('ultraviolet', 'Ultraviolet', colors: [Color(0xFF4A36A3), Color(0xFF372164), Color(0xFF140A2C)]),
+  CardStyle('nebula', 'Nebula', colors: [Color(0xFF225B84), Color(0xFF492B75), Color(0xFF200E3B)]),
+  CardStyle('blue-hour', 'Blue hour', colors: [Color(0xFF365E9E), Color(0xFF1B3568), Color(0xFF10172E)]),
+  CardStyle('night-train', 'Night train', colors: [Color(0xFF3D465D), Color(0xFF202940), Color(0xFF090F20)]),
+  CardStyle('oil-slick', 'Oil slick', colors: [Color(0xFF384875), Color(0xFF174952), Color(0xFF2F193C)]),
+  CardStyle('apricot', 'Apricot', colors: [Color(0xFF994D33), Color(0xFF733239), Color(0xFF321831)]),
+  CardStyle('mulberry', 'Mulberry', colors: [Color(0xFF892F62), Color(0xFF561845), Color(0xFF240D2C)]),
+  CardStyle('terracotta', 'Terracotta', colors: [Color(0xFF954735), Color(0xFF612B20), Color(0xFF281313)]),
+  CardStyle('marigold', 'Marigold', colors: [Color(0xFF87551C), Color(0xFF593211), Color(0xFF25170D)]),
+  CardStyle('rosewood', 'Rosewood', colors: [Color(0xFF804451), Color(0xFF562337), Color(0xFF26111C)]),
+  CardStyle('peach-dusk', 'Peach dusk', colors: [Color(0xFF924F59), Color(0xFF593360), Color(0xFF241838)]),
+  CardStyle('lagoon', 'Lagoon', colors: [Color(0xFF006768), Color(0xFF054256), Color(0xFF081C30)]),
+  CardStyle('juniper', 'Juniper', colors: [Color(0xFF386350), Color(0xFF16433C), Color(0xFF0C2323)]),
+  CardStyle('moss', 'Moss', colors: [Color(0xFF546532), Color(0xFF313F22), Color(0xFF121F16)]),
+  CardStyle('glacier', 'Glacier', colors: [Color(0xFF31668C), Color(0xFF20506A), Color(0xFF142D43)]),
+  CardStyle('dunes', 'Dunes', colors: [Color(0xFF775537), Color(0xFF533A2F), Color(0xFF2D1E19)]),
+  CardStyle('deep-sea', 'Deep sea', colors: [Color(0xFF154170), Color(0xFF0E274E), Color(0xFF021222)]),
+  CardStyle('pearl', 'Pearl', colors: [Color(0xFFFFFDF7), Color(0xFFF8F6F2), Color(0xFFEDECF6)]),
+  CardStyle('porcelain', 'Porcelain', colors: [Color(0xFFF9FCFF), Color(0xFFEDF7FF), Color(0xFFE3EFFF)]),
+  CardStyle('mint-milk', 'Mint milk', colors: [Color(0xFFFAFFFA), Color(0xFFE8FBF2), Color(0xFFDEF5EE)]),
+  CardStyle('blush', 'Blush', colors: [Color(0xFFFFF9F9), Color(0xFFFFF1F4), Color(0xFFFFE8EF)]),
+  CardStyle('lilac-mist', 'Lilac mist', colors: [Color(0xFFFCF9FF), Color(0xFFF7F1FF), Color(0xFFEFEAFF)]),
+  CardStyle('lemon-ice', 'Lemon ice', colors: [Color(0xFFFFFDF7), Color(0xFFFFF9DF), Color(0xFFFFF1D7)]),
+  CardStyle('copper', 'Copper', frame: [Color(0xFF9A5139), Color(0xFFFFCA94), Color(0xFFFFF0D3), Color(0xFFFFCA94), Color(0xFF9A5139)], turning: true),
+  CardStyle('moonstone', 'Moonstone', frame: [Color(0xFF7899AA), Color(0xFFDAFCFF), Color(0xFFF4F2FF), Color(0xFFDAFCFF), Color(0xFF7899AA)], turning: true),
+  CardStyle('opal', 'Opal', frame: [Color(0xFF79E5D6), Color(0xFFF6CCFF), Color(0xFFFFF9C2), Color(0xFFF6CCFF), Color(0xFF79E5D6)], turning: true),
+  CardStyle('orchid', 'Orchid', frame: [Color(0xFF854CDE), Color(0xFFF885CF), Color(0xFFFFE1FA), Color(0xFFF885CF), Color(0xFF854CDE)], turning: true),
+  CardStyle('sea-glass', 'Sea glass', frame: [Color(0xFF1B9699), Color(0xFF76ECCA), Color(0xFFDFFFFA), Color(0xFF76ECCA), Color(0xFF1B9699)], turning: true),
+  CardStyle('solar', 'Solar', frame: [Color(0xFFE95753), Color(0xFFFF9849), Color(0xFFFFF2A3), Color(0xFFFF9849), Color(0xFFE95753)], turning: true),
+  CardStyle('black-pearl', 'Black pearl', frame: [Color(0xFF252839), Color(0xFF596581), Color(0xFFB4C4D8), Color(0xFF596581), Color(0xFF252839)], turning: true),
+  CardStyle('amethyst', 'Amethyst', frame: [Color(0xFF5C3BA7), Color(0xFFB695FF), Color(0xFFF2DDFF), Color(0xFFB695FF), Color(0xFF5C3BA7)], turning: true),
+  CardStyle('deco', 'Deco', frame: [Color(0xFFE9BA6B), Color(0xFFFFF1BD)], turning: true, edge: FrameKind.deco),
+  CardStyle('circuit', 'Circuit', frame: [Color(0xFF32DCC0), Color(0xFFD0FFF9)], turning: true, edge: FrameKind.circuit),
+  CardStyle('stitch', 'Stitch', frame: [Color(0xFFF3A2BB), Color(0xFFFFF2E7)], turning: true, edge: FrameKind.stitch),
+  CardStyle('orbit', 'Orbit', frame: [Color(0xFF9694FF), Color(0xFFE0E9FF)], turning: true, edge: FrameKind.orbit),
+  CardStyle('diamonds', 'Diamonds', frame: [Color(0xFF76C7FF), Color(0xFFEBFCFF)], turning: true, edge: FrameKind.diamonds),
+  CardStyle('pearls', 'Pearl strand', frame: [Color(0xFFC8ACF4), Color(0xFFFFFAFC)], turning: true, edge: FrameKind.pearls),
+  CardStyle('chain', 'Chain', frame: [Color(0xFFC48442), Color(0xFFFFF3B5)], turning: true, edge: FrameKind.chain),
+  CardStyle('rosettes', 'Rosettes', frame: [Color(0xFFFF75AD), Color(0xFFFFDB82)], turning: true, edge: FrameKind.rosettes),
+  CardStyle('beats', 'Sound bars', frame: [Color(0xFF20CCAF), Color(0xFFBFFF84)], turning: true, edge: FrameKind.beats),
+  CardStyle('chevron', 'Fast lane', frame: [Color(0xFFFF623B), Color(0xFFFFDB79)], turning: true, edge: FrameKind.chevron),
+  CardStyle('piano', 'Piano keys', frame: [Color(0xFF5B6793), Color(0xFFF4F4FF)], turning: true, edge: FrameKind.piano),
+  CardStyle('braid', 'Braided', frame: [Color(0xFF9082FF), Color(0xFFFF97CC)], turning: true, edge: FrameKind.braid),
+  CardStyle('ivy', 'Ivy', frame: [Color(0xFF40BD88), Color(0xFFB4F588)], turning: true, edge: FrameKind.ivy),
+  CardStyle('lotus', 'Lotus', frame: [Color(0xFFDA79FB), Color(0xFFFEE2FA)], turning: true, edge: FrameKind.lotus),
+  CardStyle('frostleaf', 'Fern', frame: [Color(0xFF51B8D5), Color(0xFFA5FFEE)], turning: true, edge: FrameKind.frostleaf),
+  CardStyle('sunburst', 'Sun rays', frame: [Color(0xFFFF8C36), Color(0xFFFFF69F)], turning: true, edge: FrameKind.sunburst),
   // Frames that go with the newer effects (glows, dark flames, the orb, blazing fire, the dragons, hand-drawn smoke).
   // Only picked as a frame in the Customise menu; they have no background of their own.
   CardStyle('glowedge-purple', 'Purple glow frame', frame: [Color(0xFFB57BFF), Color(0xFFF0E2FF)], turning: true, edge: FrameKind.glow),
@@ -511,7 +658,7 @@ class CardPick {
 /// own), so apps from before this still show it; otherwise as `mix_<colours>_<frame>_<effect>`, which those apps show
 /// as Plain.
 class CardParts {
-  const CardParts({this.colours = 'plain', this.gradient, this.frame, this.decor = CardDecor.none});
+  const CardParts({this.colours = 'plain', this.gradient, this.frame, this.decor = CardDecor.none, this.tint});
 
   /// The id of the style whose background the card has; [customColours] for [gradient].
   final String colours;
@@ -523,6 +670,7 @@ class CardParts {
   final String? frame;
 
   final CardDecor decor;
+  final CardTint? tint;
 
   static const customColours = 'custom';
 
@@ -536,7 +684,34 @@ class CardParts {
     for (final s in cardStyles)
       if (!s.custom && !(s.colors == null && !s.fromBanner && s.frame != null)) s,
   ];
-  static final frames = [for (final s in cardStyles) if (s.frame != null) s];
+  static final frames = [
+    for (final s in cardStyles) if (s.frame != null) s,
+    for (final tint in CardTint.values) ...[
+      if (!cardStyles.any((s) => s.id == 'glowedge-${tint.name}'))
+        CardStyle('glowedge-${tint.name}', '${tint.label} glow frame',
+          frame: [tint.color, Color.lerp(tint.color, Colors.white, .7)!], turning: true, edge: FrameKind.glow),
+      if (tint != CardTint.white && !cardStyles.any((s) => s.id == 'darkedge-${tint.name}'))
+        CardStyle('darkedge-${tint.name}', '${tint.label} dark flame frame',
+          frame: [tint.flame], turning: true, edge: FrameKind.darkflame),
+    ],
+  ];
+
+  static const polished = ['copper', 'moonstone', 'opal', 'orchid', 'sea-glass', 'solar', 'black-pearl', 'amethyst'];
+
+  /// One tile per design. The selected frame still keeps its exact saved ID.
+  String? get frameFamily {
+    if (frame?.startsWith('glowedge-') ?? false) return 'glowedge-purple';
+    if (frame?.startsWith('darkedge-') ?? false) return 'darkedge';
+    if (polished.contains(frame)) return 'copper';
+    return frame;
+  }
+
+  static List<String> frameVariants(String? family) => switch (family) {
+    'glowedge-purple' => [for (final c in CardTint.values) 'glowedge-${c.name}'],
+    'darkedge' => [for (final c in CardTint.values) c == CardTint.white ? 'darkedge' : 'darkedge-${c.name}'],
+    'copper' => polished,
+    _ => const [],
+  };
 
   /// The Colours step of the menu, section by section.
   static const colourGroups = [
@@ -571,6 +746,50 @@ class CardParts {
         CardPick('neon', 'Black'),
       ],
     ),
+    (
+      'After dark',
+      [
+        CardPick('eclipse', 'Eclipse'),
+        CardPick('ultraviolet', 'Ultraviolet'),
+        CardPick('nebula', 'Nebula'),
+        CardPick('blue-hour', 'Blue hour'),
+        CardPick('night-train', 'Night train'),
+        CardPick('oil-slick', 'Oil slick'),
+      ],
+    ),
+    (
+      'Sunlit',
+      [
+        CardPick('apricot', 'Apricot'),
+        CardPick('mulberry', 'Mulberry'),
+        CardPick('terracotta', 'Terracotta'),
+        CardPick('marigold', 'Marigold'),
+        CardPick('rosewood', 'Rosewood'),
+        CardPick('peach-dusk', 'Peach dusk'),
+      ],
+    ),
+    (
+      'Wild places',
+      [
+        CardPick('lagoon', 'Lagoon'),
+        CardPick('juniper', 'Juniper'),
+        CardPick('moss', 'Moss'),
+        CardPick('glacier', 'Glacier'),
+        CardPick('dunes', 'Dunes'),
+        CardPick('deep-sea', 'Deep sea'),
+      ],
+    ),
+    (
+      'Soft light',
+      [
+        CardPick('pearl', 'Pearl'),
+        CardPick('porcelain', 'Porcelain'),
+        CardPick('mint-milk', 'Mint milk'),
+        CardPick('blush', 'Blush'),
+        CardPick('lilac-mist', 'Lilac mist'),
+        CardPick('lemon-ice', 'Lemon ice'),
+      ],
+    ),
   ];
 
   /// The Frame step of the menu, section by section.
@@ -588,25 +807,7 @@ class CardParts {
       ],
     ),
     ('Patterned', [CardPick('candy-cane', 'Candy cane'), CardPick('roulette', 'Red and black'), CardPick('pixel', 'Pixel')]),
-    (
-      'Soft glow',
-      [
-        CardPick('glowedge-purple', 'Soft purple'),
-        CardPick('glowedge-blue', 'Soft blue'),
-        CardPick('glowedge-pink', 'Soft pink'),
-        CardPick('glowedge-gold', 'Soft gold'),
-        CardPick('glowedge-green', 'Soft green'),
-      ],
-    ),
-    (
-      'Dark flames',
-      [
-        CardPick('darkedge', 'Dark flames'),
-        CardPick('darkedge-red', 'Red flames'),
-        CardPick('darkedge-purple', 'Purple flames'),
-        CardPick('darkedge-blue', 'Blue flames'),
-      ],
-    ),
+    ('Colour options', [CardPick('glowedge-purple', 'Soft glow'), CardPick('darkedge', 'Dark flames'), CardPick('copper', 'Polished')]),
     (
       'Elements',
       [
@@ -617,21 +818,57 @@ class CardParts {
       ],
     ),
     ('Hand-drawn', [CardPick('inkedge', 'Ink')]),
+    ('Detail', [CardPick('deco', 'Deco'), CardPick('circuit', 'Circuit'), CardPick('stitch', 'Stitch'), CardPick('orbit', 'Orbit')]),
+    ('Jewellery', [
+      CardPick('diamonds', 'Diamonds'),
+      CardPick('pearls', 'Pearl strand'),
+      CardPick('chain', 'Chain'),
+      CardPick('rosettes', 'Rosettes'),
+    ]),
+    ('Rhythm', [
+      CardPick('beats', 'Sound bars'),
+      CardPick('chevron', 'Fast lane'),
+      CardPick('piano', 'Piano keys'),
+      CardPick('braid', 'Braided'),
+    ]),
+    ('Garden', [
+      CardPick('ivy', 'Ivy'),
+      CardPick('lotus', 'Lotus'),
+      CardPick('frostleaf', 'Fern'),
+      CardPick('sunburst', 'Sun rays'),
+    ]),
   ];
 
   /// The Effect step of the menu, section by section.
   static const effectGroups = [
     ('Nature', [CardDecor.none, CardDecor.snow, CardDecor.lightning, CardDecor.smoke, CardDecor.fire, CardDecor.water]),
+    ('Colour options', [CardDecor.glow, CardDecor.darkflame, CardDecor.dragon]),
+    ('Anime', [
+      CardDecor.aura,
+      CardDecor.seal,
+      CardDecor.wings,
+      CardDecor.vortex,
+      CardDecor.crescent,
+      CardDecor.shards,
+      CardDecor.fox,
+      CardDecor.lotusbloom,
+      CardDecor.eclipse,
+      CardDecor.speedlines,
+      CardDecor.feathers,
+      CardDecor.wisps,
+    ]),
+    ('Night sky', [CardDecor.meteors, CardDecor.stars, CardDecor.borealis, CardDecor.peaks]),
+    ('Drifting', [CardDecor.fireflies, CardDecor.blossoms, CardDecor.bubbles, CardDecor.synth]),
     ('Hand-drawn', [CardDecor.inksmoke]),
     ('Energy', [CardDecor.voidorb, CardDecor.blaze]),
-    ('Dragons', [CardDecor.waterdragon, CardDecor.firedragon, CardDecor.thunderdragon]),
-    ('Glow', [CardDecor.glowpurple, CardDecor.glowblue, CardDecor.glowpink, CardDecor.glowgold, CardDecor.glowgreen]),
-    ('Dark flames', [CardDecor.darkflame, CardDecor.darkflamered, CardDecor.darkflamepurple, CardDecor.darkflameblue]),
     ('Mood', [CardDecor.sadrain, CardDecor.redglare]),
     (
       'Fun and games',
       [CardDecor.lights, CardDecor.dice, CardDecor.slots, CardDecor.cards, CardDecor.roulette, CardDecor.bullets, CardDecor.pixels],
     ),
+    ('Living world', [CardDecor.koi, CardDecor.jellies, CardDecor.butterflies, CardDecor.leaves]),
+    ('Celebration', [CardDecor.lanterns, CardDecor.hearts, CardDecor.confetti, CardDecor.fireworks]),
+    ('After hours', [CardDecor.skyline, CardDecor.equalizer, CardDecor.planets, CardDecor.ripples]),
   ];
 
   /// The backgrounds and the frames the menu leaves out, each with the listed one that looks the same.
@@ -659,16 +896,17 @@ class CardParts {
 
   /// These parts as the menu lists them: a background or a frame it leaves out becomes the one that looks the same.
   CardParts get listed =>
-      CardParts(colours: _sameColours[colours] ?? colours, gradient: gradient, frame: _sameFrames[frame] ?? frame, decor: decor);
+      CardParts(colours: _sameColours[colours] ?? colours, gradient: gradient, frame: _sameFrames[frame] ?? frame, decor: decor, tint: tint);
 
   bool get custom => colours == customColours;
 
-  CardParts copyWith({String? colours, (int, int)? gradient, String? frame, bool noFrame = false, CardDecor? decor}) =>
+  CardParts copyWith({String? colours, (int, int)? gradient, String? frame, bool noFrame = false, CardDecor? decor, CardTint? tint}) =>
       CardParts(
         colours: colours ?? this.colours,
         gradient: gradient ?? this.gradient,
         frame: noFrame ? null : (frame ?? this.frame),
         decor: decor ?? this.decor,
+        tint: tint ?? (decor == null || decor == this.decor ? this.tint : null),
       );
 
   /// The parts of the style saved as [id].
@@ -677,13 +915,15 @@ class CardParts {
     if (id != null && id.startsWith('mix_')) {
       final parts = id.substring(4).split('_');
       if (parts.length == 3) {
+        final (effect, tint) = CardDecor._saved[parts[2]] ?? (CardDecor.none, null);
         final g = customCardColors('custom-${parts[0]}');
         final colours = g != null ? customColours : (backgrounds.any((s) => s.id == parts[0]) ? parts[0] : 'plain');
         return CardParts(
           colours: colours,
           gradient: g,
           frame: frames.any((s) => s.id == parts[1]) ? parts[1] : null,
-          decor: CardDecor.values.firstWhere((d) => d.name == parts[2], orElse: () => CardDecor.none),
+          decor: effect,
+          tint: tint,
         );
       }
       return const CardParts();
@@ -698,13 +938,13 @@ class CardParts {
     final g = gradient ?? defaultCardGradient;
     if (custom) {
       final pair = '${hex(g.$1)}-${hex(g.$2)}';
-      return frame == null && decor == CardDecor.none ? 'custom-$pair' : 'mix_${pair}_${frame ?? 'none'}_${decor.name}';
+      return frame == null && decor == CardDecor.none ? 'custom-$pair' : 'mix_${pair}_${frame ?? 'none'}_${decor.savedName(tint)}';
     }
     for (final s in cardStyles) {
       if (s.custom || s.id != colours) continue;
       if ((s.frame != null ? s.id : null) == frame && s.decor == decor) return s.plain ? null : s.id;
     }
-    return 'mix_${colours}_${frame ?? 'none'}_${decor.name}';
+    return 'mix_${colours}_${frame ?? 'none'}_${decor.savedName(tint)}';
   }
 
   /// The card these parts make.
@@ -722,6 +962,7 @@ class CardParts {
       glow: f?.glow ?? false,
       edge: f?.edge ?? FrameKind.line,
       decor: decor,
+      tint: tint ?? decor.defaultTint,
     );
   }
 }
@@ -750,13 +991,11 @@ class StyledCard extends StatefulWidget {
 }
 
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
-  // The loop (turning frame, snow, lights): a slow clock, not one frame per screen refresh (240 a second on gaming
-  // monitors, each redrawing the blur behind the card). One clock for every card, so the style picker's thirty-odd
-  // samples move on the same ticks instead of each asking for its own frames.
-  static final _turn = SlowClock(const Duration(seconds: 6), effect: true);
+  // One display-synchronised clock for all visible cards.
+  static final _turn = SlowClock(const Duration(seconds: 6), effect: true, displaySync: true);
 
   /// Whether any of the card is inside the list it's in (always true outside one). A card scrolled out of sight
-  /// doesn't follow the clock, so it isn't redrawn 30 times a second for nobody.
+  /// doesn't follow the clock, so it isn't redrawn for nobody.
   bool _onScreen = true;
   ScrollPosition? _scroll;
   bool _checkQueued = false;
@@ -766,7 +1005,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
 
   /// Where an effect behind the card's text is drawn: [CardEffectOver] draws its part of it again over the banner.
-  final _behindKey = GlobalKey();
+  final _behind = _EffectArea();
   int _face = 1;
   int _seed = 0;
 
@@ -790,7 +1029,11 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   @override
   void didUpdateWidget(StyledCard old) {
     super.didUpdateWidget(old);
-    if (widget.style.decor != old.style.decor) _open();
+    if (widget.style.decor != old.style.decor) {
+      _behind.dispose();
+      _open();
+    }
+    _queueCheck();
   }
 
   /// Looks again once the frame is drawn (a scroll can move the list mid-layout, when nothing may be measured).
@@ -823,7 +1066,10 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 
   void _open() {
     final opening = widget.style.decor.opening;
-    if (opening == null) return;
+    if (opening == null) {
+      _roll.stop();
+      return;
+    }
     final random = Random();
     _face = random.nextInt(6) + 1;
     _seed = random.nextInt(1 << 30);
@@ -834,6 +1080,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   @override
   void dispose() {
     _scroll?.removeListener(_queueCheck);
+    _behind.dispose();
     _roll.dispose();
     super.dispose();
   }
@@ -871,16 +1118,12 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
       ),
       child: behind
           ? RepaintBoundary(
-              key: _behindKey,
-              child: AnimatedBuilder(
-                animation: Listenable.merge([if (_onScreen) whileShown(context, _turn)]),
-                builder: (context, child) => CustomPaint(
-                  painter: _Frame(null, 0, glow: false, radius: widget.radius, decor: decor, time: decor.timeAt(_turn.value)),
-                  child: child,
-                ),
-                child: CardEffectScope(
-                  decor: decor,
-                  area: _behindKey,
+              key: _behind.key,
+              child: CustomPaint(
+                painter: _BehindPainter(_behind, (decor, style.tint), widget.radius, light, _onScreen ? whileShown(context, _turn) : null),
+                child: _CardEffectScope(
+                  decor: (decor, style.tint),
+                  area: _behind,
                   radius: widget.radius,
                   moving: _onScreen,
                   outerScroll: _scroll,
@@ -895,45 +1138,138 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
     // it worked out again for every frame.
     final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
-    final body = widget.blur
-        ? ClipRect(
-            child: BackdropFilter(enabled: !solid, filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
-          )
-        : box;
+    final body = ClipRRect(
+      borderRadius: BorderRadius.circular(widget.radius),
+      child: widget.blur && !solid
+          ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)
+          : box,
+    );
     final frame = style.frame;
-    if (frame == null && decor == CardDecor.none) return body;
+    if (frame == null && (decor == CardDecor.none || behind)) return body;
     // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
     // one of them moves (an effect behind the text draws itself, above).
-    final moving = (style.turning && frame != null) || (decor != CardDecor.none && !behind);
-    // Its own layer: a moving card redraws only itself, not the whole page around it.
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: Listenable.merge([if (moving && _onScreen) whileShown(context, _turn), _roll]),
-        builder: (context, child) => CustomPaint(
-          foregroundPainter: _Frame(
-            frame,
-            style.turning ? style.edge.timeAt(_turn.value) : 0,
-            glow: style.glow,
-            edge: style.edge,
-            radius: widget.radius,
-            decor: behind ? CardDecor.none : decor,
-            time: behind ? 0 : decor.timeAt(_turn.value),
-            roll: _roll.value,
-            face: _face,
-            seed: _seed,
+    // Reels can pulse after a win and the wheel keeps spinning. The die
+    // and dealt cards only need the opening controller.
+    final looping = !behind && decor != CardDecor.none && decor != CardDecor.dice && decor != CardDecor.cards;
+    final moving = (style.turning && frame != null) || looping;
+    // Give the painter real space for the halo without enlarging the card or its hit target.
+    final outside = frame != null && (style.glow || (style.edge != FrameKind.line && style.edge != FrameKind.pixel));
+    final margin = outside ? 48.0 : 0.0;
+    return Stack(
+      alignment: Alignment.topLeft,
+      fit: StackFit.passthrough,
+      clipBehavior: Clip.none,
+      children: [
+        body,
+        Positioned.fill(
+          left: -margin,
+          top: -margin,
+          right: -margin,
+          bottom: -margin,
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _LiveFrame(
+                  style, widget.radius, _face, _seed, _roll, margin,
+                  moving && _onScreen ? whileShown(context, _turn) : null,
+                ),
+              ),
+            ),
           ),
-          child: child,
         ),
-        child: body,
-      ),
+      ],
     );
   }
 }
 
+/// Only invalidate paint on a tick. The card contents and widget tree stay put.
+class _LiveFrame extends CustomPainter {
+  _LiveFrame(this.style, this.radius, this.face, this.seed, this.roll, this.margin, Listenable? clock)
+      : super(repaint: Listenable.merge([clock, if (style.decor.opening != null) roll]));
+
+  final CardStyle style;
+  final double radius;
+  final int face;
+  final int seed;
+  final Animation<double> roll;
+  final double margin;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final phase = _StyledCardState._turn.value;
+    _Frame(
+      style.frame, style.turning ? phase : 0,
+      margin: margin,
+      glow: style.glow,
+      edge: style.edge,
+      radius: radius,
+      decor: style.decor.behind ? CardDecor.none : style.decor,
+      time: phase,
+      roll: roll.value,
+      face: face,
+      seed: seed,
+    ).paint(canvas, size);
+  }
+
+  @override
+  bool shouldRepaint(_LiveFrame old) =>
+      style != old.style || radius != old.radius || face != old.face || seed != old.seed || roll != old.roll;
+}
+
+typedef _Effect = (CardDecor, CardTint?);
+
+/// The banner and body share one recording per card. Replaying a clipped
+/// picture also lets the banner scroll without rebuilding the scene.
+class _EffectArea {
+  final key = GlobalKey();
+  Picture? _picture;
+  (Size, _Effect, double, double)? _last;
+
+  void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
+    final next = (size, decor, radius, time);
+    if (_last != next) {
+      final recorder = PictureRecorder();
+      _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time).paint(Canvas(recorder), size);
+      _picture?.dispose();
+      _picture = recorder.endRecording();
+      _last = next;
+    }
+    canvas.drawPicture(_picture!);
+  }
+
+  void dispose() {
+    _picture?.dispose();
+    _picture = null;
+    _last = null;
+  }
+}
+
+class _BehindPainter extends CustomPainter {
+  _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock) : super(repaint: clock);
+  final _EffectArea area;
+  final _Effect decor;
+  final double radius;
+  final bool light;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    area.draw(canvas, size, decor, radius, _StyledCardState._turn.value);
+    // Keep dark text legible even as black flames cross a pale card.
+    // The banner replays the original picture without this wash.
+    if (light) {
+      canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)),
+          Paint()..color = const Color(0x99FFFFFF));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BehindPainter old) =>
+      old.area != area || old.decor != decor || old.radius != radius || old.light != light;
+}
+
 /// Given by a card with an effect behind its text to its contents, for [CardEffectOver].
-class CardEffectScope extends InheritedWidget {
-  const CardEffectScope({
-    super.key,
+class _CardEffectScope extends InheritedWidget {
+  const _CardEffectScope({
     required this.decor,
     required this.area,
     required this.radius,
@@ -941,21 +1277,21 @@ class CardEffectScope extends InheritedWidget {
     this.outerScroll,
     required super.child,
   });
-  final CardDecor decor;
+  final _Effect decor;
 
   /// The list the whole card is in: scrolling it moves the banner and the effect together, so the effect over the
   /// banner needn't be drawn again for it (only for a list inside the card).
   final ScrollPosition? outerScroll;
 
   /// Where the card draws the effect (the whole card).
-  final GlobalKey area;
+  final _EffectArea area;
   final double radius;
 
   /// Whether the effect moves now (the card is in sight).
   final bool moving;
 
   @override
-  bool updateShouldNotify(CardEffectScope old) =>
+  bool updateShouldNotify(_CardEffectScope old) =>
       old.decor != decor || old.area != area || old.radius != radius || old.moving != moving || old.outerScroll != outerScroll;
 }
 
@@ -968,7 +1304,7 @@ class CardEffectOver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scope = context.dependOnInheritedWidgetOfExactType<CardEffectScope>();
+    final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
     return Stack(
       fit: StackFit.passthrough,
@@ -993,8 +1329,8 @@ class CardEffectOver extends StatelessWidget {
 
 class _EffectOver extends LeafRenderObjectWidget {
   const _EffectOver({required this.decor, required this.area, required this.radius, this.clock, this.scroll});
-  final CardDecor decor;
-  final GlobalKey area;
+  final _Effect decor;
+  final _EffectArea area;
   final double radius;
   final SlowClock? clock;
   final Listenable? scroll;
@@ -1016,15 +1352,15 @@ class _EffectOver extends LeafRenderObjectWidget {
 class _RenderEffectOver extends RenderBox {
   _RenderEffectOver(this._decor, this._area, this._radius, this._clock, this._scroll);
 
-  CardDecor _decor;
-  set decor(CardDecor value) {
+  _Effect _decor;
+  set decor(_Effect value) {
     if (value == _decor) return;
     _decor = value;
     markNeedsPaint();
   }
 
-  GlobalKey _area;
-  set area(GlobalKey value) {
+  _EffectArea _area;
+  set area(_EffectArea value) {
     if (value == _area) return;
     _area = value;
     markNeedsPaint();
@@ -1040,9 +1376,9 @@ class _RenderEffectOver extends RenderBox {
   SlowClock? _clock;
   set clock(SlowClock? value) {
     if (value == _clock) return;
-    if (attached) _clock?.removeListener(_tick);
+    if (attached) _clock?.removeListener(markNeedsPaint);
     _clock = value;
-    if (attached) _clock?.addListener(_tick);
+    if (attached) _clock?.addListener(markNeedsPaint);
   }
 
   Listenable? _scroll;
@@ -1053,25 +1389,16 @@ class _RenderEffectOver extends RenderBox {
     if (attached) _scroll?.addListener(markNeedsPaint);
   }
 
-  double get _now => _decor.timeAt(_StyledCardState._turn.value);
-
-  /// Where the effect's loop was when it was last drawn: only drawn again for its next frame ([CardDecor.steps]).
-  double? _drawn;
-
-  void _tick() {
-    if (_now != _drawn) markNeedsPaint();
-  }
-
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _clock?.addListener(_tick);
+    _clock?.addListener(markNeedsPaint);
     _scroll?.addListener(markNeedsPaint);
   }
 
   @override
   void detach() {
-    _clock?.removeListener(_tick);
+    _clock?.removeListener(markNeedsPaint);
     _scroll?.removeListener(markNeedsPaint);
     super.detach();
   }
@@ -1090,8 +1417,8 @@ class _RenderEffectOver extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final time = _drawn = _now;
-    final card = _area.currentContext?.findRenderObject();
+    final time = _StyledCardState._turn.value;
+    final card = _area.key.currentContext?.findRenderObject();
     if (card is! RenderBox || !card.attached || !card.hasSize) return;
     // Where this is on the card.
     final at = MatrixUtils.transformPoint(getTransformTo(card), Offset.zero);
@@ -1099,7 +1426,7 @@ class _RenderEffectOver extends RenderBox {
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
     canvas.clipRect(at & size);
-    _Frame(null, 0, glow: false, radius: _radius, decor: _decor, time: time).paint(canvas, card.size);
+    _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
 }
@@ -1111,9 +1438,11 @@ class _Frame extends CustomPainter {
     this.colors,
     this.turn, {
     required this.glow,
+    this.margin = 0,
     this.edge = FrameKind.line,
     required this.radius,
     this.decor = CardDecor.none,
+    this.tint,
     this.time = 0,
     this.roll = 1,
     this.face = 1,
@@ -1121,10 +1450,14 @@ class _Frame extends CustomPainter {
   });
   final List<Color>? colors;
   final double turn;
+  final double margin;
   final bool glow;
   final FrameKind edge;
   final double radius;
   final CardDecor decor;
+
+  final CardTint? tint;
+  Color get _accent => (tint ?? decor.defaultTint!).color;
 
   /// Where the card's loop is, 0 to 1 (it repeats every few seconds).
   final double time;
@@ -1140,6 +1473,13 @@ class _Frame extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(margin, margin);
+    _paintCard(canvas, Size(size.width - 2 * margin, size.height - 2 * margin));
+    canvas.restore();
+  }
+
+  void _paintCard(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
@@ -1158,32 +1498,31 @@ class _Frame extends CustomPainter {
         _voidOrb(canvas, size);
       case CardDecor.blaze:
         _blaze(canvas, size);
-      case CardDecor.waterdragon:
-        _dragon(canvas, size, _DragonKind.water);
-      case CardDecor.firedragon:
-        _dragon(canvas, size, _DragonKind.fire);
-      case CardDecor.thunderdragon:
-        _dragon(canvas, size, _DragonKind.lightning);
-      case CardDecor.glowpurple:
-        _glowPetals(canvas, size, const Color(0xFFB57BFF));
-      case CardDecor.glowblue:
-        _glowPetals(canvas, size, const Color(0xFF5AA8FF));
-      case CardDecor.glowpink:
-        _glowPetals(canvas, size, const Color(0xFFFF6FC8));
-      case CardDecor.glowgold:
-        _glowPetals(canvas, size, const Color(0xFFFFC94A));
-      case CardDecor.glowgreen:
-        _glowPetals(canvas, size, const Color(0xFF5CF0A0));
+      case CardDecor.dragon:
+        _dragon(canvas, size, switch (tint ?? CardTint.blue) {
+          CardTint.orange || CardTint.red || CardTint.gold || CardTint.rose => _DragonKind.fire,
+          CardTint.purple || CardTint.pink || CardTint.lime || CardTint.white => _DragonKind.lightning,
+          _ => _DragonKind.water,
+        });
+      case CardDecor.glow:
+        _glowPetals(canvas, size, _accent);
       case CardDecor.sadrain:
         _sadRain(canvas, size);
       case CardDecor.darkflame:
-        _darkFlames(canvas, size, const Color(0xFFEDE8DE));
-      case CardDecor.darkflamered:
-        _darkFlames(canvas, size, const Color(0xFFFF3030));
-      case CardDecor.darkflamepurple:
-        _darkFlames(canvas, size, const Color(0xFFA54CFF));
-      case CardDecor.darkflameblue:
-        _darkFlames(canvas, size, const Color(0xFF3D8CFF));
+        _darkFlames(canvas, size, (tint ?? CardTint.white).flame);
+      case CardDecor.aura:
+      case CardDecor.seal:
+      case CardDecor.wings:
+      case CardDecor.vortex:
+      case CardDecor.crescent:
+      case CardDecor.shards:
+      case CardDecor.fox:
+      case CardDecor.lotusbloom:
+      case CardDecor.eclipse:
+      case CardDecor.speedlines:
+      case CardDecor.feathers:
+      case CardDecor.wisps:
+        _anime(canvas, size);
       case CardDecor.redglare:
         _redGlare(canvas, size);
       case CardDecor.fire:
@@ -1202,6 +1541,16 @@ class _Frame extends CustomPainter {
         _bullets(canvas, size);
       case CardDecor.pixels:
         _pixels(canvas, size);
+      case CardDecor.meteors || CardDecor.stars || CardDecor.fireflies || CardDecor.blossoms || CardDecor.bubbles:
+        _drift(canvas, size);
+      case CardDecor.borealis || CardDecor.peaks || CardDecor.synth:
+        _horizon(canvas, size);
+      case CardDecor.koi || CardDecor.jellies || CardDecor.butterflies || CardDecor.leaves:
+        _wildlife(canvas, size);
+      case CardDecor.lanterns || CardDecor.hearts || CardDecor.confetti || CardDecor.fireworks:
+        _celebration(canvas, size);
+      case CardDecor.skyline || CardDecor.equalizer || CardDecor.planets || CardDecor.ripples:
+        _nightlife(canvas, size);
       case CardDecor.none:
         break;
     }
@@ -1214,29 +1563,34 @@ class _Frame extends CustomPainter {
       case FrameKind.pixel:
         _pixelFrame(canvas, size, colors);
         return;
-      default:
-        // Drawn like an effect: kept inside the card's corners.
-        canvas.save();
-        canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
-        switch (edge) {
-          case FrameKind.glow:
-            _glowEdge(canvas, size, colors);
-          case FrameKind.darkflame:
-            _darkFlameEdge(canvas, size, colors);
-          case FrameKind.voidedge:
-            _voidEdge(canvas, size, colors);
-          case FrameKind.blaze:
-            _blazeEdge(canvas, size, colors);
-          case FrameKind.crackle:
-            _crackleEdge(canvas, size, colors);
-          case FrameKind.tide:
-            _tideEdge(canvas, size, colors);
-          case FrameKind.ink:
-            _inkEdge(canvas, size, colors);
-          case FrameKind.line || FrameKind.pixel:
-            break;
-        }
-        canvas.restore();
+      case FrameKind.diamonds || FrameKind.pearls || FrameKind.chain || FrameKind.rosettes:
+      case FrameKind.beats || FrameKind.chevron || FrameKind.piano || FrameKind.braid:
+      case FrameKind.ivy || FrameKind.lotus || FrameKind.frostleaf || FrameKind.sunburst:
+        _motifEdge(canvas, size, colors);
+        return;
+      case FrameKind.deco || FrameKind.circuit || FrameKind.stitch || FrameKind.orbit:
+        _detailEdge(canvas, size, colors);
+        return;
+      case FrameKind.glow:
+        _glowEdge(canvas, size, colors);
+        return;
+      case FrameKind.darkflame:
+        _darkFlameEdge(canvas, size, colors);
+        return;
+      case FrameKind.voidedge:
+        _voidEdge(canvas, size, colors);
+        return;
+      case FrameKind.blaze:
+        _blazeEdge(canvas, size, colors);
+        return;
+      case FrameKind.crackle:
+        _crackleEdge(canvas, size, colors);
+        return;
+      case FrameKind.tide:
+        _tideEdge(canvas, size, colors);
+        return;
+      case FrameKind.ink:
+        _inkEdge(canvas, size, colors);
         return;
     }
     final shader = SweepGradient(
@@ -1245,14 +1599,11 @@ class _Frame extends CustomPainter {
     ).createShader(rect);
     final border = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
     if (glow) {
-      canvas.drawRRect(
-        border.deflate(2),
-        Paint()
-          ..shader = shader
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 6
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-      );
+      // Feather the rim in narrow bands without blurring the whole card.
+      final halo = Paint()..shader = shader..style = PaintingStyle.stroke;
+      for (final (width, alpha) in const [(22.0, 12), (15.0, 19), (10.0, 29), (6.0, 46)]) {
+        canvas.drawRRect(border, halo..strokeWidth = width * _scale(size) + 2..color = Colors.white.withAlpha(alpha));
+      }
     }
     canvas.drawRRect(
       border,
@@ -1263,11 +1614,226 @@ class _Frame extends CustomPainter {
     );
   }
 
+  void _detailEdge(Canvas canvas, Size size, List<Color> colors) {
+    final s = _scale(size);
+    final rect = (Offset.zero & size).deflate(2);
+    final rim = RRect.fromRectAndRadius(rect, Radius.circular(max(0, radius - 2)));
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..color = colors.first;
+    canvas.drawRRect(rim, pen);
+    final dots = Paint()..color = colors.last;
+    if (edge == FrameKind.deco) {
+      canvas.drawRRect(rim.deflate(4 * s), pen..strokeWidth = .8);
+      final rimPoints = _edgePoints(size, 2 + 4 * s, 3);
+      for (final offset in [0.0, .5]) {
+        final (p, _) = _along(rimPoints, (turn + offset) * rimPoints.length);
+        _halo(canvas, p, 5 * s, colors.first);
+        canvas.drawCircle(p, 1 + s, dots);
+      }
+      for (final x in [-1, 1]) {
+        for (final y in [-1, 1]) {
+          canvas.save();
+          canvas.translate(size.width * (1 - x) / 2, size.height * (1 - y) / 2);
+          canvas.scale(x * s, y * s);
+          final motif = Path()
+            ..moveTo(8, 41)
+            ..lineTo(8, 20)
+            ..lineTo(20, 8)
+            ..lineTo(41, 8)
+            ..moveTo(16, 23)
+            ..lineTo(23, 16)
+            ..lineTo(16, 9)
+            ..lineTo(9, 16)
+            ..close();
+          canvas.drawPath(motif, pen..strokeWidth = 2);
+          canvas.drawCircle(const Offset(16, 16), 2 + sin(turn * 4 * pi), dots);
+          canvas.restore();
+        }
+      }
+      return;
+    }
+    final points = _edgePoints(size, 3 + 3 * s, 2);
+    final n = points.length;
+    final stride = edge == FrameKind.stitch ? 6 : 32;
+    final count = max(1, n ~/ stride);
+    for (var i = 0; i < count; i++) {
+      final index = (i * n / count).floor();
+      final (a, normal) = points[index];
+      final (b, _) = points[(index + stride ~/ 2) % n];
+      if (edge == FrameKind.stitch) {
+        canvas.drawLine(
+          a,
+          b,
+          pen
+            ..color = colors.last
+            ..strokeCap = StrokeCap.round,
+        );
+      } else if (edge == FrameKind.circuit) {
+        final tip = b + normal * (5 * s);
+        canvas.drawLine(a, b, pen);
+        canvas.drawLine(b, tip, pen);
+        canvas.drawCircle(tip, 2 * s + .7, dots);
+      } else {
+        canvas.drawCircle(a, 1.2 * s + .6, dots);
+      }
+    }
+    for (var i = 0; i < 3; i++) {
+      final (p, _) = _along(points, (turn + i / 3) * n);
+      _halo(canvas, p, 6 * s, colors.first);
+      canvas.drawCircle(p, (edge == FrameKind.orbit ? 3 : 1.5) * s + .6, dots);
+    }
+  }
+
+  void _drift(Canvas canvas, Size size) {
+    final random = Random(82);
+    final s = _scale(size);
+    final paint = Paint()..strokeCap = StrokeCap.round;
+    final count = (size.longestSide / 17).round().clamp(10, 32);
+    Offset? last;
+    for (var i = 0; i < count; i++) {
+      final x = random.nextDouble(), y = random.nextDouble();
+      final t = (time + y) % 1;
+      final angle = 2 * pi * t;
+      final p = Offset(size.width * x + 12 * s * sin(angle), (size.height + 32 * s) * (1 - t) - 16 * s);
+      final r = (3 + 6 * random.nextDouble()) * s;
+      final fade = sin(pi * t);
+      switch (decor) {
+        case CardDecor.meteors:
+          if (i % 5 == 0) {
+            final head = Offset((1.3 - t * 1.6) * size.width, (.05 + x * .45 + .5 * t) * size.height);
+            final tail = head + Offset(size.width * .28, -size.height * .0875);
+            final trail = Paint()
+              ..strokeWidth = 2 * s
+              ..shader = const LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [Color(0x001DCFFF), Color(0xFFCEFCFF)],
+              ).createShader(Rect.fromPoints(head, tail));
+            canvas.drawLine(tail, head, trail);
+            canvas.drawCircle(head, 2 * s, paint..color = Colors.white);
+            break;
+          }
+          canvas.drawCircle(Offset(x * size.width, y * size.height), 1.4 * s, paint..color = Colors.white.withValues(alpha: fade));
+        case CardDecor.stars:
+          final star = Offset(x * size.width, y * size.height + 4 * s * sin(angle));
+          if (last != null && (star - last).distance < size.width * .55) {
+            canvas.drawLine(
+              last,
+              star,
+              paint
+                ..color = const Color(0x557FBAFF)
+                ..strokeWidth = s,
+            );
+          }
+          last = star;
+          final d = Offset(0, r * fade);
+          paint
+            ..color = const Color(0xFFE0EEFF)
+            ..strokeWidth = s + .5;
+          canvas.drawLine(star - d, star + d, paint);
+          canvas.drawLine(star - Offset(d.dy * .6, 0), star + Offset(d.dy * .6, 0), paint);
+        case CardDecor.fireflies:
+          final at = p + Offset(16 * s * cos(3 * angle), 6 * s * sin(4 * angle));
+          _halo(canvas, at, r, const Color(0xFFC6FF54).withValues(alpha: fade * fade));
+          canvas.drawCircle(at, 1.8 * s, paint..color = const Color(0xFFFFFAC4).withValues(alpha: fade));
+        case CardDecor.bubbles:
+          canvas.drawCircle(
+            p,
+            r,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..color = const Color(0xFF80E9FF).withValues(alpha: fade * .6),
+          );
+          canvas.drawCircle(p - Offset(r * .33, r * .42), r * .18, paint..color = Colors.white.withValues(alpha: fade * .8));
+        case CardDecor.blossoms:
+          canvas.save();
+          canvas.translate(p.dx, size.height - p.dy);
+          canvas.rotate(angle + x * pi);
+          canvas.scale(r, r * (.4 + .6 * cos(angle).abs()));
+          final petal = Path()
+            ..moveTo(0, 1)
+            ..quadraticBezierTo(-1.3, 0, -.2, -1)
+            ..lineTo(0, -.64)
+            ..lineTo(.24, -1)
+            ..quadraticBezierTo(1.2, 0, 0, 1);
+          canvas.drawPath(petal, paint..color = Color.lerp(const Color(0xFFFF8CBD), const Color(0xFFFFE6EE), x)!);
+          canvas.restore();
+        default:
+          break;
+      }
+    }
+  }
+
+  void _horizon(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final phase = time * 2 * pi;
+    if (decor == CardDecor.borealis) {
+      for (var i = 0; i < 3; i++) {
+        final ribbon = Path()..moveTo(0, 0);
+        for (var j = 0; j <= 32; j++) {
+          final x = j / 32;
+          ribbon.lineTo(w * x, h * (.29 + .09 * i + .12 * sin(x * 6 + phase + i) + .04 * cos(x * 13 - phase)));
+        }
+        ribbon.lineTo(w, 0);
+        final tint = const [Color(0x6641FFBD), Color(0x5529CDFF), Color(0x558776FF)][i];
+        canvas.drawPath(
+          ribbon,
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [tint.withValues(alpha: 0), tint],
+            ).createShader(ribbon.getBounds()),
+        );
+      }
+      return;
+    }
+    final grid = decor == CardDecor.synth;
+    final moon = Offset(w * .77, h * .74 + 3 * sin(phase));
+    final r = size.shortestSide * .095;
+    _halo(canvas, moon, r * 1.4, grid ? const Color(0x88FE4DC8) : const Color(0x665B88FB));
+    canvas.drawCircle(
+      moon,
+      r,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: grid ? const [Color(0xFFFFBB54), Color(0xFFFF368B)] : const [Color(0xFFFFFCE1), Color(0xFF91B6FD)],
+        ).createShader(Rect.fromCircle(center: moon, radius: r)),
+    );
+    if (grid) {
+      final line = Paint()
+        ..color = const Color(0x998867FF)
+        ..strokeWidth = 1;
+      for (var x = -6; x <= 6; x++) {
+        canvas.drawLine(Offset(w * (.5 + x * .085), h * .81), Offset(w * (.5 + x * .26), h), line);
+      }
+      for (var j = 0; j < 6; j++) {
+        final t = (j + (time * 3) % 1) / 6;
+        final y = h * (.81 + .19 * t * t);
+        canvas.drawLine(Offset(0, y), Offset(w, y), line);
+      }
+    } else {
+      final random = Random(16);
+      for (var i = 0; i < 3; i++) {
+        final ridge = Path()..moveTo(0, h);
+        for (var j = -1; j <= 13; j++) {
+          ridge.lineTo(w * (j / 12 + .015 * sin(phase + i)), h * (.84 + .065 * i - .14 * random.nextDouble()));
+        }
+        ridge.lineTo(w, h);
+        canvas.drawPath(ridge, Paint()..color = const [Color(0xAD6975BB), Color(0xD1374174), Color(0xF0172043)][i]);
+      }
+    }
+  }
+
   /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump. Soft
   /// round dots moved smoothly on every tick (the original snow: the hand-drawn, stepped flakes looked laggy).
   void _snow(Canvas canvas, Size size) {
-    final scale = (size.width / 360).clamp(.35, 1.4).toDouble();
-    final count = (size.width * size.height / 2600).clamp(10, 90).round();
+    final scale = (size.width / 360).clamp(.65, 1.4).toDouble();
+    final count = (size.width * size.height / 2600).clamp(14, 90).round();
     final random = Random(7);
     final paint = Paint();
     for (var i = 0; i < count; i++) {
@@ -1281,10 +1847,6 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// Hand-drawn effects move in steps (8 a second), not smoothly, and their lines wobble a little each step.
-  static const _frames = 48;
-  int get _frame => (time * _frames).floor() % _frames;
-  double get _stepped => _frame / _frames;
   static const _inkColor = Color(0xFF16101E);
   Paint _inkLine(double width, [double alpha = .85]) => Paint()
     ..color = _inkColor.withValues(alpha: alpha)
@@ -1303,81 +1865,39 @@ class _Frame extends CustomPainter {
     stops: const [0, .25, .5, .75, 1],
   ).createShader(Rect.fromCircle(center: c, radius: radius * 2));
 
-  /// Crackling electricity, anime style: thin jagged blue-white arcs with little branches that snap across the card
-  /// and vanish, a few at a time, redrawn 12 times a second (each frame new arcs), with now and then a bigger burst
-  /// that lights the card up.
+  static void _halo(Canvas canvas, Offset at, double r, Color color) {
+    canvas.drawCircle(at, 2 * r, Paint()..shader = _softDisc(at, r, color));
+  }
+
+  /// Staggered bolts grow and fade, with a stable fork pattern for each strike.
   void _lightning(Canvas canvas, Size size) {
-    final scale = _scale(size);
-    const frames = 72; // 12 a second over the 6-second loop
-    final frame = (time * frames).floor() % frames;
-    final r = Random(frame * 97 + 5);
-    // Bursts: a few frames in a row with many arcs and a flash; otherwise a crackle or two, or a quiet frame.
-    const bursts = [8, 30, 51];
-    final burst = bursts.any((b) => frame >= b && frame < b + 4);
-    final arcs = burst ? 4 + r.nextInt(3) : (r.nextDouble() < .35 ? 0 : 1 + r.nextInt(2));
-    if (burst) {
-      final rect = Offset.zero & size;
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..shader = RadialGradient(
-            colors: [const Color(0xFF8C9BFF).withValues(alpha: .16), const Color(0xFF5B5BFF).withValues(alpha: .05)],
-          ).createShader(rect),
-      );
-    }
-    final glow = Paint()
-      ..color = const Color(0xFF6F7DFF).withValues(alpha: .75)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6 * scale
-      ..strokeJoin = StrokeJoin.miter
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5 * scale);
-    final mid = Paint()
-      ..color = const Color(0xFFB9C4FF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2 * scale
-      ..strokeJoin = StrokeJoin.miter;
-    final core = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = .9 * scale
-      ..strokeJoin = StrokeJoin.miter;
-    final path = Path();
-    // One jagged run: short steps, each kinked sharply to one side or the other; branches split off now and then.
-    void arc(Offset from, double heading, double length, int depth) {
-      path.moveTo(from.dx, from.dy);
-      var at = from, done = 0.0;
-      while (done < length) {
-        final step = (6 + r.nextDouble() * 10) * scale;
-        // Keeps its heading (no curling round), but every step kinks hard to one side or the other.
-        heading += (r.nextDouble() - .5) * .25;
-        final angle = heading + (r.nextDouble() - .5) * 1.3;
-        final kink = (r.nextDouble() - .5) * 10 * scale;
-        at += Offset(cos(angle), sin(angle)) * step + Offset(-sin(angle), cos(angle)) * kink;
+    final s = _scale(size);
+    for (var i = 0; i < 3; i++) {
+      final cycle = time * 12 + i / 3;
+      final t = cycle % 1;
+      final random = Random((cycle.floor() % 12) * 23 + i);
+      final alpha = sin(pi * t);
+      final start = Offset(random.nextDouble() * size.width, random.nextDouble() * size.height);
+      final path = Path()..moveTo(start.dx, start.dy);
+      final d = start.dx < size.width / 2 ? 1 : -1;
+      var at = start;
+      for (var j = 0; j < 20; j++) {
+        final reach = (t * 42 - j).clamp(0.0, 1.0);
+        if (reach == 0) break;
+        at += Offset(d * (.3 + random.nextDouble()) * size.width / 30,
+            (random.nextDouble() - .5) * 30 * s + 3 * s * sin(t * 11 + j)) * reach;
         path.lineTo(at.dx, at.dy);
-        done += step;
-        if (depth < 2 && r.nextDouble() < .16) {
-          final branch = at;
-          arc(branch, heading + (r.nextBool() ? 1 : -1) * (.5 + r.nextDouble() * .7), length * (.2 + r.nextDouble() * .25), depth + 1);
+        if (j % 6 == 3) {
+          path.relativeLineTo(-d * s * 3 * reach, 8 * s * reach);
+          path.relativeLineTo(d * s * 12 * reach, 10 * s * reach);
           path.moveTo(at.dx, at.dy);
         }
       }
-    }
-
-    for (var i = 0; i < arcs; i++) {
-      final from = Offset(r.nextDouble() * size.width, r.nextDouble() * size.height);
-      // Mostly sideways, like it's jumping across.
-      final angle = (r.nextBool() ? 0 : pi) + (r.nextDouble() - .5) * 1.2;
-      arc(from, angle, size.width * (.25 + r.nextDouble() * .4), 0);
-    }
-    canvas.drawPath(path, glow);
-    canvas.drawPath(path, mid);
-    canvas.drawPath(path, core);
-    // Sparks left hanging in the air.
-    final sparks = burst ? 10 : 3;
-    for (var i = 0; i < sparks; i++) {
-      final at = Offset(r.nextDouble() * size.width, r.nextDouble() * size.height);
-      canvas.drawCircle(at, 2.4 * scale, Paint()..color = const Color(0xFF7F8CFF).withValues(alpha: .6)..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale));
-      canvas.drawCircle(at, .9 * scale, Paint()..color = Colors.white);
+      final pen = Paint()..style = PaintingStyle.stroke..strokeJoin = StrokeJoin.round;
+      for (final (width, color) in const [(8, Color(0x484563FF)), (3, Color(0xCF8398FF)), (1, Color(0xFFFFFFFF))]) {
+        canvas.drawPath(path, pen..strokeWidth = width * s..color = color.withValues(alpha: alpha * color.a));
+      }
+      _halo(canvas, at, 6 * s, const Color(0xFF95BAFF).withValues(alpha: alpha));
     }
   }
 
@@ -1435,7 +1955,7 @@ class _Frame extends CustomPainter {
       );
     }
     // A ring pulsing out, twice a loop.
-    // (No blurs in this effect: it's drawn 30 times a second, and its big blurs made scrolling past it lag. A soft
+    // (No blurs in this effect: it's drawn on every display tick, and its big blurs made scrolling past it lag. A soft
     // edge is a wider, fainter stroke under the line, and the glows are gradients.)
     final ring = (time * 2) % 1;
     final ringRadius = radius + ring * 90 * scale;
@@ -1460,15 +1980,13 @@ class _Frame extends CustomPainter {
   }
 
   /// A blazing anime fire: hard-edged, flat-coloured flames in layers (crimson and magenta outside, then orange,
-  /// yellow and a white-hot core) that boil upwards frame by frame, 12 a second, like hand-drawn animation. Heaviest
+  /// yellow and a white-hot core) that boil upwards like hand-drawn animation. Heaviest
   /// along the sides and bottom so the middle (the card's text) stays readable, with glowing out-of-focus dots and
   /// sparks.
   void _blaze(Canvas canvas, Size size) {
     final scale = _scale(size);
     final rect = Offset.zero & size;
-    const frames = 72; // 12 a second over the 6-second loop
-    final frame = (time * frames).floor() % frames;
-    final t = frame / frames;
+    final t = time;
     // A dark red glow rising from the bottom.
     canvas.drawRect(
       rect,
@@ -1545,16 +2063,17 @@ class _Frame extends CustomPainter {
         canvas.drawPath(blob(c + Offset(0, hgt * lift), w * shrink, hgt * shrink, seed + layer), Paint()..color = color);
       }
     }
-    // Sparks: small hard bits flung up, new each frame.
-    final sparks = Random(frame * 41 + 3);
+    // Sparks: small hard bits flung up.
+    final sparks = Random(3);
     for (var i = 0; i < 18; i++) {
       final x = sparks.nextDouble() * size.width;
       final edge = (x / size.width - .5).abs() * 2;
-      final y = size.height * (1 - sparks.nextDouble() * (.3 + .6 * edge));
+      final life = (sparks.nextDouble() + time * 3) % 1;
+      final y = size.height * (1 - life * (.3 + .6 * edge));
       final r = (1 + sparks.nextDouble() * 1.6) * scale;
       canvas.drawRect(
         Rect.fromCenter(center: Offset(x, y), width: r * 1.4, height: r * 2.4),
-        Paint()..color = (sparks.nextBool() ? const Color(0xFFFF9A3A) : const Color(0xFFFF5AC8)).withValues(alpha: .9),
+        Paint()..color = (sparks.nextBool() ? const Color(0xFFFF9A3A) : const Color(0xFFFF5AC8)).withValues(alpha: .9 * sin(life * pi)),
       );
     }
   }
@@ -1564,7 +2083,10 @@ class _Frame extends CustomPainter {
   /// embers or crackles trailing it.
   void _dragon(Canvas canvas, Size size, _DragonKind kind) {
     final scale = _scale(size);
-    final (glowColor, bodyColor, coreColor, eyeColor) = switch (kind) {
+    final original = tint == null || tint == CardTint.blue || tint == CardTint.orange || tint == CardTint.purple;
+    final (glowColor, bodyColor, coreColor, eyeColor) = !original
+        ? (_accent, Color.lerp(_accent, Colors.white, .3)!, Color.lerp(_accent, Colors.white, .88)!, Colors.white)
+        : switch (kind) {
       _DragonKind.water => (const Color(0xFF1E8CFF), const Color(0xFF63CCFF), const Color(0xFFF0FBFF), const Color(0xFF3CFFB4)),
       _DragonKind.fire => (const Color(0xFFFF4A00), const Color(0xFFFF9A2A), const Color(0xFFFFF2B8), const Color(0xFFFFF04A)),
       _DragonKind.lightning => (const Color(0xFF7A62FF), const Color(0xFFB8AAFF), const Color(0xFFFFFFFF), const Color(0xFFFFFFFF)),
@@ -1843,18 +2365,11 @@ class _Frame extends CustomPainter {
           final p = (time * 3 + phase) % 1;
           final idx = (at * points).round().clamp(0, points);
           final from = spine[idx] + Offset((random.nextDouble() - .5) * 20 * scale, -p * 50 * scale);
-          canvas.drawCircle(
-            from,
-            1.6 * scale,
-            Paint()
-              ..color = (random.nextBool() ? coreColor : const Color(0xFFFF6A2A)).withValues(alpha: 1 - p)
-              ..maskFilter = MaskFilter.blur(BlurStyle.normal, .8 * scale),
-          );
+          _halo(canvas, from, 1.6 * scale, (random.nextBool() ? coreColor : glowColor).withValues(alpha: 1 - p));
         }
       case _DragonKind.lightning:
-        // Crackles jumping off the body, new ones 12 times a second.
-        final frame = (time * 72).floor();
-        final r = Random(frame * 37 + 1);
+        // The forks flex as the dragon turns.
+        final r = Random(37);
         final crackle = Path();
         for (var i = 0; i < 4; i++) {
           final idx = r.nextInt(points);
@@ -1862,7 +2377,7 @@ class _Frame extends CustomPainter {
           final out = normals[idx] * (r.nextBool() ? 1 : -1);
           crackle.moveTo(at.dx, at.dy);
           for (var k = 0; k < 5; k++) {
-            at += out * (6 + r.nextDouble() * 6) * scale + Offset(-out.dy, out.dx) * (r.nextDouble() - .5) * 14 * scale;
+            at += out * (6 + r.nextDouble() * 6) * scale + Offset(-out.dy, out.dx) * ((r.nextDouble() - .5) * 14 + 4 * sin(36 * pi * time + i + k)) * scale;
             crackle.lineTo(at.dx, at.dy);
           }
         }
@@ -1909,13 +2424,7 @@ class _Frame extends CustomPainter {
       final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
       final c = Offset(x0 * size.width + sin((time + phase) * 2 * pi) * 10 * scale, y0 * size.height);
       final r = (8 + random.nextDouble() * 12) * scale;
-      canvas.drawCircle(
-        c,
-        r,
-        Paint()
-          ..color = color.withValues(alpha: .14 + .1 * sin((time * 2 + phase) * 2 * pi))
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .4),
-      );
+      _halo(canvas, c, r, color.withValues(alpha: .14 + .1 * sin((time * 2 + phase) * 2 * pi)));
     }
     // Petals: pointed at both ends, turning as they drift up and sideways, flickering a little.
     final count = (size.width * size.height / 3500).clamp(10, 50).round();
@@ -1936,7 +2445,7 @@ class _Frame extends CustomPainter {
         ..quadraticBezierTo(0, -len * squash, len, 0)
         ..quadraticBezierTo(0, len * squash, -len, 0)
         ..close();
-      canvas.drawPath(petal, Paint()..color = color.withValues(alpha: .8 * alpha)..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale));
+      _halo(canvas, Offset.zero, len * .72, color.withValues(alpha: .55 * alpha));
       canvas.drawPath(petal, Paint()..color = light.withValues(alpha: alpha));
       canvas.restore();
     }
@@ -1961,15 +2470,15 @@ class _Frame extends CustomPainter {
     // Clouds.
     for (var i = 0; i < 7; i++) {
       final x0 = random.nextDouble(), y0 = random.nextDouble();
-      final x = ((x0 + time) % 1.3 - .15) * size.width;
+      final x = (((x0 + time) % 1) * 1.8 - .4) * size.width;
       final y = size.height * (.02 + y0 * .22);
       final w = (90 + random.nextDouble() * 80) * scale;
-      canvas.drawOval(
-        Rect.fromCenter(center: Offset(x, y), width: w, height: w * .4),
-        Paint()
-          ..color = Color.lerp(const Color(0xFF2A2C30), const Color(0xFF55595F), random.nextDouble())!.withValues(alpha: .45)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * .2),
-      );
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.scale(1, .48);
+      final grey = Color.lerp(const Color(0xFF202839), const Color(0xFF687C99), random.nextDouble())!;
+      _halo(canvas, Offset.zero, w * .44, grey.withValues(alpha: .46));
+      canvas.restore();
     }
     // Rain: far (faint, short) and near (longer, brighter).
     for (final (count, len, width, alpha, speeds) in [(70, 14.0, .8, .22, 5), (30, 34.0, 1.2, .38, 3)]) {
@@ -2006,9 +2515,7 @@ class _Frame extends CustomPainter {
   /// [haze] (white for the classic look), flickering frame by frame, with flakes of black ash.
   void _darkFlames(Canvas canvas, Size size, Color haze) {
     final scale = _scale(size);
-    const frames = 72; // 12 a second over the 6-second loop
-    final frame = (time * frames).floor() % frames;
-    final t = frame / frames;
+    final t = time;
     // The bright haze behind them, strongest at the sides and bottom.
     for (final side in [0.0, 1.0]) {
       final c = Offset(size.width * side, size.height * .65);
@@ -2057,13 +2564,13 @@ class _Frame extends CustomPainter {
       if (edge < .35) continue; // the middle stays clear
       final tall = size.height * (.35 + .75 * pow(edge, 1.5)) * (.8 + random.nextDouble() * .4);
       final speed = 2 + random.nextInt(2), phase = random.nextDouble();
-      final width = (34 + random.nextDouble() * 22) * scale;
+      final width = (28 + random.nextDouble() * 18) * scale;
       for (var k = 0; k < 4; k++) {
         final h = (k / 4 + t * speed + phase) % 1;
         final y = size.height + 10 * scale - h * tall;
         // They lean inwards as they rise, licking towards the middle.
         final inward = x0 < .5 ? 1 : -1;
-        final x = x0 * size.width + inward * h * 40 * scale + sin((h * 1.3 + phase + t * speed) * 2 * pi) * 18 * scale;
+        final x = x0 * size.width + inward * h * 24 * scale + sin((h * 1.3 + phase + t * speed) * 2 * pi) * 18 * scale;
         final grow = h < .1 ? h / .1 : 1 - (h - .1) / .9 * .8;
         final shape = wisp(Offset(x, y), width * grow * .9, width * 1.1 * grow, c * 17.0 + k);
         all.addPath(shape, Offset.zero);
@@ -2072,14 +2579,15 @@ class _Frame extends CustomPainter {
     // All of them at once: one blur for the soft edge, not one for each flame.
     canvas.drawPath(all, soft);
     canvas.drawPath(all, solid);
-    // Ash: small black flakes drifting up and sideways, new each frame.
-    final ash = Random(frame * 29 + 7);
+    // Ash: small black flakes drifting up and sideways.
+    final ash = Random(7);
     for (var i = 0; i < 16; i++) {
-      final at = Offset(ash.nextDouble() * size.width, ash.nextDouble() * size.height);
+      final at = Offset(ash.nextDouble() * size.width + 9 * scale * sin(i + time * 4 * pi),
+          (ash.nextDouble() - time) % 1 * (size.height + 16 * scale) - 8 * scale);
       final r = (1.5 + ash.nextDouble() * 2.5) * scale;
       canvas.save();
       canvas.translate(at.dx, at.dy);
-      canvas.rotate(ash.nextDouble() * pi);
+      canvas.rotate((ash.nextDouble() + 2 * t) * pi);
       canvas.drawRect(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r), Paint()..color = ink.withValues(alpha: .85));
       canvas.restore();
     }
@@ -2113,26 +2621,14 @@ class _Frame extends CustomPainter {
     void eye(double strength, double grow) {
       if (strength <= 0) return;
       final pulse = .75 + .25 * sin(time * 14 * 2 * pi);
-      canvas.drawCircle(
-        center,
-        44 * scale * grow,
-        Paint()
-          ..color = const Color(0xFFFF1A1A).withValues(alpha: .35 * pulse * strength)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 26 * scale * grow),
-      );
+      _halo(canvas, center, 44 * scale * grow, const Color(0xFFFF1A1A).withValues(alpha: .35 * pulse * strength));
       canvas.drawOval(
         Rect.fromCenter(center: center, width: 190 * scale * grow, height: (5 + 3 * (grow - 1)) * scale),
         Paint()
           ..color = const Color(0xFFFF3030).withValues(alpha: .8 * pulse * strength)
           ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scale),
       );
-      canvas.drawCircle(
-        center,
-        11 * scale * grow,
-        Paint()
-          ..color = const Color(0xFFFF2020).withValues(alpha: strength)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
-      );
+      _halo(canvas, center, 11 * scale * grow, const Color(0xFFFF2020).withValues(alpha: strength));
       canvas.drawCircle(center, 4.5 * scale * grow, Paint()..color = const Color(0xFFFFD6D6).withValues(alpha: strength));
     }
 
@@ -2178,13 +2674,7 @@ class _Frame extends CustomPainter {
       final angle = i / 12 * 2 * pi + random.nextDouble() * .4;
       final dist = reach * (.55 + random.nextDouble() * .4);
       final r = (24 + random.nextDouble() * 24) * scale * (.6 + p);
-      canvas.drawCircle(
-        center + Offset(cos(angle), sin(angle)) * dist,
-        r,
-        Paint()
-          ..color = const Color(0xFF1A0A0C).withValues(alpha: .6 * fadeOut)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .5),
-      );
+      _halo(canvas, center + Offset(cos(angle), sin(angle)) * dist, r, const Color(0xFF1A0A0C).withValues(alpha: .6 * fadeOut));
     }
     // The shockwave.
     if (p < .6) {
@@ -2217,7 +2707,6 @@ class _Frame extends CustomPainter {
       }
     }
     // The fireball: hard-edged layers (dark red, red, orange, white), its edge boiling frame by frame, burning down.
-    final frame = (time * 72).floor();
     final burn = (1 - p * 1.25).clamp(0.0, 1.0);
     if (burn > 0) {
       for (final (color, shrink) in [
@@ -2229,10 +2718,10 @@ class _Frame extends CustomPainter {
         final r = reach * .62 * shrink * (.5 + .5 * burn);
         final ball = Path();
         const steps = 26;
-        final wobble = Random(frame * 13 + (shrink * 100).round());
+        final wobble = Random((shrink * 100).round());
         for (var j = 0; j <= steps; j++) {
           final a = j / steps * 2 * pi;
-          final rr = r * (1 + (wobble.nextDouble() - .5) * .28 + .12 * sin(5 * a + frame * .7));
+          final rr = r * (1 + (wobble.nextDouble() - .5) * .28 + .12 * sin(5 * a + time * 16 * pi));
           final pt = center + Offset(cos(a), sin(a)) * rr;
           j == 0 ? ball.moveTo(pt.dx, pt.dy) : ball.lineTo(pt.dx, pt.dy);
         }
@@ -2262,23 +2751,17 @@ class _Frame extends CustomPainter {
       final y = size.height + r - p * (size.height + r * 2);
       final x = x0 * size.width + sin((p * 1.5 + phase) * 2 * pi) * 18 * scale + p * 16 * scale;
       final alpha = sin(p * pi) * .2;
-      canvas.drawCircle(
-        Offset(x, y),
-        r,
-        Paint()
-          ..color = Color.lerp(const Color(0xFF8C8C96), const Color(0xFFD6D6DE), shade)!.withValues(alpha: alpha)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * .6),
-      );
+      _halo(canvas, Offset(x, y), r, Color.lerp(const Color(0xFF8C8C96), const Color(0xFFD6D6DE), shade)!.withValues(alpha: alpha));
     }
   }
 
 
   /// Cartoon puffs rising from the bottom: little clouds (a few bumps) in flat grey with an ink outline, growing
-  /// and fading as they go, moved frame by frame.
+  /// and fading as they go, moving continuously.
   void _inkSmoke(Canvas canvas, Size size) {
     final scale = _scale(size);
     final random = Random(5);
-    final t = _stepped;
+    final t = time;
     final count = (size.width * size.height / 12000).clamp(5, 18).round();
     for (var i = 0; i < count; i++) {
       final x0 = random.nextDouble(), phase = random.nextDouble(), shade = random.nextDouble();
@@ -2287,12 +2770,16 @@ class _Frame extends CustomPainter {
       final y = size.height + r - p * (size.height + r * 2);
       final x = x0 * size.width + sin((p * 1.5 + phase) * 2 * pi) * 18 * scale + p * 16 * scale;
       final alpha = sin(p * pi);
-      final wobble = Random(_frame * 71 + i);
-      var puff = Path();
-      for (final (dx, dy, k) in [(-.55, .2, .62), (.5, .25, .58), (0.0, -.15, .8), (-.1, .35, .6)]) {
-        final c = Offset(x + dx * r + (wobble.nextDouble() - .5) * 2 * scale, y + dy * r + (wobble.nextDouble() - .5) * 2 * scale);
-        puff = Path.combine(PathOperation.union, puff, Path()..addOval(Rect.fromCircle(center: c, radius: r * k)));
-      }
+      final wobble = .5 + .5 * sin(i + t * 10 * pi);
+      // A single scalloped outline avoids four path unions per puff.
+      final puff = Path()
+        ..moveTo(x - r, y)
+        ..cubicTo(x - r, y - .55 * r, x - .6 * r, y - .6 * r, x - .48 * r, y - .52 * r)
+        ..cubicTo(x - .4 * r, y - (1.1 + wobble * .2) * r, x + .56 * r, y - r, x + .6 * r, y - .34 * r)
+        ..cubicTo(x + 1.4 * r, y - .3 * r, x + 1.2 * r, y + .95 * r, x + .42 * r, y + .7 * r)
+        ..quadraticBezierTo(x, y + 1.2 * r, x - .5 * r, y + .72 * r)
+        ..quadraticBezierTo(x - 1.1 * r, y + .7 * r, x - r, y)
+        ..close();
       canvas.drawPath(
         puff,
         Paint()..color = Color.lerp(const Color(0xFF9A9AA6), const Color(0xFFDCDCE4), shade)!.withValues(alpha: .55 * alpha),
@@ -2302,7 +2789,7 @@ class _Frame extends CustomPainter {
   }
 
   /// Flames licking up from the bottom, drawn like a cartoon: flat colours with an ink outline that "boils" (the
-  /// lines wobble a little from frame to frame, a few frames a second, like hand-drawn animation), and sparks rising.
+  /// lines wobble a little from frame to frame, like hand-drawn animation), and sparks rising.
   void _fire(Canvas canvas, Size size) {
     final scale = _scale(size);
     final glow = Rect.fromLTRB(0, size.height * .6, size.width, size.height);
@@ -2316,13 +2803,11 @@ class _Frame extends CustomPainter {
         ).createShader(glow),
     );
     const yellow = Color(0xFFFFE08A), orange = Color(0xFFFF8A1A), red = Color(0xFFE5401A), ink = _inkColor;
-    // Drawn frame by frame, not smoothly: that's what makes it look hand-drawn. The loop still joins up.
-    final frame = _frame;
-    final t = _stepped;
+    final t = time;
     final random = Random(9);
     final gap = 30 * scale;
     final tongues = (size.width / gap).ceil() + 1;
-    final base = size.height * .15;
+    final base = size.height * (size.height < 100 ? .29 : .15);
     final flames = [
       for (var i = 0; i < tongues; i++)
         (
@@ -2361,7 +2846,7 @@ class _Frame extends CustomPainter {
         final h = base * f.tall * flicker * height;
         final w = gap * .62 * width;
         final sway = sin((t * (f.beat - 1) + f.phase * 2) * 2 * pi) * 4 * scale;
-        final path = tongue(f.x, h, w, sway, f.lean, Random(frame * 977 + i * 31 + (height * 10).round()));
+        final path = tongue(f.x, h, w, sway, f.lean, Random(i * 31 + (height * 10).round()));
         canvas.drawPath(path, fill);
         canvas.drawPath(path, outline);
       }
@@ -2392,12 +2877,12 @@ class _Frame extends CustomPainter {
     }
   }
 
-  /// Cartoon waves along the bottom: flat blue bands with an ink outline along their tops, moved frame by frame,
+  /// Cartoon waves along the bottom: flat blue bands with an ink outline along their tops, moving continuously,
   /// and inked bubbles rising.
   void _water(Canvas canvas, Size size) {
     final scale = _scale(size);
-    final t = _stepped;
-    final wobble = Random(_frame * 17);
+    final t = time;
+    final wobble = Random(17);
     Path wave(double level, double amp, double length, double shift, {bool open = false}) {
       final path = Path();
       for (var x = -4.0; x <= size.width + 8; x += 8) {
@@ -2676,13 +3161,7 @@ class _Frame extends CustomPainter {
     final e = Curves.easeOutCubic.transform(roll);
     final wheel = (time + e * 2) * 2 * pi;
     final n = _wheel.length, step = 2 * pi / n;
-    canvas.drawCircle(
-      c + Offset(0, 2 * scale),
-      radius + 2 * scale,
-      Paint()
-        ..color = Colors.black.withValues(alpha: .5)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scale),
-    );
+    _halo(canvas, c + Offset(0, 2 * scale), radius + 2 * scale, Colors.black.withValues(alpha: .5));
     final rim = Rect.fromCircle(center: c, radius: radius + 2 * scale);
     canvas.drawCircle(
       c,
@@ -2771,7 +3250,7 @@ class _Frame extends CustomPainter {
           if (c == null) continue;
           paint.color = c.withValues(alpha: c.a * alpha);
           final left = at.dx + ((x - width / 2) * squeeze + width / 2) * p;
-          canvas.drawRect(Rect.fromLTWH(left.floorToDouble(), at.dy + y * p, max(1.0, p * squeeze).ceilToDouble(), p), paint);
+          canvas.drawRect(Rect.fromLTWH(left, at.dy + y * p, max(1.0, p * squeeze), p), paint);
         }
       }
     }
@@ -2791,7 +3270,7 @@ class _Frame extends CustomPainter {
       final x0 = clouds.nextDouble();
       final span = size.width + 14 * p;
       final x = ((x0 + time * (i.isEven ? 1 : 2)) % 1) * span - 13 * p;
-      sprite(cloud, Offset(x.roundToDouble(), y.roundToDouble()), cloudColours);
+      sprite(cloud, Offset(x, y), cloudColours);
     }
 
     // Stars: a dot, now and then growing to a cross and back.
@@ -2826,14 +3305,29 @@ class _Frame extends CustomPainter {
     ];
     final coinColours = {'y': const Color(0xFFB8860B), 'Y': const Color(0xFFFFD84D), 'o': const Color(0xFFFFF4B0)};
     final hop = (time * 4) % 1; // four bounces a loop
-    final cx = (time * size.width * 1.2 - 8 * p) % (size.width + 8 * p) - 4 * p;
+    final cx = (time * (size.width + 8 * p) - 8 * p) % (size.width + 8 * p) - 4 * p;
     final cy = size.height - 14 * p - sin(hop * pi) * 6 * p;
     final squeeze = cos(time * 8 * pi).abs();
-    sprite(coin, Offset(cx.roundToDouble(), (cy / p).roundToDouble() * p), coinColours, squeeze: max(.15, squeeze));
+    sprite(coin, Offset(cx, cy), coinColours, squeeze: max(.15, squeeze));
+  }
+
+  // Bounded across cards of different sizes. The rim geometry stays fixed as
+  // sparks, waves and petals move along it.
+  static final _rims = <(Size, double, double, double), List<(Offset, Offset)>>{};
+
+  // Interpolate sub-pixel movement between cached samples of the rim.
+  static (Offset, Offset) _along(List<(Offset, Offset)> points, double index) {
+    final i = index.floor();
+    final (a, u) = points[i % points.length];
+    final (b, v) = points[(i + 1) % points.length];
+    return (Offset.lerp(a, b, index - i)!, Offset.lerp(u, v, index - i)!);
   }
 
   /// Points round the card's edge, [inset] in from it and about [step] apart, each with the way into the card.
   List<(Offset, Offset)> _edgePoints(Size size, double inset, double step) {
+    final key = (size, radius, inset, step);
+    final cached = _rims[key];
+    if (cached != null) return cached;
     final path = Path()
       ..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(inset), Radius.circular(max(0, radius - inset))));
     final center = size.center(Offset.zero);
@@ -2849,7 +3343,8 @@ class _Frame extends CustomPainter {
         points.add((p, inward / max(inward.distance, 1e-6)));
       }
     }
-    return points;
+    if (_rims.length >= 16) _rims.remove(_rims.keys.first);
+    return _rims[key] = points;
   }
 
   /// A flame shape standing on the edge at [base], reaching [length] towards [dir] (a unit vector), [width] wide at
@@ -2884,22 +3379,26 @@ class _Frame extends CustomPainter {
     return d / d.distance;
   }
 
+  // Feather both sides using nested strokes. A blur of the entire card's
+  // bounding box is particularly expensive at high device pixel ratios.
+  static void _rimGlow(Canvas canvas, RRect edge, Color color, double width) {
+    final paint = Paint()..style = PaintingStyle.stroke;
+    for (final (spread, opacity) in const [(4.0, .08), (3.0, .12), (2.1, .16), (1.3, .21), (.6, .28)]) {
+      canvas.drawRRect(edge, paint
+        ..strokeWidth = width * spread
+        ..color = color.withValues(alpha: color.a * opacity));
+    }
+  }
+
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
-  /// out-of-focus lights going round the edge both ways, and petals drifting off it into the card.
+  /// out-of-focus lights going round the edge both ways, and petals drifting across both sides of the border.
   void _glowEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final color = colors.first, light = colors.last;
     final t = turn;
     final pulse = .5 + .5 * sin(t * 3 * 2 * pi);
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(2),
-      Paint()
-        ..color = color.withValues(alpha: .4 + .3 * pulse)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 8 * scale + 3
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 7 * scale + 2),
-    );
+    _rimGlow(canvas, edge, color.withValues(alpha: .4 + .3 * pulse), 8 * scale + 3);
     canvas.drawRRect(
       edge,
       Paint()
@@ -2911,19 +3410,19 @@ class _Frame extends CustomPainter {
     // Lights going round, three one way and two the other.
     for (var i = 0; i < 5; i++) {
       final at = ((i.isEven ? t : -t) + i / 5) % 1;
-      final (p, _) = points[(at * points.length).floor() % points.length];
+      final (p, _) = _along(points, at * points.length);
       final r = (6 + 2.5 * sin((t * 4 + i * .3) * 2 * pi)) * scale + 2;
       canvas.drawCircle(p, r * 2, Paint()..shader = _softDisc(p, r, color.withValues(alpha: .85)));
       canvas.drawCircle(p, 1.4 * scale + .8, Paint()..color = light);
     }
-    // Petals coming off the edge, drifting in and up, turning, fading out.
+    // Petals coming off the edge, drifting up, turning, fading out.
     final random = Random(57);
     final count = (points.length / 14).clamp(8, 30).round();
     for (var i = 0; i < count; i++) {
       final from = random.nextDouble(), phase = random.nextDouble();
       final life = (t * 2 + phase) % 1;
       final (p, inward) = points[(from * points.length).floor()];
-      final at = p + inward * life * 26 * scale + Offset(sin((life + phase) * 2 * pi) * 5 * scale, -life * 12 * scale);
+      final at = p + inward * life * (i.isEven ? 26.0 : -18.0) * scale + Offset(sin((life + phase) * 2 * pi) * 5 * scale, -life * 12 * scale);
       final len = (3 + random.nextDouble() * 3.5) * scale + .8;
       final spin = phase * 2 * pi + life * 2 * pi * (random.nextBool() ? 1 : -1);
       final squash = .35 + .3 * cos(spin * 2).abs();
@@ -2936,7 +3435,7 @@ class _Frame extends CustomPainter {
         ..quadraticBezierTo(0, -len * squash, len, 0)
         ..quadraticBezierTo(0, len * squash, -len, 0)
         ..close();
-      canvas.drawPath(petal, Paint()..color = color.withValues(alpha: .7 * alpha)..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * scale + .5));
+      _halo(canvas, Offset.zero, len * .72, color.withValues(alpha: .55 * alpha));
       canvas.drawPath(petal, Paint()..color = light.withValues(alpha: alpha));
       canvas.restore();
     }
@@ -2944,22 +3443,14 @@ class _Frame extends CustomPainter {
 
   /// The dark flame frame (goes with the Dark flames): a haze of the frame's colour glowing along the inside of the
   /// edge, a black ink border, tattered black flames licking in from it and up (tallest along the bottom), flickering
-  /// 12 times a second, and flakes of black ash.
+  /// and flakes of black ash.
   void _darkFlameEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final haze = colors.first;
     const ink = Color(0xFF0B0A0D);
     final t = turn;
-    final frame = (t * 72).floor() % 72;
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(7 * scale + 2),
-      Paint()
-        ..color = haze.withValues(alpha: .6)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 14 * scale + 4
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 10 * scale + 3),
-    );
+    _rimGlow(canvas, edge, haze.withValues(alpha: .6), 14 * scale + 4);
     final points = _edgePoints(size, 0, 10 * scale + 3);
     final flames = Path();
     for (var i = 0; i < points.length; i++) {
@@ -2967,10 +3458,13 @@ class _Frame extends CustomPainter {
       final r = Random(i * 31 + 7);
       final phase = r.nextDouble();
       final low = p.dy / size.height; // 0 at the top, 1 at the bottom
-      final flicker = .65 + .35 * sin((t * 6 + phase) * 2 * pi) + (Random(frame * 53 + i).nextDouble() - .5) * .3;
+      final flicker = .65 + .35 * sin((t * 6 + phase) * 2 * pi) + sin(24 * pi * t + i) * .15;
       final length = ((9 + 30 * low * low) * scale + 4) * flicker * (.7 + r.nextDouble() * .6);
       final width = (7 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 4 + phase) * 2 * pi);
+      if (i % 3 == 0) {
+        flames.addPath(_tongue(p, _flameWay(-inward, .5), (7 + 10 * flicker) * scale, width * .7, sway), Offset.zero);
+      }
       flames.addPath(_tongue(p, _flameWay(inward, .9), length, width, sway), Offset.zero);
     }
     canvas.drawPath(
@@ -2987,15 +3481,16 @@ class _Frame extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3 * scale + 1.5,
     );
-    // Ash flying off the flames, new each frame.
-    final ash = Random(frame * 29 + 11);
+    // Ash flying off the flames.
+    final ash = Random(11);
     for (var i = 0; i < 10; i++) {
       final (p, inward) = points[ash.nextInt(points.length)];
-      final at = p + inward * (14 + ash.nextDouble() * 22) * scale + Offset(0, -ash.nextDouble() * 10 * scale);
-      final r = (1.2 + ash.nextDouble() * 2) * scale + .4;
+      final life = (t * 3 + ash.nextDouble()) % 1;
+      final at = p + (inward * (16 + ash.nextDouble() * 26) + const Offset(0, -12)) * (scale * life);
+      final r = ((1.2 + ash.nextDouble() * 2) * scale + .4) * sin(life * pi);
       canvas.save();
       canvas.translate(at.dx, at.dy);
-      canvas.rotate(ash.nextDouble() * pi);
+      canvas.rotate((ash.nextDouble() + 2 * t) * pi);
       canvas.drawRect(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r), Paint()..color = ink.withValues(alpha: .85));
       canvas.restore();
     }
@@ -3009,14 +3504,7 @@ class _Frame extends CustomPainter {
     final t = turn;
     final beat = .5 + .5 * sin(t * 6 * 2 * pi); // 6 beats a loop, like the orb
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(4),
-      Paint()
-        ..color = deep.withValues(alpha: .5 + .25 * beat)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 12 * scale + 3
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 9 * scale + 2),
-    );
+    _rimGlow(canvas, edge, deep.withValues(alpha: .5 + .25 * beat), 12 * scale + 3);
     canvas.drawRRect(
       edge,
       Paint()
@@ -3028,14 +3516,14 @@ class _Frame extends CustomPainter {
     final n = points.length;
     // Two pulses going round, a bright head with a fading tail.
     for (var k = 0; k < 2; k++) {
-      final head = ((t * 2 + k / 2) % 1 * n).floor();
+      final head = (t * 2 + k / 2) * n;
       final tail = (n * .18).round();
       for (var j = 0; j < tail; j += 2) {
-        final (p, _) = points[(head - j) % n];
+        final (p, _) = _along(points, head - j);
         final fade = 1 - j / tail;
         canvas.drawCircle(p, (2.6 * fade + .6) * scale + .6, Paint()..color = Color.lerp(mid, core, fade)!.withValues(alpha: fade));
       }
-      final (p, _) = points[head % n];
+      final (p, _) = _along(points, head);
       canvas.drawCircle(p, 18 * scale, Paint()..shader = _softDisc(p, 9 * scale, mid.withValues(alpha: .9)));
     }
     // Streaks racing round just inside the edge.
@@ -3047,7 +3535,7 @@ class _Frame extends CustomPainter {
       final len = (.03 + random.nextDouble() * .04) * n;
       final streak = Path();
       for (var j = 0; j <= 6; j++) {
-        final (p, inward) = points[((at * n) - speed.sign * len * j / 6).floor() % n];
+        final (p, inward) = _along(points, at * n - speed.sign * len * j / 6);
         final q = p + inward * depth;
         j == 0 ? streak.moveTo(q.dx, q.dy) : streak.lineTo(q.dx, q.dy);
       }
@@ -3073,20 +3561,12 @@ class _Frame extends CustomPainter {
 
   /// The blazing frame (goes with Blazing fire and the fire dragon): hard-edged anime flames all round the edge in
   /// flat colour bands (crimson outside, then orange, yellow and a white-hot core), tallest along the bottom, boiling
-  /// 12 times a second, with a warm glow and sparks flung off them.
+  /// with a warm glow and sparks flung off them.
   void _blazeEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final t = turn;
-    final frame = (t * 72).floor() % 72;
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(6 * scale + 2),
-      Paint()
-        ..color = colors[1 % colors.length].withValues(alpha: .45)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 14 * scale + 4
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 10 * scale + 3),
-    );
+    _rimGlow(canvas, edge, colors[1 % colors.length].withValues(alpha: .45), 14 * scale + 4);
     final points = _edgePoints(size, 0, 11 * scale + 3);
     // One path per colour band: each flame again, shorter and thinner, in the next colour.
     const bands = [1.0, .7, .45, .22];
@@ -3096,25 +3576,30 @@ class _Frame extends CustomPainter {
       final r = Random(i * 17 + 3);
       final phase = r.nextDouble();
       final low = p.dy / size.height;
-      final boil = Random(frame * 61 + i).nextDouble();
+      final boil = .5 + .5 * sin(24 * pi * t + i);
       final length = ((10 + 30 * low * low) * scale + 4) * (.75 + .25 * sin((t * 6 + phase) * 2 * pi) + boil * .3) *
           (.7 + r.nextDouble() * .5);
       final width = (7.5 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
       final way = _flameWay(inward, .8);
       for (final (k, f) in bands.indexed) {
+        if (i.isEven) {
+          final reach = (8 + 9 * boil + 4 * sway) * scale;
+          layers[k].addPath(_tongue(p, _flameWay(-inward, .5), reach * f, width * .7 * f, sway), Offset.zero);
+        }
         layers[k].addPath(_tongue(p, way, length * f, width * (.35 + .65 * f), sway), Offset.zero);
       }
     }
     for (final (k, layer) in layers.indexed) {
       canvas.drawPath(layer, Paint()..color = colors[k % colors.length]);
     }
-    // Sparks: small hard bits flung in and up, new each frame.
-    final sparks = Random(frame * 41 + 9);
+    // Sparks: small hard bits flung in and up.
+    final sparks = Random(9);
     for (var i = 0; i < 12; i++) {
       final (p, inward) = points[sparks.nextInt(points.length)];
-      final at = p + inward * (18 + sparks.nextDouble() * 26) * scale + Offset(0, -sparks.nextDouble() * 14 * scale);
-      final s = (1 + sparks.nextDouble() * 1.6) * scale + .4;
+      final life = (t * 3 + sparks.nextDouble()) % 1;
+      final at = p + (inward * (16 + sparks.nextDouble() * 26) + const Offset(0, -12)) * (scale * life);
+      final s = ((1 + sparks.nextDouble() * 1.6) * scale + .4) * sin(life * pi);
       final spark = Path()
         ..moveTo(at.dx, at.dy - s * 1.6)
         ..lineTo(at.dx + s * .6, at.dy)
@@ -3126,41 +3611,33 @@ class _Frame extends CustomPainter {
   }
 
   /// The lightning frame (goes with the lightning dragon): a pale blue edge, glowing, with jagged arcs jumping along
-  /// it and forking into the card, new ones 12 times a second, and every two seconds a burst that lights the whole
+  /// it and forking into the card. A pulse every two seconds lights the whole
   /// edge up.
   void _crackleEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final deep = colors.first, pale = colors[1 % colors.length], white = colors.last;
     final t = turn;
-    final frame = (t * 72).floor() % 72;
-    final burst = frame % 24 < 3;
+    final pulse = .5 + .5 * cos(t * 6 * pi);
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(3),
-      Paint()
-        ..color = deep.withValues(alpha: burst ? .8 : .45)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = (burst ? 14 : 9) * scale + 3
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale + 2),
-    );
+    _rimGlow(canvas, edge, deep.withValues(alpha: .45 + .35 * pulse), (9 + 5 * pulse) * scale + 3);
     canvas.drawRRect(
       edge,
       Paint()
-        ..color = burst ? white : pale.withValues(alpha: .85)
+        ..color = Color.lerp(pale, white, pulse)!
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5 * scale + .8,
     );
     final points = _edgePoints(size, 2, 5 * scale + 2);
     final n = points.length;
-    final r = Random(frame * 97 + 5);
+    final r = Random(97);
     final arcs = Path();
-    final arcCount = burst ? 7 : 2 + r.nextInt(3);
+    const arcCount = 5;
     for (var a = 0; a < arcCount; a++) {
-      final start = r.nextInt(n);
-      final length = 5 + r.nextInt(burst ? 14 : 9);
+      final start = (a / arcCount + t) * n;
+      final length = 5 + r.nextInt(12);
       for (var j = 0; j <= length; j++) {
-        final (p, inward) = points[(start + j) % n];
-        final q = p + inward * (r.nextDouble() * 9 * scale);
+        final (p, inward) = _along(points, start + j);
+        final q = p + inward * ((r.nextDouble() * 14 - 6 + 3 * sin(j + 36 * pi * t)) * scale);
         j == 0 ? arcs.moveTo(q.dx, q.dy) : arcs.lineTo(q.dx, q.dy);
         // Now and then a fork reaching into the card.
         if (j > 0 && j < length && r.nextDouble() < .18) {
@@ -3195,14 +3672,7 @@ class _Frame extends CustomPainter {
     final deep = colors.first, teal = colors[1 % colors.length], foam = colors.last;
     final t = turn;
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
-    canvas.drawRRect(
-      edge.deflate(4),
-      Paint()
-        ..color = teal.withValues(alpha: .35)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 12 * scale + 3
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale + 2),
-    );
+    _rimGlow(canvas, edge, teal.withValues(alpha: .35), 12 * scale + 3);
     final points = _edgePoints(size, 0, 2.5);
     final n = points.length;
     final perimeter = 2 * (size.width + size.height);
@@ -3239,7 +3709,7 @@ class _Frame extends CustomPainter {
     final random = Random(19);
     for (var k = 0; k < waves; k++) {
       final at = ((k + .25 + t * -3) / waves) % 1;
-      final (p, inward) = points[(at * n).floor() % n];
+      final (p, inward) = _along(points, at * n);
       final c = p + inward * (6.5 * scale + 1);
       canvas.drawArc(
         Rect.fromCircle(center: c, radius: 2.6 * scale + .8),
@@ -3267,18 +3737,17 @@ class _Frame extends CustomPainter {
   }
 
   /// The ink frame (goes with the hand-drawn smoke): a cream line outlined in ink, drawn again a little differently
-  /// four times a second so it boils like hand-drawn animation, a sketchy second line inside it, and doodled
+  /// with a continuous wobble, a sketchy second line inside it, and doodled
   /// sparkles at two corners.
   void _inkEdge(Canvas canvas, Size size, List<Color> colors) {
     final scale = _scale(size);
     final paper = colors.first, ink = colors.last;
-    final drawing = (turn * 24).floor() % 4; // four drawings, round and round
     final points = _edgePoints(size, 4 * scale + 2, 14 * scale + 6);
     final n = points.length;
     Path line(int seed, double inset, double wobble) {
       final r = Random(seed);
       final pts = [
-        for (final (p, inward) in points) p + inward * (inset + (r.nextDouble() - .5) * 2 * wobble),
+        for (final (p, inward) in points) p + inward * (inset + sin(2 * pi * (turn * 4 + r.nextDouble())) * wobble),
       ];
       // Smooth through the points: from midpoint to midpoint, each point a control point.
       final path = Path();
@@ -3291,7 +3760,7 @@ class _Frame extends CustomPainter {
       return path..close();
     }
 
-    final main = line(drawing * 7 + 1, 0, 1.3 * scale + .3);
+    final main = line(1, 0, 1.3 * scale + .3);
     canvas.drawPath(
       main,
       Paint()
@@ -3309,13 +3778,13 @@ class _Frame extends CustomPainter {
         ..strokeJoin = StrokeJoin.round,
     );
     // The sketchy line inside: only some of it, broken where the pen lifted.
-    final sketch = line(drawing * 13 + 5, 5 * scale + 1.5, 1.8 * scale + .3);
+    final sketch = line(5, 5 * scale + 1.5, 1.8 * scale + .3);
     final pen = Paint()
       ..color = paper.withValues(alpha: .7)
       ..style = PaintingStyle.stroke
       ..strokeWidth = .9 * scale + .4
       ..strokeCap = StrokeCap.round;
-    final gaps = Random(drawing * 3 + 2);
+    final gaps = Random(2);
     for (final metric in sketch.computeMetrics()) {
       var at = 0.0;
       while (at < metric.length) {
@@ -3326,10 +3795,10 @@ class _Frame extends CustomPainter {
     }
     // Doodled sparkles at the top left and bottom right, outlined in ink.
     for (final (i, corner) in [Offset(size.width * 0, 0), Offset(size.width, size.height)].indexed) {
-      final r = Random(drawing * 11 + i);
+      final r = Random(i);
       final inward = Offset(corner.dx == 0 ? 1 : -1, corner.dy == 0 ? 1 : -1);
       final c = corner + inward * (radius * .55 + 10 * scale + 3) + Offset(r.nextDouble() - .5, r.nextDouble() - .5) * 1.5 * scale;
-      final big = (7 + r.nextDouble() * 1.5) * scale + 2, small = big * .3;
+      final big = (7 + sin(turn * 8 * pi + i) * 1.5) * scale + 2, small = big * .3;
       final star = Path();
       for (var k = 0; k < 8; k++) {
         final a = k * pi / 4 + (r.nextDouble() - .5) * .15;
@@ -3358,6 +3827,10 @@ class _Frame extends CustomPainter {
     final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
     bool inside(double x, double y) => rrect.contains(Offset(x + p / 2, y + p / 2));
     final outer = colors.first, inner = colors[1 % colors.length], shine = colors.last;
+    final lights = [
+      for (var i = 0; i < 6; i++)
+        Color.lerp(outer, shine, max(0.0, 1 - ((i - turn * 24 + 3) % 6 - 3).abs()))!,
+    ];
     final band = radius + 3 * p;
     final cols = (size.width / p).ceil(), rows = (size.height / p).ceil();
     for (var gy = 0; gy < rows; gy++) {
@@ -3374,8 +3847,7 @@ class _Frame extends CustomPainter {
             !inside(x - step, y) || !inside(x + step, y) || !inside(x, y - step) || !inside(x, y + step);
         if (edge(p)) {
           // A light block every few, running round the border like marquee lights.
-          final lit = ((gx + gy) - (time * 24).floor()) % 6 == 0;
-          paint.color = lit ? shine : outer;
+          paint.color = lights[(gx + gy) % 6];
         } else if (edge(2 * p)) {
           paint.color = inner.withValues(alpha: .85);
         } else {
@@ -3412,13 +3884,7 @@ class _Frame extends CustomPainter {
         final alpha = age < 2.5 ? 1.0 : (1 - (age - 2.5)).clamp(0.0, 1.0);
         if (alpha > 0) {
           final hole = Offset(xAt(distance), y);
-          canvas.drawCircle(
-            hole,
-            5 * scale,
-            Paint()
-              ..color = Colors.black.withValues(alpha: .35 * alpha)
-              ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scale),
-          );
+          _halo(canvas, hole, 5 * scale, Colors.black.withValues(alpha: .35 * alpha));
           final crack = Paint()
             ..color = Colors.white.withValues(alpha: .35 * alpha)
             ..strokeWidth = .8 * scale
@@ -3475,13 +3941,7 @@ class _Frame extends CustomPainter {
       if (t < .08) {
         final alpha = 1 - t / .08;
         final muzzle = Offset(edge, y);
-        canvas.drawCircle(
-          muzzle,
-          14 * scale,
-          Paint()
-            ..color = const Color(0xFFFF8A1A).withValues(alpha: .6 * alpha)
-            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * scale),
-        );
+        _halo(canvas, muzzle, 14 * scale, const Color(0xFFFF8A1A).withValues(alpha: .6 * alpha));
         final flash = Path();
         for (var i = 0; i < 5; i++) {
           final a = (i - 2) * .45;
@@ -3539,13 +3999,7 @@ class _Frame extends CustomPainter {
       final at = Offset(x, wireY(x) + 5 * scale);
       final color = _bulbs[i % _bulbs.length];
       final bright = .55 + .45 * (.5 + .5 * sin((time * 3 + i * .37) * 2 * pi));
-      canvas.drawCircle(
-        at,
-        9 * scale,
-        Paint()
-          ..color = color.withValues(alpha: .45 * bright)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6 * scale),
-      );
+      _halo(canvas, at, 9 * scale, color.withValues(alpha: .45 * bright));
       canvas.drawRRect(
         RRect.fromRectAndRadius(Rect.fromCenter(center: at, width: 5.5 * scale, height: 8 * scale), Radius.circular(3 * scale)),
         Paint()..color = Color.lerp(color.withValues(alpha: 1), Colors.white, .25 * bright)!.withValues(alpha: .6 + .4 * bright),
@@ -3555,6 +4009,9 @@ class _Frame extends CustomPainter {
 
   @override
   bool shouldRepaint(_Frame old) =>
+      old.margin != margin ||
+      old.radius != radius ||
+      old.tint != tint ||
       old.turn != turn ||
       old.time != time ||
       old.roll != roll ||
@@ -3568,7 +4025,16 @@ class _Frame extends CustomPainter {
 
 /// A small sample of a style, to pick it by.
 class CardStyleSample extends StatelessWidget {
-  const CardStyleSample({super.key, required this.style, required this.banner, required this.selected, required this.onTap, this.label});
+  const CardStyleSample({
+    super.key,
+    required this.style,
+    required this.banner,
+    required this.selected,
+    required this.onTap,
+    this.label,
+    this.still = false,
+  });
+  final bool still;
   final CardStyle style;
 
   /// Shown under it instead of the style's name.
@@ -3576,6 +4042,66 @@ class CardStyleSample extends StatelessWidget {
   final Color banner;
   final bool selected;
   final VoidCallback onTap;
+
+  // One representative frame. Paint over the mock banner in a single pass.
+  Widget _still() {
+    final colors = style.background(banner);
+    final phase = switch (style.decor) {
+      CardDecor.dragon => .43,
+      _ => .12,
+    };
+    return RepaintBoundary(
+      child: CustomPaint(
+        foregroundPainter: _Frame(
+          style.frame,
+          style.turning ? phase : 0,
+          glow: style.glow,
+          edge: style.edge,
+          radius: 10,
+          decor: style.decor,
+          tint: style.tint,
+          time: phase,
+          face: 5,
+        ),
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            color: colors == null ? panelColor : null,
+            gradient: colors == null ? null : LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(top: 0, left: 0, right: 0, height: 19, child: ColoredBox(color: banner)),
+              Positioned(
+                left: 9,
+                top: 12,
+                child: CircleAvatar(
+                  radius: 8,
+                  backgroundColor: style.top(banner),
+                  child: const CircleAvatar(radius: 6, backgroundColor: Colors.white54),
+                ),
+              ),
+              for (final (y, width) in const [(33.0, 44.0), (43.0, 27.0)])
+                Positioned(
+                  left: 10,
+                  top: y,
+                  width: width,
+                  height: 4,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(2),
+                      color: style.light(banner) ? Colors.black26 : Colors.white30,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -3591,35 +4117,64 @@ class CardStyleSample extends StatelessWidget {
           children: [
             Container(
               height: 64,
+              // Leave space for the outer glow within each tile so it stays clear of neighbouring options.
+              padding: const EdgeInsets.all(5),
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: selected ? accent : Colors.white12, width: selected ? 2.5 : 1),
               ),
-              child: StyledCard(
-                style: style,
-                banner: banner,
-                radius: 10,
-                blur: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    CardEffectOver(child: Container(height: 22, color: banner)),
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Container(
-                        height: 8,
-                        decoration: BoxDecoration(color: style.box(banner), borderRadius: BorderRadius.circular(4)),
+              child: still
+                  ? Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _still(),
+                        if (selected)
+                          Positioned(
+                            right: 6,
+                            bottom: 6,
+                            child: CircleAvatar(
+                              radius: 9,
+                              backgroundColor: accent,
+                              child: const Icon(Icons.check, size: 14, color: Colors.white),
+                            ),
+                          ),
+                      ],
+                    )
+                  : StyledCard(
+                      style: style,
+                      banner: banner,
+                      radius: 10,
+                      blur: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          CardEffectOver(child: Container(height: 18, color: banner)),
+                          const SizedBox(height: 5),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Container(
+                              height: 8,
+                              decoration: BoxDecoration(color: style.box(banner), borderRadius: BorderRadius.circular(4)),
+                            ),
+                          ),
+                          if (selected)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Icon(Icons.check, size: 14, color: accent),
+                            ),
+                        ],
                       ),
                     ),
-                    if (selected) Padding(padding: const EdgeInsets.only(top: 4), child: Icon(Icons.check, size: 14, color: accent)),
-                  ],
-                ),
-              ),
             ),
             const SizedBox(height: 4),
-            Text(label ?? style.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            Text(
+              label ?? style.name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
           ],
         ),
       ),

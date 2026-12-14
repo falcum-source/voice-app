@@ -10,9 +10,11 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'pictures.dart';
 import 'video_poster.dart';
+import 'upload_session.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -40,7 +42,6 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
-    this.streak = 0,
   });
   final String id;
   final String username;
@@ -75,7 +76,6 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -94,11 +94,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
   );
-
-  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
-  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -134,7 +130,6 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
-    streak: (json['streak'] as num?)?.toInt() ?? 0,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -151,7 +146,6 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
-    if (streak > 0) 'streak': streak,
   };
 }
 
@@ -1490,12 +1484,10 @@ class Reaction {
   ], mine: json['mine'] == true);
 }
 
-/// The reactions anyone can pick, the same as the dashboard's.
-const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
-
 class ChatMessage {
   ChatMessage({
     required this.id,
+    this.sendTag,
     required this.seq,
     required this.userId,
     required this.username,
@@ -1549,6 +1541,12 @@ class ChatMessage {
   /// message; null for a normal message.
   final String? kind;
   final String id;
+
+  final String? sendTag;
+
+  // Only local matches may select a widget key. Actions always use the server id.
+  String? localId;
+  String get rowId => localId ?? id;
 
   /// The order it was sent in; 0 while it's still sending.
   final int seq;
@@ -1639,6 +1637,7 @@ class ChatMessage {
   }
 
   factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
+    sendTag: json['sendTag'] as String?,
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
     userId: json['userId'] as String,
@@ -1845,10 +1844,11 @@ const maxVideoBytes = 250 * 1024 * 1024;
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
-  if (String.fromCharCodes(bytes.sublist(4, 8)) == 'ftyp') {
-    return String.fromCharCodes(bytes.sublist(8, 12)) == 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  final header = ByteData.sublistView(bytes);
+  if (header.getUint32(4) == 0x66747970) { // ftyp
+    return header.getUint32(8) == 0x71742020 ? 'video/quicktime' : 'video/mp4';
   }
-  if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
+  if (header.getUint32(0) == 0x1a45dfa3) return 'video/webm';
   return null;
 }
 
@@ -2096,7 +2096,8 @@ class VoicePass {
 }
 
 class Api {
-  Api(this.baseUrl, {this.token, this.device = '', SharedPreferences? prefs}) : e2ee = E2ee(prefs) {
+  Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs})
+      : e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
     e2ee.send = _send;
   }
 
@@ -2109,7 +2110,18 @@ class Api {
 
   /// The server address. In the browser version it's the site the page came from.
   String baseUrl;
-  String? token;
+  String? _token;
+  String? get token => _token;
+  set token(String? value) {
+    if (value == _token) return;
+    _token = value;
+    _retryServer = null;
+    _pollCache.clear();
+  }
+
+  // At most the sidebar and one recent group. Always ask the server again,
+  // even when we can reuse the bytes. A 403/404 must never serve cached data.
+  final _pollCache = <bool, ({Uri uri, String etag, String body})>{};
 
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
@@ -2134,6 +2146,12 @@ class Api {
       // And its version name, shown to Destinova's admins on profile cards (who is on what).
       ..headers['x-app-version'] = const String.fromEnvironment('APP_VERSION', defaultValue: 'dev')
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
+    final sidebar = path == '/api/groups';
+    final poll = sentWith != null && method == 'GET' &&
+        (sidebar || (path.startsWith('/api/groups/') && path.endsWith('?mark=')));
+    final cached = poll ? _pollCache[sidebar] : null;
+    final validate = cached != null && cached.uri == uri;
+    if (validate) request.headers['if-none-match'] = cached.etag;
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
@@ -2151,7 +2169,16 @@ class Api {
     }
     Map<String, dynamic> json = {};
     try {
-      json = jsonDecode(response.body) as Map<String, dynamic>;
+      final text = validate && response.statusCode == 304 ? cached.body : response.body;
+      json = jsonDecode(text) as Map<String, dynamic>;
+      if (poll && token == sentWith && response.statusCode == 200) {
+        final etag = response.headers['etag'];
+        if (etag != null && response.bodyBytes.length <= 512 * 1024) {
+          _pollCache[sidebar] = (uri: uri, etag: etag, body: text);
+        } else {
+          _pollCache.remove(sidebar);
+        }
+      }
     } catch (_) {}
     if (response.statusCode >= 400) {
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
@@ -2241,8 +2268,13 @@ class Api {
     Uint8List? body,
     Duration timeout,
   ) async {
-    if (await _inPieces) {
-      if (body != null && body.length > _piece) return _upInPieces(method, uri, headers, body, timeout);
+    final cut = await _inPieces;
+    final attachment = method == 'POST' && RegExp(r'/api/channels/[^/]+/(pictures|videos|files|voice)$').hasMatch(uri.path);
+    if (body != null && headers.containsKey('authorization') &&
+        ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
+      return _upInPieces(method, uri, headers, body, timeout, cut);
+    }
+    if (cut) {
       if (method == 'GET') return _downInPieces(uri, headers);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
@@ -2281,36 +2313,36 @@ class Api {
     );
   }
 
+  final _uploads = UploadSessions();
+
   Future<http.Response> _upInPieces(
     String method,
     Uri uri,
     Map<String, String> headers,
     Uint8List body,
     Duration timeout,
-  ) async {
-    final auth = {if (token != null) 'authorization': 'Bearer $token'};
-    final start = await _fresh('POST', Uri.parse('$_base/api/uploads'), {
-      ...auth,
-      'content-type': 'application/json',
-    }, utf8.encode(jsonEncode({'size': body.length})));
-    if (start.statusCode == 404) return _fresh(method, uri, headers, body, timeout: timeout, tries: 1); // from before
-    if (start.statusCode >= 400) return start;
-    final id = (jsonDecode(start.body) as Map<String, dynamic>)['id'] as String;
-    var next = 0;
-    Future<void> sendSome() async {
-      while (next < body.length) {
-        final at = next, end = math.min(at + _piece, body.length);
-        next = end;
-        final sent = await _fresh('PUT', Uri.parse('$_base/api/uploads/$id?at=$at'), {
-          ...auth,
-          'content-type': 'application/octet-stream',
-        }, Uint8List.sublistView(body, at, end));
-        if (sent.statusCode >= 400) throw ApiException(sent.statusCode, 'Couldn’t send it all. Try again.');
-      }
-    }
-
-    await Future.wait([for (var i = 0; i < _piecesAtOnce; i++) sendSome()]);
-    return _fresh(method, uri, {...headers, 'x-upload': id}, null, timeout: timeout, tries: 1);
+    bool cut,
+  ) {
+    final auth = headers['authorization']!;
+    final base = _base;
+    if (!uri.toString().startsWith('$base/')) throw StateError('Server changed during upload');
+    return _uploads.send(
+      body: body,
+      base: base,
+      path: uri.path,
+      authorization: auth,
+      small: cut,
+      current: () => _base == base && auth == 'Bearer $token',
+      request: (verb, target, metadata, data) {
+        if (cut) return _fresh(verb, target, metadata, data, tries: 1);
+        final request = http.Request(verb, target)
+          ..headers.addAll(metadata)
+          ..bodyBytes = data;
+        return _pictureClient.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
+      },
+      finish: (id) => _fresh(method, uri, {...headers, 'x-upload': ?id}, id == null ? body : null,
+          timeout: timeout, tries: 1),
+    );
   }
 
   /// Sends raw bytes (or nothing) and gets raw bytes back; for pictures. A 404 answer gives null.
@@ -2319,8 +2351,12 @@ class Api {
     String path, {
     Uint8List? body,
     String? type,
+    (String, String?)? session,
     Duration timeout = const Duration(seconds: 30),
   }) async {
+    if (session != null && session != (baseUrl, token)) {
+      throw ApiException(0, 'Your sign-in changed. Try again.');
+    }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'};
     late http.Response response;
@@ -3077,9 +3113,6 @@ class Api {
   Future<void> reportPicture(String reportId, Uint8List bytes) =>
       _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
 
-  /// Your reports and what came of them.
-  Future<List<MyReport>> myReports() async => (await myReportsAndRemoved()).$1;
-
   /// Your reports, and your pictures and videos the check removed from servers (with your appeals).
   Future<(List<MyReport>, List<RemovedPicture>)> myReportsAndRemoved() async {
     final json = await _send('GET', '/api/me/reports');
@@ -3264,12 +3297,6 @@ class Api {
   Future<void> setLinksOnly(String channelId, bool on) =>
       _send('PATCH', '/api/channels/$channelId', {'linksOnly': on});
 
-  /// The order a server's channels / voice rooms are listed in.
-  Future<void> reorderChannels(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
-  Future<void> reorderRooms(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
-
   // ---------- Categories ----------
   Future<Group> addCategory(String groupId, String name) =>
       _groupFrom(_send('POST', '/api/groups/$groupId/categories', {'name': name}));
@@ -3322,6 +3349,7 @@ class Api {
       null,
       Duration(seconds: mark != null ? 45 : 15),
     );
+    _retryServer = json['retrySafe'] == true ? baseUrl : null;
     final channel = json['channel'] as Map<String, dynamic>;
     if (channel['kind'] != 'server' && channel['groupId'] is String) {
       final chatId = channel['groupId'] as String;
@@ -3349,9 +3377,47 @@ class Api {
     return key == null ? null : (chatId, key);
   }
 
+  final MessageOutbox _outbox;
+  String? _retryServer;
+
+  bool queuedSend(String channel, String? tag) {
+    final session = token;
+    return session != null && tag != null && !_outbox.empty &&
+        _outbox.contains(MessageOutbox.scope(baseUrl, session, channel), tag);
+  }
+
+  void forgetSend(String channel, String tag) {
+    final session = token;
+    if (session != null) _outbox.forget(MessageOutbox.scope(baseUrl, session, channel), tag);
+  }
+
+  /// Replay only after the open channel confirms membership and durable
+  /// send IDs. No background pollers and no blind retry on older servers.
+  Future<void> resumeSends(String channel, bool Function() current, void Function(ChatMessage) delivered,
+      void Function(String, ApiException) refused) async {
+    final session = token, base = baseUrl;
+    if (session == null || _retryServer != base || _outbox.empty) return;
+    bool active() => current() && session == token && base == baseUrl && _retryServer == base;
+    await _outbox.resume(MessageOutbox.scope(base, session, channel), session, active, (body) async {
+      try {
+        final saved = await _postMessage(channel, body);
+        if (active()) delivered(saved);
+        return true;
+      } on ApiException catch (error) {
+        // Only a transport error or a transient server failure can be retried.
+        if (error.status < 400 || error.status >= 500 || error.status == 429 || error.status == 408) return false;
+        if (active()) refused(body['sendTag'] as String, error);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
   Future<ChatMessage> sendMessage(
     String channelId,
     String text, {
+    String? sendTag,
     String? replyTo,
     String? pictureId,
     List<String> morePictureIds = const [],
@@ -3359,8 +3425,10 @@ class Api {
     bool replyPing = true,
     String? fallback,
   }) async {
+    final session = token, base = baseUrl;
     final lock = await _lockFor(channelId);
-    final json = await _send('POST', '/api/channels/$channelId/messages', {
+    final body = <String, dynamic>{
+      'sendTag': ?sendTag,
       if (lock == null)
         'text': text
       else ...{
@@ -3378,7 +3446,30 @@ class Api {
       'pictureId': ?pictureId,
       if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,
-    });
+    };
+    void checkSession() {
+      if (base != baseUrl || session != token) throw ApiException(401, 'Your sign-in changed.');
+    }
+    checkSession();
+    if (sendTag == null || session == null || _retryServer != base) return _postMessage(channelId, body);
+    final scope = MessageOutbox.scope(base, session, channelId);
+    if (!_outbox.begin(scope, sendTag)) throw ApiException(0, 'Already retrying this message.');
+    try {
+      await _outbox.save(scope, session, body);
+      checkSession();
+      final message = await _postMessage(channelId, body);
+      _outbox.forget(scope, sendTag);
+      return message;
+    } on ApiException catch (e) {
+      if (e.status >= 400 && e.status < 500) _outbox.forget(scope, sendTag);
+      rethrow;
+    } finally {
+      _outbox.end(scope, sendTag);
+    }
+  }
+
+  Future<ChatMessage> _postMessage(String channelId, Map<String, dynamic> body) async {
+    final json = await _send('POST', '/api/channels/$channelId/messages', body);
     final message = json['message'] as Map<String, dynamic>;
     final chatId = e2ee.chatOf(channelId);
     if (chatId != null) await e2ee.openMessage(chatId, message);
@@ -3387,6 +3478,7 @@ class Api {
 
   /// Uploads a picture (or a video) to send in a channel; the message that sends it names the returned id.
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     final what = picture.video ? 'video' : 'picture';
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
@@ -3395,6 +3487,7 @@ class Api {
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+      session: session,
       body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
       type: lock == null ? picture.type : 'application/octet-stream',
       timeout: Duration(minutes: picture.video ? 30 : 2),
@@ -3409,6 +3502,7 @@ class Api {
           await _bytes(
             'PUT',
             '/api/pictures/${json['id']}/poster',
+            session: session,
             body: await e2ee.encryptBytes(lock.$1, lock.$2, frame),
             type: 'application/octet-stream',
             timeout: const Duration(minutes: 1),
@@ -3425,6 +3519,7 @@ class Api {
   /// returned id. In an encrypted chat its bytes are scrambled, and so are a file's name and a voice message's
   /// loudness bars.
   Future<(ChatFile?, ChatVoice?)> uploadFile(String channelId, OutgoingFile file) async {
+    final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     Future<String> hide(String words) async =>
         lock == null ? words : await e2ee.encryptText(lock.$1, lock.$2, words);
@@ -3443,6 +3538,7 @@ class Api {
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${file.voice ? 'voice' : 'files'}?$query',
+      session: session,
       body: lock == null ? file.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, file.bytes),
       type: lock == null ? file.type : 'application/octet-stream',
       timeout: const Duration(minutes: 10),
@@ -3651,11 +3747,13 @@ class Api {
     String? groupId,
     String words = '',
     String? from,
+    String? has,
     DateTime? after,
     DateTime? before,
     int? beforeSeq,
   }) async {
     final params = {
+      'has': ?has,
       if (words.trim().isNotEmpty) 'q': words.trim(),
       if (from != null && from.isNotEmpty) 'from': from,
       if (after != null) 'after': '${after.millisecondsSinceEpoch}',
@@ -3727,6 +3825,10 @@ class Api {
 
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+
+  /// Takes [userId] out of group chat [id]'s call (only its owner can); they stay in the chat.
+  Future<void> disconnectFromCall(String id, String userId) =>
+      _send('POST', '/api/dms/$id/members/$userId/disconnect');
 }
 
 /// One of your reports, and what came of it.
@@ -4056,9 +4158,13 @@ class DmChat {
     this.lastFromName,
     this.lastMine = false,
     this.inCall = const [],
+    this.streak = 0,
   });
   final String id;
   final bool isGroup;
+
+  /// A DM's streak: days in a row you both talked in it, from 3 on; 0 when it isn't shown. Only the two of you see it.
+  final int streak;
 
   /// Who's in this conversation's call right now.
   final List<User> inCall;
@@ -4100,6 +4206,7 @@ class DmChat {
     lastFromName: lastFromName,
     lastMine: lastMine,
     inCall: inCall,
+    streak: streak,
   );
 
   factory DmChat.fromJson(Map<String, dynamic> json) {
@@ -4120,6 +4227,7 @@ class DmChat {
       lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
+      streak: (json['streak'] as num?)?.toInt() ?? 0,
     );
   }
 }

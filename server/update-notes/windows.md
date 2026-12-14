@@ -1,17 +1,14 @@
-<!-- id: 2026-12-13-windows -->
+<!-- id: 2026-12-14-release -->
 ## Added
-- The program's own icon shows in the activity line (member list, DM title).
+- Search inside a DM by words, links or file type.
+- Group chat owners can disconnect people from the chat's call.
+- More profile card designs and colours. Frame effects can now reach past the card.
+- Notifications show emojis.
+- The taskbar icon shows when you're in a voice channel.
+
+## Changed
+- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
 
 ## Fixed
-- Blank taskbar icon after a restart when the app starts with Windows.
-- Started with Windows, the app comes to the front so the glass isn't grey.
-- Message sounds play at once when you alt-tab away.
-- The search on Home grows out of the bar and stays at the top left.
-- Profile banners are always 16:9, and the Settings preview matches the card.
-- The snow card is back to its original smooth snow.
-- Profile pictures stay round everywhere. Moving emojis in the DM list only play when you point at them.
-
-## To test
-- Restarting with "Start with Windows" on: taskbar icon and glass.
-- Message sound after alt-tabbing.
-- The Home search bar.
+- Voice connects faster and the app uses less memory.
+- Faster chat and navigation. Messages that fail to send are retried.

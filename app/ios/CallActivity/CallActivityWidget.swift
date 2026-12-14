@@ -2,6 +2,7 @@
 // Runner/CallActivityManager.swift, from lib/call_activity.dart). It looks like the app: its accent colour, near-black
 // panels, and with frosted glass on, see-through with the accent's soft glows behind (AppBackground in theme.dart).
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -9,6 +10,8 @@ import WidgetKit
 struct CallActivityBundle: WidgetBundle {
   var body: some Widget {
     CallActivityWidget()
+    if #available(iOS 17.0, *) { ReplayActivityWidget() }
+    if #available(iOS 18.0, *) { ReplayControl() }
   }
 }
 
@@ -281,4 +284,45 @@ private extension UIColor {
 
 private extension Color {
   init(argb: UInt32) { self.init(uiColor: UIColor(argb: argb)) }
+}
+
+@available(iOS 17.0, *)
+struct ReplayActivityWidget: Widget {
+  var body: some WidgetConfiguration {
+    ActivityConfiguration(for: ReplayActivityAttributes.self) { context in
+      HStack {
+        Image(systemName: "gobackward").foregroundStyle(.green)
+        VStack(alignment: .leading) {
+          Text("Destinova").font(.headline)
+          Text("Replay · \(context.state.seconds) s").font(.caption)
+        }
+        Spacer()
+        Button(intent: SaveReplayIntent()) { Label("Save Replay", systemImage: "square.and.arrow.down") }
+          .buttonStyle(.borderedProminent).tint(.green).foregroundStyle(.black)
+      }.padding().activityBackgroundTint(panel).foregroundStyle(.white)
+    } dynamicIsland: { context in
+      DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) { Text("Destinova") }
+        DynamicIslandExpandedRegion(.trailing) { Text("\(context.state.seconds)s") }
+        DynamicIslandExpandedRegion(.bottom) {
+          Button(intent: SaveReplayIntent()) { Label("Save Replay", systemImage: "gobackward") }
+        }
+      } compactLeading: { Image(systemName: "gobackward") }
+        compactTrailing: { Text("\(context.state.seconds)s") }
+        minimal: { Image(systemName: "gobackward") }
+    }
+  }
+}
+
+@available(iOS 18.0, *)
+struct ReplayControl: ControlWidget {
+  var body: some ControlWidgetConfiguration {
+    StaticControlConfiguration(kind: "com.destinovacall.app.saveReplay") {
+      ControlWidgetButton(action: SaveReplayIntent()) {
+        Label("Save Replay", systemImage: "gobackward")
+      }
+    }
+    .displayName("Save Replay")
+    .description("Save the last moments from an active Destinova replay buffer.")
+  }
 }

@@ -75,7 +75,8 @@ class StreamOut extends ChangeNotifier {
         since = null;
         bitrate = null;
       } else {
-        if (next == 'live' && state != 'live') since ??= DateTime.now();
+        localOnly = next == 'local';
+        if (next == 'live' || localOnly) since ??= DateTime.now();
         if (map['bitrate'] case final num b) bitrate = b.toInt();
       }
       state = next;
@@ -86,9 +87,8 @@ class StreamOut extends ChangeNotifier {
   static final instance = StreamOut._();
   static const _channel = MethodChannel('destinova/stream');
 
-  /// In the Android and iPhone test apps only, until it has been tried enough to go live (the user says when; see
-  /// CLAUDE.md). A live iPhone build leaves the streaming library out as well (ios/Podfile).
-  static bool get available => const bool.fromEnvironment('TEST_APP') && (isAndroid || isIOS);
+  /// On Android and the iPhone (live since Dec 14, 2026).
+  static bool get available => isAndroid || isIOS;
 
   /// Whether your voice can be turned on and off while streaming (the iPhone's extension reads it once, at the start).
   static bool get micChangesLive => isAndroid;
@@ -117,6 +117,41 @@ class StreamOut extends ChangeNotifier {
   StreamQuality quality = StreamQuality.p720;
   StreamFit fit = StreamFit.stretch;
   bool mic = true;
+  bool motionFilter = true;
+  bool localOnly = false;
+  bool replayEnabled = false;
+  bool fullRecording = false;
+  bool savePhotos = false;
+  int replaySeconds = 60;
+  int buffered = 0;
+  bool replayFailed = false;
+  String? replayStatus;
+  String? exportStatus;
+  static const lengths = [15, 30, 60, 120, 180, 300, 600];
+
+  Future<void> replayLength(int seconds) async {
+    if (on || !lengths.contains(seconds)) return;
+    replaySeconds = seconds;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setInt('streamOut.replaySeconds', seconds);
+  }
+
+  Future<bool> allowPhotos() async => await _channel.invokeMethod<bool>('replayPhotos') ?? false;
+
+  Future<bool> saveReplay() async => await _channel.invokeMethod<bool>('saveReplay') ?? false;
+
+  Future<void> refreshExport() async {
+    if (!isIOS) return;
+    final value = await _channel.invokeMethod<String>('replayExport');
+    if (value != exportStatus) {
+      exportStatus = value;
+      notifyListeners();
+    }
+  }
+
+  // Consent applies to one broadcast only. Never persist this with stream settings.
+  bool recordClip = false;
+  String? clipStatus;
 
   /// Noise removal on your voice when you're not in a voice room (iPhone; in one, the call's clean-up is used).
   bool clean = true;
@@ -130,6 +165,8 @@ class StreamOut extends ChangeNotifier {
   Future<void> load() async {
     if (_loaded) return;
     final prefs = await SharedPreferences.getInstance();
+    final seconds = prefs.getInt('streamOut.replaySeconds');
+    if (seconds != null && lengths.contains(seconds)) replaySeconds = seconds;
     site = StreamSite.values.asNameMap()[prefs.getString(_siteKey)] ?? StreamSite.twitch;
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
     mic = prefs.getBool(_micKey) ?? true;
@@ -144,6 +181,14 @@ class StreamOut extends ChangeNotifier {
     _loaded = true;
     // A stream may still be running from before (the page was closed and opened again).
     try {
+      if (isIOS && !on) {
+        final status = await _channel.invokeMapMethod<String, Object?>('status');
+        final at = (status?['at'] as num?)?.toDouble() ?? 0;
+        if (status != null && status['state'] != 'off' && DateTime.now().millisecondsSinceEpoch / 1000 - at < 10) {
+          _watch();
+          await _check();
+        }
+      }
       if (isAndroid && await _channel.invokeMethod<bool>('streaming') == true && state == 'off') state = 'live';
     } catch (_) {}
     notifyListeners();
@@ -230,7 +275,8 @@ class StreamOut extends ChangeNotifier {
   /// tell the person. [inVoice]: whether you're in a voice room (your voice then comes from the call).
   Future<String?> start({bool inVoice = false}) async {
     if (on) return null;
-    final url = address;
+    if (localOnly && !replayEnabled && !fullRecording) return 'Enable replay or full recording first.';
+    final url = localOnly ? '' : address;
     if (url == null) {
       return site == StreamSite.other ? 'Type the server’s rtmp:// address first.' : 'Paste your stream key first.';
     }
@@ -239,6 +285,11 @@ class StreamOut extends ChangeNotifier {
       return 'Destinova needs the microphone permission for the stream’s sound.';
     }
     error = null;
+    clipStatus = null;
+    replayStatus = null;
+    exportStatus = null;
+    buffered = 0;
+    replayFailed = false;
     state = 'starting';
     notifyListeners();
     // The iPhone's extension takes the address and the key apart.
@@ -247,31 +298,39 @@ class StreamOut extends ChangeNotifier {
       if (isIOS) await _micChannel.invokeMethod('streamVoice', mic);
       await _sendLevels();
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
-      final size = sizeFor(site, quality);
+      final target = localOnly ? StreamSite.youtube : site;
+      final preset = localOnly ? StreamQuality.p1440fps60 : quality;
+      final size = sizeFor(target, preset);
       final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
       final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
       final cameras = isIOS ? await StreamOverlay.instance.cameras(size.width, size.height) : const <Object>[];
-      final alerts = isIOS ? await StreamAlerts.instance.forStream() : null;
+      final alerts = isIOS && !localOnly ? await StreamAlerts.instance.forStream() : null;
       // Signed in with Twitch: its alerts come straight from Twitch.
       if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
         if (TwitchAccount.instance.forAlerts() case final twitch?) alerts['twitch'] = twitch;
       }
       final alertImage = alerts != null ? await StreamAlerts.instance.pictureBytes() : null;
       final answer = await _channel.invokeMethod<String>('start', {
-        'url': isIOS ? url.substring(0, cut) : url,
-        if (isIOS) 'name': url.substring(cut + 1),
+        if (!localOnly) 'url': isIOS ? url.substring(0, cut) : url,
+        if (isIOS && !localOnly) 'name': url.substring(cut + 1),
+        if (isIOS) 'localOnly': localOnly,
+        if (isIOS) 'replaySeconds': replayEnabled ? replaySeconds : 0,
+        if (isIOS) 'fullRecording': fullRecording,
+        if (isIOS) 'savePhotos': savePhotos,
         // Out of voice your voice comes from the sheet's own microphone button.
         if (isIOS) 'micButton': mic && !inVoice,
-        'where': site.label,
+        'where': localOnly ? 'Local capture' : site.label,
         'width': size.width,
         'height': size.height,
-        'fps': quality.fps,
-        'bitrate': bitrateFor(site, quality),
+        'fps': preset.fps,
+        'bitrate': bitrateFor(target, preset),
         'mic': mic,
         if (isIOS) 'fit': fit.name,
+        if (isIOS) 'recordClip': !localOnly && recordClip,
+        if (isIOS) 'motionFilter': target == StreamSite.youtube && preset == StreamQuality.p1440fps60 && motionFilter,
         if (isIOS) 'clean': clean,
         // YouTube takes HEVC (the extension uses it when the phone encodes it in hardware); Twitch only H.264.
-        if (isIOS) 'hevc': site == StreamSite.youtube,
+        if (isIOS) 'hevc': target == StreamSite.youtube,
         if (layer != null) 'overlay': layer.png,
         if (layer != null) 'overlayRect': layer.rect,
         if (cameras.isNotEmpty) 'cameras': cameras,
@@ -281,6 +340,8 @@ class StreamOut extends ChangeNotifier {
         'alertImage': ?alertImage,
       });
       if (answer == 'armed') {
+        recordClip = false;
+        notifyListeners();
         _watch();
         return null;
       }
@@ -337,31 +398,55 @@ class StreamOut extends ChangeNotifier {
     _watching = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_check()));
   }
 
+  // Elapsed time has its own visible UI clock. An unchanged extension heartbeat
+  // should not also rebuild every listener on the stream screen.
+  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool) get _display =>
+      (state, localOnly, since, bitrate, clipStatus, buffered, replayEnabled, replaySeconds,
+       fullRecording, savePhotos, replayStatus, replayFailed);
+
+  Timer? _checking;
+
   Future<void> _check() async {
+    final watch = _watching;
+    if (watch == null || _checking == watch) return;
+    _checking = watch;
     Map<String, Object?>? status;
     try {
       final got = await _channel.invokeMethod<Map<Object?, Object?>>('status');
       if (got != null) status = got.map((k, v) => MapEntry('$k', v));
     } catch (_) {
       return;
+    } finally {
+      if (_checking == watch) _checking = null;
     }
-    if (_watching == null) return;
+    if (watch != _watching) return;
     if (status == null) {
       // Not started (yet): the sheet may have been cancelled. The extension takes a start up to two minutes later.
       if (state == 'starting' && DateTime.now().difference(_armedAt!) > const Duration(seconds: 120)) _ended(null);
       return;
+    }
+    final before = _display;
+    clipStatus = status['clip'] as String?;
+    if (status['replay'] case final Map<Object?, Object?> info) {
+      buffered = info['buffered'] as int? ?? 0;
+      final duration = info['seconds'] as int? ?? 0;
+      replayEnabled = duration > 0;
+      if (replayEnabled) replaySeconds = duration;
+      fullRecording = info['full'] == true;
+      savePhotos = info['photos'] == true;
+      replayStatus = info['message'] as String?;
+      replayFailed = info['failed'] == true;
     }
     final next = status['state'] as String? ?? 'off';
     final at = (status['at'] as num?)?.toDouble() ?? 0;
     if (next == 'off') return _ended(status['error'] as String?);
     // The extension writes every two seconds: silence means iOS closed it.
     if (DateTime.now().millisecondsSinceEpoch / 1000 - at > 10) return _ended('The stream stopped.');
-    if (next == 'live' && state != 'live') since ??= DateTime.now();
+    localOnly = next == 'local';
+    if (next == 'live' || localOnly) since ??= DateTime.now();
     if (status['bitrate'] case final num b) bitrate = b.toInt();
-    if (next != state || next == 'live') {
-      state = next;
-      notifyListeners();
-    }
+    state = next;
+    if (_display != before) notifyListeners();
   }
 
   void _ended(String? why) {

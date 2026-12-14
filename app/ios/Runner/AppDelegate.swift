@@ -138,6 +138,7 @@ import UserNotifications
     // The microphone clean-up against handling noise (MicCleanup.m).
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MicCleanup") {
       MicCleanup.start(messenger: registrar.messenger())
+      ScreenPlayer.start(messenger: registrar.messenger())
     }
     // How hot the device is and the app's own use (lib/device_heat.dart): the performance report, and doing less
     // while iOS says it's hot.
@@ -596,7 +597,26 @@ enum StreamOutBridge {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent(name)
   }
 
+  // The host app owns the folder visible in Files. Only move completed movies.
+  private static let imports = DispatchQueue(label: "com.destinovacall.app.importClips", qos: .utility)
+  private static func importClips() {
+    imports.async {
+      let fm = FileManager.default
+      guard let folder = file("ComparisonClips"),
+            let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+            let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+      for url in files where url.pathExtension == "mov" {
+        let destination = documents.appendingPathComponent(url.lastPathComponent)
+        try? fm.moveItem(at: url, to: destination)
+      }
+    }
+  }
+
   static func start(messenger: FlutterBinaryMessenger) {
+    importClips()
+    ReplayExport.refresh()
+    NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                            object: nil, queue: .main) { _ in importClips(); ReplayExport.refresh() }
     let channel = FlutterMethodChannel(name: "destinova/stream", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
       switch call.method {
@@ -607,6 +627,7 @@ enum StreamOutBridge {
           return
         }
         map["armedAt"] = Date().timeIntervalSince1970
+        map["session"] = UUID().uuidString
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
         // for the extension to lay over the screen.
         for name in ["overlay", "badge", "alertImage"] {
@@ -626,6 +647,7 @@ enum StreamOutBridge {
           result("error: \(error.localizedDescription)")
           return
         }
+        ReplayExport.arm(map)
         showPicker(microphone: map["micButton"] as? Bool ?? false)
         result("armed")
       case "webAuth":
@@ -653,6 +675,15 @@ enum StreamOutBridge {
               let width = (args["width"] as? NSNumber)?.intValue, let height = (args["height"] as? NSNumber)?.intValue
         else { return result(nil) }
         WebSnapshot.take(url: url, width: width, height: height) { png in result(png.map { FlutterStandardTypedData(bytes: $0) }) }
+      case "replayPhotos":
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { permission in
+          DispatchQueue.main.async { result(permission == .authorized) }
+        }
+      case "saveReplay":
+        result(ReplayRequest.save())
+      case "replayExport":
+        ReplayExport.refresh()
+        result(ReplayExport.message())
       case "stats":
         // The last stream's readings (the extension's stream_stats.txt), for the performance report.
         result(file("stream_stats.txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) })
@@ -669,6 +700,7 @@ enum StreamOutBridge {
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "com.destinovacall.app.streamAlertTest" as CFString), nil, nil, true)
         result(nil)
       case "disarm":
+        ReplayExport.disarm()
         if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }
         result(nil)
       case "stop":
@@ -678,6 +710,8 @@ enum StreamOutBridge {
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "iOS_BroadcastRequestStop" as CFString), nil, nil, true)
         result(nil)
       case "status":
+        ReplayExport.refresh()
+        importClips()
         // {state, at, bitrate?, error?}, or nil before the stream has started.
         if let status = file("stream_out_status.json"), let data = try? Data(contentsOf: status),
            let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {

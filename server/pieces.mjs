@@ -6,20 +6,50 @@
 //    usual upload request with `x-upload: <id>` and no body, and it is handled as if the bytes had come with it,
 //    through the same route, limits and checks.
 import { IncomingMessage } from 'node:http';
-import { createReadStream, mkdirSync, openSync, closeSync, ftruncateSync, writeSync, rmSync } from 'node:fs';
+import { createReadStream, readdirSync, statSync, mkdirSync, openSync, closeSync, ftruncateSync, writeSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import express from 'express';
 
 const MAX_UPLOAD_BYTES = 300 * 1024 * 1024; // above every upload limit; each route still applies its own
 const MAX_PIECE_BYTES = 64 * 1024;
+const LARGE_PIECE_BYTES = 512 * 1024;
 const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
 const OPEN_PER_SIGN_IN = 8;
 
 export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = Date.now } = {}) {
   mkdirSync(dir, { recursive: true });
-  const uploads = new Map(); // id → { path, size, got: Set of offsets, bytes, authorization, at }
+  // The sessions live in memory. After a server restart, clean up only
+  // expired temporary files from this uploader, never other directory entries.
+  const leftovers = new Set(readdirSync(dir).filter(name => /^upload-[A-Za-z0-9_-]{22}\.part$/.test(name)));
+  function sweep() {
+    for (const name of leftovers) {
+      const path = join(dir, name);
+      try {
+        const file = statSync(path, { throwIfNoEntry: false });
+        if (file && Date.now() - file.mtimeMs <= UPLOAD_MS) continue;
+        if (file?.isFile()) rmSync(path, { force: true });
+        leftovers.delete(name);
+      } catch {
+        // Retry busy files on the next cleanup.
+      }
+    }
+  }
+  sweep();
+  const uploads = new Map();
+  // Only a matching live sign-in can discover or continue an upload. Store
+  // a digest of the credential, never retain a bearer token in the queue.
+  const owner = req => createHash('sha256').update(req.get('authorization') ?? '').digest('hex');
+  function owned(req, id) {
+    const upload = uploads.get(id);
+    if (!upload || upload.authorization !== owner(req)) return;
+    if (now() - upload.at > UPLOAD_MS) {
+      drop(id);
+      return;
+    }
+    return upload;
+  }
 
   const drop = id => {
     const upload = uploads.get(id);
@@ -28,6 +58,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
     rmSync(upload.path, { force: true });
   };
   const timer = setInterval(() => {
+    sweep();
     for (const [id, upload] of uploads) if (now() - upload.at > UPLOAD_MS) drop(id);
   }, 600e3);
   timer.unref?.();
@@ -69,33 +100,87 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
     app.post('/api/uploads', auth, route(req => {
       const size = Number(req.body?.size);
       if (!Number.isInteger(size) || size < 1 || size > MAX_UPLOAD_BYTES) fail(413, 'That’s too big to send.');
-      const authorization = req.get('authorization');
-      if ([...uploads.values()].filter(u => u.authorization === authorization).length >= OPEN_PER_SIGN_IN) {
-        fail(429, 'Too many uploads at once. Wait for one to finish.');
+      const authorization = owner(req);
+      // A digest of the actual wire bytes. For DMs this is randomized
+      // ciphertext, so the server learns no plaintext fingerprint.
+      const resume = req.body?.resume;
+      const piece = resume == null ? null : Number(req.body?.piece);
+      if (resume != null && (typeof resume !== 'string' || !/^[0-9a-f]{64}$/.test(resume)
+          || ![8000, LARGE_PIECE_BYTES].includes(piece))) fail(400, 'Bad upload.');
+      let open = 0;
+      for (const [id, u] of uploads) {
+        if (u.authorization !== authorization) continue;
+        if (now() - u.at > UPLOAD_MS) {
+          drop(id);
+          continue;
+        }
+        if (resume && u.resume === resume && u.size === size && u.piece === piece) {
+          // A resume key is only a hint based on the ends of the file.
+          // Verify every accepted block in the prefix on the client. Rotate
+          // the id so a stale connection cannot modify the restored upload.
+          const proof = createHash('sha256');
+          for (let at = 0; at < u.offset; at += piece) proof.update(u.got.get(at).hash, 'hex');
+          for (const at of u.got.keys()) if (at >= u.offset) u.got.delete(at);
+          const fresh = randomBytes(16).toString('base64url');
+          uploads.delete(id);
+          uploads.set(fresh, u);
+          return { id: fresh, piece, offset: u.offset, proof: proof.digest('hex') };
+        }
+        open++;
       }
+      if (open >= OPEN_PER_SIGN_IN) fail(429, 'Too many uploads at once. Wait for one to finish.');
       const id = randomBytes(16).toString('base64url');
-      const path = join(dir, id);
-      const fd = openSync(path, 'w');
+      const path = join(dir, `upload-${id}.part`);
+      const fd = openSync(path, 'wx', 0o600);
       try { ftruncateSync(fd, size); } finally { closeSync(fd); }
-      uploads.set(id, { path, size, got: new Set(), bytes: 0, authorization, at: now() });
-      return { id, piece: MAX_PIECE_BYTES };
+      uploads.set(id, { path, size, piece, resume, offset: 0, got: new Map(), authorization, at: now() });
+      return resume ? { id, piece, offset: 0 } : { id, piece: MAX_PIECE_BYTES };
     }));
 
-    const pieceBody = express.raw({ type: () => true, limit: MAX_PIECE_BYTES });
+    const pieceBody = express.raw({ type: () => true, limit: LARGE_PIECE_BYTES });
     app.put('/api/uploads/:id', auth, pieceBody, route(req => {
-      const upload = uploads.get(req.params.id);
-      if (!upload || upload.authorization !== req.get('authorization')) fail(404, 'That upload is gone. Try again.');
+      const upload = owned(req, req.params.id);
+      if (!upload) fail(404, 'That upload is gone. Try again.');
       const at = Number(req.query.at);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (!Number.isInteger(at) || at < 0 || !bytes.length || at + bytes.length > upload.size) fail(400, 'Bad piece.');
+      if (upload.piece) {
+        if (at % upload.piece || bytes.length !== Math.min(upload.piece, upload.size - at)) fail(400, 'Bad piece.');
+      } else if (bytes.length > MAX_PIECE_BYTES) fail(413, 'Bad piece.');
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const seen = upload.got.get(at);
+      if (seen) {
+        if (seen.hash !== hash) fail(409, 'That piece changed. Try again.');
+        return { offset: upload.offset };
+      }
+      if (!upload.piece) {
+        // Legacy clients can pick arbitrary chunk sizes. Reject partial
+        // overlaps, including writes across a previously accepted range.
+        if (at < upload.offset) fail(409, 'Overlapping piece.');
+        for (const [pos, part] of upload.pending ?? []) {
+          if (at < part && pos < at + bytes.length) fail(409, 'Overlapping piece.');
+        }
+      }
+      if (upload.got.size >= 65536) fail(413, 'Too many pieces.');
       const fd = openSync(upload.path, 'r+');
-      try { writeSync(fd, bytes, 0, bytes.length, at); } finally { closeSync(fd); }
-      if (!upload.got.has(at)) {
-        upload.got.add(at);
-        upload.bytes += bytes.length;
+      try {
+        let written = 0;
+        while (written < bytes.length) {
+          const n = writeSync(fd, bytes, written, bytes.length - written, at + written);
+          if (!n) throw new Error('Unable to write upload piece');
+          written += n;
+        }
+      } finally { closeSync(fd); }
+      upload.got.set(at, { hash, end: at + bytes.length });
+      // Only a contiguous chain of received ranges can finish the upload.
+      // Counting bytes allows overlaps to mask an unwritten hole.
+      if (!upload.piece && at > upload.offset) (upload.pending ??= new Map()).set(at, at + bytes.length);
+      while (upload.got.has(upload.offset)) {
+        upload.pending?.delete(upload.offset);
+        upload.offset = upload.got.get(upload.offset).end;
       }
       upload.at = now();
-      return {};
+      return { offset: upload.offset };
     }));
   }
 
@@ -104,8 +189,8 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
     return (req, res, next) => {
       const id = req.get('x-upload');
       if (!id) return next();
-      const upload = uploads.get(id);
-      if (!upload || upload.authorization !== req.get('authorization') || upload.bytes !== upload.size) {
+      const upload = owned(req, id);
+      if (!upload || upload.offset !== upload.size) {
         return res.status(400).json({ error: 'That upload didn’t finish. Try again.' });
       }
       uploads.delete(id);
@@ -134,5 +219,10 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
     };
   }
 
-  return { ranges, routes, replay, close: () => clearInterval(timer) };
+  function discard(req) {
+    const authorization = owner(req);
+    for (const [id, u] of uploads) if (u.authorization === authorization) drop(id);
+  }
+
+  return { ranges, routes, replay, discard, close: () => clearInterval(timer) };
 }

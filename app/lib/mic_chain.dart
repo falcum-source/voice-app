@@ -71,6 +71,16 @@ Future<bool> setScreenSound(bool on) async {
   }
 }
 
+/// Protect the screen mix if WebRTC stops delivering the playback reference.
+Future<void> setScreenSpeaker(bool active) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+  try {
+    await _mic.invokeMethod<void>('screenSpeaker', active);
+  } catch (error) {
+    debugPrint('Screen speaker: $error');
+  }
+}
+
 /// iPhone, for the performance report: how taking the call's own voices out of your shared screen's sound went since
 /// the last call (native/screen_echo.h). Null while the screen's sound isn't shared, and elsewhere.
 Future<String?> iphoneScreenEchoStatus() async {

@@ -12,6 +12,19 @@
 #include "links_windows.h"
 #include "utils.h"
 #include "webrtc_library.h"
+#ifdef DESTINOVA_DFN
+#include "../../native/app_core.h"
+// The WebRTC plugin is a separate DLL. Expose the two block operations
+// from the already linked Rust library without adding a DLL dependency.
+extern "C" void stereo_add(int32_t*, const int16_t*, size_t);
+extern "C" void stereo_finish(int16_t*, const int32_t*, size_t);
+extern "C" __declspec(dllexport) void destinova_stereo_add_v1(int32_t* dst, const int16_t* src, size_t n) {
+  stereo_add(dst, src, n);
+}
+extern "C" __declspec(dllexport) void destinova_stereo_finish_v1(int16_t* dst, const int32_t* src, size_t n) {
+  stereo_finish(dst, src, n);
+}
+#endif
 
 namespace {
 
