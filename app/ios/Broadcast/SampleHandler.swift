@@ -567,6 +567,10 @@ final class PhoneLink {
         var length = UInt32(body.count).bigEndian
         withUnsafeBytes(of: &length) { message.append(contentsOf: $0) }
         message.append(body)
+        sendMessage(message, to: client, counted: counted)
+    }
+
+    private func sendMessage(_ message: Data, to client: NWConnection, counted: Bool) {
         if counted { sending += 1 }
         client.send(content: message, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
@@ -618,6 +622,21 @@ final class PhoneLink {
     }
 
     private func audio(_ sample: CMSampleBuffer) {
+        #if canImport(DestinovaBroadcastAudio)
+        if withBroadcastPCM(sample, { pcm, rate in
+            let size = 10 + pcm.frames * (pcm.right == nil ? 2 : 4)
+            guard size <= 16 * 1024 * 1024 + 5, rate <= Double(UInt32.max) else { return }
+            var packet = Data(count: size)
+            let written = packet.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+                broadcast_link(&pcm, UInt32(rate), bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), size)
+            }
+            guard written == size else { return }
+            queue.async { [packet] in
+                guard let client = self.client, self.ready else { return }
+                self.sendMessage(packet, to: client, counted: false)
+            }
+        }) { return }
+        #endif
         guard let description = CMSampleBufferGetFormatDescription(sample),
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
               format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate > 0 else { return }

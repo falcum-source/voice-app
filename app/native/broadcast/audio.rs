@@ -17,6 +17,11 @@ pub struct BroadcastPCM {
 impl BroadcastPCM {
     #[inline(always)]
     unsafe fn sample(&self, channel: *const u8, i: usize) -> f32 {
+        self.scaled(channel, i, 32768.0)
+    }
+
+    #[inline(always)]
+    unsafe fn scaled(&self, channel: *const u8, i: usize, scale: f32) -> f32 {
         let p = channel.add(i * self.stride);
         if self.floating != 0 {
             let bits = p.cast::<u32>().read_unaligned();
@@ -24,7 +29,7 @@ impl BroadcastPCM {
                 bits.swap_bytes()
             } else {
                 bits
-            }) * 32768.0
+            }) * scale
         } else {
             let raw = p.cast::<i16>().read_unaligned();
             (if self.big_endian != 0 {
@@ -44,6 +49,56 @@ impl BroadcastPCM {
             (left + self.sample(self.right, i)) * 0.5
         }
     }
+}
+
+/// Pack the phone link wire message directly into the network buffer.
+/// The link uses 32767 and truncation, unlike the mixer.
+///
+/// # Safety
+/// Both input channels (if present) contain frames samples at the stated
+/// byte stride. Output is distinct writable storage of capacity bytes.
+#[no_mangle]
+pub unsafe extern "C" fn broadcast_link(
+    pcm: &BroadcastPCM,
+    rate: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    let channels = if pcm.right.is_null() { 1 } else { 2 };
+    let stride = channels * 2;
+    if pcm.frames == 0 || pcm.frames > (capacity.min(u32::MAX as usize).saturating_sub(10)) / stride
+    {
+        return 0;
+    }
+    let bytes = pcm.frames * stride;
+    output.write(2);
+    output
+        .add(1)
+        .cast::<u32>()
+        .write_unaligned(((bytes + 5) as u32).to_be());
+    output.add(5).cast::<u32>().write_unaligned(rate.to_be());
+    output.add(9).write(channels as u8);
+    let dst = output.add(10);
+    if pcm.floating == 0
+        && pcm.big_endian == 0
+        && pcm.stride == stride
+        && (channels == 1 || pcm.right == pcm.left.add(2))
+    {
+        core::ptr::copy_nonoverlapping(pcm.left, dst, bytes);
+    } else {
+        for i in 0..pcm.frames {
+            let convert = |channel| {
+                let v = pcm.scaled(channel, i, 32767.0);
+                (v.min(32767.0).max(-32768.0) as i16).to_le()
+            };
+            let frame = dst.add(i * stride).cast::<i16>();
+            frame.write_unaligned(convert(pcm.left));
+            if channels == 2 {
+                frame.add(1).write_unaligned(convert(pcm.right));
+            }
+        }
+    }
+    bytes + 10
 }
 
 /// # Safety

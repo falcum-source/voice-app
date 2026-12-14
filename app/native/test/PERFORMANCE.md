@@ -80,8 +80,10 @@ cmp web/app-core.wasm build/web/app-core.wasm
    with the microphone enabled and disabled. Switch between the cleaned call
    and extension microphone. Check the three-second handover, gain changes,
    timestamps, stereo positioning and memory use with RNNoise enabled.
-   Confirm that the Broadcast executable links the three `broadcast_*` audio
+   Confirm that the Broadcast executable links the four `broadcast_*` audio
    functions on device. Simulator builds use the Swift fallback.
+   Check phone-to-PC audio over USB and Wi-Fi, including stereo channel
+   order, sound-only mode, disconnect during decoding and reconnect.
    Rotate the device while sharing video and check delivery over a slow
    connection. The host checks reconstruct the HTTP header and JPEG after
    short socket writes, including writes split inside the header.

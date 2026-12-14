@@ -19,3 +19,4 @@ double broadcast_mix(const BroadcastPCM *pcm, int16_t *output, const float *ring
                      uint64_t written, double readAt, double step, float soundGain, float voiceGain);
 size_t broadcast_mic(const BroadcastPCM *pcm, float *output, size_t capacity,
                      double *position, double step);
+size_t broadcast_link(const BroadcastPCM *pcm, uint32_t rate, uint8_t *output, size_t capacity);

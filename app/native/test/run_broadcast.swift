@@ -47,6 +47,25 @@ for packet in 0..<420 {
         let first = raw.baseAddress! + 1
         var pcm = BroadcastPCM(left: first, right: stereo ? first + rightOffset : nil,
                                stride: stride, frames: count, floating: floating ? 1 : 0, bigEndian: big ? 1 : 0)
+        let rate = UInt32(rates[packet % rates.count])
+        let channels = stereo ? 2 : 1
+        let size = 10 + count * channels * 2
+        var message = [UInt8](repeating: 0, count: size)
+        precondition(broadcast_link(&pcm, rate, &message, size - 1) == 0)
+        precondition(broadcast_link(&pcm, rate, &message, size) == size)
+        message.withUnsafeBytes { wire in
+            precondition(wire[0] == 2 && wire[9] == channels)
+            precondition(wire.loadUnaligned(fromByteOffset: 1, as: UInt32.self).bigEndian == size - 5)
+            precondition(wire.loadUnaligned(fromByteOffset: 5, as: UInt32.self).bigEndian == rate)
+            for i in 0..<count {
+                for c in 0..<channels {
+                    let v = c == 0 ? left[i] : right[i]
+                    let at = 10 + (i * channels + c) * 2
+                    let sample = wire.loadUnaligned(fromByteOffset: at, as: Int16.self).littleEndian
+                    precondition(sample == clip(floating ? v / 32768 * 32767 : v))
+                }
+            }
+        }
         var t = phase, end = written
         while t < Double(count) {
             let i = Int(t), f = Float(t - Double(i))
