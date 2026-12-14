@@ -17,7 +17,7 @@ const MAX_PIECE_BYTES = 64 * 1024;
 const LARGE_PIECE_BYTES = 512 * 1024;
 const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
 const UPLOAD_LIFE_MS = 6 * 3600e3; // nor one still going this long after it started, however it's kept alive
-const OPEN_BYTES_EVERYONE = 12 * 1024 * 1024 * 1024; // all open uploads together: the disk isn't endless
+const OPEN_BYTES_EVERYONE = 12 * 1024 * 1024 * 1024; // all open uploads together, what has really arrived: the disk isn't endless
 const OPEN_PER_SIGN_IN = 8;
 // And for one account over all its sign-ins (signing in again and again doesn't give more room).
 const OPEN_PER_ACCOUNT = 16;
@@ -135,9 +135,9 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
         open++;
       }
       if (open >= OPEN_PER_SIGN_IN) fail(429, 'Too many uploads at once. Wait for one to finish.');
-      let mine = 0, bytes = size, everyone = size;
+      let mine = 0, bytes = size, everyone = 0;
       for (const u of uploads.values()) {
-        everyone += u.size;
+        everyone += u.offset; // only what's really here: asking for room without sending anything fills nothing
         if (u.user === req.user.id) { mine++; bytes += u.size; }
       }
       if (mine >= OPEN_PER_ACCOUNT || bytes > OPEN_BYTES_PER_ACCOUNT) fail(429, 'Too many uploads at once. Wait for one to finish.');

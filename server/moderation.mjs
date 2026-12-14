@@ -111,6 +111,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     member: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
     // A child-safety report's copies of the message's pictures and videos.
     attachment: db.prepare('SELECT image, file, type, enc, video FROM pictures WHERE id = ?'),
+    keptAlready: db.prepare('SELECT 1 FROM report_media x JOIN reports r ON r.id = x.report_id WHERE r.message_id = ? LIMIT 1'),
     addMedia: db.prepare('INSERT INTO report_media (report_id, n, image, file, type, video, enc) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     media: db.prepare('SELECT image, file, type, video, enc FROM report_media WHERE report_id = ? AND n = ?'),
     mediaList: db.prepare('SELECT n, type, video, enc FROM report_media WHERE report_id = ? ORDER BY n'),
@@ -436,7 +437,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       const hides = childHides.get(req.user.id);
       const hidesToday = hides?.day === day ? hides.n : 0;
       // The evidence is kept every time, whatever the count: the sender deleting the message mustn't destroy it.
-      if (category === 'child' && message && !message.deleted && message.picture_id) await keepMedia(id, message);
+      // (Once per message: a report of one that's already kept doesn't copy its pictures and videos again.)
+      if (category === 'child' && message && !message.deleted && message.picture_id && !q.keptAlready.get(message.id)) {
+        await keepMedia(id, message);
+      }
       if (category === 'child' && message && !message.deleted && message.picture_id && hidesToday < 3) {
         if (childHides.size > 5000) childHides.clear();
         childHides.set(req.user.id, { day, n: hidesToday + 1 });

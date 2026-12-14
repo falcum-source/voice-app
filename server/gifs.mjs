@@ -33,16 +33,22 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     };
   };
 
-  async function search(query, offset) {
+  async function search(query, offset, userId = null) {
     const key = `${query.toLowerCase()}|${offset}`;
     const kept = cache.get(key);
     if (kept && now() - kept.at < CACHE_MS) return kept.answer;
     // Everyone's new searches together stay under what the key allows in an hour, so one person searching for
     // nonsense can't use it all up at once: the rest wait a little instead of the picker stopping for the hour.
-    while (asked.length && now() - asked[0] >= 3600e3) asked.shift();
-    const lately = asked.filter(at => now() - at < 600e3).length;
-    if (asked.length >= PER_HOUR || lately >= PER_HOUR / 3) throw Object.assign(new Error('GIPHY limit'), { busy: true });
-    asked.push(now());
+    // A few are kept for the picker's first page (no words typed), and each person has a share of their own.
+    while (asked.length && now() - asked[0].at >= 3600e3) asked.shift();
+    const lately = asked.filter(a => now() - a.at < 600e3);
+    const busy = asked.length >= PER_HOUR - (query ? 10 : 0) || lately.length >= PER_HOUR / 3
+      || (userId != null && query && lately.filter(a => a.by === userId).length >= 10);
+    if (busy) {
+      if (kept) return kept.answer; // an older answer is better than none
+      throw Object.assign(new Error('GIPHY limit'), { busy: true });
+    }
+    asked.push({ at: now(), by: userId });
     const params = new URLSearchParams({ api_key: apiKey, limit: String(PAGE), offset: String(offset), rating: 'pg-13' });
     if (query) params.set('q', query);
     const res = await fetchImpl(`https://api.giphy.com/v1/gifs/${query ? 'search' : 'trending'}?${params}`,
@@ -78,7 +84,7 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
       const query = String(req.query.q ?? '').trim().slice(0, 50);
       const offset = Math.min(Math.max(Math.floor(Number(req.query.offset) || 0), 0), 4900);
       try {
-        return await search(query, offset);
+        return await search(query, offset, req.user.id);
       } catch (error) {
         if (error.busy) fail(503, 'Lots of GIF searches right now. Try again in a little while.');
         fail(502, 'Couldn’t load GIFs right now. Try again in a moment.');

@@ -192,7 +192,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   // `toString` and `valueOf` are left out of what's sent: an object carrying its own would make every String(...) of
   // it throw (a 500 and a stack trace in the log for each request).
-  app.use(express.json({ limit: '32kb', reviver: (key, value) => (key === 'toString' || key === 'valueOf' ? undefined : value) }));
+  // (Looked for in the bytes first: going over every key of every request would cost ten times the reading itself.)
+  const odd = /"(toString|valueOf)"/;
+  const withoutOdd = value => {
+    if (!value || typeof value !== 'object') return value;
+    for (const key of Object.keys(value)) {
+      if (key === 'toString' || key === 'valueOf') delete value[key]; else withoutOdd(value[key]);
+    }
+    return value;
+  };
+  app.use(express.json({ limit: '32kb', verify: (req, _res, buf) => { if (odd.test(buf.toString('latin1'))) req.oddKeys = true; } }));
+  app.use((req, _res, next) => { if (req.oddKeys) withoutOdd(req.body); next(); });
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
@@ -1667,11 +1677,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const networkSendLimit = limiter(Math.max(20, attemptsPerMinute * 2), 10 * 60e3, req => networkKey(req.ip));
   // Counted only for emails really sent (after everything else is checked), so requests that send nothing can't
   // use it up for everyone.
-  const mailed = [];
-  const mayMail = () => {
-    while (mailed.length && now() - mailed[0] >= 3600e3) mailed.shift();
-    if (mailed.length >= 1000 * loose) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
-    mailed.push(now());
+  // Sign-ups and password resets each have their own, so a flood of one doesn't stop the other.
+  const mailed = { signup: [], reset: [] };
+  const mayMail = kind => {
+    const sent = mailed[kind];
+    while (sent.length && now() - sent[0] >= 3600e3) sent.shift();
+    if (sent.length >= 1000 * loose) return false;
+    sent.push(now());
+    return true;
   };
   const codeSends = [networkSendLimit];
   // Where each sign-up code was asked from. When two different networks ask for the same email while a code is out,
@@ -1719,15 +1732,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
-    mayMail();
+    if (!mayMail('signup')) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
     const code = newCode();
     q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
     for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
     const before = signupFrom.get(email);
     const from = addressKey(req.ip);
     signupFrom.delete(email);
-    signupFrom.set(email, { from, mixed: Boolean(before && before.until > now() && (before.mixed || before.from !== from)),
-      until: now() + CODE_MINUTES * 60e3 });
+    // Remembered for a day, not only while the code works: someone still on the code screen from an hour ago
+    // mustn't finish with a code a stranger asked for since.
+    signupFrom.set(email, { from, mixed: Boolean(before && (before.mixed || before.from !== from)), until: now() + 864e5 });
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -1768,10 +1782,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!mail.ready) fail(503, 'Password reset isn’t available yet.');
     const email = validEmail(req.body.email);
     const user = q.userByEmail.get(email);
-    if (user) {
+    // (Over what the server sends in an hour: the same answer, no email, and the code they may have stays good.)
+    if (user && mayMail('reset')) {
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
-      mayMail();
       // SMTP latency should not reveal whether the address has an account.
       void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
@@ -1857,7 +1871,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // By account where there is one, so its email and its name#tag don't each get their own guesses.
   const loginKey = req => {
     const login = String(req.body?.login ?? '').trim();
-    const user = login && q.userByLogin.get(login.toLowerCase(), login);
+    let user = login && q.userByLogin.get(login.toLowerCase(), login);
+    // (The name alone signs in too while one person has it: the same account, the same guesses.)
+    if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(login)) {
+      const named = q.usersNamed.all(likeName(login));
+      if (named.length === 1) user = named[0];
+    }
     return 'login:' + (user ? user.id : login.toLowerCase().slice(0, 254));
   };
   // From everywhere together it's much roomier: a stranger guessing at your name from a few addresses mustn't be
@@ -3465,16 +3484,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     transaction(() => {
       const state = keyState(group.id, req.user.id);
       if (version !== state.version + 1) fail(409, 'Someone just changed this conversation’s key. Try again.');
-      // A new key when nothing changed (the app only makes one when the people or their keys did): a few an hour per
-      // conversation, or one member could pile up versions the others then have to keep.
-      if (!state.stale) {
-        const t = now();
-        const recent = (rekeyed.get(group.id) ?? []).filter(at => t - at < 3600e3);
-        if (recent.length >= 3) fail(429, 'Too many attempts. Wait a minute and try again.');
-        recent.push(t);
-        if (rekeyed.size > 5000) rekeyed.clear();
-        rekeyed.set(group.id, recent);
-      }
       if (state.members.some(m => !m.publicKey)) fail(400, 'Not everyone here can use encryption yet.');
       const byUser = new Map(given.map(k => [String(k?.userId), k]));
       if (byUser.size !== given.length || byUser.size !== state.members.length) fail(409, 'The people here have changed. Try again.');
@@ -3482,6 +3491,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         const k = byUser.get(m.id);
         if (!k || k.publicKey !== m.publicKey) fail(409, 'The people here have changed. Try again.');
         kq.putChatKey.run(group.id, version, m.id, m.publicKey, b64(k.key, LOCKED_CHAT_KEY_BYTES, 'key'), now());
+      }
+      // A new key when nothing changed (the app only makes one when the people or their keys did): a few an hour per
+      // conversation, or one member could pile up versions the others then have to keep. Counted only for a key that
+      // was otherwise right (refused here, it isn't kept).
+      if (!state.stale) {
+        const t = now();
+        const recent = (rekeyed.get(group.id) ?? []).filter(at => t - at < 3600e3);
+        if (recent.length >= 3) fail(429, 'Too many attempts. Try again in an hour.');
+        recent.push(t);
+        if (rekeyed.size > 5000) rekeyed.clear();
+        rekeyed.set(group.id, recent);
       }
     });
     return keyState(group.id, req.user.id);
@@ -5547,6 +5567,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
     const userId = token ? q.session.get(hashToken(token), sessionCutoff())?.user_id ?? null : null;
     const body = req.body ?? {};
+    // Those sent without a sign-in are kept apart below: a stranger sending made-up crashes can't push the real ones
+    // off the list.
     const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
     const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,
       reason, description, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -5560,8 +5582,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
       }
-      db.prepare('DELETE FROM crash_reports WHERE id <= (SELECT id FROM crash_reports ORDER BY id DESC LIMIT 1 OFFSET ?)')
-        .run(MAX_CRASH_REPORTS);
+      db.prepare(`DELETE FROM crash_reports WHERE user_id IS ${userId ? 'NOT NULL' : 'NULL'} AND id <= (SELECT id FROM crash_reports
+        WHERE user_id IS ${userId ? 'NOT NULL' : 'NULL'} ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(userId ? MAX_CRASH_REPORTS : 150);
     });
   }));
   app.get('/api/admin/crash-reports', auth, route(req => {
@@ -5864,7 +5886,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
     // A badly escaped address (/api/channels/%ff/messages).
-    if (error instanceof URIError || error.status === 400) return res.status(400).json({ error: 'That address isn’t valid.' });
+    if (error instanceof URIError) return res.status(400).json({ error: 'That address isn’t valid.' });
+    // What the body reader refuses (an unknown encoding or character set, a broken gzip).
+    if (error.expose && error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: 'The request wasn’t valid.' });
     console.error(error);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });

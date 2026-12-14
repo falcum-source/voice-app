@@ -219,3 +219,24 @@ test('odd input is refused, not a server error', async () => {
   assert.equal((await api('POST', '/api/login', { body: { login: { toString: 1 }, password: { valueOf: 2 } } })).status, 401);
   assert.equal((await fetch(base + '/api/channels/%ff/messages')).status, 400);
 });
+
+test('a code a stranger asked for later cannot finish a sign-up started elsewhere', async () => {
+  const email = 'waiting@example.com';
+  sent.length = 0;
+  await api('POST', '/api/signup', { ip: '10.4.0.1', body: { email, username: 'waiting', password: 'my-password-1' } });
+  await api('POST', '/api/signup', { ip: '10.4.0.2', body: { email, username: 'waiting', password: 'their-password' } });
+  assert.equal((await api('POST', '/api/signup/verify', { ip: '10.4.0.1', body: { email, code: codeIn(sent.at(-1)) } })).status, 400);
+});
+
+test('a link tag made to be slow to read is read quickly, and its icon is still found', async t => {
+  const evil = '<html><head>' + ('<link ' + 'rel='.repeat(480) + '>').repeat(380) + '<title>t</title></head>';
+  const page = http.createServer((req, res) => res.setHeader('content-type', 'text/html').end(req.url === '/ok'
+    ? '<html><head><title>Icon</title><link rel="shortcut icon" href="/i.png"><link rel=canonical href=/c></head><body>' : evil));
+  await new Promise(resolve => page.listen(0, '127.0.0.1', resolve));
+  t.after(() => page.close());
+  const links = createLinks({ allowPrivate: true });
+  const started = Date.now();
+  await links.preview(`http://127.0.0.1:${page.address().port}/slow`).catch(() => null);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+  assert.equal((await links.preview(`http://127.0.0.1:${page.address().port}/ok`)).title, 'Icon');
+});
