@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -49,6 +50,7 @@ class StreamService : Service(), ConnectChecker {
     private var local = false
     private var replay: ReplayRecorder? = null
     private var note: String? = null
+    private var bubble: ClipBubble? = null
     private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -135,6 +137,18 @@ class StreamService : Service(), ConnectChecker {
         scene = StreamScene(this, s.getGlInterface(), size.first, size.second)
         scene?.applyScene(settings.layers)
         if (replay != null) main.post(tick)
+        if (settings.replaySeconds > 0 && settings.bubble) showBubble(true)
+    }
+
+    /// The floating clip button over your game (ClipBubble.kt), while the replay buffer runs.
+    private fun showBubble(on: Boolean) {
+        if (on && (replay?.seconds ?: 0) > 0) {
+            val b = bubble ?: ClipBubble(this) { saveReplay() }.also { bubble = it }
+            b.show()
+        } else {
+            bubble?.hide()
+            bubble = null
+        }
     }
 
     /// What the replay buffer holds, for the app (every second while it runs).
@@ -172,6 +186,7 @@ class StreamService : Service(), ConnectChecker {
         if (stopping) return
         stopping = true
         main.removeCallbacks(tick)
+        showBubble(false)
         scene?.close()
         scene = null
         val s = stream
@@ -302,7 +317,7 @@ class StreamService : Service(), ConnectChecker {
 
     private class Settings(
         val url: String, val where: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int, val layers: StreamScene.Layers,
-        val replaySeconds: Int, val full: Boolean,
+        val replaySeconds: Int, val full: Boolean, val bubble: Boolean,
     )
 
     companion object {
@@ -348,6 +363,7 @@ class StreamService : Service(), ConnectChecker {
                                     bitrate = call.argument<Int>("bitrate") ?: 4_000_000,
                                     replaySeconds = (call.argument<Int>("replaySeconds") ?: 0).takeIf { it in REPLAY_LENGTHS } ?: 0,
                                     full = call.argument<Boolean>("fullRecording") == true,
+                                    bubble = call.argument<Boolean>("clipBubble") == true,
                                 )
                                 if (pending!!.url.isEmpty() && pending!!.replaySeconds == 0 && !pending!!.full) {
                                     pending = null
@@ -374,6 +390,21 @@ class StreamService : Service(), ConnectChecker {
                             "streaming" -> result.success(service != null)
                             "local" -> result.success(service?.local == true)
                             "saveReplay" -> result.success(service?.saveReplay() == true)
+                            // The floating clip button: whether Android lets the app draw over other apps, asking for
+                            // it (Android's own settings page) with true; and showing or hiding it while capturing.
+                            "bubbleAllowed" -> {
+                                val allowed = ClipBubble.allowed(activity)
+                                if (!allowed && call.arguments == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    activity.startActivity(
+                                        Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
+                                    )
+                                }
+                                result.success(allowed)
+                            }
+                            "bubble" -> {
+                                service?.showBubble(call.arguments == true)
+                                result.success(service?.bubble?.showing == true)
+                            }
                             else -> result.notImplemented()
                         }
                     } catch (e: Exception) {
