@@ -67,8 +67,8 @@ class CopsCrosshair {
 
   /// The crosshair from the game's list of settings. Worked out by changing one slider at a time in the game
   /// (1.90): 4 crosshair size, 5 arms on, 6 gap, 7 length, 8 thickness, 9 arms' outline, 10 dot on, 11 dot type
-  /// (false: square), 12 dot size, 13 dot's outline, 22 custom colour on, then colours (some slots empty): 23 arms,
-  /// 25 arms' outline, 27 dot, 29 dot's outline.
+  /// (false: square, true: round), 12 dot size, 13 dot's outline, 22 custom colour on, then colours as 0xRRGGBBAA
+  /// (the last byte is the opacity slider; some slots empty): 23 arms, 25 arms' outline, 27 dot, 29 dot's outline.
   static CopsCrosshair? fromSettings(List<Object?> s) {
     if (s.length < 24 || s[4] is! num || s[6] is! num || s[7] is! num || s[8] is! num) return null;
     Object? at(int i) => i < s.length ? s[i] : null;

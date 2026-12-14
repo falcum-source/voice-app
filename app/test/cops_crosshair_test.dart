@@ -36,6 +36,15 @@ void main() {
     );
   });
 
+  test('reads a custom colour (1.90)', () {
+    // Custom crosshair colour on: arms #4D3DFF at 100%.
+    final c = CopsCrosshair.parse(
+      '3W8jehFsLpDdupvQ2upaEOQ1CDofEdVyHhSnSV20CWmYHGlwQGx2YNEqhcmUJYa32tZSIjPyrViedqhGA6Z8VExVOLcJ5jEJQ4hc',
+    )!;
+    expect(c.color, 0xFF4D3DFF);
+    expect(c.outlineColor, 0xFF000000);
+  });
+
   test('other text is not a crosshair', () {
     expect(isCrosshairCode('hello'), isFalse);
     expect(isCrosshairCode('a' * 80), isFalse);
