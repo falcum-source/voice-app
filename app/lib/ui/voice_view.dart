@@ -1676,7 +1676,7 @@ class PersonVoiceControls extends StatelessWidget {
 }
 
 /// Right-click (or press and hold) on someone in your call: mute them for you, how loud they are for you, their
-/// profile, and (in a server, as your roles allow) moving them or disconnecting them from voice.
+/// profile, and (in a server, as your roles allow) muting them in the server, moving them or disconnecting them.
 Future<void> showVoicePersonMenu(
   BuildContext context,
   AppState state,
@@ -1691,7 +1691,7 @@ Future<void> showVoicePersonMenu(
   final actions = server == null
       ? const <MemberAction>[]
       : memberActions(server, state.user?.id ?? '', id)
-          .where((a) => a.action == 'move' || a.action == 'disconnect')
+          .where((a) => const {'mute', 'unmute', 'move', 'disconnect'}.contains(a.action))
           .toList();
   // A group chat's call: its owner can take people out of it (they stay in the chat).
   final ownCallChat = voice.dmCall

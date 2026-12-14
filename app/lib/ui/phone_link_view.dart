@@ -2,7 +2,11 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../phone_link_stub.dart' if (dart.library.io) '../phone_link_io.dart' show cableSetup;
+import '../phone_usb.dart';
+import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
 import '../main.dart' show AppScope;
 import '../phone_link.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
@@ -135,8 +139,9 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
     final outputs = linkSoundOutputs();
     return SettingsPage(
       title: 'Your phone',
-      children: [
-        SettingsSection('Connect your phone', [
+      // Keep AirPlay alive when its controls scroll out of the ListView.
+      children: [Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SettingsSection('Destinova · Wi-Fi or USB', [
           ListTile(
             leading: Icon(link.state == 'connecting' ? Icons.hourglass_top_rounded : Icons.smartphone_rounded),
             title: Text(link.state == 'connecting'
@@ -163,16 +168,95 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Text(error, style: const TextStyle(color: danger)),
           ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Text(
-            'Over Wi-Fi: both on the same network. By cable: install Apple Devices from the Microsoft Store (or '
-            'iTunes), plug in the iPhone and tap Trust on it. The cable is used when it’s plugged in, else the Wi-Fi.',
-            style: TextStyle(color: mutedText, fontSize: 13),
-          ),
-        ),
-      ],
+        const _CableTile(key: ValueKey('usb')),
+        const AirPlaySection(key: ValueKey('airplay')),
+      ])],
     );
+  }
+}
+
+class _CableTile extends StatefulWidget {
+  const _CableTile({super.key});
+
+  @override
+  State<_CableTile> createState() => _CableTileState();
+}
+
+class _CableTileState extends State<_CableTile> {
+  CableStatus? status;
+  String? busy;
+  bool failedToOpen = false;
+  static final store = Uri.parse('https://apps.microsoft.com/detail/9np83lwlpz9k');
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_check());
+  }
+
+  Future<void> _check({bool install = false}) async {
+    if (busy != null) return;
+    setState(() {
+      failedToOpen = false;
+      busy = install ? 'Installing Apple Devices…' : 'Checking USB support…';
+    });
+    try {
+      status = await cableSetup.run(requested: install);
+    } catch (_) {
+      status = CableStatus.unavailable;
+    } finally {
+      if (mounted) setState(() => busy = null);
+    }
+  }
+
+  Future<void> _openStore() async {
+    try {
+      if (await launchUrl(store, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    if (mounted) setState(() => failedToOpen = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final missing = status == CableStatus.missing;
+    final fallback = status == CableStatus.store || status == CableStatus.restart;
+    return SettingsSection('USB cable', [
+      ListTile(
+        leading: const Icon(Icons.usb_rounded),
+        title: Text(busy ?? switch (status) {
+          CableStatus.missing => 'Set up USB on this PC',
+          CableStatus.detected => 'USB device detected',
+          CableStatus.ready => 'USB support is ready',
+          CableStatus.store => 'Couldn’t confirm automatic installation',
+          CableStatus.restart => 'Waiting for Apple Devices',
+          _ => 'Apple’s USB service isn’t responding',
+        }),
+        subtitle: Text(failedToOpen
+            ? 'Search for Apple Devices in Microsoft Store, then check again.'
+            : switch (status) {
+                CableStatus.missing => 'Install Apple Devices from Microsoft Store for cable connections. '
+                    'Choosing Install accepts the Store source and Apple Devices agreements. Wi-Fi works without it.',
+                CableStatus.detected => 'Unlock your device, tap Trust if asked and start the broadcast. '
+                    'If connected over Wi-Fi, disconnect and reconnect to switch to USB.',
+                CableStatus.ready => 'Connect your unlocked iPhone or iPad with a data cable, tap Trust if asked, then check again.',
+                CableStatus.store => 'Check Microsoft Store for Apple Devices. Once installed, open it and check again.',
+                CableStatus.restart => 'Open Apple Devices and reconnect your phone. Restart Windows if needed, then check again.',
+                CableStatus.unavailable => 'Reopen Apple Devices or iTunes and check again. You can still use Wi-Fi.',
+                null => 'Wi-Fi works without USB setup.',
+              }),
+      ),
+      if (busy == null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Wrap(spacing: 8, children: [
+            if (missing)
+              FilledButton(onPressed: () => unawaited(_check(install: true)), child: const Text('Install Apple Devices')),
+            if (fallback)
+              FilledButton(onPressed: () => unawaited(_openStore()), child: const Text('Open Microsoft Store')),
+            TextButton(onPressed: () => unawaited(_check()), child: const Text('Check again')),
+          ]),
+        ),
+    ]);
   }
 }
 

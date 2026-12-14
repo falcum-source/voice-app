@@ -102,7 +102,7 @@ class SettingsScreen extends StatelessWidget {
               title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
             ),
-          if (Desktop.available)
+          if (Desktop.available && !PhoneLink.canShow)
             SettingsNavRow(
               icon: Icons.airplay_rounded,
               title: 'AirPlay',
