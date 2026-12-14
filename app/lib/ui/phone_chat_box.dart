@@ -12,6 +12,7 @@ import 'chat_view.dart' show ChatView;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dms_view.dart' show DmAvatar, DmList, newMessage;
 import 'home_screen.dart' show channelIcon;
+import 'motion.dart';
 import 'theme.dart';
 
 /// What's open in a [PhoneChatBox], kept by its owner so it's still open when the box comes back: the DM, or the
@@ -247,7 +248,13 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
                     ),
                   ),
                 ),
-                Expanded(child: body),
+                Expanded(
+                  child: MotionIn(
+                    change: (place.servers, place.serverId, dmChat?.channelId, channelChat?.channelId),
+                    onMount: false,
+                    child: body,
+                  ),
+                ),
               ],
             ),
           );
@@ -262,9 +269,9 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
   // Messages or Servers at the top of the box.
   Widget _tab(String label, bool on, VoidCallback onTap) => Padding(
     padding: const EdgeInsets.only(right: 4),
-    child: Material(
+    child: MotionSurface(
       color: on ? cardColor : Colors.transparent,
-      borderRadius: BorderRadius.circular(16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: onTap,

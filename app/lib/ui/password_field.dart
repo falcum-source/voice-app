@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
+
 /// A password box with an eye button that shows or hides what was typed.
 class PasswordField extends StatefulWidget {
   const PasswordField({
@@ -34,7 +36,7 @@ class _PasswordFieldState extends State<PasswordField> {
       labelText: widget.label,
       suffixIcon: IconButton(
         tooltip: hidden ? 'Show password' : 'Hide password',
-        icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+        icon: MotionIcon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
         onPressed: () => setState(() => hidden = !hidden),
       ),
     ),

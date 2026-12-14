@@ -10,6 +10,7 @@ import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -126,21 +127,27 @@ class _FriendsViewState extends State<FriendsView> {
                         const Expanded(child: Text('OR SEND YOUR FRIEND LINK', style: _sectionStyle)),
                         AnimatedRotation(
                           turns: linkOpen ? .5 : 0,
-                          duration: const Duration(milliseconds: 150),
+                          duration: Motion.time(context, 150),
+                          curve: Motion.enter,
                           child: const Icon(Icons.expand_more, color: mutedText, size: 20),
                         ),
                       ],
                     ),
                   ),
                 ),
-                if (linkOpen) ...[
-                  const Text(
-                    'Anyone who opens it can send you a friend request in one tap.',
-                    style: TextStyle(color: mutedText, fontSize: 13),
+                MotionSize(
+                  child: !linkOpen ? null : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Anyone who opens it can send you a friend request in one tap.',
+                        style: TextStyle(color: mutedText, fontSize: 13),
+                      ),
+                      const SizedBox(height: 10),
+                      _FriendLink(state),
+                    ],
                   ),
-                  const SizedBox(height: 10),
-                  _FriendLink(state),
-                ],
+                ),
               ],
             ),
           ),

@@ -36,12 +36,16 @@
        when the app draws its first screen. -->
   <style>
     #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-               gap: 28px; background: #121316; z-index: 10; transition: opacity .25s; }
+               gap: 28px; background: #121316; z-index: 10; transition: opacity .25s ease-out; }
     #loading.gone { opacity: 0; pointer-events: none; }
     #loading svg { width: 56px; height: 56px; fill: #C9F569; }
     #loading .spinner { width: 28px; height: 28px; border: 3px solid #2a2d33; border-top-color: #C9F569; border-radius: 50%;
-                        animation: spin .8s linear infinite; }
+                        animation: spin 1s cubic-bezier(.45,.1,.55,.9) infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #loading { transition: none; }
+      #loading .spinner { animation: none; }
+    }
   </style>
 
   <!--

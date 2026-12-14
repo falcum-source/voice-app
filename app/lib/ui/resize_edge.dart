@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
+
 /// Wraps [child] with a thin grab area on its right edge ([Axis.horizontal]) or bottom edge ([Axis.vertical]):
 /// dragging it resizes, a double-click resets to the default. The resize cursor shows on hover.
 /// Not on an iPad (the app or its browser): there the panes keep their standard sizes ([resizingAllowed]).
@@ -58,7 +60,8 @@ class _ResizeEdgeState extends State<ResizeEdge> {
     if (!resizingAllowed) return widget.child;
     const grab = 10.0;
     final line = AnimatedOpacity(
-      duration: const Duration(milliseconds: 120),
+      duration: Motion.time(context, 120),
+      curve: Motion.enter,
       opacity: _hover || _dragging ? 1 : 0,
       child: Center(
         child: Container(

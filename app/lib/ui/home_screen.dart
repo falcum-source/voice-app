@@ -41,6 +41,7 @@ import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
 import 'resize_edge.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'swipe_back.dart';
@@ -179,6 +180,22 @@ double _membersWidth(double width) => width < 1200 ? 210 : 232;
 bool membersOverChat(double width, AppState state) =>
     width - 72 - _channelsWidth(width, state) - _membersWidth(width) < 480;
 
+Widget _sidebar(BuildContext context, AppState state, {required bool phone}) {
+  final group = state.group;
+  final Widget channels;
+  if (group == null) {
+    channels = state.starting ? const LoadingChannels() : (phone ? const NoGroupView() : const SizedBox());
+  } else {
+    channels = RoomsPanel(state, group, onMembers: phone ? () => openMembersPage(context, state) : null);
+  }
+  return MotionIn(
+    change: state.showFriends ? 'home' : (group?.id, state.starting),
+    onMount: false,
+    fade: !Appearance.instance.glassy,
+    child: state.showFriends ? HomeSidebar(state) : (phone ? channels : _belowStatusBar(channels)),
+  );
+}
+
 class _WideLayout extends StatelessWidget {
   const _WideLayout(this.state);
   final AppState state;
@@ -215,13 +232,7 @@ class _WideLayout extends StatelessWidget {
                       child: Column(
                         children: [
                           Expanded(
-                            child: state.showFriends
-                                ? HomeSidebar(state)
-                                : _belowStatusBar(
-                                    group == null
-                                        ? (state.starting ? const LoadingChannels() : const SizedBox())
-                                        : RoomsPanel(state, group),
-                                  ),
+                            child: _sidebar(context, state, phone: false),
                           ),
                         ],
                       ),
@@ -230,13 +241,13 @@ class _WideLayout extends StatelessWidget {
                 ],
               ),
             ),
-            if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+            MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
             UserBar(state),
           ],
         ),
       ),
     );
-    final main = state.showFriends
+    final content = state.showFriends
         ? (state.chat != null
               ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
               : state.starting
@@ -249,14 +260,21 @@ class _WideLayout extends StatelessWidget {
         : inThisGroup
         ? SafeArea(left: false, right: false, child: VoiceView(state))
         : _belowStatusBar(MembersView(state, group));
+    final main = MotionIn(
+      change: state.chat?.channelId ?? (state.showFriends, group?.id, state.starting, inThisGroup),
+      onMount: false,
+      // Avoid compositing an entire live video or glass pane into an opacity layer.
+      fade: !Appearance.instance.glassy && !inThisGroup,
+      child: content,
+    );
     // The member list on the right, opened and closed with the members button in the channel's header.
     final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
     final members = !withMembers
         ? null
         : ClipRect(
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
+              duration: Motion.time(context, 180),
+              curve: Motion.enter,
               width: membersOpen ? membersWidth : 0,
               decoration: BoxDecoration(
                 color: panelColor,
@@ -286,14 +304,20 @@ class _WideLayout extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(child: main),
-                    if (membersOpen)
-                      Positioned.fill(
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        ignoring: !membersOpen,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () => state.toggleMembersOver(false),
-                          child: const ColoredBox(color: Colors.black26),
+                          child: AnimatedContainer(
+                            duration: Motion.time(context),
+                            curve: Motion.enter,
+                            color: membersOpen ? Colors.black26 : Colors.transparent,
+                          ),
                         ),
                       ),
+                    ),
                     Positioned(top: 0, bottom: 0, right: 0, child: members),
                   ],
                 ),
@@ -322,7 +346,6 @@ class _PhoneLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final group = state.group;
     // The colours reach under the status bar and the home indicator (no empty band above or below), and your bar at
     // the bottom runs the whole width, under the servers too.
     return Scaffold(
@@ -344,13 +367,9 @@ class _PhoneLayout extends StatelessWidget {
                         child: Column(
                           children: [
                             Expanded(
-                              child: state.showFriends
-                                  ? HomeSidebar(state)
-                                  : group == null
-                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
-                                  : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
+                              child: _sidebar(context, state, phone: true),
                             ),
-                            if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
+                            MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
                           ],
                         ),
                       ),
@@ -555,7 +574,8 @@ class _RailServer extends StatelessWidget {
           children: [
             // Like Discord: a tall marker for the open group, a dot for one with unread messages.
             AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
+              duration: Motion.time(context, 150),
+              curve: Motion.enter,
               width: 4,
               height: state.group?.id == g.id && !state.showFriends
                   ? 36
@@ -981,7 +1001,8 @@ class _RailFolder extends StatelessWidget {
           child: Row(
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: Motion.time(context, 150),
+                curve: Motion.enter,
                 width: 4,
                 height: folder.open
                     ? 0
@@ -1027,10 +1048,8 @@ class _RailFolder extends StatelessWidget {
       head = _ServerDrag(dragKey: key, feedback: _FolderTile(folder, servers), child: head);
     }
     head = _ServerDropTarget(state: state, anchor: key, canHold: true, child: head);
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 180),
+    return MotionSize(
       curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
       child: !folder.open
           ? head
           : Stack(
@@ -1363,7 +1382,8 @@ class _RailItem extends StatelessWidget {
           child: Row(
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: Motion.time(context, 150),
+                curve: Motion.enter,
                 width: 4,
                 height: selected ? 36 : 0,
                 decoration: const BoxDecoration(
@@ -1515,7 +1535,12 @@ class GroupList extends StatelessWidget {
                   children: [
                     if (e.servers.fold<int>(0, (n, g) => n + state.mentionsIn(g)) case final n when n > 0 && !f.open)
                       Badge(label: Text(n > 99 ? '99+' : '$n'), backgroundColor: danger, textColor: Colors.white),
-                    Icon(f.open ? Icons.expand_less : Icons.expand_more, color: mutedText),
+                    AnimatedRotation(
+                      duration: Motion.time(context, 160),
+                      curve: Motion.enter,
+                      turns: f.open ? .5 : 0,
+                      child: const Icon(Icons.expand_more, color: mutedText),
+                    ),
                   ],
                 ),
                 onTap: () {
@@ -1525,8 +1550,11 @@ class GroupList extends StatelessWidget {
                 onLongPress: () => showFolderSettings(context, state, f),
               ),
             ),
-            if (f.open)
-              for (final g in e.servers) _serverTile(context, g, indent: true),
+            MotionSize(
+              child: !f.open ? null : Column(
+                children: [for (final g in e.servers) _serverTile(context, g, indent: true)],
+              ),
+            ),
           ] else
             _serverTile(context, e.server),
         _ServerDropTarget(
@@ -2189,7 +2217,12 @@ class _CategoryHeader extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(2, 2, 0, 2),
           child: Row(
             children: [
-              Icon(folded ? Icons.chevron_right : Icons.expand_more, size: 16, color: mutedText),
+              AnimatedRotation(
+                turns: folded ? 0 : .25,
+                duration: Motion.time(context, 160),
+                curve: Motion.enter,
+                child: const Icon(Icons.chevron_right, size: 16, color: mutedText),
+              ),
               const SizedBox(width: 2),
               if (category.viewRoles != null) ...[
                 const Icon(Icons.lock_outline, size: 12, color: mutedText),
@@ -2307,9 +2340,8 @@ class _ChannelTile extends StatelessWidget {
   }
 
   Widget _tile(BuildContext context, bool open, int unread, int mentions, bool bright) {
-    return Material(
+    return MotionSurface(
       color: open ? cardColor : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => openChannel(context, state, channel),
@@ -2899,9 +2931,8 @@ class _RoomTile extends StatelessWidget {
     final tile = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        grip(Material(
+        grip(MotionSurface(
           color: current ? cardColor : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
             // Your own room shows the call again (on a PC, when a text channel was open instead).
@@ -4066,7 +4097,7 @@ class UserBar extends StatelessWidget {
                             : 'Unmute',
                         onPressed: voice.toggleMic,
                         onLongPress: toggle,
-                        icon: Icon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
+                        icon: MotionIcon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
                       ),
                     ),
                     // Phones choose their microphone and speaker in a sheet, by holding the button.
@@ -4085,7 +4116,7 @@ class UserBar extends StatelessWidget {
                         tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
                         onPressed: voice.toggleDeafen,
                         onLongPress: toggle,
-                        icon: Icon(
+                        icon: MotionIcon(
                           voice.deafened ? Icons.headset_off : Icons.headset,
                           color: voice.deafened ? danger : null,
                         ),

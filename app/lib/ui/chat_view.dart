@@ -55,6 +55,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'tickets_view.dart';
 import 'media_download.dart';
@@ -817,6 +818,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     super.didUpdateWidget(old);
     if (old.chat != widget.chat) {
       _keepDraft(old.chat);
+      _newestSeq = null;
+      _lastPending = null;
       _lit.clear();
       _dragEnd();
       replyTo = null;
@@ -1009,8 +1012,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         await Scrollable.ensureVisible(
           line,
           alignment: .9,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+          duration: Motion.time(context, 300),
+          curve: Motion.enter,
         );
       }
     } finally {
@@ -1130,7 +1133,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     PacedBinding.stopWheels();
     final position = scroll.position;
     if (position.pixels <= 0) return;
-    if (position.pixels > position.viewportDimension * 3) {
+    if (MediaQuery.disableAnimationsOf(context) || position.pixels > position.viewportDimension * 3) {
       scroll.jumpTo(0);
       return;
     }
@@ -2438,8 +2441,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       PageRouteBuilder<Object>(
         opaque: false,
         barrierDismissible: false,
-        transitionDuration: const Duration(milliseconds: 380),
-        reverseTransitionDuration: const Duration(milliseconds: 220),
+        transitionDuration: Motion.time(context, 380),
+        reverseTransitionDuration: Motion.time(context, 220),
         pageBuilder: (context, animation, _) => _HoldLayer(
           animation: animation,
           rect: rect,
@@ -2764,7 +2767,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       child: Stack(
         children: [
           _chat(),
-          if (dropping) const Positioned.fill(child: IgnorePointer(child: _DropHere())),
+          if (dropping) const Positioned.fill(child: IgnorePointer(child: MotionIn(child: _DropHere()))),
         ],
       ),
     );
@@ -2810,16 +2813,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 children: [
                   // On a phone, a tap on the chat closes the keyboard (a tap on something that does its own thing,
                   // like a link or a picture, still does just that).
-                  if (!chat.loaded)
-                    const Center(child: CircularProgressIndicator())
-                  else if (_touchDevice)
-                    GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () => focus.unfocus(),
-                      child: _messageList(),
-                    )
-                  else
-                    _messageList(),
+                  MotionIn(
+                    change: chat.loaded,
+                    onMount: false,
+                    fade: !Appearance.instance.glassy,
+                    child: !chat.loaded
+                        ? const Center(child: CircularProgressIndicator())
+                        : _touchDevice
+                        ? GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: () => focus.unfocus(),
+                            child: _messageList(),
+                          )
+                        : _messageList(),
+                  ),
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
                   if (chat.loaded && !_newSeen && chat.unreadCount > 0)
                     Positioned(
@@ -2840,14 +2847,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     bottom: 12,
                     child: AnimatedScale(
                       scale: showJump ? 1 : 0,
-                      duration: const Duration(milliseconds: 200),
+                      duration: Motion.time(context, 200),
                       curve: _spring,
                       child: FloatingActionButton.small(
                         tooltip: 'Newest messages',
                         backgroundColor: cardColor,
                         foregroundColor: accent,
-                        onPressed: () =>
-                            scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
+                        onPressed: () {
+                          if (MediaQuery.disableAnimationsOf(context)) {
+                            scroll.jumpTo(0);
+                          } else {
+                            scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Motion.enter);
+                          }
+                        },
                         child: const Icon(Icons.keyboard_arrow_down),
                       ),
                     ),
@@ -2882,7 +2894,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   if (_litMessages.isNotEmpty) ...[
                     // Where the box is taller than the bar, the bar's colour fills the rest.
                     Positioned.fill(child: ColoredBox(color: panelColor)),
-                    _pickBar(),
+                    MotionIn(child: _pickBar()),
                   ],
                 ],
               ),
@@ -2899,9 +2911,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _isTickets =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
 
+  // Only animate live arrivals at the bottom. Loading history, scrolling back
+  // to a row or replacing a pending send with its receipt must not replay it.
+  int? _newestSeq;
+  String? _lastPending;
+
   Widget _messageList() {
     _pruneLit();
     final messages = chat.messages;
+    final previous = _newestSeq;
+    final pending = _lastPending;
+    final latest = messages.lastOrNull;
+    _lastPending = latest != null && latest.pending ? latest.id : null;
+    _newestSeq = math.max(previous ?? 0, messages.reversed.where((m) => m.seq > 0).firstOrNull?.seq ?? 0);
+    final atBottom = !_restoring && scroll.hasClients && scroll.position.pixels <= 50;
     // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
     final myNewest = messages.where((m) => m.mine && !m.deleted && m.kind == null).lastOrNull;
     final firstUnread = chat.firstUnread;
@@ -2954,6 +2977,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           message: m,
           chat: chat,
           state: widget.state,
+          arriving: atBottom && previous != null && identical(m, latest) &&
+              (m.pending ? m.id != pending : !m.mine && m.seq > previous),
           startsRun: startsRun,
           endsRun: endsRun,
           hidden: heldId == m.id,
@@ -3179,17 +3204,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               ),
               Expanded(
-                child: which == 'gif'
-                    ? GifPanel(
-                        key: const ValueKey('gif'),
-                        api: chat.api,
-                        server: _group,
-                        onPick: (url) {
-                          setState(() => _panel = null);
-                          unawaited(_sendGifUrl(url));
-                        },
-                      )
-                    : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
+                child: MotionIn(
+                  change: which,
+                  onMount: false,
+                  child: which == 'gif'
+                      ? GifPanel(
+                          key: const ValueKey('gif'),
+                          api: chat.api,
+                          server: _group,
+                          onPick: (url) {
+                            setState(() => _panel = null);
+                            unawaited(_sendGifUrl(url));
+                          },
+                        )
+                      : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
+                ),
               ),
             ],
           ),
@@ -3461,6 +3490,31 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// A phone (or as narrow a window): the composer's emoji and GIF buttons go into its + menu.
   bool _compact(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
 
+  Widget _sendButton(bool canSend, Duration wait) => AnimatedOpacity(
+    opacity: canSend ? 1 : .8,
+    duration: Motion.time(context, 150),
+    curve: Motion.enter,
+    child: SnowLedge(
+      radius: 21,
+      child: SizedBox(
+        height: 42,
+        child: FilledButton(
+          onPressed: canSend ? _submit : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: accent,
+            foregroundColor: accentInk,
+            disabledBackgroundColor: accent,
+            disabledForegroundColor: accentInk,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            shape: const StadiumBorder(),
+            textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          ),
+          child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
+        ),
+      ),
+    ),
+  );
+
   Widget _composer() {
     final compact = _compact(context);
     // The message being replied to was deleted meanwhile (or changed): the reply bar goes (or shows it as it is now).
@@ -3514,9 +3568,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (attached.isNotEmpty || attachedFiles.isNotEmpty || preparing) _attachedStrip(),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 160),
+            MotionSize(
+              alignment: Alignment.bottomCenter,
+              child: attached.isNotEmpty || attachedFiles.isNotEmpty || preparing ? _attachedStrip() : null,
+            ),
+            MotionSize(
+              milliseconds: 160,
+              alignment: Alignment.center,
               child: banner == null
                   ? const SizedBox(width: double.infinity)
                   : Container(
@@ -3588,7 +3646,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       offset: Offset(left, 0),
                       child: SizedBox(
                         width: math.max(0, row.maxWidth - left - 12),
-                        child: Align(alignment: Alignment.bottomLeft, child: _suggestionList()),
+                        child: Align(alignment: Alignment.bottomLeft, child: MotionIn(child: _suggestionList())),
                       ),
                     ),
                   );
@@ -3671,60 +3729,50 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ),
                           ),
                         ],
-                        // The emoji button sits by Send. On a phone it makes room once you start typing; on a computer it stays.
-                        if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
-                          const SizedBox(width: 8),
-                          // On a phone or tablet it swaps the keyboard for the emojis and GIFs (and back), as a keyboard's
-                          // emoji key does.
-                          if (_touchDevice)
-                            _RoundButton(
-                              icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
-                              tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
-                              onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
-                            )
-                          else
-                            _EmojiButton(onPick: _insertEmoji, group: _group),
-                        ],
-                        const SizedBox(width: 8),
-                        if (mic)
-                          MicButton(
-                            key: const ValueKey('mic'),
-                            recorder: recorder,
-                            onStart: _startRecording,
-                            onSend: () => unawaited(_sendRecording()),
-                            onCancel: () => unawaited(_cancelRecording()),
-                          )
-                        else if (!recording)
-                          AnimatedOpacity(
-                            opacity: canSend ? 1 : .8,
-                            duration: const Duration(milliseconds: 150),
-                            child: SnowLedge(
-                              radius: 21,
-                              child: SizedBox(
-                              height: 42,
-                              child: FilledButton(
-                                onPressed: canSend ? _submit : null,
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: accent,
-                                  foregroundColor: accentInk,
-                                  disabledBackgroundColor: accent,
-                                  disabledForegroundColor: accentInk,
-                                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                                  shape: const StadiumBorder(),
-                                  textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                                ),
-                                child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
-                              ),
-                            ),
-                            ),
+                        // Animate the total width once. The mic stays mounted during a long press,
+                        // even when recording replaces the text field and hides the emoji button.
+                        MotionSize(
+                          key: const ValueKey('composerActions'),
+                          alignment: Alignment.centerRight,
+                          milliseconds: 150,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!recording && (!compact || input.text.isEmpty || _panel != null)) ...[
+                                const SizedBox(width: 8),
+                                if (_touchDevice)
+                                  _RoundButton(
+                                    icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
+                                    tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
+                                    onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
+                                  )
+                                else
+                                  _EmojiButton(onPick: _insertEmoji, group: _group),
+                              ],
+                              const SizedBox(width: 8),
+                              if (mic)
+                                MicButton(
+                                  key: const ValueKey('mic'),
+                                  recorder: recorder,
+                                  onStart: _startRecording,
+                                  onSend: () => unawaited(_sendRecording()),
+                                  onCancel: () => unawaited(_cancelRecording()),
+                                )
+                              else if (!recording)
+                                _sendButton(canSend, wait),
+                            ],
                           ),
+                        ),
                       ],
                     ),
                   ),
                 ),
               ),
             ),
-            if (_panel != null && !recording) _keyboardPanel(),
+            MotionSize(
+              alignment: Alignment.bottomCenter,
+              child: _panel != null && !recording ? _keyboardPanel() : null,
+            ),
           ],
         ),
       ),
@@ -3775,7 +3823,8 @@ class _Focused extends StatelessWidget {
   Widget build(BuildContext context) {
     if (focused) onShown(context);
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 400),
+      duration: Motion.time(context, 400),
+      curve: Motion.enter,
       color: focused ? accent.withValues(alpha: .18) : Colors.transparent,
       child: child,
     );
@@ -4021,7 +4070,7 @@ class _UpdatePostState extends State<_UpdatePost> {
                       padding: const EdgeInsets.only(top: 6, bottom: 2),
                       child: OutlinedButton.icon(
                         onPressed: () => setState(() => _showFixes = !_showFixes),
-                        icon: Icon(_showFixes ? Icons.expand_less_rounded : Icons.build_circle_outlined, size: 18),
+                        icon: MotionIcon(_showFixes ? Icons.expand_less_rounded : Icons.build_circle_outlined, size: 18),
                         label: Text(
                           _showFixes ? 'Hide bug fixes' : 'Bug fixes${fixCount > 0 ? ' ($fixCount)' : ''}',
                         ),
@@ -4032,7 +4081,13 @@ class _UpdatePostState extends State<_UpdatePost> {
                         ),
                       ),
                     ),
-                    if (_showFixes) for (final line in fixes) _line(line),
+                    MotionSize(
+                      alignment: Alignment.topLeft,
+                      child: !_showFixes ? null : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [for (final line in fixes) _line(line)],
+                      ),
+                    ),
                   ],
                   for (final line in after) _line(line),
                 ],
@@ -4425,6 +4480,7 @@ class _MessageRow extends StatefulWidget {
     required this.message,
     required this.chat,
     required this.state,
+    required this.arriving,
     required this.startsRun,
     required this.endsRun,
     required this.hidden,
@@ -4447,6 +4503,7 @@ class _MessageRow extends StatefulWidget {
   final ChatMessage message;
   final ChannelChat chat;
   final AppState state;
+  final bool arriving;
   final bool startsRun;
   final bool endsRun;
   final bool hidden;
@@ -4565,7 +4622,13 @@ class _MessageRowState extends State<_MessageRow> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+  Widget build(BuildContext context) {
+    final row = LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+    return _animateEntry ? MotionIn(child: row) : row;
+  }
+
+  // Keep the wrapper stable through rebuilds so playing media stays mounted.
+  late final bool _animateEntry = widget.arriving;
 
   Widget _build(BuildContext context, double chatWidth) {
     final m = widget.message;
@@ -4602,7 +4665,7 @@ class _MessageRowState extends State<_MessageRow> {
         onPointerCancel: (_) => _press(false),
         child: AnimatedScale(
           scale: pressing ? .95 : 1,
-          duration: const Duration(milliseconds: 260),
+          duration: Motion.time(context, 260),
           curve: Curves.easeOut,
           child: Opacity(
             opacity: widget.hidden ? 0 : 1,
@@ -4686,7 +4749,7 @@ class _MessageRowState extends State<_MessageRow> {
             offset: _named
                 ? Offset(10, below ? -3 : 3)
                 : Offset(mine ? 0 : 36, below ? -4 : 4),
-            child: tools,
+            child: MotionIn(child: tools),
           ),
         );
         if (area == null) return bar;
@@ -4707,7 +4770,8 @@ class _MessageRowState extends State<_MessageRow> {
         child: AbsorbPointer(
           absorbing: widget.picking,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
+            duration: Motion.time(context, 110),
+            curve: Motion.enter,
             decoration: BoxDecoration(
               color: accent.withValues(alpha: widget.picked ? .2 : 0),
               borderRadius: BorderRadius.vertical(
@@ -4855,7 +4919,9 @@ class _MessageRowState extends State<_MessageRow> {
                           ),
                         )
                       : AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
+                          duration: Motion.time(context, 200),
+                          switchInCurve: Motion.enter,
+                          switchOutCurve: Motion.exit,
                           child: Text(
                             widget.receipt!,
                             key: ValueKey(widget.receipt),
@@ -5321,7 +5387,7 @@ class _Bubble extends StatelessWidget {
             child: TweenAnimationBuilder<double>(
               key: ValueKey(shown.join() + count.toString()),
               tween: Tween(begin: 0, end: 1),
-              duration: const Duration(milliseconds: 360),
+              duration: Motion.time(context, 360),
               curve: _spring,
               builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
               child: badge,
@@ -5529,7 +5595,7 @@ class _LinkTextState extends State<_LinkText> {
     final open = _opened.contains(block);
     final points = inside.where((l) => l.bullet != null).length;
     final name = parseInline(title).map((s) => s.text).join();
-    const time = Duration(milliseconds: 240);
+    final time = Motion.time(context, 240);
     // No box: the title in bold with a turning arrow; what's inside slides open and fades in under a thin line.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5806,8 +5872,8 @@ class _TypingRowState extends State<_TypingRow> {
       2 => '${widget.nameOf(names[0])} and ${widget.nameOf(names[1])} are typing',
       _ => 'Several people are typing',
     };
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 200),
+    return MotionSize(
+      milliseconds: 200,
       alignment: Alignment.bottomLeft,
       child: names.isEmpty
           ? const SizedBox(width: double.infinity)
@@ -5978,17 +6044,17 @@ class _HoldLayer extends StatelessWidget {
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
               child: AnimatedBuilder(
-                animation: animation,
+                animation: pop,
                 builder: (context, _) => BackdropFilter(
                   filter: ImageFilter.compose(
-                    outer: saturate(1 + .6 * animation.value),
+                    outer: saturate(1 + .6 * pop.value),
                     inner: ImageFilter.blur(
-                      sigmaX: 10 * animation.value,
-                      sigmaY: 10 * animation.value,
+                      sigmaX: 10 * pop.value,
+                      sigmaY: 10 * pop.value,
                       tileMode: TileMode.mirror,
                     ),
                   ),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .2 * animation.value)),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: .2 * pop.value)),
                 ),
               ),
             ),
@@ -6026,7 +6092,7 @@ class _HoldLayer extends StatelessWidget {
                 scale: springy,
                 alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft,
                 child: FadeTransition(
-                  opacity: animation,
+                  opacity: pop,
                   child: Glass(
                     radius: 26,
                     child: Container(
@@ -6060,7 +6126,7 @@ class _HoldLayer extends StatelessWidget {
                 scale: springy,
                 alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
                 child: FadeTransition(
-                  opacity: animation,
+                  opacity: pop,
                   child: Glass(
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -6155,7 +6221,7 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
     if (chosen) return;
     setState(() => chosen = true);
     unawaited(HapticFeedback.selectionClick());
-    await bounce.forward();
+    if (!MediaQuery.disableAnimationsOf(context)) await bounce.forward();
     if (mounted) Navigator.pop(context, widget.emoji ?? _moreEmoji);
   }
 
@@ -6614,7 +6680,7 @@ class _RoundButton extends StatelessWidget {
     radius: 21,
     child: Tooltip(
       message: tooltip,
-      child: _SmoothCircleButton(onPressed: onPressed, child: Icon(icon, size: 22)),
+      child: _SmoothCircleButton(onPressed: onPressed, child: MotionIcon(icon, size: 22)),
     ),
   );
 }
@@ -6655,8 +6721,15 @@ class _SmoothCircleButtonState extends State<_SmoothCircleButton> {
         } else if (!disabled && (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))) {
           fill = Colors.white.withValues(alpha: .18);
         }
-        return CustomPaint(
-          painter: _SmoothCirclePainter(fill: fill, ring: _theirBorder, ratio: MediaQuery.devicePixelRatioOf(context)),
+        final ratio = MediaQuery.devicePixelRatioOf(context);
+        return TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: fill),
+          duration: Motion.time(context, 100),
+          curve: Motion.enter,
+          builder: (context, color, child) => CustomPaint(
+            painter: _SmoothCirclePainter(fill: color!, ring: _theirBorder, ratio: ratio),
+            child: child,
+          ),
           child: child,
         );
       },
@@ -7077,14 +7150,17 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
                 child: Transform.scale(
                   scale: .6 + .4 * shown,
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
+                    duration: Motion.time(context, 140),
+                    curve: Motion.enter,
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: ready ? accent : Colors.white.withValues(alpha: .12),
                       shape: BoxShape.circle,
                     ),
                     child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 140),
+                      duration: Motion.time(context, 140),
+                      switchInCurve: Motion.enter,
+                      switchOutCurve: Motion.exit,
                       transitionBuilder: (child, animation) => ScaleTransition(scale: animation, child: child),
                       child: Icon(
                         editing ? Icons.edit_rounded : Icons.reply_rounded,

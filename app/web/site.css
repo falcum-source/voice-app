@@ -127,6 +127,6 @@ footer a { text-decoration: none; } footer a:hover { color: var(--text); }
   footer nav { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before { animation: none !important; transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
   html { scroll-behavior: auto; }
 }

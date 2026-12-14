@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 class _Page {
@@ -140,7 +141,8 @@ class _TutorialState extends State<_Tutorial> {
     children: [
       for (var i = 0; i <= _last; i++)
         AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: Motion.time(context, 200),
+          curve: Motion.enter,
           margin: const EdgeInsets.symmetric(horizontal: 3),
           width: i == page ? 18 : 7,
           height: 7,
@@ -164,7 +166,7 @@ class _TutorialState extends State<_Tutorial> {
               children: [
                 Flexible(
                   child: SingleChildScrollView(
-                    child: AnimatedSwitcher(duration: const Duration(milliseconds: 180), child: _body()),
+                    child: MotionSize(child: MotionIn(change: page, onMount: false, child: _body())),
                   ),
                 ),
                 // Outside the scrolling part, so it's never hidden below the guidelines on a small screen.

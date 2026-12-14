@@ -10,6 +10,7 @@ import '../api.dart';
 import '../file_saver.dart';
 import '../voice_messages.dart';
 import 'snowfall.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// A phone or tablet: hold the mic to record there; on a computer it's click to start, click to send.
@@ -178,7 +179,7 @@ class ChatVoiceBubble extends StatelessWidget {
                       : IconButton.filled(
                           tooltip: current && player.playing ? 'Pause' : 'Play',
                           style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
-                          icon: Icon(current && player.playing ? Icons.pause : Icons.play_arrow, size: 22),
+                          icon: MotionIcon(current && player.playing ? Icons.pause : Icons.play_arrow, size: 22),
                           onPressed: voice == null ? null : () => _toggle(context, voice),
                         ),
                 ),

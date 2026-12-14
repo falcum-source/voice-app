@@ -120,7 +120,7 @@ class _WhileActiveState extends State<WhileActive> {
 /// [TickerMode] alone doesn't stop. A server chat with sliding role names under an opened profile or settings page was
 /// redrawn 30 times a second for nothing. Depends on [TickerMode], so it's swapped back the moment the page shows.
 Listenable whileShown(BuildContext context, Listenable clock) =>
-    TickerMode.valuesOf(context).enabled ? clock : const _Still();
+    TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context) ? clock : const _Still();
 
 class _Still implements Listenable {
   const _Still();
@@ -146,7 +146,12 @@ class SlowClock extends ChangeNotifier {
   final _watch = Stopwatch();
   int _users = 0;
 
-  double get value => (_watch.elapsedMicroseconds % period.inMicroseconds) / period.inMicroseconds;
+  double get value {
+    final t = (_watch.elapsedMicroseconds % period.inMicroseconds) / period.inMicroseconds;
+    // Keep a continuous velocity at the loop seam, with a gentle acceleration
+    // through the middle of a rotating frame or sliding gradient.
+    return effect ? t - .05 * math.sin(2 * math.pi * t) : t;
+  }
 
   @override
   void addListener(VoidCallback listener) {

@@ -980,7 +980,9 @@ class CardEffectOver extends StatelessWidget {
               decor: scope.decor,
               area: scope.area,
               radius: scope.radius,
-              clock: scope.moving && TickerMode.valuesOf(context).enabled ? _StyledCardState._turn : null,
+              clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
+                  ? _StyledCardState._turn
+                  : null,
               // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
               // whole card is in (that redrew the effect on every scroll step for nothing).
               scroll: scroll == scope.outerScroll ? null : scroll,

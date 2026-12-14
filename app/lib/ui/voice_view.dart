@@ -22,6 +22,7 @@ import 'level_scale.dart';
 import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'window_active.dart' show windowActive;
 import 'resize_edge.dart';
@@ -548,7 +549,7 @@ class _RoundButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Tooltip(
       message: label,
-      child: Material(
+      child: MotionSurface(
         color: color ?? (active ? Colors.white : cardColor),
         shape: const CircleBorder(),
         child: InkWell(
@@ -558,7 +559,7 @@ class _RoundButton extends StatelessWidget {
           onSecondaryTap: onHold,
           child: Padding(
             padding: EdgeInsets.all(small ? 11 : 16),
-            child: Icon(
+            child: MotionIcon(
               icon,
               size: small ? 22 : 26,
               color: color != null
@@ -770,13 +771,17 @@ class VoiceStatusCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 6),
                         Flexible(
-                          child: Text(
-                            status,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                              color: waiting ? Colors.amber : speakingGreen,
+                          child: MotionIn(
+                            change: status,
+                            onMount: false,
+                            child: Text(
+                              status,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                                color: waiting ? Colors.amber : speakingGreen,
+                              ),
                             ),
                           ),
                         ),
@@ -1059,8 +1064,8 @@ class ReturnToCallBar extends StatelessWidget {
       final voice = state.voice;
       final here = voice.dmCall && state.dms.any((d) => d.id == voice.groupId && d.channelId == channelId);
       final show = (voice.connected || voice.connecting) && !here && MediaQuery.sizeOf(context).width < 820;
-      return AnimatedSize(
-        duration: const Duration(milliseconds: 180),
+      return MotionSize(
+        alignment: Alignment.center,
         child: !show
             ? const SizedBox(width: double.infinity)
             : Material(
@@ -1193,10 +1198,10 @@ class DmCallPanel extends StatelessWidget {
         runSpacing: 10,
         children: [for (final p in people) _callPerson(context, state, voice, inIt, p, cameras[p.id], cameraHeight)],
       );
-      return AnimatedSize(
-        duration: state.resizingDmCall ? Duration.zero : const Duration(milliseconds: 200),
+      return MotionSize(
+        enabled: !state.resizingDmCall,
+        milliseconds: 200,
         curve: Curves.easeOut,
-        alignment: Alignment.topCenter,
         child: !show
             ? const SizedBox(width: double.infinity)
             : ResizeEdge(
@@ -1445,7 +1450,7 @@ Widget _callPerson(
                 child: CircleAvatar(
                   radius: 11,
                   backgroundColor: railColor,
-                  child: Icon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
+                  child: MotionIcon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
                 ),
               ),
             if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
@@ -1469,7 +1474,7 @@ Widget _callPerson(
                 ? speakingGreen
                 : DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
           ),
-          duration: Duration(milliseconds: p.speaking ? 220 : 450),
+          duration: Motion.time(context, p.speaking ? 220 : 450),
           curve: Curves.easeOutCubic,
           builder: (context, color, _) => Text(
             shownName(p.name),
@@ -1629,7 +1634,7 @@ Future<void> showVoicePersonMenu(
         value: 'mute',
         child: Row(
           children: [
-            Icon(muted ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: 18),
+            MotionIcon(muted ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: 18),
             const SizedBox(width: 10),
             Text(muted ? 'Unmute for me' : 'Mute for me'),
           ],

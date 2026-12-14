@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
 import 'theme.dart';
 
 bool get _touch => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
@@ -29,9 +30,13 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
   ) {
     if (!_touch) return super.buildTransitions(context, animation, secondaryAnimation, child);
     // Follows the finger as it is while swiping; eased when it opens or closes by itself.
-    final moving = navigator?.userGestureInProgress ?? false
+    final swiping = navigator?.userGestureInProgress ?? false;
+    final reduced = !swiping && MediaQuery.disableAnimationsOf(context);
+    final moving = swiping
         ? animation
-        : CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+        : reduced
+        ? kAlwaysCompleteAnimation
+        : CurvedAnimation(parent: animation, curve: Motion.enter, reverseCurve: Motion.exit);
     final page = SlideTransition(
       position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(moving),
       child: DecoratedBox(
@@ -51,11 +56,11 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
             child: AnimatedBuilder(
               animation: animation,
               builder: (context, _) {
-                final shown = cover.value;
+                final shown = reduced ? 1.0 : cover.value;
                 if (shown <= .001) return const SizedBox.shrink();
                 final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
                 // Fully in: the background covers it all, no blur needed (and none to pay for).
-                if (animation.value >= .999) return background;
+                if (reduced || animation.value >= .999) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
                   child: BackdropFilter(filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: background),
@@ -81,7 +86,7 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
   void _dragEnd(double velocity) {
     final nav = navigator!;
     final anim = controller!;
-    const curve = Curves.fastLinearToSlowEaseIn;
+    const curve = Motion.enter;
     final back = velocity.abs() >= 1 ? velocity > 0 : anim.value < .6;
     if (back) {
       nav.pop();

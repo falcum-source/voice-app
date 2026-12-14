@@ -50,6 +50,7 @@ import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
+import 'motion.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
@@ -1078,7 +1079,8 @@ class _Swatch extends StatelessWidget {
       onTap: onTap,
       customBorder: const CircleBorder(),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: Motion.time(context, 150),
+        curve: Motion.enter,
         width: 44,
         height: 44,
         padding: const EdgeInsets.all(3),
@@ -1088,9 +1090,12 @@ class _Swatch extends StatelessWidget {
         ),
         child: DecoratedBox(
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          child: selected
-              ? Icon(Icons.check_rounded, size: 20, color: Color.lerp(Colors.black, color, .14))
-              : null,
+          child: AnimatedScale(
+            duration: Motion.time(context, 160),
+            curve: Motion.enter,
+            scale: selected ? 1 : 0,
+            child: Icon(Icons.check_rounded, size: 20, color: Color.lerp(Colors.black, color, .14)),
+          ),
         ),
       ),
     ),
@@ -1630,9 +1635,14 @@ class SettingsPage extends StatelessWidget {
       body: LayoutBuilder(
         builder: (context, box) => ListenableBuilder(
           listenable: Listenable.merge([state, state.voice]),
-          builder: (context, _) => ListView(
-            padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-            children: builder?.call() ?? children,
+          // Glass pages skip the full route fade. Move only their contents.
+          builder: (context, _) => MotionIn(
+            onMount: Appearance.instance.glassy,
+            fade: false,
+            child: ListView(
+              padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
+              children: builder?.call() ?? children,
+            ),
           ),
         ),
       ),
@@ -1666,10 +1676,12 @@ class SettingsSection extends StatelessWidget {
             borderRadius: BorderRadius.circular(14),
             side: const BorderSide(color: Colors.white10),
           ),
-          child: Column(
-            children: [
-              for (final (i, child) in children.indexed) ...[if (i > 0) const Divider(height: 1, indent: 56), child],
-            ],
+          child: MotionSize(
+            child: Column(
+              children: [
+                for (final (i, child) in children.indexed) ...[if (i > 0) const Divider(height: 1, indent: 56), child],
+              ],
+            ),
           ),
         ),
       ],
@@ -3864,7 +3876,8 @@ class _AppPickerTileState extends State<_AppPickerTile> {
           borderRadius: BorderRadius.circular(12),
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+            duration: Motion.time(context, 120),
+            curve: Motion.enter,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             decoration: BoxDecoration(
               color: _hover ? cardColor : surfaceColor,
@@ -3908,7 +3921,8 @@ class _AppPickerTileState extends State<_AppPickerTile> {
                 ),
                 const SizedBox(width: 8),
                 AnimatedOpacity(
-                  duration: const Duration(milliseconds: 120),
+                  duration: Motion.time(context, 120),
+                  curve: Motion.enter,
                   opacity: _hover ? 1 : 0,
                   child: Icon(Icons.add_circle_rounded, color: accent, size: 22),
                 ),

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cursor_page_stub.dart' if (dart.library.js_interop) 'cursor_page_web.dart';
 import 'server_settings.dart' show pickColor;
+import 'motion.dart';
 import 'theme.dart' show Appearance, mutedText;
 
 part 'cursor_art.dart';
@@ -841,7 +842,8 @@ class _SetTile extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: Motion.time(context, 150),
+        curve: Motion.enter,
         width: 148,
         padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
         decoration: BoxDecoration(

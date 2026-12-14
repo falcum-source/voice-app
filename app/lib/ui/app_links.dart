@@ -15,6 +15,7 @@ import '../state.dart';
 import '../web_address.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'server_banner.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'window_active.dart' show SlowClock, whileShown;
 
@@ -327,7 +328,7 @@ class _CopyLinkBoxState extends State<CopyLinkBox> {
               if (mounted) setState(() => copied = false);
             });
           },
-          icon: Icon(copied ? Icons.check_rounded : Icons.copy, size: 18),
+          icon: MotionIcon(copied ? Icons.check_rounded : Icons.copy, size: 18),
           label: Text(copied ? 'Copied' : 'Copy'),
         ),
       ],

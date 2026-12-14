@@ -8,6 +8,7 @@ import '../api.dart';
 import '../main.dart';
 import '../room_sounds.dart';
 import 'server_settings.dart' show openSoundboardSettings;
+import 'motion.dart';
 import 'theme.dart';
 
 class SoundboardBar extends StatelessWidget {
@@ -104,7 +105,7 @@ void showSoundboard(BuildContext context, RoomSoundsController room) {
                   ),
                   Row(
                     children: [
-                      Icon(board.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: mutedText),
+                      MotionIcon(board.volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: mutedText),
                       Expanded(
                         child: Slider(value: board.volume, onChanged: board.setVolume),
                       ),

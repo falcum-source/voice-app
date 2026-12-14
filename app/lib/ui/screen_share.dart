@@ -25,6 +25,7 @@ import '../voice_library.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'voice_view.dart' show CallControls, StreamHealthRow;
 
@@ -490,7 +491,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                 TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
                 const SizedBox(width: 8),
                 FilledButton.icon(
-                  icon: Icon(_live ? Icons.check_rounded : Icons.sensors_rounded),
+                  icon: MotionIcon(_live ? Icons.check_rounded : Icons.sensors_rounded),
                   label: Text(_live ? 'Apply' : 'Go live'),
                   onPressed: _choice == null ? null : _goLive,
                 ),
@@ -738,7 +739,7 @@ class SharedScreens extends StatelessWidget {
                   ),
                 ),
                 TextButton.icon(
-                  icon: Icon(voice.watchingOwnScreen ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 18),
+                  icon: MotionIcon(voice.watchingOwnScreen ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 18),
                   label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
                   onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
                 ),
@@ -899,7 +900,7 @@ class _ScreenTileState extends State<_ScreenTile> {
     iconSize: touchStreams ? 30 : null,
     padding: touchStreams ? const EdgeInsets.all(12) : null,
     style: IconButton.styleFrom(backgroundColor: Colors.black54),
-    icon: Icon(icon, color: Colors.white),
+    icon: MotionIcon(icon, color: Colors.white),
     onPressed: () {
       if (touchStreams) _keep();
       onPressed();
@@ -922,7 +923,8 @@ class _ScreenTileState extends State<_ScreenTile> {
             ignoring: !_controls,
             child: AnimatedOpacity(
               opacity: _controls ? 1 : 0,
-              duration: const Duration(milliseconds: 250),
+              duration: Motion.time(context, 250),
+              curve: Motion.enter,
               child: child,
             ),
           );
@@ -1053,7 +1055,7 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
             children: [
               IconButton(
                 tooltip: muted ? 'Unmute stream' : 'Mute stream',
-                icon: Icon(
+                icon: MotionIcon(
                   muted
                       ? Icons.volume_off_rounded
                       : volume < .5
@@ -1063,8 +1065,9 @@ class _StreamVolumeButtonState extends State<StreamVolumeButton> {
                 ),
                 onPressed: () => voice.setStreamMuted(id, !muted),
               ),
-              AnimatedSize(
-                duration: const Duration(milliseconds: 160),
+              MotionSize(
+                milliseconds: 160,
+                alignment: Alignment.center,
                 child: _open
                     ? Padding(
                         padding: const EdgeInsets.only(right: 12),
@@ -1616,11 +1619,12 @@ class _CallDockState extends State<CallDock> {
     ignoring: !_shown,
     child: AnimatedSlide(
       offset: _shown ? Offset.zero : away,
-      duration: Duration(milliseconds: touchStreams ? 250 : 120),
+      duration: Motion.time(context, touchStreams ? 250 : 120),
       curve: Curves.easeOutCubic,
       child: AnimatedOpacity(
         opacity: _shown ? 1 : 0,
-        duration: Duration(milliseconds: touchStreams ? 250 : 120),
+        duration: Motion.time(context, touchStreams ? 250 : 120),
+        curve: Motion.enter,
         child: MouseRegion(
           onEnter: (_) {
             _onDock = true;
@@ -1743,8 +1747,8 @@ class _CallDockState extends State<CallDock> {
       width: width,
       height: height,
       child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 240),
-        reverseDuration: const Duration(milliseconds: 160),
+        duration: Motion.time(context, 240),
+        reverseDuration: Motion.time(context, 160),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
         layoutBuilder: (current, previous) =>
@@ -1832,7 +1836,7 @@ class _CallDockState extends State<CallDock> {
 
   Widget _muteButton(SharedScreen stream, bool muted, double volume) => IconButton(
     tooltip: muted ? 'Unmute stream' : 'Mute stream',
-    icon: Icon(
+    icon: MotionIcon(
       muted || volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
       color: muted ? danger : Colors.white,
     ),

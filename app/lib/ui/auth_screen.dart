@@ -7,6 +7,7 @@ import '../api.dart';
 import '../main.dart';
 import 'dialogs.dart';
 import 'password_field.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// Which step of signing in the screen shows.
@@ -182,6 +183,15 @@ class _AuthScreenState extends State<AuthScreen> {
     if (mounted) setState(() => _askGuests(state.server));
   }
 
+  Widget _card({required Widget child}) => Card(
+    color: panelColor,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    child: MotionSize(
+      alignment: Alignment.center,
+      child: MotionIn(change: step, onMount: false, child: child),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
@@ -224,9 +234,7 @@ class _AuthScreenState extends State<AuthScreen> {
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: Card(
-              color: panelColor,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            child: _card(
               child: Padding(
                 padding: const EdgeInsets.all(28),
                 child: AutofillGroup(

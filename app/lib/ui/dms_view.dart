@@ -15,6 +15,7 @@ import 'dialogs.dart';
 import 'home_screen.dart' show openFriendsScreen;
 import 'inbox_view.dart';
 import 'message_search.dart' show showMessageSearch, SearchShortcut;
+import 'motion.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -133,9 +134,8 @@ class HomeSidebar extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
-          child: Material(
+          child: MotionSurface(
             color: onFriends ? cardColor : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
             child: ListTile(
               dense: true,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -370,9 +370,8 @@ class DmTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: PlayGifsOnHover(
-        child: Material(
+        child: MotionSurface(
         color: open ? cardColor : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () => onOpen != null ? onOpen!(dm) : openDm(context, state, dm),

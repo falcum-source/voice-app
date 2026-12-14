@@ -38,6 +38,7 @@ import 'ui/game_overlay.dart';
 import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
+import 'ui/motion.dart';
 import 'ui/snowfall.dart';
 import 'memory_trim.dart';
 import 'ui/theme.dart';
@@ -260,6 +261,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      themeAnimationCurve: Motion.resize,
       scrollBehavior: const AppScrollBehavior(),
       builder: (context, child) => AppBackground(child: WindowFrame(child: child!)),
       home: Scaffold(
@@ -394,6 +396,7 @@ class DestinovaApp extends StatelessWidget {
         navigatorKey: _navigator,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
+        themeAnimationCurve: Motion.resize,
         scrollBehavior: const AppScrollBehavior(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
@@ -403,19 +406,24 @@ class DestinovaApp extends StatelessWidget {
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(
                   children: [
-                    const OpenInAppBar(),
-                    if (!state.downloadBarClosed)
-                      DownloadBar(
-                        onOpen: openDownloads,
-                        onClose: state.closeDownloadBar,
-                      ),
+                    const MotionSize(child: OpenInAppBar()),
+                    MotionSize(
+                      child: state.downloadBarClosed
+                          ? null
+                          : DownloadBar(onOpen: openDownloads, onClose: state.closeDownloadBar),
+                    ),
                     Expanded(child: _withCalls(child!)),
                   ],
                 )),
               ))))),
         home: ListenableBuilder(
           listenable: state,
-          builder: (context, _) => state.signedIn ? const HomeScreen() : const AuthScreen(),
+          builder: (context, _) => MotionIn(
+            change: state.signedIn,
+            onMount: false,
+            fade: !Appearance.instance.glassy,
+            child: state.signedIn ? const HomeScreen() : const AuthScreen(),
+          ),
         ),
       )),
     );
@@ -489,6 +497,7 @@ class GameChatApp extends StatelessWidget {
     child: _Restyle(builder: (context) => MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
+      themeAnimationCurve: Motion.resize,
       scrollBehavior: const AppScrollBehavior(),
       builder: (context, child) => DestinovaApp._sized(context, child!),
       home: const GameChatBox(),

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../chat.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 const _maxOptions = 10;
@@ -312,7 +313,7 @@ class _OptionBar extends StatelessWidget {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: AnimatedFractionallySizedBox(
-                        duration: const Duration(milliseconds: 250),
+                        duration: Motion.time(context, 250),
                         curve: Curves.easeOut,
                         widthFactor: share,
                         heightFactor: 1,

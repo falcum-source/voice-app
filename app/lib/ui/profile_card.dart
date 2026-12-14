@@ -29,6 +29,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart' show RoleName, StreakFlame;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
+import 'motion.dart';
 import 'theme.dart';
 import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
@@ -142,7 +143,7 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
     barrierDismissible: true,
     barrierLabel: 'Close',
     barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 200),
+    transitionDuration: Motion.time(context, 200),
     pageBuilder: (context, _, _) => Stack(
       children: [
         Positioned(
@@ -166,7 +167,7 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
     transitionBuilder: (context, animation, _, child) {
       final grow = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
       return FadeTransition(
-        opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .6)),
+        opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .6, curve: Motion.enter)),
         child: AnimatedBuilder(
           animation: grow,
           builder: (context, child) => Transform.translate(
@@ -539,7 +540,8 @@ class _ProfileCardState extends State<_ProfileCard> {
             borderRadius: BorderRadius.circular(8),
             onTap: onTap,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
+              duration: Motion.time(context, 150),
+              curve: Motion.enter,
               height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
@@ -573,7 +575,7 @@ class _ProfileCardState extends State<_ProfileCard> {
             ),
             child: row(
               onTap: () => editCustomStatus(context, state),
-              leading: Icon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: _muted),
+              leading: MotionIcon(custom == null ? Icons.add_reaction_outlined : Icons.edit_outlined, size: 15, color: _muted),
               label: custom != null && !custom.expired
                   ? CustomStatusLine(custom, style: const TextStyle(fontSize: 13))
                   : Text(
@@ -982,37 +984,41 @@ class _ProfileCardState extends State<_ProfileCard> {
                     ],
                     if (p.mutualServers.isNotEmpty) ...[
                       const SizedBox(height: 12),
-                      _box([
-                        _dropHeader('MUTUAL SERVERS — ${p.mutualServers.length}', _serversOpen,
-                            () => setState(() => _serversOpen = !_serversOpen)),
-                        if (_serversOpen) const SizedBox(height: 4),
-                        if (_serversOpen)
-                        for (final s in p.mutualServers)
-                          ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: ServerAvatar(s.id, s.name, icon: s.icon, size: 32),
-                            title: Text(s.name, overflow: TextOverflow.ellipsis),
-                            onTap: () => Navigator.pop(context, _OpenServer(s.id)),
-                          ),
-                      ]),
+                      MotionSize(
+                        child: _box([
+                          _dropHeader('MUTUAL SERVERS — ${p.mutualServers.length}', _serversOpen,
+                              () => setState(() => _serversOpen = !_serversOpen)),
+                          if (_serversOpen) const SizedBox(height: 4),
+                          if (_serversOpen)
+                          for (final s in p.mutualServers)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: ServerAvatar(s.id, s.name, icon: s.icon, size: 32),
+                              title: Text(s.name, overflow: TextOverflow.ellipsis),
+                              onTap: () => Navigator.pop(context, _OpenServer(s.id)),
+                            ),
+                        ]),
+                      ),
                     ],
                     if (p.mutualFriends.isNotEmpty) ...[
                       const SizedBox(height: 12),
-                      _box([
-                        _dropHeader('MUTUAL FRIENDS — ${p.mutualFriends.length}', _friendsOpen,
-                            () => setState(() => _friendsOpen = !_friendsOpen)),
-                        if (_friendsOpen) const SizedBox(height: 4),
-                        if (_friendsOpen)
-                        for (final f in p.mutualFriends)
-                          ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: Avatar(f.username, size: 32),
-                            title: Text(f.name, overflow: TextOverflow.ellipsis),
-                            onTap: () => Navigator.pop(context, _OpenProfile(f)),
-                          ),
-                      ]),
+                      MotionSize(
+                        child: _box([
+                          _dropHeader('MUTUAL FRIENDS — ${p.mutualFriends.length}', _friendsOpen,
+                              () => setState(() => _friendsOpen = !_friendsOpen)),
+                          if (_friendsOpen) const SizedBox(height: 4),
+                          if (_friendsOpen)
+                          for (final f in p.mutualFriends)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Avatar(f.username, size: 32),
+                              title: Text(f.name, overflow: TextOverflow.ellipsis),
+                              onTap: () => Navigator.pop(context, _OpenProfile(f)),
+                            ),
+                        ]),
+                      ),
                     ],
                   ],
                 ],
@@ -1312,7 +1318,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         Expanded(child: Text(title, style: _sectionStyle)),
         AnimatedRotation(
           turns: open ? 0.5 : 0,
-          duration: const Duration(milliseconds: 150),
+          duration: Motion.time(context, 150),
+          curve: Motion.enter,
           child: Icon(Icons.expand_more, size: 20, color: _muted),
         ),
       ],

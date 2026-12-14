@@ -11,6 +11,7 @@ import '../twitch_sign_in.dart';
 import 'stream_alerts_view.dart';
 import 'stream_overlay_editor.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'motion.dart';
 import 'theme.dart';
 
 class StreamOutScreen extends StatefulWidget {
@@ -171,7 +172,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                 FilledButton.icon(
                   style: busy ? FilledButton.styleFrom(backgroundColor: Colors.redAccent) : null,
                   onPressed: out.state == 'starting' && !isIOS ? null : busy ? out.stop : _go,
-                  icon: Icon(busy ? Icons.stop_rounded : Icons.sensors_rounded),
+                  icon: MotionIcon(busy ? Icons.stop_rounded : Icons.sensors_rounded),
                   label: Text(out.state == 'starting' ? 'Cancel' : busy ? 'Stop streaming' : 'Go live on ${site.label}'),
                 ),
                 const SizedBox(height: 8),
@@ -189,7 +190,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           AppSwitchTile(
             value: out.mic,
             onChanged: busy && !StreamOut.micChangesLive ? null : out.setMic,
-            secondary: Icon(out.mic ? Icons.mic_none_rounded : Icons.mic_off_outlined),
+            secondary: MotionIcon(out.mic ? Icons.mic_none_rounded : Icons.mic_off_outlined),
             title: const Text('Your voice on the stream'),
             subtitle: Text(
               isIOS
@@ -293,7 +294,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                     helperMaxLines: 3,
                     suffixIcon: IconButton(
                       tooltip: showKey ? 'Hide' : 'Show',
-                      icon: Icon(showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                      icon: MotionIcon(showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
                       onPressed: () => setState(() => showKey = !showKey),
                     ),
                   ),
@@ -312,7 +313,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           for (final q in StreamQuality.values)
             ListTile(
               enabled: !busy,
-              leading: Icon(out.quality == q ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+              leading: MotionIcon(out.quality == q ? Icons.radio_button_checked : Icons.radio_button_unchecked),
               title: Text(q.label),
               subtitle: Text(
                 '${(StreamOut.bitrateFor(site, q) / 1e6).toStringAsFixed(0)} Mbit/s'

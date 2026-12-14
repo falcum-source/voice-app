@@ -15,6 +15,7 @@ import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
+import 'motion.dart';
 import 'window_active.dart' show WhileActive;
 
 /// A test app (built with TEST_APP=true): it talks to the test site, has a purple icon and says "Test build" in its
@@ -802,6 +803,9 @@ Future<T?> showAppDialog<T>({
 }) => showDialog<T>(
   context: context,
   barrierDismissible: barrierDismissible,
+  animationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(curve: Motion.enter, reverseCurve: Motion.exit),
   barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
 );
@@ -1576,7 +1580,7 @@ class SpeakingFade extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween<double>(end: speaking ? 1.0 : 0.0),
-    duration: Duration(milliseconds: speaking ? 220 : 450),
+    duration: Motion.time(context, speaking ? 220 : 450),
     curve: speaking ? Curves.easeOutCubic : Curves.easeInOutCubic,
     builder: builder,
     child: child,
@@ -1667,7 +1671,7 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
   Future<void> _hide() async {
     timer?.cancel();
     if (!mounted) return;
-    await controller.reverse();
+    if (!MediaQuery.disableAnimationsOf(context)) await controller.reverse();
     widget.onDone();
   }
 
@@ -1680,7 +1684,9 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    final curve = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : controller.drive(CurveTween(curve: Motion.enter));
     final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
@@ -1762,7 +1768,9 @@ class StatusDot extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(color: ring, shape: BoxShape.circle),
       alignment: Alignment.center,
-      child: Container(
+      child: AnimatedContainer(
+        duration: Motion.time(context, 160),
+        curve: Motion.enter,
         width: inner,
         height: inner,
         decoration: BoxDecoration(
@@ -1808,7 +1816,9 @@ class _SoftTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final curve = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    final curve = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : CurvedAnimation(parent: animation, curve: Motion.enter, reverseCurve: Motion.exit);
     return FadeTransition(
       opacity: curve,
       child: SlideTransition(

@@ -29,6 +29,7 @@ import 'dms_view.dart' show DmAvatar;
 import 'notification_settings.dart' show NotificationSettings;
 import 'settings_screen.dart'
     show SettingsScreen, AccountSettings, VoiceSettings, ShortcutSettings, SafetySettings, AppearanceSettings;
+import 'motion.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -43,7 +44,7 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
       barrierDismissible: true,
       barrierLabel: 'Close search',
       barrierColor: MediaQuery.sizeOf(context).width < 820 ? Colors.black45 : Colors.black12,
-      transitionDuration: Duration(milliseconds: from == null ? 320 : 360),
+      transitionDuration: Motion.time(context, from == null ? 320 : 360),
       pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context, from: from),
       // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
       // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
@@ -1244,10 +1245,9 @@ class _SearchState extends State<_Search> {
                 ],
                 // Grows and shrinks smoothly as results come and go.
                 Flexible(
-                  child: AnimatedSize(
-                    duration: const Duration(milliseconds: 160),
+                  child: MotionSize(
+                    milliseconds: 160,
                     curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
                     child: bare || list.isEmpty
                         ? const SizedBox(width: double.infinity)
                         : ListView(
@@ -1462,7 +1462,8 @@ class _Row extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 90),
+          duration: Motion.time(context, 90),
+          curve: Motion.enter,
           padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 6 : 7),
           decoration: BoxDecoration(
             color: on ? (dark ? Colors.white.withValues(alpha: .12) : Colors.black.withValues(alpha: .07)) : null,
@@ -1535,7 +1536,8 @@ class _Pill extends StatelessWidget {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: Motion.time(context, 140),
+          curve: Motion.enter,
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
             color: on

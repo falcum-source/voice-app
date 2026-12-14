@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../stream_alerts.dart';
 import '../stream_out.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'motion.dart';
 import 'theme.dart';
 
 class StreamAlertsScreen extends StatefulWidget {
@@ -155,7 +156,7 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
                     helperMaxLines: 4,
                     suffixIcon: IconButton(
                       tooltip: showToken ? 'Hide' : 'Show',
-                      icon: Icon(showToken ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                      icon: MotionIcon(showToken ? Icons.visibility_off_outlined : Icons.visibility_outlined),
                       onPressed: () => setState(() => showToken = !showToken),
                     ),
                   ),

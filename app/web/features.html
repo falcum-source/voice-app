@@ -246,7 +246,7 @@
     .pcard.glow { animation: glow 2s ease-in-out infinite; }
     @keyframes glow { 50% { box-shadow: 0 0 0 2px var(--frame), 0 0 28px var(--frame), 0 30px 70px rgba(0,0,0,.5); } }
     .pcard.spin::before { content: ""; position: absolute; inset: -50%; z-index: -1;
-                          background: conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #8b5cf6, #f43f5e); animation: turn 4s linear infinite; }
+                          background: conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #8b5cf6, #f43f5e); animation: turn 4s cubic-bezier(.4,.25,.6,.75) infinite; }
     .pcard.spin::after { content: ""; position: absolute; inset: 3px; border-radius: 17px; z-index: -1; background: linear-gradient(160deg, var(--c1), var(--c2)); }
     .pcard.spin { background: none; isolation: isolate; }
     .pcard.spin .pc-banner { margin: 3px 3px 0; border-radius: 17px 17px 0 0; }
@@ -255,7 +255,7 @@
       radial-gradient(2px 2px at 70% 30%, #fff 50%, transparent 51%), radial-gradient(3px 3px at 40% 60%, #fff 50%, transparent 51%),
       radial-gradient(2px 2px at 85% 80%, #fff 50%, transparent 51%), radial-gradient(2px 2px at 10% 85%, #fff 50%, transparent 51%),
       radial-gradient(3px 3px at 55% 15%, #fff 50%, transparent 51%);
-      background-size: 100% 100%; animation: fall 3s linear infinite; }
+      background-size: 100% 100%; animation: fall 3s cubic-bezier(.4,.25,.6,.75) infinite; }
     @keyframes fall { from { background-position: 0 -380px; } to { background-position: 0 0; } }
     .pcard.fire .pc-fx { opacity: 1; background: linear-gradient(0deg, rgba(249,115,22,.55), rgba(239,68,68,.25) 18%, transparent 38%);
                          animation: flicker .25s ease-in-out infinite alternate; }

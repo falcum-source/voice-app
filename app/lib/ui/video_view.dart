@@ -16,6 +16,7 @@ import '../api.dart';
 import '../pictures.dart';
 import '../video_source.dart';
 import 'media_download.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
@@ -421,7 +422,8 @@ class _PlayingState extends State<_Playing> {
                   ignoring: !shown,
                   child: AnimatedOpacity(
                     opacity: shown ? 1 : 0,
-                    duration: const Duration(milliseconds: 220),
+                    duration: Motion.time(context, 220),
+                    curve: Motion.enter,
                     child: Container(
                       height: 38,
                       padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -534,7 +536,8 @@ class _VolumeState extends State<_Volume> {
         mainAxisSize: MainAxisSize.min,
         children: [
           AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
+            duration: Motion.time(context, 160),
+            curve: Motion.enter,
             width: open ? 72 : 0,
             child: open
                 ? SliderTheme(
@@ -652,7 +655,7 @@ class _ControlButton extends StatelessWidget {
     constraints: const BoxConstraints.tightFor(width: 34, height: 34),
     iconSize: 21,
     color: Colors.white,
-    icon: Icon(icon),
+    icon: MotionIcon(icon),
   );
 }
 
