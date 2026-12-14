@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'font_choices.dart' show nameStyleOf;
+import 'custom_emoji.dart' show keptIcon;
 import 'window_active.dart';
 import 'settled.dart';
 import 'small_picture.dart';
@@ -151,7 +152,7 @@ class RoleIcon extends StatelessWidget {
     final api = AppScope.of(context).api;
     final key = '${role.id}:$version';
     // The newest 100 are kept (a role's older versions go first, as they're no longer asked for).
-    final bytes = _iconCache.remove(key) ?? keepSettled(api.roleIcon(role.id).catchError((Object _) => null));
+    final bytes = _iconCache.remove(key) ?? keepSettled(keptIcon(api.baseUrl, 'role:$key', () => api.roleIcon(role.id)).catchError((Object _) => null));
     _iconCache[key] = bytes;
     while (_iconCache.length > 100) {
       _iconCache.remove(_iconCache.keys.first);

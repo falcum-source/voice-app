@@ -1,12 +1,15 @@
 // Custom emojis: a server's own (:name: in its server) and anyone's own or a server's anywhere (<:name:id>), shown as
 // their pictures; holding one (touch) or right-clicking it (mouse) in a message saves it to your emojis. And servers'
 // icons.
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatars.dart' show isGif, stillOf, stillReady;
 import '../main.dart' show AppScope;
+import '../picture_cache.dart';
 import 'theme.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -15,6 +18,15 @@ import 'small_picture.dart';
 /// Shared by custom emoji, server icons and folder pictures. A few animated
 /// files can fill the phone budget long before the 300 entry limit.
 final iconPictures = IconPictureCache(maxBytes: mobilePictures ? 16 << 20 : null);
+
+/// An icon (a server's, a role's, a folder's, a custom emoji) from this device if it was kept, else fetched and kept.
+Future<Uint8List?> keptIcon(String server, String key, Future<Uint8List?> Function() fetch) async {
+  final kept = await cachedPicture(server, 'icon:$key');
+  if (kept != null) return kept.$1;
+  final bytes = await fetch();
+  if (bytes != null && bytes.isNotEmpty) unawaited(cachePicture(server, 'icon:$key', bytes));
+  return bytes;
+}
 
 class IconPictureCache {
   IconPictureCache({required this.maxBytes});
@@ -29,9 +41,12 @@ class IconPictureCache {
     _bytes = 0;
   }
 
-  Future<Uint8List?> load(String key, Future<Uint8List?> Function() fetch) {
+  /// [server]: the picture is also kept on this device under [key] (which must change when the picture does), so it
+  /// shows at once the next time the app opens instead of downloading again.
+  Future<Uint8List?> load(String key, Future<Uint8List?> Function() fetch, {String? server}) {
     final had = _pictures.remove(key);
-    final picture = had ?? keepSettled(fetch().catchError((Object _) => null));
+    final picture = had ??
+        keepSettled((server == null ? fetch() : keptIcon(server, key, fetch)).catchError((Object _) => null));
     _pictures[key] = picture;
     if (had == null) {
       picture.then((bytes) {
@@ -85,7 +100,7 @@ class CustomEmojiImage extends StatelessWidget {
     final picture = SizedBox.square(
       dimension: size,
       child: settledBuilder(
-        iconPictures.load('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
+        iconPictures.load('emoji:${emoji.id}', () => api.emojiImage(emoji.id), server: api.baseUrl),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
             ? _picture(context, got.data!)
@@ -307,7 +322,7 @@ class ServerAvatar extends StatelessWidget {
     if (version == null) return initials;
     final api = AppScope.of(context).api;
     return settledBuilder(
-      iconPictures.load('server:$id:$version', () => api.groupIcon(id)),
+      iconPictures.load('server:$id:$version', () => api.groupIcon(id), server: api.baseUrl),
       builder: (context, got) => got.data == null ? initials : show(got.data!),
     );
   }
@@ -334,7 +349,7 @@ class FolderPicture extends StatelessWidget {
   Widget build(BuildContext context) {
     final api = AppScope.of(context).api;
     return settledBuilder(
-      iconPictures.load('folder:$folderId:$version', () => api.folderPicture(folderId)),
+      iconPictures.load('folder:$folderId:$version', () => api.folderPicture(folderId), server: api.baseUrl),
       builder: (context, got) => got.data == null
           ? fallback
           : ClipRRect(
