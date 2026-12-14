@@ -86,6 +86,8 @@ h2 { font-size: clamp(28px, 3.4vw, 38px); letter-spacing: -.015em; line-height: 
 .card h3 { margin: 0 0 6px; font-size: 18px; }
 .card p { margin: 0; color: var(--muted); font-size: 15px; }
 
+video.whatsnew { display: block; width: 100%; max-width: 480px; margin: 0 auto; aspect-ratio: 1; border-radius: 18px;
+                 border: 1px solid var(--line); background: #0d0e11; box-shadow: 0 30px 80px rgba(0,0,0,.45); }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
 .compare { display: grid; gap: 12px; }
 .row { display: flex; align-items: center; gap: 14px; background: var(--panel); border: 1px solid var(--line);

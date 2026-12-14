@@ -53,6 +53,8 @@
           <a href="#chat-box">Chat over your game</a>
           <a href="#search">Search</a>
           <a href="#screen-sharing">Screen sharing</a>
+          <a href="#stream-out">Stream to Twitch or YouTube</a>
+          <a href="#replays">Replays</a>
           <a href="#cards">Profile cards</a>
           <a href="#appearance">Appearance</a>
           <a href="#voice">Voice settings</a>
@@ -424,6 +426,54 @@
       </div>
     </section>
 
+    <section class="feature" id="stream-out">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag">Browser</span></div>
+          <h2>Stream to Twitch or YouTube</h2>
+          <p>Go live on Twitch or YouTube straight from your phone, with your game’s sound and your voice. No computer
+            needed. On iPhone, add your own layout with pictures, text and your camera, and pop-up alerts for follows,
+            subs and donations.</p>
+          <div class="how"><b>How to go live</b>
+            <ul>
+              <li>Settings → Streaming &amp; replays (on Android: Stream to Twitch or YouTube).</li>
+              <li>Under Where to, pick Twitch and sign in, or paste your YouTube stream key.</li>
+              <li>Pick the quality: up to 1440p at 60 fps on YouTube, 1080p on Twitch.</li>
+              <li>iPhone: build your layout, and open Alerts to sign in with Streamlabs. A VDO.Ninja link shows your camera.</li>
+              <li>Tap Go live, then Start Broadcast, and open your game.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual">
+          <video class="howto" src="/stream-how-to.mp4" poster="/stream-how-to.jpg" muted loop playsinline preload="none"
+            aria-label="Going live on Twitch from Destinova on an iPhone, step by step"></video>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature" id="replays">
+      <div class="wrap">
+        <div>
+          <div class="tags"><span class="tag">Windows</span><span class="tag">Android</span><span class="tag on">iPhone</span><span class="tag">Browser</span></div>
+          <h2>Never miss the moment</h2>
+          <p>Keep the last few minutes of your game ready to save, while you stream or without streaming at all. Or record
+            the whole session. Replays go to Photos, or to Files.</p>
+          <div class="how"><b>How to save a replay</b>
+            <ul>
+              <li>Settings → Streaming &amp; replays → Capture: turn on Replay buffer and pick how much to keep.</li>
+              <li>Pick Replay only to keep a buffer without streaming. Turn on Record the full session to keep everything.</li>
+              <li>Start, play, and tap Save Replay when something good happens.</li>
+              <li>Save Replay is also in Control Center (iOS 18 or later) and the Live Activity.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="visual">
+          <video class="howto" src="/replay-how-to.mp4" poster="/replay-how-to.jpg" muted loop playsinline preload="none"
+            aria-label="Turning on the replay buffer and saving a replay in Destinova on an iPhone"></video>
+        </div>
+      </div>
+    </section>
+
     <section class="feature" id="cards">
       <div class="wrap">
         <div>
@@ -561,6 +611,8 @@
               <tr><td>Chat over your game</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
               <tr><td>Search</td><td data-platform="Windows" class="y">✓<small>Ctrl+F</small></td><td data-platform="Android" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="iPhone" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="Browser" class="y">✓</td></tr>
               <tr><td>Share your screen</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓<small>On a computer</small></td></tr>
+              <tr><td>Stream to Twitch or YouTube</td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓<small>Layout, alerts, camera</small></td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td>Replays and full recordings</td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="n">—</td></tr>
               <tr><td>Watch streams</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
               <tr><td>Profile cards and appearance</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
               <tr><td>See-through window</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
@@ -931,6 +983,13 @@
       };
       walkthrough(gl, 10500, run);
     })();
+  </script>
+  <script>
+    // The how-to videos play only while on screen (and not at all for reduced motion: the poster stays).
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: .3 });
+      document.querySelectorAll('video.howto').forEach(v => { v.preload = 'auto'; io.observe(v); });
+    }
   </script>
 </body>
 </html>
