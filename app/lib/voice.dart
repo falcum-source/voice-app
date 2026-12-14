@@ -48,6 +48,7 @@ import 'updater.dart' show appBuild;
 import 'ui/window_active.dart' show windowActive;
 import 'visible_timer.dart';
 import 'voice_library.dart';
+import 'voice_pass_cache.dart';
 import 'webrtc_library.dart';
 
 /// LiveKit stops each track and disposes its stream. Windows returns one stream for both
@@ -1268,10 +1269,10 @@ class VoiceController extends ChangeNotifier {
 
   // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
   // voice service that's already been looked up.
-  final _passes = <String, (VoicePass, DateTime)>{};
+  final _passes = VoicePassCache<VoicePass>();
 
   /// Forgets a pass fetched ahead for a room, so joining it asks the server again (a room with a people limit).
-  void dropPass(String roomId) => _passes.remove(roomId);
+  void dropPass(String roomId) => _passes.drop(roomId);
   Room? _prepared;
   MicProcessing? _preparedWith;
 
@@ -3402,24 +3403,17 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
-    final now = DateTime.now();
-    _passes.removeWhere((_, entry) => now.difference(entry.$2) > const Duration(minutes: 10));
-    final missing = roomIds.where((id) => !_passes.containsKey(id)).toList();
-    await Future.wait(missing.map((id) async {
-      try {
-        _passes[id] = (await api.voicePass(id), DateTime.now());
-      } catch (_) {}
-    }));
-    if (connected || connecting) return;
-    if (_prepared != null && identical(_preparedWith, processing)) return;
-    final pass = roomIds.map((id) => _passes[id]?.$1).nonNulls.firstOrNull;
-    if (pass == null) return;
+    final pass = await _passes.warm(api.token, roomIds, api.voicePass);
+    if (pass == null || connected || connecting) return;
+    if (_canReusePrepared) return;
     await audioEngineReady;
     // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
     if (!VoiceLibrary.loaded) return;
-    await _refreshWindowsMic();
-    await checkHeadphones();
-    if (connected || connecting) return;
+    await Future.wait([
+      if (inputId == null) _refreshWindowsMic().then((_) => null),
+      _headphonesCheck ?? checkHeadphones(),
+    ]);
+    if (connected || connecting || _canReusePrepared) return;
     final room = _newRoom();
     _discardPrepared();
     _prepared = room;
@@ -3475,6 +3469,12 @@ class VoiceController extends ChangeNotifier {
   /// The iPhone sound fixes changed: a room got ready ahead may have the old ones.
   void iphoneFixesChanged() => _discardPrepared();
 
+  // Windows can change its default microphone between warm-up and join.
+  bool get _canReusePrepared =>
+      _prepared != null &&
+      identical(_preparedWith, processing) &&
+      _prepared!.roomOptions.defaultAudioCaptureOptions.deviceId == _micId;
+
   void _discardPrepared() {
     final old = _prepared;
     _prepared = null;
@@ -3482,10 +3482,22 @@ class VoiceController extends ChangeNotifier {
     if (old != null) unawaited(old.dispose());
   }
 
-  Future<VoicePass> _passFor(Api api, String roomId) async {
-    final saved = _passes.remove(roomId); // used once: the next join gets a fresh one
-    if (saved != null && DateTime.now().difference(saved.$2) < const Duration(minutes: 10)) return saved.$1;
-    return api.voicePass(roomId);
+  Future<void> _prepareJoinAudio(int attempt, bool gameAudio) async {
+    await Future.wait([VoiceLibrary.load(), audioEngineReady]);
+    if (attempt != _joins) return;
+    final results = await Future.wait<Object?>([
+      if (isPhone) Permission.microphone.request(),
+      applyAudioMode(gameAudio: gameAudio).then((_) => null),
+      setAppMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
+      setMicChain(processing).then((_) => null),
+      if (inputId == null) _refreshWindowsMic().then((_) => null),
+      // A phone may have changed routes while closing its previous call.
+      (isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones()).then((_) => null),
+      Desktop.dontDuckOtherSounds().then((_) => null),
+    ]);
+    if (isPhone && !(results.first as PermissionStatus).isGranted) {
+      throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
+    }
   }
 
   /// True while the call is a DM's or group chat's (then [roomId] and [groupId] are the conversation's id).
@@ -3513,6 +3525,17 @@ class VoiceController extends ChangeNotifier {
     // This join's number: hanging up or picking another room while it's still connecting takes over from it (see
     // _joins), and it then closes what it opened instead of putting you in two rooms.
     final attempt = ++_joins;
+    final session = api.token;
+    Future<VoicePass> roomPass() => _passes.take(
+      session,
+      roomId,
+      api.voicePass,
+      canRetry: () => attempt == _joins && api.token == session,
+    );
+    // On phones only the audio session needs to wait for disconnect. Listen
+    // for errors immediately even if a newer join takes over during that wait.
+    final earlyPass = isPhone && loadPass == null ? roomPass() : null;
+    earlyPass?.ignore();
     if (isPhone) {
       await leaving;
       if (attempt != _joins) return;
@@ -3529,33 +3552,23 @@ class VoiceController extends ChangeNotifier {
     Room? made;
     var opened = false; // connecting has started: the voice server may know of you in the room from here on
     try {
-      // These don't depend on each other, so they run at the same time.
-      // The app has only just opened: the voice engine (main.dart) and the clearing of a call left over from last
-      // time (AppState._resume) finish first.
-      await Future.wait([VoiceLibrary.load(), audioEngineReady, startCleared]);
-      if (attempt != _joins) return;
+      // Fetch the pass while the voice engine starts. Leftover call cleanup
+      // must finish before connecting, but doesn't need to delay audio setup.
       final results = await Future.wait<Object?>([
-        if (isPhone) Permission.microphone.request(),
-        applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setAppMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
-        setMicChain(processing).then((_) => null),
-        _refreshWindowsMic().then((_) => null),
-        checkHeadphones().then((_) => null),
-        Desktop.dontDuckOtherSounds().then((_) => null),
+        _prepareJoinAudio(attempt, gameAudio).then((_) => null),
+        startCleared.then((_) => null),
         leaving.then<Object?>((_) => null, onError: (Object e) {
           debugPrint('Leaving the old room: $e');
           return null;
         }),
-        loadPass != null ? loadPass() : _passFor(api, roomId),
+        loadPass != null ? loadPass() : earlyPass ?? roomPass(),
       ]);
-      if (isPhone && !(results.first as PermissionStatus).isGranted) {
-        throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
-      }
       // Left, or another room picked, while getting ready: this room is never connected to.
       if (attempt != _joins) return;
+      if (session != api.token) return;
       final pass = results.last as VoicePass;
       serverMuted = pass.muted;
-      final room = made = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
+      final room = made = _canReusePrepared ? _prepared! : _newRoom();
       if (!identical(room, _prepared)) _discardPrepared();
       _prepared = null;
       _preparedWith = null;
@@ -3730,7 +3743,9 @@ class VoiceController extends ChangeNotifier {
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
       );
       await _applyMic();
+      if (_room != room) return;
       await _keepAliveInBackground(true);
+      if (_room != room) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
       // The Windows app: the default output can be changed in Windows without any device coming or going.

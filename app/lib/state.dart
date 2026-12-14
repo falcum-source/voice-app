@@ -1299,7 +1299,7 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     // Not rooms with a people limit: their pass is fetched on joining, when the server can tell whether there's space.
-    unawaited(voice.warmUp(api, g.rooms.where((r) => r.userLimit == 0).map((r) => r.id)));
+    unawaited(voice.warmUp(api, g.rooms.where((r) => r.canJoin && r.userLimit == 0).map((r) => r.id)));
     await _prefs.setString('lastGroup', g.id);
     await _prefs.setString('lastView', 'server');
     _poll?.cancel();
