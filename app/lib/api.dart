@@ -3078,6 +3078,10 @@ class Api {
 
   Future<String> newInviteCode(String id) async =>
       (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
+
+  /// Sets a server's invite link to a code of your own (site admins only for now); the old link stops working.
+  Future<String> customInviteCode(String id, String code) async =>
+      (await _send('POST', '/api/groups/$id/invite', {'code': code}))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
 

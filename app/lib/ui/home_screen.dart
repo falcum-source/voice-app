@@ -3484,6 +3484,32 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               },
               child: const Text('New link (old one stops working)'),
             ),
+          if (state.admin && group.can(ServerPermission.manageServer))
+            TextButton(
+              onPressed: () async {
+                final typed = await askText(
+                  context,
+                  title: 'Custom invite link',
+                  label: '${inviteLinkOf(state.api, '')}…',
+                  action: 'Save',
+                  initial: code,
+                );
+                if (typed == null || !context.mounted) return;
+                try {
+                  final fresh = await state.api.customInviteCode(group.id, typed);
+                  if (context.mounted) {
+                    setLocal(() {
+                      code = fresh;
+                      sent.clear();
+                    });
+                  }
+                  await state.reloadGroup();
+                } catch (e) {
+                  if (context.mounted) showError(context, e);
+                }
+              },
+              child: const Text('Custom link'),
+            ),
           FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
         ],
       ),

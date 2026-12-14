@@ -2220,6 +2220,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   app.post('/api/groups/:groupId/invite', auth, route(req => {
     const group = allowedGroup(req, 'manage_server');
+    // { code }: a custom link (destinovacall.com/invite/MYSERVER) instead of a random one. Site admins only for now.
+    if (req.body?.code != null) {
+      if (!moderation.isAdmin(req.user)) fail(403, 'Custom invite links are for admins only for now.');
+      const code = codeOf(req.body.code);
+      if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
+      if (code === group.invite_code) return { inviteCode: code };
+      const taken = db.prepare('SELECT id FROM groups WHERE invite_code = ?').get(code);
+      if (taken) fail(409, 'That link is already taken.');
+      q.setInvite.run(code, group.id);
+      audit(group, req, `set the invite link to ${code}`);
+      groupChanged(group.id);
+      return { inviteCode: code };
+    }
     const code = inviteCode();
     q.setInvite.run(code, group.id);
     return { inviteCode: code };
