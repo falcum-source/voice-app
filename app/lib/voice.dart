@@ -3598,15 +3598,16 @@ class VoiceController extends ChangeNotifier {
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
     final pass = await _passes.warm(api, roomIds);
-    if (connected || connecting) return;
-    if (_prepared != null && identical(_preparedWith, processing)) return;
-    if (pass == null) return;
+    if (pass == null || connected || connecting) return;
+    if (_canReusePrepared) return;
     await audioEngineReady;
     // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
     if (!VoiceLibrary.loaded) return;
-    await _refreshWindowsMic();
-    await checkHeadphones();
-    if (connected || connecting) return;
+    await Future.wait([
+      if (inputId == null) _refreshWindowsMic().then((_) => null),
+      _headphonesCheck ?? checkHeadphones(),
+    ]);
+    if (connected || connecting || _canReusePrepared) return;
     final room = _newRoom();
     _discardPrepared();
     _prepared = room;
@@ -3662,6 +3663,12 @@ class VoiceController extends ChangeNotifier {
   /// The iPhone sound fixes changed: a room got ready ahead may have the old ones.
   void iphoneFixesChanged() => _discardPrepared();
 
+  // Windows can change its default microphone between warm-up and join.
+  bool get _canReusePrepared =>
+      _prepared != null &&
+      identical(_preparedWith, processing) &&
+      _prepared!.roomOptions.defaultAudioCaptureOptions.deviceId == _micId;
+
   void _discardPrepared() {
     final old = _prepared;
     _prepared = null;
@@ -3696,6 +3703,14 @@ class VoiceController extends ChangeNotifier {
     // This join's number: hanging up or picking another room while it's still connecting takes over from it (see
     // _joins), and it then closes what it opened instead of putting you in two rooms.
     final attempt = ++_joins;
+    final session = (api.baseUrl, api.token, api.device);
+    // Room passes can overlap phone disconnect and engine startup. DM calls
+    // still wait for setup before requesting their pass.
+    final overlap = !dmCall && loadPass == null;
+    final takePass = timing.prepare(
+      loadPass ?? () => _passes.take(api, roomId, canRetry: () => attempt == _joins),
+      overlapStartup: overlap,
+    );
     if (isPhone) {
       await leaving;
       if (attempt != _joins) return;
@@ -3712,17 +3727,12 @@ class VoiceController extends ChangeNotifier {
     Room? made;
     var opened = false; // connecting has started: the voice server may know of you in the room from here on
     try {
-      // These don't depend on each other, so they run at the same time.
-      // The app has only just opened: the voice engine (main.dart) and the clearing of a call left over from last
-      // time (AppState._resume) finish first.
-      final takePass = timing.prepare(
-        loadPass ?? () => _passes.take(api, roomId),
-        overlapStartup: Desktop.available && !dmCall && loadPass == null,
-      );
+      final cleared = startCleared.then((_) => timing.mark('previous session cleared'));
+      if (overlap) cleared.ignore(); // A cancelled join may never reach the second wait.
       await Future.wait([
         VoiceLibrary.load().then((_) => timing.mark('voice library ready')),
         audioEngineReady.then((_) => timing.mark('audio engine ready')),
-        startCleared.then((_) => timing.mark('previous session cleared')),
+        if (!overlap) cleared,
       ]);
       if (attempt != _joins) return;
       final results = await Future.wait<Object?>([
@@ -3730,13 +3740,15 @@ class VoiceController extends ChangeNotifier {
         applyAudioMode(gameAudio: gameAudio).then((_) => null),
         setAppMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
         setMicChain(processing).then((_) => null),
-        _refreshWindowsMic().then((_) => null),
-        checkHeadphones().then((_) => null),
+        if (inputId == null) _refreshWindowsMic().then((_) => null),
+        // A phone may have changed routes while closing its previous call.
+        (isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones()).then((_) => null),
         Desktop.dontDuckOtherSounds().then((_) => null),
         leaving.then<Object?>((_) => null, onError: (Object e) {
           debugPrint('Leaving the old room: $e');
           return null;
         }),
+        if (overlap) cleared.then((_) => null),
         takePass(),
       ]);
       if (isPhone && !(results.first as PermissionStatus).isGranted) {
@@ -3744,9 +3756,10 @@ class VoiceController extends ChangeNotifier {
       }
       // Left, or another room picked, while getting ready: this room is never connected to.
       if (attempt != _joins) return;
+      if (session != (api.baseUrl, api.token, api.device)) return;
       final pass = results.last as VoicePass;
       serverMuted = pass.muted;
-      final room = made = _prepared != null && identical(_preparedWith, processing) ? _prepared! : _newRoom();
+      final room = made = _canReusePrepared ? _prepared! : _newRoom();
       if (!identical(room, _prepared)) _discardPrepared();
       _prepared = null;
       _preparedWith = null;

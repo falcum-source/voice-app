@@ -15,7 +15,11 @@ const _unusedFor = Duration(days: 7);
 const _tidyEvery = 50;
 
 Future<Directory?>? _folder;
-var _writes = 0;
+final _session = '$pid.${DateTime.now().microsecondsSinceEpoch}';
+var _nextPart = 0;
+var _saved = 0;
+Future<void>? _cleanup;
+bool _again = false;
 
 Future<Directory?> _open() => _folder ??= () async {
   try {
@@ -28,16 +32,33 @@ Future<Directory?> _open() => _folder ??= () async {
   }
 }();
 
+// A burst of downloads can cross several thresholds while the first scan is still running.
+// One follow-up pass picks up files saved after the directory listing started.
+Future<void> _tidy(Directory folder) {
+  _again = true;
+  return _cleanup ??= () async {
+    try {
+      do {
+        _again = false;
+        await _scan(folder);
+      } while (_again);
+    } finally {
+      _cleanup = null;
+    }
+  }();
+}
+
 /// Deletes pictures not shown for a while, half-written ones, and the ones shown longest ago past [_keepBytes].
-Future<void> _tidy(Directory folder) async {
+Future<void> _scan(Directory folder) async {
   try {
     final old = DateTime.now().subtract(_unusedFor);
     final files = <(File, FileStat)>[];
     await for (final entry in folder.list()) {
       if (entry is! File) continue;
       final stat = await entry.stat();
-      // (A half-written one is only left behind when the app was closed while writing it.)
-      if (stat.modified.isBefore(old) || entry.path.endsWith('.part') && _writes == 0) {
+      // Recent temporary files may still be open, including in another app window.
+      if (entry.path.endsWith('.part') && !stat.modified.isBefore(old)) continue;
+      if (stat.modified.isBefore(old)) {
         await entry.delete().catchError((Object _) => entry);
       } else {
         files.add((entry, stat));
@@ -77,7 +98,7 @@ Future<(Uint8List, String?)?> cachedPicture(String server, String key) async {
     // The first line is its version (empty without).
     final end = bytes.indexOf(10);
     if (end < 0 || end + 1 >= bytes.length) return null;
-    final version = utf8.decode(bytes.sublist(0, end));
+    final version = utf8.decoder.convert(bytes, 0, end);
     // Touched, so it counts as just used when tidying.
     file.setLastModified(DateTime.now()).catchError((Object _) {});
     return (Uint8List.sublistView(bytes, end + 1), version.isEmpty ? null : version);
@@ -92,13 +113,23 @@ Future<void> cachePicture(String server, String key, Uint8List bytes, {String? v
     if (folder == null) return;
     final name = _name(server, key);
     // Written to a new file, then moved over the old one, so a half-written picture is never read.
-    final part = File('${folder.path}${Platform.pathSeparator}$name.${_writes++}.part');
+    final part = File('${folder.path}${Platform.pathSeparator}$name.${_nextPart++}.$_session.part');
     final head = utf8.encode('${(version ?? '').replaceAll('\n', '')}\n');
-    await part.writeAsBytes(Uint8List(head.length + bytes.length)
-      ..setRange(0, head.length, head)
-      ..setRange(head.length, head.length + bytes.length, bytes));
-    await part.rename('${folder.path}${Platform.pathSeparator}$name');
-    if (_writes % _tidyEvery == 0) await _tidy(folder);
+    try {
+      // Write the header separately so a large GIF doesn't need a second full-size buffer.
+      final file = await part.open(mode: FileMode.write);
+      try {
+        await file.writeFrom(head);
+        await file.writeFrom(bytes);
+      } finally {
+        await file.close();
+      }
+      await part.rename('${folder.path}${Platform.pathSeparator}$name');
+    } on FileSystemException {
+      await part.delete().catchError((Object _) => part);
+      return;
+    }
+    if (++_saved % _tidyEvery == 0) await _tidy(folder);
   } catch (_) {}
 }
 

@@ -24,6 +24,7 @@ import '../sounds.dart';
 import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
+import '../phone_link.dart' show PhoneLink;
 import '../stream_out.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
@@ -44,6 +45,7 @@ import 'profile_banner.dart';
 import 'profile_card.dart' show adminBadgeColor, supporterBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
+import 'phone_link_view.dart';
 import 'stream_out_view.dart';
 import 'dialogs.dart';
 import 'game_overlay.dart';
@@ -95,8 +97,15 @@ class SettingsScreen extends StatelessWidget {
           if (StreamOut.available)
             SettingsNavRow(
               icon: Icons.sensors_rounded,
-              title: isIOS ? 'Streaming & replays' : 'Stream to Twitch or YouTube',
+              title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
+            ),
+          // Test apps for now: the phone's screen and sound on the PC, over Wi-Fi or a cable (phone_link.dart).
+          if (PhoneLink.canSend || PhoneLink.canShow)
+            SettingsNavRow(
+              icon: PhoneLink.canShow ? Icons.smartphone_rounded : Icons.desktop_windows_outlined,
+              title: PhoneLink.canShow ? 'Your phone' : 'Connect to PC',
+              onTap: () => open(const PhoneLinkScreen()),
             ),
           if (canStartWithWindows) const _StartWithWindowsTile(),
           // Not the Microsoft Store's copy: Windows starts that one itself, its own way.

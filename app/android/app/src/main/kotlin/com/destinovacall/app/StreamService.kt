@@ -18,10 +18,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.video.ScreenSource
+import com.pedro.library.base.recording.RecordController
 import com.pedro.library.rtmp.RtmpStream
 import com.pedro.library.util.BitrateAdapter
 import io.flutter.plugin.common.BinaryMessenger
@@ -33,7 +35,8 @@ import io.flutter.plugin.common.MethodChannel
 ///
 /// Android asks "Start recording or casting?" (MainActivity hands the answer to [consent]); capturing may then only
 /// start inside a foreground service of the "media projection" kind: this one, with a "Live on Twitch" notification
-/// and a Stop button. It uses its own MediaProjection, so it can't run while you share your screen in a call (one
+/// and a Stop button. With the replay buffer or the full recording on (ReplayRecorder.kt) it also keeps the video on
+/// the phone, and "Replay only" records without streaming at all. It uses its own MediaProjection, so it can't run while you share your screen in a call (one
 /// projection at a time; the Dart side keeps them apart).
 class StreamService : Service(), ConnectChecker {
     private var stream: RtmpStream? = null
@@ -43,6 +46,9 @@ class StreamService : Service(), ConnectChecker {
     private var connected = false
     private var stopping = false
     private var where = "Twitch"
+    private var local = false
+    private var replay: ReplayRecorder? = null
+    private var note: String? = null
     private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -50,6 +56,11 @@ class StreamService : Service(), ConnectChecker {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             finish(null)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SAVE) {
+            val ok = saveReplay()
+            Toast.makeText(this, if (ok) "Saving replay…" else "Replay buffer is not ready yet.", Toast.LENGTH_SHORT).show()
             return START_NOT_STICKY
         }
         val settings = pending
@@ -61,8 +72,9 @@ class StreamService : Service(), ConnectChecker {
             return START_NOT_STICKY
         }
         where = settings.where
+        local = settings.url.isEmpty()
         // Before the projection is asked for (Android 14 and newer insist).
-        goForeground("Going live on $where…")
+        goForeground(if (local) "Starting local capture…" else "Going live on $where…")
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val made = manager.getMediaProjection(Activity.RESULT_OK, answer)
@@ -89,26 +101,83 @@ class StreamService : Service(), ConnectChecker {
         val s = RtmpStream(this, this, ScreenSource(this, made, ended), StreamSound(this, made))
         stream = s
         s.getStreamClient().setReTries(10)
-        val video = s.prepareVideo(settings.width, settings.height, settings.bitrate, settings.fps, 2, 0)
-        if (!video) throw IllegalStateException("This phone can't encode ${settings.height}p at ${settings.fps} fps")
+        // Replay only asks for 1440p60 as the iPhone does; a phone that can't encode it records at the next size down.
+        val sizes = if (local) listOf(
+            Triple(settings.width, settings.height, settings.bitrate),
+            Triple(1920, 1080, 16_000_000),
+            Triple(1280, 720, 8_000_000),
+        ).filter { it.second <= settings.height }.distinct() else listOf(Triple(settings.width, settings.height, settings.bitrate))
+        val size = sizes.firstOrNull { s.prepareVideo(it.first, it.second, it.third, settings.fps, 2, 0) }
+            ?: throw IllegalStateException("This phone can't encode ${settings.height}p at ${settings.fps} fps")
         if (!s.prepareAudio(StreamSound.RATE, true, 160_000)) throw IllegalStateException("The sound encoder didn't start")
-        adapter = BitrateAdapter { bitrate -> s.setVideoBitrateOnFly(bitrate) }.apply { setMaxBitrate(settings.bitrate) }
         connected = false
-        send(mapOf("state" to "connecting"))
-        s.startStream(settings.url)
-        scene = StreamScene(this, s.getGlInterface(), settings.width, settings.height)
+        if (settings.replaySeconds > 0 || settings.full) {
+            val recorder = ReplayRecorder(this, settings.replaySeconds, settings.full, size.third) { text, _ ->
+                main.post {
+                    note = text
+                    send(mapOf("replay" to replayStatus()), "replay")
+                }
+            }
+            replay = recorder
+            s.setRecordController(recorder)
+        }
+        if (local) {
+            s.startRecord(cacheDir.path, null, RecordController.Listener { })
+            connected = true
+            goForeground("Local capture")
+            send(mapOf("state" to "local"))
+        } else {
+            adapter = BitrateAdapter { bitrate -> s.setVideoBitrateOnFly(bitrate) }.apply { setMaxBitrate(size.third) }
+            send(mapOf("state" to "connecting"))
+            s.startStream(settings.url)
+            replay?.let { s.startRecord(cacheDir.path, null, RecordController.Listener { }) }
+        }
+        scene = StreamScene(this, s.getGlInterface(), size.first, size.second)
         scene?.applyScene(settings.layers)
+        if (replay != null) main.post(tick)
+    }
+
+    /// What the replay buffer holds, for the app (every second while it runs).
+    private fun replayStatus(): Map<String, Any?> {
+        val r = replay
+        return mapOf(
+            "seconds" to (r?.seconds ?: 0),
+            "full" to (r?.full == true),
+            "buffered" to (r?.buffered ?: 0),
+            "message" to note,
+            "failed" to (r?.failed == true),
+        )
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (stream == null || replay == null) return
+            send(mapOf("replay" to replayStatus()), "replay")
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    /// Save Replay (from the app or the notification).
+    private fun saveReplay(): Boolean {
+        val ok = replay?.save() == true
+        if (ok) {
+            note = "Saving replay…"
+            send(mapOf("replay" to replayStatus()), "replay")
+        }
+        return ok
     }
 
     /// Stops streaming. [error]: why, for the app to show (null when you stopped it).
     private fun finish(error: String?, quiet: Boolean = false) {
         if (stopping) return
         stopping = true
+        main.removeCallbacks(tick)
         scene?.close()
         scene = null
         val s = stream
         stream = null
         try {
+            if (s?.isRecording == true) s.stopRecord()
             if (s?.isStreaming == true) s.stopStream()
             s?.release()
         } catch (e: Exception) {
@@ -121,6 +190,8 @@ class StreamService : Service(), ConnectChecker {
         projection = null
         if (service === this) service = null
         if (!quiet) send(mapOf("state" to "off", "error" to error))
+        // The full recording finishes in the background; its message still reaches the app (onNote).
+        replay = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -200,9 +271,19 @@ class StreamService : Service(), ConnectChecker {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(applicationInfo.icon)
             .setContentTitle(text)
-            .setContentText("Your screen and sound are being streamed")
+            .setContentText(if (local) "Your screen and sound are being recorded on this phone" else "Your screen and sound are being streamed")
             .setContentIntent(open)
-            .addAction(0, "Stop streaming", stop)
+            .apply {
+                if ((replay?.seconds ?: 0) > 0) {
+                    val save = PendingIntent.getService(
+                        this@StreamService, 3,
+                        Intent(this@StreamService, StreamService::class.java).setAction(ACTION_SAVE),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    addAction(0, "Save replay", save)
+                }
+            }
+            .addAction(0, if (local) "Stop capture" else "Stop streaming", stop)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -221,6 +302,7 @@ class StreamService : Service(), ConnectChecker {
 
     private class Settings(
         val url: String, val where: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int, val layers: StreamScene.Layers,
+        val replaySeconds: Int, val full: Boolean,
     )
 
     companion object {
@@ -228,7 +310,9 @@ class StreamService : Service(), ConnectChecker {
         private const val CHANNEL = "stream_out"
         private const val NOTIFICATION_ID = 4243
         private const val ACTION_STOP = "com.destinovacall.app.STOP_STREAM"
+        private const val ACTION_SAVE = "com.destinovacall.app.SAVE_REPLAY"
         const val REQUEST_CODE = 4243
+        private val REPLAY_LENGTHS = setOf(15, 30, 60, 120, 180, 300, 600)
 
         private var channel: MethodChannel? = null
         private var pending: Settings? = null
@@ -236,8 +320,8 @@ class StreamService : Service(), ConnectChecker {
         private var waiting: MethodChannel.Result? = null
         private var service: StreamService? = null
 
-        private fun send(state: Map<String, Any?>) {
-            Handler(Looper.getMainLooper()).post { channel?.invokeMethod("state", state) }
+        private fun send(state: Map<String, Any?>, method: String = "state") {
+            Handler(Looper.getMainLooper()).post { channel?.invokeMethod(method, state) }
         }
 
         private fun reply(answer: String) {
@@ -256,13 +340,19 @@ class StreamService : Service(), ConnectChecker {
                                 if (service != null || waiting != null) return@setMethodCallHandler result.success("busy")
                                 pending = Settings(
                                     layers = StreamScene.Layers(call),
-                                    url = call.argument<String>("url")!!,
+                                    url = call.argument<String>("url") ?: "",
                                     where = call.argument<String>("where") ?: "the stream",
                                     width = call.argument<Int>("width") ?: 1280,
                                     height = call.argument<Int>("height") ?: 720,
                                     fps = call.argument<Int>("fps") ?: 30,
                                     bitrate = call.argument<Int>("bitrate") ?: 4_000_000,
+                                    replaySeconds = (call.argument<Int>("replaySeconds") ?: 0).takeIf { it in REPLAY_LENGTHS } ?: 0,
+                                    full = call.argument<Boolean>("fullRecording") == true,
                                 )
+                                if (pending!!.url.isEmpty() && pending!!.replaySeconds == 0 && !pending!!.full) {
+                                    pending = null
+                                    return@setMethodCallHandler result.success("error: Enable replay or full recording first.")
+                                }
                                 StreamSound.micOn = call.argument<Boolean>("mic") != false
                                 waiting = result
                                 val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -282,6 +372,8 @@ class StreamService : Service(), ConnectChecker {
                                 result.success(null)
                             }
                             "streaming" -> result.success(service != null)
+                            "local" -> result.success(service?.local == true)
+                            "saveReplay" -> result.success(service?.saveReplay() == true)
                             else -> result.notImplemented()
                         }
                     } catch (e: Exception) {

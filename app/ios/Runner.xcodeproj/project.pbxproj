@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		326EE3F15D3591C27304E626 /* SampleUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79A4A8444F090A1B4C777258 /* SampleUploader.swift */; };
+		925A94D0D3704A90A87D1B70 /* ScreenPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E213738F4742CFB7801FC2 /* ScreenPacket.swift */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		4D1C0A102F0E000100A1B2C3 /* MicCleanup.m in Sources */ = {isa = PBXBuildFile; fileRef = 4D1C0A112F0E000100A1B2C3 /* MicCleanup.m */; };
@@ -119,6 +120,7 @@
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		79A4A8444F090A1B4C777258 /* SampleUploader.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SampleUploader.swift; sourceTree = "<group>"; };
+		A1E213738F4742CFB7801FC2 /* ScreenPacket.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ScreenPacket.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		8F323F6E62655DA1C00AFF5B /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
@@ -199,6 +201,7 @@
 				00D3571A1234567890ABCDA0 /* ReplayBuffer.swift */,
 				122E4CEE6F135755D8DD8D5C /* SampleHandler.swift */,
 				79A4A8444F090A1B4C777258 /* SampleUploader.swift */,
+				A1E213738F4742CFB7801FC2 /* ScreenPacket.swift */,
 				536F81AFDE7A7688E18FF50F /* SocketConnection.swift */,
 				D69F8E7B59CFDFA54E49288A /* DarwinNotificationCenter.swift */,
 				ACA8CF0AFC3EECBDC17034C3 /* Atomic.swift */,
@@ -561,6 +564,7 @@
 				00D3571A1234567890ABCDA1 /* ReplayBuffer.swift in Sources */,
 				BC425CA0C1FE6C8C354CF8BA /* SampleHandler.swift in Sources */,
 				326EE3F15D3591C27304E626 /* SampleUploader.swift in Sources */,
+				925A94D0D3704A90A87D1B70 /* ScreenPacket.swift in Sources */,
 				B409B4F9BA70AFB983200E8E /* SocketConnection.swift in Sources */,
 				DBBDD122FF7FC26E7A3E0C28 /* DarwinNotificationCenter.swift in Sources */,
 				CA81E85FBB7B3DF0B6A504B7 /* Atomic.swift in Sources */,

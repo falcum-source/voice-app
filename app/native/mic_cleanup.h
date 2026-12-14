@@ -30,23 +30,25 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
-#include <fstream>
-#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+#include "mic_chain_rs.h"
+#endif
 #ifdef DESTINOVA_DFN
 #include "mic_cleanup_rs.h"
 #else
 // The 32-bit Android build and local builds without the Rust library.
 #include "mic_declick.h"
+#include "mic_filters.h"
 #include "mic_denoise.h"
 #endif
 
 class MicCleanup {
  public:
+  static constexpr int kMaxBlock = 960;  // 10 ms at up to 96 kHz
   MicCleanup() : shared_(std::make_shared<Shared>()) {
 #ifndef DESTINOVA_DFN
     mic_denoise_init(&denoise_);
@@ -82,10 +84,10 @@ class MicCleanup {
   /// 3 DeepFilterNet's low-latency model then RNNoise. RNNoise while DeepFilterNet's model isn't there yet.
   int Running() const { return running_.load(); }
 
-  /// How the app reads a file (its whole path, UTF-8) into [bytes]: false if it can't. Plain ifstream unless the app
-  /// sets its own (Windows, for paths outside the local code page). Set once at start.
-  using FileReader = bool (*)(const std::string& path, std::vector<unsigned char>* bytes);
-  static void SetFileReader(FileReader reader) { Reader().store(reader); }
+#if defined(DESTINOVA_DFN) && defined(DESTINOVA_TEST_MODEL_LOAD)
+  bool ModelReady() const { return shared_->ready.load() != nullptr; }
+#endif
+
   static const char* ModelFile(int model) {
     return model == 1 ? "DeepFilterNet3_ll_onnx.tar.gz" : "DeepFilterNet3_onnx.tar.gz";
   }
@@ -124,7 +126,7 @@ class MicCleanup {
 
     const bool strong = used_strength_ >= 3;
     // 1. The low cut.
-    for (int i = 0; i < n; i++) x[i] = Run(low_cut_, low_cut_state_, x[i]);
+    mic_filter_cut(&low_cut_, x, n);
     // 1b. Strong: the declicker.
     if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
     // 2. The noise removal.
@@ -132,13 +134,8 @@ class MicCleanup {
     if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
 
     // How much of what's left is in the voice's range.
-    double all = 0, voice = 0;
-    for (int i = 0; i < n; i++) {
-      const float y = x[i];
-      const float v = Run(voice_high_, voice_high_state_, Run(voice_low_, voice_low_state_, y));
-      all += static_cast<double>(y) * y;
-      voice += static_cast<double>(v) * v;
-    }
+    double all = 0;
+    const double voice = mic_filter_band(&voice_low_, &voice_high_, x, n, &all);
     const float voice_level = std::sqrt(static_cast<float>(voice / n));
     const bool voice_like = voice_level > open_level_ && all > 0 && voice / all > kVoiceShare &&
                             (!denoised || denoise_.vad >= kVoiceChance[used_strength_]);
@@ -157,23 +154,25 @@ class MicCleanup {
     }
 
     // 4. Into the delay line; out comes the block from 20 ms ago, faded in or out.
-    const int size = n * (kDelayBlocks + 1);
-    const int read = (write_ + size - kDelayBlocks * n) % size;
     const float target = open_ ? 1.0f : 0.0f;
-    float gain = gain_;
+    // The sample rate fixes the block size. SetUpForRate clears both slots and resets write_.
+    float* slot = ring_ + write_;
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+    gain_ = mic_gate_rs_process(x, slot, n, gain_, target, attack_, release_);
+#else
     for (int i = 0; i < n; i++) {
-      ring_[(write_ + i) % size] = x[i];
-      gain += (target - gain) * (target > gain ? attack_ : release_);
-      x[i] = ring_[(read + i) % size] * gain;
+      const float old = slot[i];
+      slot[i] = x[i];
+      gain_ += (target - gain_) * (target > gain_ ? attack_ : release_);
+      x[i] = old * gain_;
     }
-    gain_ = gain;
-    write_ = (write_ + n) % size;
+#endif
+    write_ = (write_ + n) % (kDelayBlocks * n);
 #endif
     return true;
   }
 
  private:
-  static constexpr int kMaxBlock = 960;
 #ifndef DESTINOVA_DFN
   enum {
     kDelayBlocks = 2, // held back 20 ms
@@ -187,48 +186,12 @@ class MicCleanup {
   static constexpr float kVoiceChance[4] = {0, 0, 0.3f, 0.5f};
   static constexpr float kVoiceShare = 0.4f; // of the sound's energy that must be in the voice's range to open
 
-  struct Biquad {
-    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-  };
-  struct BiquadState {
-    float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-  };
-
-  static Biquad MakeBiquad(bool high_pass, double hz, double rate) {
-    const double pi = 3.14159265358979323846;
-    const double w = 2 * pi * hz / rate, cw = std::cos(w), alpha = std::sin(w) / (2 * 0.70710678118654752440);
-    const double a0 = 1 + alpha;
-    Biquad f;
-    if (high_pass) {
-      f.b0 = static_cast<float>((1 + cw) / 2 / a0);
-      f.b1 = static_cast<float>(-(1 + cw) / a0);
-    } else {
-      f.b0 = static_cast<float>((1 - cw) / 2 / a0);
-      f.b1 = static_cast<float>((1 - cw) / a0);
-    }
-    f.b2 = f.b0;
-    f.a1 = static_cast<float>(-2 * cw / a0);
-    f.a2 = static_cast<float>((1 - alpha) / a0);
-    return f;
-  }
-
-  static float Run(const Biquad& f, BiquadState& s, float x) {
-    const float y = f.b0 * x + f.b1 * s.x1 + f.b2 * s.x2 - f.a1 * s.y1 - f.a2 * s.y2;
-    s.x2 = s.x1;
-    s.x1 = x;
-    s.y2 = s.y1;
-    s.y1 = y;
-    return y;
-  }
-
   void SetUpForRate(int rate) {
     rate_ = rate;
-    low_cut_ = MakeBiquad(true, 120, rate);
-    voice_low_ = MakeBiquad(true, 200, rate);
-    voice_high_ = MakeBiquad(false, 4000, rate);
-    low_cut_state_ = BiquadState();
-    voice_low_state_ = BiquadState();
-    voice_high_state_ = BiquadState();
+    low_cut_ = mic_filter_make(true, 120, rate);
+    voice_low_ = mic_filter_make(true, 200, rate);
+    voice_high_ = mic_filter_make(false, 4000, rate);
+
     std::memset(ring_, 0, sizeof(ring_));
     write_ = 0;
     above_ = 0;
@@ -259,6 +222,14 @@ class MicCleanup {
     int model;
   };
   struct Shared {
+    // A loader may finish after the cleanup object is gone. It holds the
+    // last shared reference in that case, so release any unclaimed model.
+    ~Shared() {
+      if (Box* box = ready.exchange(nullptr)) {
+        dfn_free(box->dfn);
+        delete box;
+      }
+    }
     std::atomic<Box*> ready{nullptr}; // made, waiting for the audio thread to take it
     std::atomic<int> asked{0};        // the model asked for last, plus 1 (0: none)
     std::atomic<unsigned> request{0}; // counts the asks: only the newest is made
@@ -266,18 +237,6 @@ class MicCleanup {
     std::mutex dir_mutex;
     std::string dir;                  // the models' folder
   };
-
-  static bool ReadWhole(const std::string& path, std::vector<unsigned char>* bytes) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    bytes->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    return !in.bad();
-  }
-
-  static std::atomic<FileReader>& Reader() {
-    static std::atomic<FileReader> reader{ReadWhole};
-    return reader;
-  }
 
   static int ModelFor(int engine) { return engine == 0 ? DFN_STANDARD : engine == 2 ? DFN_LOW_LATENCY : -1; }
 
@@ -313,11 +272,8 @@ class MicCleanup {
         std::lock_guard<std::mutex> dir_lock(shared->dir_mutex);
         dir = shared->dir;
       }
-      std::vector<unsigned char> bytes;
-      const FileReader read = Reader().load();
-      Dfn* dfn = !dir.empty() && read(dir + "/" + ModelFile(model), &bytes) && !bytes.empty()
-                     ? dfn_create_from_model(bytes.data(), bytes.size(), 100)
-                     : nullptr;
+      const std::string path = dir + "/" + ModelFile(model);
+      Dfn* dfn = dir.empty() ? nullptr : dfn_create_from_path(path.c_str(), 100);
       if (dfn == nullptr || dfn_frame_length(dfn) != 480 || dfn_sample_rate(dfn) != 48000) {
         dfn_free(dfn);
         if (shared->request.load() == id) shared->asked.store(0); // asked again next time
@@ -356,10 +312,6 @@ class MicCleanup {
   int dfn_wanted_ = -1;    // the model the engine wants (-1: none)
   float dfn_atten_ = -1;   // how far it was last told it may turn noise down, in dB
 #else
-  static std::atomic<FileReader>& Reader() {
-    static std::atomic<FileReader> reader{nullptr};
-    return reader;
-  }
   struct Shared {};
   bool SetModelDir(const std::string&) { return false; }
   void AskForDfn(int, bool) {}
@@ -379,9 +331,8 @@ class MicCleanup {
 #ifndef DESTINOVA_DFN
   MicDenoise denoise_;
   MicDeclick declick_;
-  Biquad low_cut_, voice_low_, voice_high_;
-  BiquadState low_cut_state_, voice_low_state_, voice_high_state_;
-  float ring_[kMaxBlock * (kDelayBlocks + 1)];
+  MicFilter low_cut_, voice_low_, voice_high_;
+  float ring_[kMaxBlock * kDelayBlocks];
   int write_ = 0;
   int above_ = 0, hold_ = 0;
   bool open_ = false;

@@ -182,6 +182,7 @@ jobs:
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
       - run: flutter analyze
+      - run: bash native/test/run_gif.sh
       - name: Test the app core on native and web
         run: bash native/test/core.sh
         env:
@@ -511,6 +512,9 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-android-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: Verify the Android microphone bridge and fallbacks
+        if: hashFiles('app/native/test/run_android_chain.sh') != ''
+        run: bash native/test/run_android_chain.sh
       - name: DeepFilterNet for Android
         if: hashFiles('app/native/dfn/build-apps.sh') != ''
         timeout-minutes: 30
@@ -1179,6 +1183,8 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      - name: Compare broadcast PCM conversion with Swift
+        run: bash native/test/run_broadcast.sh
       - name: DeepFilterNet for the iPhone
         timeout-minutes: 30
         run: native/dfn/build-ios.sh

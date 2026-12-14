@@ -1,0 +1,24 @@
+// The website has no "Connect your phone to your PC" (phone_link_io.dart): these do nothing there.
+import 'dart:async';
+import 'dart:typed_data';
+
+String linkHostName() => '';
+
+Future<List<String>> linkAddresses() async => const [];
+
+class LinkConnection {
+  String get route => '';
+  Stream<(int, Uint8List)> get messages => const Stream.empty();
+  void close() {}
+}
+
+Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key) async => null;
+
+List<String> linkSoundOutputs() => const [];
+
+class LinkSound {
+  LinkSound(this.output);
+  final int? output;
+  void play(int rate, int channels, Uint8List samples) {}
+  void dispose() {}
+}

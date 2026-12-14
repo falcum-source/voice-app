@@ -1,7 +1,9 @@
 //! Click suppression before noise removal. Keep the coefficients and timing in
 //! sync with mic_declick.h for builds without the native Rust library.
-const RING: usize = 4096;
-const HISTORY: usize = 64;
+// At 96 kHz the oldest sample needed is 15 * 96 = 1440 samples back.
+// The detector looks at only the preceding 20 milliseconds of energy.
+const RING: usize = 2048;
+const HISTORY: usize = 32;
 const BEFORE: usize = 20;
 const FLOOR: f64 = 32768.0 * 32768.0 * 1e-7;
 
@@ -152,6 +154,11 @@ impl Declick {
                     voice,
                     touch,
                 );
+                // Let the high-pass stages settle to zero before the silent
+                // tail reaches subnormal values and slows the audio thread.
+                if input == 0.0 && self.hp.iter().flatten().all(|v| v.abs() < 1e-100) {
+                    self.hp = [[0.0; 4]; 2];
+                }
                 self.sum = Energy::default();
                 self.count = 0;
             }

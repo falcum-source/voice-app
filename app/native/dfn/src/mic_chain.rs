@@ -1,15 +1,41 @@
 // The microphone's sound chain (native/mic_chain.h) in Rust, called through native/mic_chain_rs.h. Same steps, same
 // numbers and the same sound, sample for sample (native/test/run_rs.sh checks it against the C copy):
 //   boost, equaliser, automatic volume (expander + leveller), compressor, limiter.
-// One difference in how it works, not in what it gives: the limiter keeps a running maximum of its look-ahead
-// (a monotonic queue) instead of scanning all of it again for every sample (72 values at 48 kHz), so the chain does
-// about a fifth of the work per sample.
+// The limiter keeps a monotonic queue of peaks above the ceiling. At 48 kHz this saves scanning
+// 72 samples on every input sample.
 //
 // No dependencies on purpose: test/run_rs.sh builds this one file with rustc alone.
 
 #![allow(clippy::missing_safety_doc)]
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "mic_level.rs"]
+mod mic_level;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "mic_settle.rs"]
+mod mic_settle;
+
+// The same native archive also supplies the GIF export worker on app builds.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "gif_palette.rs"]
+mod gif_palette;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "mic_resample.rs"]
+pub(crate) mod mic_resample;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "mic_declick.rs"]
+mod mic_declick;
+
+
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos"))]
+#[path = "screen_audio.rs"]
+mod screen_audio;
+
 pub const MAX_LOOKAHEAD: usize = 256;
+const CEILING: f32 = 0.891; // -1 dB
 
 /// The same layout as MicChainSettings in mic_chain.h.
 #[repr(C)]
@@ -79,7 +105,8 @@ impl MicChainSettings {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Biquad {
+#[repr(C)]
+pub struct Biquad {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -146,6 +173,49 @@ impl Biquad {
     }
 }
 
+// Native cleanup uses the same biquad recurrence as the equalizer. Only skip
+// digital silence if the filter has no history, so a fading tail always runs.
+#[cfg(not(target_arch = "wasm32"))]
+impl Biquad {
+    fn empty(&self) -> bool {
+        self.x1 == 0.0 && self.x2 == 0.0 && self.y1 == 0.0 && self.y2 == 0.0
+    }
+}
+
+/// # Safety
+/// Caller provides an initialized exclusive filter and a separate writable block.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn mic_cut_rs(cut: &mut Biquad, x: *mut f32, n: usize) {
+    if n == 0 { return; }
+    let samples = std::slice::from_raw_parts_mut(x, n);
+    if cut.empty() && samples.iter().all(|&v| v == 0.0) { return; }
+    for sample in samples {
+        *sample = cut.run(*sample);
+    }
+}
+
+/// # Safety
+/// Both filters, the readable block and the optional total must be disjoint.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn mic_band_rs(
+    low: &mut Biquad, high: &mut Biquad, x: *const f32, n: usize, all: *mut f64,
+) -> f64 {
+    let samples = if n == 0 { &[] } else { std::slice::from_raw_parts(x, n) };
+    let mut total = 0.0;
+    let mut voice = 0.0;
+    if !(low.empty() && high.empty() && samples.iter().all(|&v| v == 0.0)) {
+        for &sample in samples {
+            let v = high.run(low.run(sample)) as f64;
+            total += sample as f64 * sample as f64;
+            voice += v * v;
+        }
+    }
+    if let Some(all) = all.as_mut() { *all = total; }
+    voice
+}
+
 pub struct MicChain {
     s: MicChainSettings,
     rate: f32,
@@ -159,14 +229,18 @@ pub struct MicChain {
     lev_env: f32,
     lev_gain_db: f32,
     comp_env_db: f32,
+    comp_slope: f32,
+    comp_makeup: f32,
+    comp_idle_gain: f32,
+    gate_pow: f32,
     // limiter: the delay line, and a queue of (sample number, size) whose sizes only go down, front = the window's peak
     la: [f32; MAX_LOOKAHEAD],
     la_len: usize,
     la_pos: usize,
-    peaks: [(u64, f32); MAX_LOOKAHEAD],
+    peaks: [(u32, f32); MAX_LOOKAHEAD],
     peaks_head: usize,
     peaks_count: usize,
-    n: u64,
+    n: u32,
     lim_gain: f32,
     k_exp_env: f32,
     k_exp_open: f32,
@@ -202,6 +276,10 @@ impl MicChain {
             lev_env: -1.0, // not measured yet
             lev_gain_db: 0.0,
             comp_env_db: -120.0,
+            comp_slope: 0.0,
+            comp_makeup: 0.0,
+            comp_idle_gain: 1.0,
+            gate_pow: 0.0,
             la: [0.0; MAX_LOOKAHEAD],
             la_len,
             la_pos: 0,
@@ -234,22 +312,30 @@ impl MicChain {
     pub fn set(&mut self, s: &MicChainSettings) {
         self.s = *s;
         self.s.clean();
+        // These depend only on the controls. Below the compressor knee the gain is constant.
+        let gate = db_to_lin(self.s.gate_db);
+        self.gate_pow = gate * gate;
+        self.comp_slope = 1.0 - 1.0 / self.s.comp_ratio;
+        let makeup = -self.s.comp_threshold_db * self.comp_slope * 0.5;
+        self.comp_makeup = if makeup > 12.0 { 12.0 } else { makeup };
+        self.comp_idle_gain = db_to_lin(self.comp_makeup);
         self.low.set(0, 200.0, 0.707, self.s.eq_low_db, self.rate);
         self.mid.set(1, 2500.0, 0.9, self.s.eq_mid_db, self.rate);
         self.high.set(2, 6000.0, 0.707, self.s.eq_high_db, self.rate);
     }
 
-    /// The largest size in the look-ahead after [a] (the newest sample's) goes in. Zeros the window started with
-    /// never count above a real sample, and NaN counts as 0, as in the C copy's scan.
+    /// Only peaks above the ceiling can change the gain. Most microphone samples need
+    /// no queue entry at all. The oldest entry is at most 256 samples old, even across wrap.
     #[inline(always)]
     fn push_peak(&mut self, a: f32) -> f32 {
-        let a = if a.is_nan() { 0.0 } else { a };
         let n = self.n;
-        self.n += 1;
-        // drop what left the window
-        while self.peaks_count > 0 && self.peaks[self.peaks_head].0 + self.la_len as u64 <= n {
+        self.n = n.wrapping_add(1);
+        while self.peaks_count > 0 && n.wrapping_sub(self.peaks[self.peaks_head].0) >= self.la_len as u32 {
             self.peaks_head = (self.peaks_head + 1) % MAX_LOOKAHEAD;
             self.peaks_count -= 1;
+        }
+        if a <= CEILING || a.is_nan() {
+            return if self.peaks_count == 0 { 0.0 } else { self.peaks[self.peaks_head].1 };
         }
         // drop smaller ones before it: they can never be the peak again
         while self.peaks_count > 0 {
@@ -270,9 +356,9 @@ impl MicChain {
     pub fn process(&mut self, samples: &mut [f32]) {
         let s = self.s;
         let inv = 1.0 / self.scale;
-        let gate_pow = db_to_lin(s.gate_db) * db_to_lin(s.gate_db);
+        let gate_pow = self.gate_pow;
         let voice_pow = gate_pow * 4.0; // 6 dB above the gate counts as talking, for the leveller
-        let ceiling = 0.891f32; // -1 dB
+        let ceiling = CEILING;
         for sample in samples.iter_mut() {
             let mut x = *sample * inv * s.boost;
 
@@ -317,22 +403,25 @@ impl MicChain {
                 let k = if in_db > self.comp_env_db { self.k_comp_att } else { self.k_comp_rel };
                 self.comp_env_db += k * (in_db - self.comp_env_db);
                 let over = self.comp_env_db - s.comp_threshold_db;
-                let slope = 1.0 - 1.0 / s.comp_ratio;
-                let cut = if over <= -3.0 {
-                    0.0
-                } else if over < 3.0 {
-                    slope * (over + 3.0) * (over + 3.0) / 12.0
+                if over <= -3.0 {
+                    x *= self.comp_idle_gain;
                 } else {
-                    slope * over
-                };
-                let makeup = -s.comp_threshold_db * slope * 0.5;
-                x *= db_to_lin((if makeup > 12.0 { 12.0 } else { makeup }) - cut);
+                    let cut = if over < 3.0 {
+                        self.comp_slope * (over + 3.0) * (over + 3.0) / 12.0
+                    } else {
+                        self.comp_slope * over
+                    };
+                    x *= db_to_lin(self.comp_makeup - cut);
+                }
             }
 
             // Limiter: looks 1.5 ms ahead, so it turns down before a peak instead of clipping it.
             let out = self.la[self.la_pos];
             self.la[self.la_pos] = x;
-            self.la_pos = (self.la_pos + 1) % self.la_len;
+            self.la_pos += 1;
+            if self.la_pos == self.la_len {
+                self.la_pos = 0;
+            }
             let peak = self.push_peak(x.abs());
             let want = if peak > ceiling { ceiling / peak } else { 1.0 };
             let k = if want < self.lim_gain { self.k_lim_att } else { self.k_lim_rel };
@@ -349,6 +438,15 @@ impl MicChain {
 pub extern "C" fn mic_chain_rs_new(rate: f32, scale: f32, s: *const MicChainSettings) -> *mut MicChain {
     let s = if s.is_null() { MicChainSettings::default() } else { unsafe { *s } };
     Box::into_raw(Box::new(MicChain::new(rate, scale, &s)))
+}
+
+/// Reset the filters and delay line without allocating on the audio thread.
+#[no_mangle]
+pub unsafe extern "C" fn mic_chain_rs_reset(c: *mut MicChain, rate: f32, settings: *const MicChainSettings) {
+    if let Some(chain) = c.as_mut() {
+        let s = settings.as_ref().copied().unwrap_or(chain.s);
+        *chain = MicChain::new(rate, chain.scale, &s);
+    }
 }
 
 #[no_mangle]
@@ -376,5 +474,61 @@ pub unsafe extern "C" fn mic_chain_rs_process(c: *mut MicChain, samples: *mut f3
 pub unsafe extern "C" fn mic_chain_rs_free(c: *mut MicChain) {
     if !c.is_null() {
         drop(Box::from_raw(c));
+    }
+}
+
+/// Replace the oldest 10 ms block with the input while applying the gate to the delayed output.
+/// The caller alternates two slots for a 20 ms delay. No allocation or per-sample ring division.
+///
+/// # Safety
+/// Both buffers must be distinct and writable for n floats.
+#[no_mangle]
+pub unsafe extern "C" fn mic_gate_rs_process(
+    samples: *mut f32,
+    delayed: *mut f32,
+    n: i32,
+    mut gain: f32,
+    target: f32,
+    attack: f32,
+    release: f32,
+) -> f32 {
+    if n <= 0 || samples.is_null() || delayed.is_null() {
+        return gain;
+    }
+    let input = std::slice::from_raw_parts_mut(samples, n as usize);
+    let slot = std::slice::from_raw_parts_mut(delayed, n as usize);
+    for (sample, old) in input.iter_mut().zip(slot) {
+        gain += (target - gain) * if target > gain { attack } else { release };
+        let out = *old * gain;
+        *old = *sample;
+        *sample = out;
+    }
+    gain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peaks_match_a_full_scan_even_across_counter_wrap() {
+        for len in [1, 12, 24, 66, 72, 144, MAX_LOOKAHEAD] {
+            let mut c = MicChain::new(48000.0, 32768.0, &MicChainSettings::default());
+            c.la_len = len;
+            c.n = u32::MAX - 300;
+            let mut window = [0.0f32; MAX_LOOKAHEAD];
+            for i in 0..4096 {
+                let x = match i % 1024 {
+                    0..=300 => 5.0 - (i % 1024) as f32 * 0.01,
+                    301..=600 => CEILING,
+                    601 => f32::NAN,
+                    602..=900 => (i % 19) as f32 * 0.1,
+                    _ => 0.0,
+                };
+                window[i % len] = x;
+                let peak = window[..len].iter().copied().fold(0.0f32, f32::max);
+                assert_eq!(c.push_peak(x), if peak > CEILING { peak } else { 0.0 });
+            }
+        }
     }
 }

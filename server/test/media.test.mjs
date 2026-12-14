@@ -63,6 +63,12 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.ok(jpeg.length < 200_000);
   assert.equal((await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
 
+  // Its size from a one-byte request (the app asks before downloading an encrypted video ahead).
+  const one = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token, range: 'bytes=0-0' } });
+  assert.equal(one.status, 206);
+  assert.equal((await one.arrayBuffer()).byteLength, 1);
+  assert.match(one.headers.get('content-range'), /^bytes 0-0\/\d+$/);
+
   // A link only for someone who can see it.
   assert.equal((await api('GET', `/api/pictures/${video.id}/stream`, { token: ben.token })).status, 404);
   const { url } = (await api('GET', `/api/pictures/${video.id}/stream`, { token: ana.token })).body;

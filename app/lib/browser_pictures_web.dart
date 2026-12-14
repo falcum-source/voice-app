@@ -11,54 +11,46 @@ import 'api.dart' show ApiException, maxVideoBytes;
 /// sent as files) when it's given, else they're only counted. Returns what stops listening.
 void Function() listenForBrowserPictures({
   required bool Function() wanted,
-  required void Function(List<Future<Uint8List>> pictures, int others) onPictures,
+  required void Function(List<Future<Uint8List> Function()> pictures, int others) onPictures,
   required void Function() onDrop,
-  void Function(List<({String name, int size, Future<Uint8List> bytes})> files)? onFiles,
+  void Function(List<({String name, int size, Future<Uint8List> Function() read})> files)? onFiles,
 }) {
-  final others = <({String name, int size, Future<Uint8List> bytes})>[];
-  (List<Future<Uint8List>>, int) picturesIn(web.DataTransfer? data) {
-    final pictures = <Future<Uint8List>>[];
-    others.clear();
+  // Capture File handles while the transfer is available. Read only when the
+  // receiving composer has room and is ready to process the next attachment.
+  void receive(web.Event event, web.DataTransfer? data, {required bool dropping}) {
+    if (!wanted()) return;
+    final pictures = <Future<Uint8List> Function()>[];
+    final others = <({String name, int size, Future<Uint8List> Function() read})>[];
+    var counted = 0;
     final files = data?.files;
     for (var i = 0; i < (files?.length ?? 0); i++) {
       final file = files!.item(i);
       if (file == null) continue;
+      Future<Uint8List> read() async => (await file.arrayBuffer().toDart).toDart.asUint8List();
       if (file.type.startsWith('video/') && file.size > maxVideoBytes) {
-        pictures.add(Future.error(ApiException(413, 'Videos can be up to 250 MB.')));
+        pictures.add(() async => throw ApiException(413, 'Videos can be up to 250 MB.'));
       } else if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
-        pictures.add(file.arrayBuffer().toDart.then((buffer) => buffer.toDart.asUint8List()));
+        pictures.add(read);
+      } else if (onFiles != null) {
+        others.add((name: file.name, size: file.size, read: read));
       } else {
-        others.add((
-          name: file.name,
-          size: file.size,
-          // Not read when it's too big to send (the app says so from its size).
-          bytes: file.size > 25 * 1024 * 1024
-              ? Future.value(Uint8List(0))
-              : file.arrayBuffer().toDart.then((buffer) => buffer.toDart.asUint8List()),
-        ));
+        counted++;
       }
     }
-    return (pictures, onFiles == null ? others.length : 0);
+    if (pictures.isEmpty && others.isEmpty && (!dropping || counted == 0)) return;
+    event.preventDefault();
+    if (pictures.isNotEmpty || counted > 0) onPictures(pictures, counted);
+    if (others.isNotEmpty) onFiles?.call(others);
   }
 
   final paste = ((web.ClipboardEvent event) {
     final data = event.clipboardData;
     if (data == null || data.getData('text/plain').trim().isNotEmpty) return;
-    final (pictures, counted) = picturesIn(data);
-    final files = onFiles == null ? const <({String name, int size, Future<Uint8List> bytes})>[] : [...others];
-    if ((pictures.isEmpty && files.isEmpty) || !wanted()) return;
-    event.preventDefault();
-    if (pictures.isNotEmpty) onPictures(pictures, counted);
-    if (files.isNotEmpty) onFiles?.call(files);
+    receive(event, data, dropping: false);
   }).toJS;
   final drop = ((web.DragEvent event) {
     onDrop();
-    final (pictures, counted) = picturesIn(event.dataTransfer);
-    final files = onFiles == null ? const <({String name, int size, Future<Uint8List> bytes})>[] : [...others];
-    if ((pictures.isEmpty && counted == 0 && files.isEmpty) || !wanted()) return;
-    event.preventDefault();
-    if (pictures.isNotEmpty || counted > 0) onPictures(pictures, counted);
-    if (files.isNotEmpty) onFiles?.call(files);
+    receive(event, event.dataTransfer, dropping: true);
   }).toJS;
   final options = web.AddEventListenerOptions(capture: true);
   web.window.addEventListener('paste', paste, options);

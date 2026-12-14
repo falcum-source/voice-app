@@ -1367,7 +1367,7 @@ class Group {
   /// Where someone is: 0 for the owner, else their highest role's place in [roles] (+1); people with no role are last.
   int rankOf(String userId) {
     if (userId == ownerId) return 0;
-    final member = members.where((m) => m.id == userId).firstOrNull;
+    final member = memberById(userId);
     if (member == null) return 1 << 30;
     for (final (i, r) in roles.indexed) {
       if (member.roleIds.contains(r.id)) return i + 1;
@@ -1388,6 +1388,10 @@ class Group {
 
   /// Only the owner gets these.
   final ServerSettings? settings;
+
+  // Server updates replace the group. Build this index only for groups whose members are displayed.
+  late final _membersById = {for (final member in members) member.id: member};
+  User? memberById(String id) => _membersById[id];
 
   /// Nicknames by username, for members who set one.
   late final Map<String, String> _nicknames = {
@@ -1410,14 +1414,22 @@ class Group {
 
   /// The icon shown next to someone's name: their highest role that has one.
   Role? iconRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (r.hasIcon && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   /// Someone's highest role that colours names (not [Role.plain]), whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => !r.plain).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (!r.plain && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   final String id;
@@ -2116,6 +2128,7 @@ class Api {
     if (value == _token) return;
     _token = value;
     _retryServer = null;
+    _lastDms = null;
     _pollCache.clear();
   }
 
@@ -2132,6 +2145,7 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
+    void Function(String)? onText,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token;
@@ -2171,6 +2185,7 @@ class Api {
     try {
       final text = validate && response.statusCode == 304 ? cached.body : response.body;
       json = jsonDecode(text) as Map<String, dynamic>;
+      onText?.call(text);
       if (poll && token == sentWith && response.statusCode == 200) {
         final etag = response.headers['etag'];
         if (etag != null && response.bodyBytes.length <= 512 * 1024) {
@@ -2667,10 +2682,17 @@ class Api {
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
+  // These polls compare the entire response. Preserve the decoded JSON for
+  // name updates and model construction, and reuse its original text.
+  Future<(Map<String, dynamic>, String)> _pollList(String path) async {
+    String? text;
+    final json = await _send('GET', path, null, const Duration(seconds: 15), null, (body) => text = body);
+    return (json, text ?? '{}');
+  }
+
   /// Your servers, and the answer as text (for the poll to tell whether anything changed).
   Future<(List<GroupSummary>, String)> groups() async {
-    final json = await _send('GET', '/api/groups');
-    final raw = jsonEncode(json);
+    final (json, raw) = await _pollList('/api/groups');
     return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
   }
   Future<Group> group(String id) async =>
@@ -2970,6 +2992,13 @@ class Api {
   /// Takes you out of any voice room you're still shown in from this device.
   Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
 
+  /// "Connect your phone to your PC" (phone_link.dart): says this device is here ([kind] 'pc' or 'phone', [name]),
+  /// sends [send] ({to: device, message}) to your other devices, and gets back your other devices that are here and
+  /// the messages sent to this one.
+  Future<Map<String, dynamic>> phoneLink(String kind, String name, {List<Map<String, Object?>> send = const []}) =>
+      _send('POST', '/api/phone-link', {'device': device, 'kind': kind, 'name': name, if (send.isNotEmpty) 'send': send});
+  Future<void> phoneLinkLeft() => _send('POST', '/api/phone-link/left', {'device': device});
+
   /// The pass for a DM's or group chat's call.
   Future<VoicePass> callPass(String chatId) async {
     final json = await _send('POST', '/api/dms/$chatId/call/token', {'device': device});
@@ -3053,8 +3082,8 @@ class Api {
 
   /// Your friends and requests, and the answer as text (as for [groups]).
   Future<(Friends, String)> friends() async {
-    final json = await _send('GET', '/api/friends');
-    return (Friends.fromJson(json), jsonEncode(json));
+    final (json, raw) = await _pollList('/api/friends');
+    return (Friends.fromJson(json), raw);
   }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
@@ -3569,6 +3598,23 @@ class Api {
     }
   }
 
+  /// How many bytes a sent video is, from a one-byte request (null when the server doesn't say, or on a network that
+  /// cuts connections, where nothing is downloaded ahead).
+  Future<int?> videoBytes(String id) async {
+    if (kIsWeb || await _inPieces) return null;
+    try {
+      final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
+        ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
+      final response = await http.Response.fromStream(
+        await _pictureClient.send(request).timeout(const Duration(seconds: 15)),
+      );
+      final total = RegExp(r'/(\d+)$').firstMatch(response.headers['content-range'] ?? '')?.group(1);
+      return response.statusCode == 206 && total != null ? int.parse(total) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// A file's or voice message's bytes, opened when they're encrypted (null when it's gone or can't be opened).
   Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async {
     final bytes = await _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 10));
@@ -3783,19 +3829,23 @@ class Api {
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
   /// them), and the answer as text before it's opened (as for [groups]).
   Future<(List<DmChat>, List<DmChat>, String)> dms() async {
-    final json = await _send('GET', '/api/dms');
-    final raw = jsonEncode(json);
+    final session = token;
+    final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
     // conversation's last message again.
     final last = _lastDms;
-    if (last != null && last.$3 == raw) return last;
+    if (session == token && last != null && last.$3 == raw) return last;
     final made = (
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
     );
     // One that couldn't be opened yet (its key comes later) is opened again next time.
-    _lastDms = [...made.$1, ...made.$2].any((d) => d.lastText == unreadableText) ? null : made;
+    if (session == token) {
+      final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
+          made.$2.any((d) => d.lastText == unreadableText);
+      _lastDms = unreadable ? null : made;
+    }
     return made;
   }
 

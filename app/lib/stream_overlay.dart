@@ -15,6 +15,8 @@ import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'image_resources.dart';
+
 /// One picture or text on the stream. Places and sizes are parts of the stream's picture (0 to 1), so a layout looks
 /// the same at 720p and 1080p.
 class OverlayItem {
@@ -577,9 +579,7 @@ class StreamOverlay extends ChangeNotifier {
 
   static Future<ui.Image> _decode(Uint8List bytes) async {
     final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    codec.dispose();
-    return frame.image;
+    return takeFirstFrame(codec);
   }
 }
 

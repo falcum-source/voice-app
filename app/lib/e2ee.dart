@@ -19,6 +19,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'attachment_aes_stub.dart' if (dart.library.ffi) 'attachment_aes_io.dart';
+
 /// What the app shows for a message whose key this device doesn't have.
 const unreadableText = '🔒 This message can’t be opened on this device.';
 
@@ -377,10 +379,9 @@ class E2ee extends ChangeNotifier {
     return box.concatenation();
   }
 
-  /// Pictures, videos and files are scrambled and opened in the background, not where the screen is drawn: in the
-  /// apps that's the app's own (Dart) AES, which took the screen a second or more for a photo and much longer for a
-  /// video, so everything stuttered while one was sent or opened in a DM, and the phone heated up. Small ones (and the
-  /// website, where the browser does it) stay where they are: starting a background worker costs more than they do.
+  /// Keep large attachments off the UI thread. iOS uses CryptoKit, Windows
+  /// and Android ARM64 use RustCrypto on the worker, and Dart remains the
+  /// fallback. Browsers already have Web Crypto.
   static bool _offThread(int length) => !kIsWeb && length > 64 * 1024;
 
   /// Opens [bytes] (nonce, scrambled bytes, tag) with [key] in the background (see [_offThread]); null if it can't.
@@ -404,7 +405,7 @@ class E2ee extends ChangeNotifier {
   }
 
   /// The iPhone's own AES (CryptoKit, in AppDelegate.swift): many times faster than Dart's, so a picture or video
-  /// costs the phone almost nothing. Elsewhere (or if it's ever missing) Dart's, in the background.
+  /// costs the phone almost nothing. If unavailable, use the background worker.
   static const _aesChannel = MethodChannel('destinova/aes');
   static bool _nativeAes = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -423,21 +424,25 @@ class E2ee extends ChangeNotifier {
 
   static Future<Uint8List> _sealInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, bytes) = job;
-    final box = await AesGcm.with256bits().encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
+    final aes = AesGcm.with256bits();
+    final (handled, packet) = attachmentAes(secret, aad, bytes, nonce: aes.newNonce());
+    if (handled) return packet!;
+    final box = await aes.encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
     return box.concatenation();
   }
 
   static Future<Uint8List?> _openInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, box) = job;
     try {
-      // This worker owns the encrypted input, so nonce, payload and tag
-      // can safely view it for the duration of authenticated decryption.
-      final opened = await AesGcm.with256bits().decrypt(
+      final (handled, result) = attachmentAes(secret, aad, box);
+      if (handled) return result; // Authentication failure is final.
+      // The worker owns this packet for the entire operation.
+      final plain = await AesGcm.with256bits().decrypt(
         SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16, copy: false),
         secretKey: SecretKey(secret),
         aad: aad,
       );
-      return opened is Uint8List ? opened : Uint8List.fromList(opened);
+      return plain is Uint8List ? plain : Uint8List.fromList(plain);
     } catch (_) {
       return null;
     }

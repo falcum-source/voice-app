@@ -7,13 +7,23 @@ import 'core.dart';
 /// Reuse one input buffer for the whole animation. The last palette entry
 /// is always transparent, so its first byte carries the channel count.
 class GifMapper {
-  GifMapper(this.palette, this.quantizer);
+  GifMapper(this.palette, this.quantizer, [this._map]);
+  final void Function(Uint8List, Uint8List, int)? _map;
   final img.PaletteUint8 palette;
   final img.NeuralQuantizer quantizer;
   Uint8List? _input;
 
   void map(img.Image frame, Uint8List indices) {
     final channels = frame.numChannels;
+    final map = _map;
+    if (map != null &&
+        frame.format == img.Format.uint8 &&
+        !frame.hasPalette &&
+        (channels == 3 || channels == 4) &&
+        frame.rowStride == frame.width * channels) {
+      map(frame.toUint8List(), indices, channels);
+      return;
+    }
     final size = 1024 + indices.length * channels;
     if (coreAvailable &&
         indices.length >= 1024 &&
@@ -45,7 +55,14 @@ class GifMapper {
 /// A composited GIF canvas has four tightly packed byte channels. Copy
 /// only the selected rectangle, reusing the bridge input across frames.
 class GifCrop {
-  GifCrop(this.x, this.y, this.width, this.height, this.outWidth, this.outHeight);
+  GifCrop(
+    this.x,
+    this.y,
+    this.width,
+    this.height,
+    this.outWidth,
+    this.outHeight,
+  );
   final int x, y, width, height, outWidth, outHeight;
   Uint8List? _input;
 
@@ -72,19 +89,33 @@ class GifCrop {
       } else {
         for (var row = 0; row < height; row++) {
           final at = 16 + row * width * 4;
-          input.setRange(at, at + width * 4, pixels, (y + row) * stride + x * 4);
+          input.setRange(
+            at,
+            at + width * 4,
+            pixels,
+            (y + row) * stride + x * 4,
+          );
         }
       }
       final result = CoreOp.gifResize.bytes(input);
       if (result != null && result.length == outWidth * outHeight) {
-        final image = img.Image(width: outWidth, height: outHeight, numChannels: 4);
+        final image = img.Image(
+          width: outWidth,
+          height: outHeight,
+          numChannels: 4,
+        );
         image.toUint8List().setAll(0, Uint8List.sublistView(result));
         return image;
       }
     }
     final crop = img.copyCrop(canvas, x: x, y: y, width: width, height: height);
     return resize
-        ? img.copyResize(crop, width: outWidth, height: outHeight, interpolation: img.Interpolation.average)
+        ? img.copyResize(
+            crop,
+            width: outWidth,
+            height: outHeight,
+            interpolation: img.Interpolation.average,
+          )
         : crop;
   }
 }
@@ -193,12 +224,24 @@ Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
     return ticks < 2 ? 10 : ticks;
   }
 
-  if (coreAvailable && pixels >= 1024 && pixels <= 8 << 20 && width <= 65535 && height <= 65535) {
+  if (coreAvailable &&
+      pixels >= 1024 &&
+      pixels <= 8 << 20 &&
+      width <= 65535 &&
+      height <= 65535) {
     final dimensions = [width & 255, width >> 8, height & 255, height >> 8];
     final gif = BytesBuilder(copy: false)
       ..add([...'GIF89a'.codeUnits, ...dimensions, 0, 0, 0])
       ..add([0x21, 0xff, 11, ...'NETSCAPE2.0'.codeUnits, 3, 1, 0, 0, 0]);
-    final descriptor = Uint8List.fromList([0x2c, 0, 0, 0, 0, ...dimensions, 0x87]);
+    final descriptor = Uint8List.fromList([
+      0x2c,
+      0,
+      0,
+      0,
+      0,
+      ...dimensions,
+      0x87,
+    ]);
     final palette = Uint8List(768);
     final rgba = mapper.palette.toUint8List();
     for (var i = 0; i < 256; i++) {
@@ -210,7 +253,9 @@ Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
       final compressed = CoreOp.gifLzw.bytes(indices);
       // Older native libraries don't implement this operation. Restart
       // with the package encoder instead of returning a partial file.
-      if (compressed == null || compressed.isEmpty || compressed.first > compressed.lengthInBytes - 4) {
+      if (compressed == null ||
+          compressed.isEmpty ||
+          compressed.first > compressed.lengthInBytes - 4) {
         return _encodeFallback(frames, mapper, delay);
       }
       final ticks = delay(frame);
@@ -218,7 +263,13 @@ Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
         ..add([0x21, 0xf9, 4, 9, ticks & 255, (ticks >> 8) & 255, 255, 0])
         ..add(descriptor)
         ..add(palette)
-        ..add(Uint8List.view(compressed.buffer, compressed.offsetInBytes + 4, compressed.first));
+        ..add(
+          Uint8List.view(
+            compressed.buffer,
+            compressed.offsetInBytes + 4,
+            compressed.first,
+          ),
+        );
     }
     gif.addByte(0x3b);
     return gif.takeBytes();
@@ -226,10 +277,19 @@ Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
   return _encodeFallback(frames, mapper, delay);
 }
 
-Uint8List _encodeFallback(List<img.Image> frames, GifMapper mapper, int Function(img.Image) delay) {
+Uint8List _encodeFallback(
+  List<img.Image> frames,
+  GifMapper mapper,
+  int Function(img.Image) delay,
+) {
   final encoder = img.GifEncoder();
   for (final frame in frames) {
-    final out = img.Image(width: frame.width, height: frame.height, numChannels: 1, palette: mapper.palette);
+    final out = img.Image(
+      width: frame.width,
+      height: frame.height,
+      numChannels: 1,
+      palette: mapper.palette,
+    );
     mapper.map(frame, out.toUint8List());
     encoder.addFrame(out, duration: delay(frame));
   }

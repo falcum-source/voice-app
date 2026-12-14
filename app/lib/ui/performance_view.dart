@@ -58,21 +58,32 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
     if (PerfGraphWindow.available) unawaited(PerfGraphWindow.instance.open(state.voice));
   }
 
-  Future<void> _copy() async {
+  Future<String?> _export() async {
+    final state = AppScope.of(context);
+    final session = state.api.token;
+    final started = recorder.recordingStarted;
+    bool current() => mounted && session == state.api.token && started == recorder.recordingStarted;
     await StreamOut.instance.loadStats();
-    if (!mounted) return;
-    await Clipboard.setData(ClipboardData(text: recorder.report(AppScope.of(context).voice)));
-    _say('Report copied. Paste it in a ticket or a message to us.');
+    if (!current()) return null;
+    final text = await recorder.report(state.voice, userGesture: true);
+    return current() ? text : null;
+  }
+
+  Future<void> _copy() async {
+    final text = await _export();
+    if (text == null || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _say('Report copied. Paste it in a ticket or a message to us.');
   }
 
   Future<void> _save() async {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    await StreamOut.instance.loadStats();
-    if (!mounted) return;
     final name = 'destinova-performance-${now.year}-${two(now.month)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}.txt';
-    final saved = await saveFile(name, 'text/plain', utf8.encode(recorder.report(AppScope.of(context).voice)));
-    if (saved.message != null) _say(saved.message!);
+    final text = await _export();
+    if (text == null || !mounted) return;
+    final saved = await saveFile(name, 'text/plain', utf8.encode(text));
+    if (mounted && saved.message != null) _say(saved.message!);
   }
 
   @override

@@ -6,15 +6,17 @@ audio uses the [native audio library](native/dfn/src/lib.rs) or [browser
 worklet](native/worklet.rs) directly, without passing audio blocks through
 Flutter. Builds without the native library keep their existing fallbacks.
 
-## Remaining candidates, in suggested order
+## Follow-up checks
 
 | Area | Remaining work | What to check before switching |
 | --- | --- | --- |
-| iOS broadcast video | [SampleHandler.swift](ios/Broadcast/SampleHandler.swift) uses native pixel buffers directly. Only software-decoded camera overlays need the I420 copy. Compare Swift and Rust with [camera.sh](native/test/camera.sh) on macOS. | The broadcast extension has its own target and memory budget. Check padded rows, odd dimensions, orientation, sustained frame time and memory on iPhone. |
-| Live broadcasts | [Android StreamSound](android/app/src/main/kotlin/com/destinovacall/app/StreamSound.kt) now combines stereo playback and mono mic audio in [Rust](native/dfn/src/stereo.rs) and packs PCM for the encoder. Android skips resampling 48 kHz mono. Other input rates and [iOS StreamVoice](ios/Broadcast/SampleHandler.swift) remain platform-specific. | Check interruptions, mute and drift on device. Broadcast audio can include call participants. Call screen sharing excludes them. |
-| Windows voice | [Multi-process playback](../native/flutter_webrtc/application_loopback_capturer.cc) now passes contiguous ring spans to Rust for mixing and clips once at output. [Microphone startup and level detection](windows/runner/mic_chain_windows.cpp) remain in C++. | Verify the exported runner functions with the Windows plugin and profile capture on hardware. Older runners use the local loops. |
-| Animated images | [Moving picture processing](lib/moving_picture.dart) now composites larger local-palette rectangles in Rust with a bounded scratch buffer. Rust also compresses shared-palette frames with LZW. Dart retains palette training, container writing and the fallback encoder. | Compare colour quality and peak memory during long banner uploads before changing codecs. |
-| Performance reports | [Report generation](lib/performance.dart) now calculates each average and maximum together and totals each view's CPU usage once before sorting. | Profile large reports before copying a snapshot into Rust. |
+| iOS broadcast video | [SampleHandler.swift](ios/Broadcast/SampleHandler.swift) uses native pixel buffers directly. Only software-decoded camera overlays need the I420 copy. The Swift and Rust copy loops had similar timings on Linux. Use [camera.sh](native/test/camera.sh) on macOS before considering a switch. | The broadcast extension has its own target and memory budget. Check padded rows, odd dimensions, orientation, sustained frame time and memory on iPhone. |
+| Live broadcasts | [Android StreamSound](android/app/src/main/kotlin/com/destinovacall/app/StreamSound.kt) now combines stereo playback and mono mic audio in [Rust](native/dfn/src/screen_audio.rs) and packs PCM for the encoder. Android skips resampling 48 kHz mono. [iOS StreamVoice](ios/Broadcast/SampleHandler.swift) uses an independent [Rust PCM library](native/broadcast/audio.rs) on device with a Swift fallback. | Check interruptions, mute and drift on device. Broadcast audio can include call participants. Call screen sharing excludes them. |
+| Windows voice | [Multi-process playback](../native/flutter_webrtc/application_loopback_capturer.cc) now passes contiguous ring spans to Rust for mixing and clips once at output. [Microphone startup and level detection](windows/runner/mic_chain_windows.cpp) use Rust for filtering, gain and signal energy with C++ fallbacks. | Verify the runner level export and profile capture on hardware. The plugin links its own mixer object and can also build without it. |
+| Animated images | [Moving picture processing](lib/moving_picture.dart) uses a cropped canvas for small selections and direct native resizing. The shared core handles compositing on the full canvas. Rust also compresses shared-palette frames with LZW. Dart retains palette training, container writing and the fallback encoder. | Compare colour quality and peak memory during long banner uploads before changing codecs. |
+| Performance reports | [Report generation](lib/performance.dart) snapshots samples, aggregates watched streams in one pass and yields during long exports. Formatting stays in Dart to preserve exact text and avoid copying the object graph. | Check clipboard activation in browsers and input latency during long sessions. |
+| Phone link | [Rust](native/broadcast/audio.rs) writes mono and stereo PCM into the outgoing packet. Swift retains uncommon layouts and the simulator fallback. [Dart](lib/phone_link_packets.dart) owns socket chunks and passes complete messages to Flutter without a native round trip. | Check USB and Wi-Fi with real ReplayKit input and Windows audio drivers. |
+| Android replays | [ReplayRecorder](android/app/src/main/kotlin/com/destinovacall/app/ReplayRecorder.kt) streams encoded samples from MediaExtractor into MediaMuxer through a reusable direct buffer. The media APIs already do the codec work. | Trace direct memory and save times on Android 9 and newer. Earlier versions retain the 8 MiB buffer. |
 
 ## Server load
 
@@ -36,11 +38,11 @@ with `bash core/build.sh` and run `npm test` from `server/`.
 
 | Area | Current boundary |
 | --- | --- |
-| Voice and calls | Rust handles the mic chain, cleanup, declicking, iOS echo processing, packet loss and stream-health calculations. [Android call screen audio](native/dfn/src/screen_sound.rs) now downmixes, resamples and mixes in Rust with a Java fallback. AudioRecord, ReplayKit, WebRTC, LiveKit, device routing and permissions remain platform responsibilities. |
+| Voice and calls | Rust handles the mic chain, cleanup, declicking, iOS echo processing, packet loss and stream-health calculations. [Android call screen audio](native/dfn/src/screen_audio.rs) now downmixes, resamples and mixes in Rust with a Java fallback. AudioRecord, ReplayKit, WebRTC, LiveKit, device routing and permissions remain platform responsibilities. |
 | Desktop and settings | Rust converts packed BGRA for Windows activity icons and video posters. It ranks batches of installed font names, including typo matching. Dart retains Unicode casing and sorting. The small [cursor conversion](lib/ui/cursors.dart) was faster in Dart in the small-buffer benchmark. Device font loading, window handling, shortcuts, tray and presence detection use OS APIs. |
 | Chat, navigation and server lists | Rust covers Markdown, message ordering, poll counts, folder layout and refresh selection. Local search, unread flags and selection operate on live Dart objects. Keep decrypted text local and avoid serializing histories for every rebuild. |
 | Storage, media and attachments | Rust handles eviction choices, JPEG dimensions, emoji bounds, GIF resizing and palette mapping, and voice waveforms. File access, downloads, uploads and hardware codecs use the existing asynchronous platform paths. |
-| Notifications, accounts and updates | Retain push extensions, call notifications, secure storage, platform sign-in, purchase handling, updater integration and established cryptography providers. No custom cryptographic implementation is needed. |
+| Notifications, accounts and updates | Retain push extensions, call notifications, secure storage, platform sign-in, purchase handling, updater integration and established cryptography providers. Large Windows and Android ARM64 attachments use RustCrypto AES-GCM on a worker. See [device checks](native/test/PERFORMANCE.md). |
 | Flutter screens and effects | Keep widget state, accessibility, profile cards, drawing, animations, themes, overlays, particles and input in Flutter. Profile expensive simulations separately from rendering before moving any arithmetic across FFI. |
 | Browser and backend | The browser loads the app core and audio worklets independently. [Server WebAssembly](../server/core.mjs) already covers media headers, durations, counters, growth, XP and invite timing. HTTP, database operations and third-party integrations stay with the runtime. |
 
@@ -54,6 +56,9 @@ shared-core change.
 bash native/build-core.sh
 bash native/test/core.sh
 bash native/test/screen_mixer.sh
+bash native/test/run_android_chain.sh
+bash native/test/cleanup_rs.sh
+bash native/test/run_rs.sh
 flutter analyze --no-pub
 flutter test --no-pub
 ```

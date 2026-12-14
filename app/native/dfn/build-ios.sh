@@ -23,3 +23,11 @@ cargo build --release --locked --target aarch64-apple-ios
 mkdir -p out/ios
 cp target/aarch64-apple-ios/release/libdestinova_dfn.a out/ios/
 ls -l out/ios/libdestinova_dfn.a
+
+# ReplayKit has its own process and a small memory allowance. Give it just
+# the audio object, with no neural models or Rust runtime.
+mkdir -p out/ios/broadcast
+rustc --edition 2021 --target aarch64-apple-ios -O -C panic=abort --crate-type lib --emit=obj \
+  ../broadcast/audio.rs -o out/ios/broadcast/audio.o
+xcrun libtool -static -o out/ios/broadcast/libdestinova_broadcast.a out/ios/broadcast/audio.o
+cp ../broadcast/{module.modulemap,broadcast_audio.h} out/ios/broadcast/

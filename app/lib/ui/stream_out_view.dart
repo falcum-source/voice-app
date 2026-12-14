@@ -1,5 +1,5 @@
-// Settings → Stream to Twitch or YouTube (Android and iPhone): where to, the stream key, the quality, and the button to go live
-// (see stream_out.dart).
+// Settings → Streaming & replays (Android and iPhone): the replay buffer and full recording, where to, the stream key,
+// the quality, and the button to go live (see stream_out.dart).
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -44,7 +44,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         unawaited(out.refreshExport());
       }
       if (out.on && mounted) setState(() {});
-    }, refreshOnResume: true)..shown = isIOS || out.state == 'live';
+    }, refreshOnResume: true)..shown = isIOS || out.state == 'live' || out.state == 'local';
   }
 
   void _fill() {
@@ -55,7 +55,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   }
 
   void _changed() {
-    clock.shown = isIOS || out.state == 'live';
+    clock.shown = isIOS || out.state == 'live' || out.state == 'local';
     if (mounted) setState(() {});
   }
 
@@ -148,9 +148,12 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ),
       ),
       if (out.localOnly)
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: Text('Local capture · 1440p60 · 24 Mbit/s. No stream key or upload. Your layout and connected cameras are included.'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(isIOS
+              ? 'Local capture · 1440p60 · 24 Mbit/s. No stream key or upload. Your layout and connected cameras are included.'
+              : 'Local capture · 1440p60 · 24 Mbit/s (1080p or 720p on phones that can’t record 1440p). No stream key or '
+                  'upload. Your layout and connected cameras are included.'),
         ),
       AppSwitchTile(
         title: const Text('Replay buffer'),
@@ -176,7 +179,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         value: out.fullRecording,
         onChanged: busy ? null : (value) => setState(() => out.fullRecording = value),
       ),
-      if (enabled)
+      if (enabled && isIOS)
         AppSwitchTile(
           title: const Text('Save to Photos'),
           subtitle: Text(out.savePhotos ? 'Falls back to Files if Photos is unavailable.' : 'Files → On My iPad → Destinova'),
@@ -207,9 +210,12 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
             if (out.replayStatus case final message?)
               Text(message, style: TextStyle(color: out.replayFailed ? Colors.redAccent : mutedText)),
             if (out.exportStatus?.isNotEmpty == true) Text(out.exportStatus!),
-            if (out.replayEnabled)
+            if (out.replayEnabled && isIOS)
               const Text('Add Save Replay to Control Center on iOS 18 or later, or use the Live Activity. Unsaved footage clears when you stop.'),
-            if (enabled) const Text('Return to Destinova to finish saving.'),
+            if (out.replayEnabled && !isIOS)
+              const Text('Save a replay from the notification while you play, too. Unsaved footage clears when you stop.'),
+            if (enabled && isIOS) const Text('Return to Destinova to finish saving.'),
+            if (enabled && !isIOS) const Text('Videos are saved in your Gallery, in Movies/Destinova.'),
           ]),
         ),
     ]);
@@ -228,9 +234,9 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       _ => null,
     };
     return SettingsPage(
-      title: isIOS ? 'Streaming & replays' : 'Stream to Twitch or YouTube',
+      title: 'Streaming & replays',
       builder: () => [
-        if (isIOS) _replays(busy),
+        _replays(busy),
         SettingsSection('Scenes', [
           const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
         ]),
@@ -270,8 +276,11 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  out.localOnly
+                  out.localOnly && isIOS
                       ? 'Tap Start Broadcast in the iOS sheet. This records your screen locally, including anything visible until you stop.'
+                      : out.localOnly
+                      ? 'Allow Android’s recording prompt. This records your screen on this phone, including anything '
+                            'visible until you stop it here or from the notification.'
                       : isIOS
                       ? 'Streams your whole screen and its sound, straight from your iPhone. Tap Start Broadcast in '
                             'the sheet, then open your game; stop it here or from the red bar at the top.'

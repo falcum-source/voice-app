@@ -80,6 +80,11 @@ static inline void mic_denoise_set_filter(MicDenoise *d, int (*filter)(void *, f
   d->filterThenClean = thenClean;
 }
 
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+void mic_to_48_rs(const float *x, size_t n, float last, float *frame);
+void mic_from_48_rs(const float *frame, float *x, size_t n);
+#endif
+
 /// Cleans up one 10 ms block ([n] samples, so the rate is n × 100) in place. Returns 0 if it left it as it was.
 static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
   if (d->strength == 0 || n <= 0 || n > MIC_DENOISE_MAX_BLOCK) return 0;
@@ -87,11 +92,14 @@ static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
     d->block = n;
     d->last = 0;
   }
-  float *f = d->frame;
-  // Up to 48 kHz: straight across at 48 kHz, otherwise in a line between the samples (from the last block's end).
-  if (n == MIC_DENOISE_FRAME) {
-    memcpy(f, x, sizeof(float) * MIC_DENOISE_FRAME);
-  } else {
+  // Both filters work in place. At 48 kHz the engine already provides exactly
+  // one frame, so there's no need to copy it in and out of the scratch buffer.
+  float *f = x;
+  if (n != MIC_DENOISE_FRAME) {
+    f = d->frame;
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+    mic_to_48_rs(x, (size_t)n, d->last, f);
+#else
     for (int i = 0; i < MIC_DENOISE_FRAME; i++) {
       const float at = (float)(i + 1) * n / MIC_DENOISE_FRAME - 1; /* -1 is the last block's final sample */
       const int k = (int)floorf(at);
@@ -100,6 +108,7 @@ static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
       const float b = k + 1 < n ? x[k + 1] : x[n - 1];
       f[i] = a + (b - a) * t;
     }
+#endif
     d->last = x[n - 1];
   }
   float vad = 0;
@@ -115,15 +124,17 @@ static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
   }
   d->vad = vad;
   // Back to the engine's rate: each sample is the average of the 48 kHz samples it covers.
-  if (n == MIC_DENOISE_FRAME) {
-    memcpy(x, f, sizeof(float) * MIC_DENOISE_FRAME);
-  } else {
+  if (n != MIC_DENOISE_FRAME) {
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+    mic_from_48_rs(f, x, (size_t)n);
+#else
     for (int k = 0; k < n; k++) {
       const int a = k * MIC_DENOISE_FRAME / n, b = (k + 1) * MIC_DENOISE_FRAME / n;
       float sum = 0;
       for (int i = a; i < b; i++) sum += f[i];
       x[k] = b > a ? sum / (b - a) : f[a < MIC_DENOISE_FRAME ? a : MIC_DENOISE_FRAME - 1];
     }
+#endif
   }
   return 1;
 }

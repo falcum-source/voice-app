@@ -39,20 +39,25 @@ Future<bool> usingHeadphones({String? outputId, String? inputId}) async {
       }
     }
     // Browsers (and anything else): by name.
-    final outputs = await Hardware.instance.audioOutputs();
-    final output = _pick(outputs, outputId);
-    if (output != null && output.label.isNotEmpty) return headphoneName(output.label);
-    // Firefox and Safari list no outputs: the microphone in use (a headset's is named after it).
-    final input = _pick(await Hardware.instance.audioInputs(), inputId);
-    return input != null && headphoneName(input.label);
+    // Both audioInputs() and audioOutputs() enumerate every device. Use one
+    // snapshot even when the browser only supplies microphone labels.
+    return headphonesFromDevices(await Hardware.instance.enumerateDevices(), outputId: outputId, inputId: inputId);
   } catch (e) {
     debugPrint('Headphones check: $e');
     return false;
   }
 }
 
+@visibleForTesting
+bool headphonesFromDevices(List<MediaDevice> devices, {String? outputId, String? inputId}) {
+  final output = _pick(devices.where((d) => d.kind == 'audiooutput'), outputId);
+  if (output != null && output.label.isNotEmpty) return headphoneName(output.label);
+  final input = _pick(devices.where((d) => d.kind == 'audioinput'), inputId);
+  return input != null && headphoneName(input.label);
+}
+
 /// The device [id], else the browser's "default" entry (named "Default - ..." after the real one), else the first.
-MediaDevice? _pick(List<MediaDevice> list, String? id) =>
+MediaDevice? _pick(Iterable<MediaDevice> list, String? id) =>
     list.where((d) => d.deviceId == id).firstOrNull ??
     list.where((d) => d.deviceId == 'default').firstOrNull ??
     list.firstOrNull;
