@@ -107,13 +107,13 @@ class _AirPlaySectionState extends State<AirPlaySection> {
     return SettingsSection('AirPlay · No iPad app needed', [
       ListTile(
         leading: const Icon(Icons.airplay_rounded),
-        title: Text(busy ?? (active ? 'Destinova · PIN ${session!.pin}' : 'Mirror an iPhone or iPad')),
+        title: Text(busy ?? (active ? 'Destinova is available on this network' : 'Mirror an iPhone or iPad')),
         subtitle: Text(
           active
-              ? 'On the same Wi-Fi, open Control Center → Screen Mirroring → Destinova. Enter the PIN if asked. '
-                    'Keep this page open. For audio only, choose Destinova in the playback controls.'
+              ? 'On the same Wi-Fi, open Control Center → Screen Mirroring → Destinova. '
+                    'The mirror opens in a separate window. Keep this page open. For audio only, select Destinova in playback controls.'
               : installed
-              ? 'Start on a trusted network. Allow private network access if Windows asks. '
+              ? 'Anyone on this network can connect without a PIN while AirPlay is on. Use a trusted network. '
                     'The receiver stops when you leave this page.'
               : isTestApp
               ? 'UxPlay is included with the Windows test installer.'
