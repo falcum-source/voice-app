@@ -13,6 +13,7 @@ import 'e2ee.dart';
 import 'guess.dart';
 import 'message_outbox.dart';
 import 'perf_context.dart';
+import 'picture_cache.dart';
 import 'pictures.dart';
 import 'video_poster.dart';
 import 'upload_session.dart';
@@ -3977,12 +3978,25 @@ class Api {
   /// A picture of a link card, fetched through the server ([path] comes with the card).
   Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
 
+  /// Pictures up to this size are kept on the device (picture_cache.dart), so they show at once the next time the
+  /// app is opened instead of downloading again. As they came from the server: one from an encrypted chat stays
+  /// scrambled on disk. A picture never changes once sent, so a kept one is always right. Videos have their own
+  /// (video_source.dart).
+  static const _keptPictureBytes = 8 << 20;
+
   Future<Uint8List?> picture(ChatPicture picture) async {
-    final bytes = await _bytes(
-      'GET',
-      '/api/pictures/${picture.id}',
-      timeout: Duration(minutes: picture.video ? 10 : 1),
-    );
+    final server = baseUrl, key = 'chat:${picture.id}';
+    var bytes = picture.video ? null : (await cachedPicture(server, key, chat: true))?.$1;
+    if (bytes == null) {
+      bytes = await _bytes(
+        'GET',
+        '/api/pictures/${picture.id}',
+        timeout: Duration(minutes: picture.video ? 10 : 1),
+      );
+      if (bytes != null && !picture.video && bytes.length <= _keptPictureBytes && token != null) {
+        unawaited(cachePicture(server, key, bytes, chat: true));
+      }
+    }
     final (chatId, enc) = (picture.chatId, picture.enc);
     if (bytes == null || chatId == null || enc == null) return bytes;
     return e2ee.openPicture(chatId, enc, bytes);

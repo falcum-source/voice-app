@@ -24,6 +24,8 @@ import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
 import 'device_secrets.dart';
+import 'picture_cache.dart';
+import 'pictures.dart';
 import 'push.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
@@ -1146,6 +1148,8 @@ class AppState extends ChangeNotifier {
     push.signedOut();
     profileCards.clear();
     ChatCache.clear();
+    Pictures.instance.forget();
+    unawaited(clearChatPictures());
     api.e2ee.forget();
     admin = false;
     voice.setScreenAdmin(admin);
