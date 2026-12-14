@@ -8,12 +8,15 @@ int main() {
     const int pitch = w + w % 5;
     std::vector<uint8_t> source(pitch * 11);
     for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<uint8_t>(i * i + i * 31);
+    auto gentle = source;
+    libwebrtc::SharpenScreen<true>(gentle.data(), pitch, w, 11);
     auto result = source;
     libwebrtc::SharpenScreen(result.data(), pitch, w, 11);
     for (int y = 1; y < 10; ++y) {
       for (int x = 1; x < w - 1; ++x) {
         const int i = y * pitch + x;
         const int diff = 4 * source[i] - source[i - 1] - source[i + 1] - source[i - pitch] - source[i + pitch];
+        assert(gentle[i] == std::clamp(source[i] + std::clamp(diff / 16, -4, 4), 16, 235));
         assert(result[i] == std::clamp(source[i] + std::clamp(diff / 8, -8, 8), 16, 235));
       }
     }

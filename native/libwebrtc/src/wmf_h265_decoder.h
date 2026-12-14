@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "api/video/encoded_image.h"
+#include "common_video/include/video_frame_buffer_pool.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_decoder.h"
@@ -81,6 +82,9 @@ class WmfH265Decoder : public VideoDecoder {
   // Takes out one decoded picture and hands it on. MF_E_TRANSFORM_NEED_MORE_INPUT when there is none.
   HRESULT Drain();
   bool DeliverPicture(IMFSample* sample);
+  // Only recycle pictures once WebRTC and every renderer have released them.
+  VideoFrameBufferPool pictures_{false, 6};
+  scoped_refptr<I420Buffer> Picture(int width, int height);
   // Logs, flushes and asks for a key frame; after a few failures on the graphics card, the processor from then on,
   // and after a few there (H.265), FFmpeg's decoder.
   int32_t Fail(HRESULT hr, const char* where);

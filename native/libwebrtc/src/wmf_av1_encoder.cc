@@ -422,9 +422,10 @@ HRESULT WmfAv1Encoder::ProcessInput(const VideoFrame& frame) {
   scoped_refptr<I420BufferInterface> i420 = frame.video_frame_buffer()->ToI420();
   if (!i420) return E_FAIL;
   if (i420->width() != width_ || i420->height() != height_) {
-    scoped_refptr<I420Buffer> scaled = I420Buffer::Create(width_, height_);
-    scaled->ScaleFrom(*i420);
-    i420 = scaled;
+    if (!scaled_ || scaled_->width() != width_ || scaled_->height() != height_)
+      scaled_ = I420Buffer::Create(width_, height_);
+    scaled_->ScaleFrom(*i420);
+    i420 = scaled_;
   }
 
   const DWORD size = width_ * height_ * 3 / 2;

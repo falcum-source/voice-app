@@ -80,6 +80,38 @@ replace_once(h265_encoder, '#include <wmcodecdsp.h>\n',
 replace_once(h265_encoder, '  codec_settings_ = *codec_settings;\n',
              '  blocked_since_ms_ = -1;\n  key_frame_owed_ = false;\n'
              '  gop_note_.clear();\n  codec_settings_ = *codec_settings;\n')
+# Write straight into the sample, avoiding a full NV12 copy per frame. Match
+# H.264 and AV1 when WebRTC delivers a different size during a live switch.
+hevc_header = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h')
+replace_once(hevc_header, '#include "api/video/video_frame.h"',
+             '#include "api/video/i420_buffer.h"\n#include "api/video/video_frame.h"')
+replace_once(hevc_header, '  std::vector<uint8_t> nv12_buffer_;',
+             '  scoped_refptr<I420Buffer> scaled_;')
+replace_once(h265_encoder, '''  // Pre-allocate NV12 conversion buffer
+  nv12_buffer_.resize(width_ * height_ * 3 / 2);
+''', '  scaled_ = nullptr;\n')
+replace_once(h265_encoder, '  int y_stride = i420_buffer->StrideY();', '''  if (!i420_buffer) return E_FAIL;
+  if (i420_buffer->width() != width_ || i420_buffer->height() != height_) {
+    if (!scaled_) scaled_ = I420Buffer::Create(width_, height_);
+    scaled_->ScaleFrom(*i420_buffer);
+    i420_buffer = scaled_;
+  }
+  int y_stride = i420_buffer->StrideY();''')
+replace_once(h265_encoder, '''  // Convert I420 to NV12 using pre-allocated buffer
+  libyuv::I420ToNV12(
+      i420_buffer->DataY(), y_stride, i420_buffer->DataU(), u_stride,
+      i420_buffer->DataV(), v_stride, nv12_buffer_.data(), width_,
+      nv12_buffer_.data() + width_ * height_, width_, width_, height_);
+
+''', '')
+replace_once(h265_encoder, '  memcpy(buffer_data, nv12_buffer_.data(), nv12_size);',
+             '''  if (libyuv::I420ToNV12(
+          i420_buffer->DataY(), y_stride, i420_buffer->DataU(), u_stride,
+          i420_buffer->DataV(), v_stride, buffer_data, width_,
+          buffer_data + width_ * height_, width_, width_, height_) != 0) {
+    buffer->Unlock();
+    return E_FAIL;
+  }''')
 # Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
 replace_once(h265_encoder,
              '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n',
@@ -164,9 +196,6 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
-             '      // Avoid spending the CBR budget on nearly lossless still frames before a scene change.\n'
-             '      var.ulVal = 14;\n'
-             '      api->SetValue(&CODECAPI_AVEncVideoMinQP, &var);\n'
              '      SetScreenGop(api.Get());\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
@@ -625,8 +654,11 @@ replace_once(capturer, 'namespace libwebrtc {\n', '''namespace libwebrtc {
 
 static void ApplyScreenFilter(webrtc::scoped_refptr<webrtc::I420Buffer>& frame) {
   wchar_t enabled[2] = {};
-  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1 && enabled[0] == L'1') {
-    SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1) {
+    if (enabled[0] == L'2')
+      SharpenScreen<true>(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+    else if (enabled[0] == L'1')
+      SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
   }
   if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", enabled, 2) != 1 || enabled[0] != L'1') return;
   const auto fit = FitScreen1440(frame->width(), frame->height());

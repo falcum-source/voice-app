@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "api/video/color_space.h"
+#include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
@@ -69,6 +70,7 @@ class WmfH264Encoder : public VideoEncoder {
 
   EncodedImageCallback* callback_ = nullptr;
   VideoCodec codec_settings_;
+  scoped_refptr<I420Buffer> scaled_;  // Only used until conversion into the MF sample.
   int32_t width_ = 0;
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
