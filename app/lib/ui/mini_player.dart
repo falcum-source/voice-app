@@ -1,8 +1,10 @@
 // The stream you watch, small and floating, while you look around elsewhere (other channels, chats, settings). Drag
-// it anywhere; tap it to go back to the call; × stops watching.
+// it anywhere; tap it to go back to the call; × stops watching. On a computer its top left corner resizes it (keeping
+// the stream's shape; double-click the corner for the usual size), and the size is remembered.
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:livekit_client/livekit_client.dart' show VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
 import '../state.dart';
@@ -28,6 +30,27 @@ class _MiniPlayerState extends State<MiniPlayer> {
   // A drag works from where it started (the player and the pointer), not from the last frame's position: several
   // pointer moves can come in before the next frame, and adding each to that stale position made it lag behind.
   Offset _dragFrom = Offset.zero, _pointerFrom = Offset.zero;
+  // Its width when resized on a computer (null: the usual size). Saved on the device.
+  static double? _width;
+  static bool _loaded = false;
+  static const _widthKey = 'miniPlayer.width';
+  double _resizeFrom = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_loaded && !isPhone) {
+      _loaded = true;
+      SharedPreferences.getInstance().then((prefs) {
+        final saved = prefs.getDouble(_widthKey);
+        if (saved != null && _width == null && mounted) setState(() => _width = saved);
+      });
+    }
+  }
+
+  static void _saveWidth() => SharedPreferences.getInstance().then(
+    (prefs) => _width == null ? prefs.remove(_widthKey) : prefs.setDouble(_widthKey, _width!),
+  );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -44,9 +67,18 @@ class _MiniPlayerState extends State<MiniPlayer> {
       final screen = watched[index < 0 ? 0 : index];
       return LayoutBuilder(
         builder: (context, space) {
-          final width = (isPhone || space.maxWidth < 600 ? 200.0 : 320.0).clamp(0.0, space.maxWidth - 16);
-          final height = width * 9 / 16;
           final margin = MediaQuery.paddingOf(context) + const EdgeInsets.all(8);
+          final usual = isPhone || space.maxWidth < 600 ? 200.0 : 320.0;
+          // As big as the window allows (both ways), never smaller than the small size.
+          final biggest = [
+            space.maxWidth - margin.horizontal,
+            (space.maxHeight - margin.vertical) * 16 / 9,
+          ].reduce((a, b) => a < b ? a : b);
+          const smallest = 200.0;
+          final width = isPhone || _width == null
+              ? usual.clamp(0.0, space.maxWidth - 16)
+              : _width!.clamp(smallest, biggest < smallest ? smallest : biggest).toDouble();
+          final height = width * 9 / 16;
           final maxRight = (space.maxWidth - width - margin.left).clamp(margin.right, double.infinity);
           final maxBottom = (space.maxHeight - height - margin.top).clamp(margin.bottom, double.infinity);
           final at = Offset(
@@ -124,6 +156,62 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                 ],
                               ),
                             ),
+                            if (!isPhone)
+                              Positioned(
+                                left: 0,
+                                top: 0,
+                                width: 28,
+                                height: 28,
+                                child: Tooltip(
+                                  message: 'Drag to resize',
+                                  waitDuration: const Duration(milliseconds: 600),
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.resizeUpLeftDownRight,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      dragStartBehavior: DragStartBehavior.down,
+                                      onPanStart: (d) {
+                                        _resizeFrom = width;
+                                        _pointerFrom = d.globalPosition;
+                                      },
+                                      // It stays put at its bottom right, so pulling the top left corner up or left
+                                      // makes it bigger. Whichever way moved more sets the size; the shape stays 16:9.
+                                      onPanUpdate: (d) {
+                                        final moved = d.globalPosition - _pointerFrom;
+                                        final byX = _resizeFrom - moved.dx;
+                                        final byY = _resizeFrom - moved.dy * 16 / 9;
+                                        final next = (byX - _resizeFrom).abs() > (byY - _resizeFrom).abs() ? byX : byY;
+                                        setState(
+                                          () => _width = next
+                                              .clamp(smallest, biggest < smallest ? smallest : biggest)
+                                              .toDouble(),
+                                        );
+                                      },
+                                      onPanEnd: (_) => _saveWidth(),
+                                      onTap: () {}, // a click on the corner doesn't open the call
+                                      onDoubleTap: () {
+                                        setState(() => _width = null);
+                                        _saveWidth();
+                                      },
+                                      child: Align(
+                                        alignment: Alignment.topLeft,
+                                        child: Container(
+                                          margin: const EdgeInsets.all(4),
+                                          padding: const EdgeInsets.all(2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black54,
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: const RotatedBox(
+                                            quarterTurns: 1,
+                                            child: Icon(Icons.open_in_full_rounded, size: 12, color: Colors.white70),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             Positioned(
                               right: 4,
                               top: 4,
