@@ -1,0 +1,289 @@
+// Destinova single-VPS API rollout. Run as root under systemd, not inside the
+// server. A temporary second copy accepts ONLY new Caddy loopback connections.
+// The original port is changed only after earlier requests have drained.
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, symlinkSync, rmSync, statfsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
+
+const root = '/srv/destinova/live';
+const dir = '/srv/destinova/rolling-bridge';
+const installed = '/usr/local/lib/destinova/rolling-live.mjs';
+const service = 'destinova@live.service';
+const bridge = 'destinova-roll-bridge.service';
+const drop = '/etc/systemd/system/destinova-update.service.d/80-live-rollout.conf';
+const journal = '/var/lib/destinova-rollout';
+const rule = ['-p', 'tcp', '-d', '127.0.0.1/32', '--dport', '8080', '-m', 'owner', '--uid-owner', 'caddy',
+  '-m', 'comment', '--comment', 'destinova-live-handoff', '-j', 'REDIRECT', '--to-ports', '18080'];
+const check = (v, why) => { if (!v) throw Error(why); };
+const log = msg => console.log('Destinova:', msg);
+const read = p => readFileSync(p, 'utf8');
+const atomic = (path, data) => {
+  const tmp = path + '.new-' + process.pid;
+  writeFileSync(tmp, data, { mode: 0o644, flag: 'wx' });
+  renameSync(tmp, path);
+};
+function run(bin, ...args) {
+  return execFileSync(bin, args, { cwd: root, encoding: 'utf8', timeout: 120000, maxBuffer: 8 << 20,
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }).trimEnd();
+}
+const git = (...args) => run('/usr/bin/git', ...args);
+const ctl = (...args) => run('/usr/bin/systemctl', ...args);
+const state = unit => ctl('show', '-p', 'ActiveState', '--value', unit);
+const pid = unit => ctl('show', '-p', 'MainPID', '--value', unit);
+const ipt = op => run('/usr/sbin/iptables', '-w', '5', '-t', 'nat', op, 'OUTPUT', ...rule);
+function diverted() {
+  try { ipt('-C'); return true; } catch (e) { if (e.status === 1) return false; throw e; }
+}
+function restoreRoute() {
+  if (diverted()) ipt('-D');
+  check(!diverted(), 'could not restore direct routing');
+}
+function probe(port, asCaddy = false) {
+  const args = ['/usr/bin/curl', '-q', '--noproxy', '*', '-fsSi', '--max-time', '4',
+    'http://127.0.0.1:' + port + '/api/health'];
+  const result = run(...(asCaddy ? ['/usr/sbin/runuser', '-u', 'caddy', '--', ...args] : args));
+  const [headers, body] = result.split(/\r?\n\r?\n/);
+  const h = JSON.parse(body);
+  check(h.ok === true && h.voice === 'ok' && h.pictureCheck === true && h.email === true && !h.guests,
+    'live API, email, voice or picture check not ready');
+  return /^x-destinova-bridge: ([0-9a-f]{12})\r?$/im.exec(headers)?.[1] ?? '';
+}
+async function healthy(port, expected = '', asCaddy = false, tries = 30) {
+  let good = 0;
+  for (let i = 0; i < tries; i++) {
+    try {
+      if (probe(port, asCaddy) === expected) {
+        if (++good === 2) return;
+      } else good = 0;
+    } catch { good = 0; }
+    await sleep(600);
+  }
+  throw Error('health gate failed on ' + port);
+}
+function connections(port) {
+  return run('/usr/bin/ss', '-Htn', 'state', 'established', 'sport = :' + port).split('\n').filter(Boolean).length;
+}
+async function drain(port, verify, seconds = 90) {
+  const end = Date.now() + seconds * 1000;
+  let empty = 0;
+  while (Date.now() < end) {
+    verify();
+    empty = connections(port) ? 0 : empty + 1;
+    if (empty === 3) return;
+    await sleep(1000);
+  }
+  throw Error('port ' + port + ' still busy, refusing to stop its service');
+}
+
+// Keep the bridge short-lived. It must not schedule a second SQLite backup or
+// use an externally reachable address. A changed startup contract needs review.
+export function bridgeSource(source, sha) {
+  check(/^[0-9a-f]{40}$/.test(sha), 'bad revision');
+  function replace(from, to) {
+    check(source.split(from).length === 2, 'server startup contract changed');
+    source = source.replace(from, () => to);
+  }
+  replace('startBackups(db, dataDir);', "db.exec('PRAGMA busy_timeout=3000');");
+  replace('app.listen(port, () => {', "const standby = app.listen(port, '127.0.0.1', () => {");
+  return source + "\nstandby.maxRequestsPerSocket = 1;\nstandby.prependListener('request', (req, res) => {\n" +
+    "  if (req.url === '/api/health') res.setHeader('X-Destinova-Bridge', '" + sha.slice(0,12) + "');\n});\n";
+}
+
+export function classify(names) {
+  if (names.some(p => /^(?:db\.mjs|package(?:-lock)?\.json|picture-check\/|node_modules\/)/.test(p))) return 'review';
+  return names.some(p => !p.startsWith('web/') && !['README.md', 'version.json', 'update-builds.json'].includes(p))
+    ? 'backend' : 'static';
+}
+function prepare(sha) {
+  check(state(bridge) === 'inactive' && !diverted(), 'another rollout is active');
+  check(!run('/usr/bin/ss', '-Hlnt', 'sport = :18080'), 'standby port already taken');
+  if (existsSync(dir)) {
+    check(lstatSync(dir).isDirectory() && read(join(dir, '.destinova-bridge')) === 'owned\n', 'unexpected bridge directory');
+    rmSync(dir, { recursive: true });
+  }
+  mkdirSync(dir, { mode: 0o755 });
+  writeFileSync(join(dir, '.destinova-bridge'), 'owned\n');
+  for (const entry of git('ls-tree', '-z', sha).split('\0').filter(Boolean)) {
+    const [meta, name] = entry.split('\t');
+    if (['web','picture-check','fonts','update-notes','.gitignore','.env.example','README.md'].includes(name)) continue;
+    check(/^100(644|755) blob /.test(meta) && /^[a-zA-Z0-9._-]+$/.test(name), 'unknown backend resource layout');
+    const data = execFileSync('/usr/bin/git', ['show', sha + ':' + name], { cwd: root, maxBuffer: 16 << 20 });
+    writeFileSync(join(dir, name), name === 'server.mjs' ? bridgeSource(data.toString('utf8'), sha) : data);
+  }
+  for (const name of ['node_modules','web','picture-check','fonts','update-notes']) symlinkSync(join(root, name), join(dir, name));
+  ctl('start', bridge);
+}
+function validateHost() {
+  check(process.getuid() === 0 && process.platform === 'linux', 'use the VPS root terminal');
+  check(ctl('show', '-p', 'User', '--value', 'caddy') === 'caddy', 'unexpected proxy account');
+  check(ctl('show', '-p', 'WorkingDirectory', '--value', service) === root, 'unexpected live directory');
+  check(ctl('show', '-p', 'User', '--value', service) === 'destinova', 'unexpected app account');
+  check(/^PORT=8080$/m.test(read('/etc/destinova/live.env')), 'unexpected live port');
+  check(!git('status', '--porcelain', '--untracked-files=no'), 'tracked live files modified');
+  const disk = statfsSync(root);
+  check(disk.bsize * disk.bavail > 2 ** 30, 'insufficient free disk space');
+  check(Number(/MemAvailable:\s+(\d+)/.exec(read('/proc/meminfo'))?.[1]) > 1048576, 'insufficient available memory');
+}
+async function finishBridge() {
+  if (state(bridge) === 'inactive') return;
+  check(!diverted(), 'standby still receiving traffic');
+  await drain(18080, () => check(probe(8080) === '', 'primary unavailable'));
+  ctl('stop', bridge);
+}
+
+// Isolate the cutover state machine so all failure paths can run without root.
+export async function switchBackend(ops) {
+  let changed = false;
+  try {
+    await ops.start();
+    await ops.redirect();
+    await ops.drain();
+    changed = true;
+    await ops.activate();
+    await ops.verify();
+  } catch (failure) {
+    if (changed) {
+      await ops.rollback();
+      await ops.verify();
+    }
+    await ops.restore();
+    await ops.finish();
+    throw failure;
+  }
+  await ops.restore();
+  await ops.finish();
+}
+
+async function rollout(from, to) {
+  const id = to.slice(0,12);
+  const before = pid(service);
+  const checkBridge = () => check(probe(8080, true) === id && probe(18080) === id, 'standby routing or readiness lost');
+  const activate = sha => {
+    git('checkout','-q','--detach',sha);
+    ctl('restart',service);
+  };
+  await switchBackend({
+    start: async () => {
+      git('update-ref','refs/destinova/previous',from);
+      atomic(journal + '/transition', from + ' ' + to + '\n');
+      prepare(to);
+      await healthy(18080,id);
+      log('standby healthy at ' + id);
+    },
+    redirect: async () => {
+      ipt('-I');
+      await healthy(8080,id,true,5);
+      log('new proxy connections are reaching the standby');
+    },
+    drain: async () => {
+      await drain(8080, checkBridge);
+      check(pid(service) === before && !connections(8080), 'old API changed or acquired a connection');
+    },
+    activate: () => { checkBridge(); activate(to); },
+    verify: async () => {
+      await healthy(8080);
+      check(pid(service) !== before, 'primary PID did not change');
+    },
+    rollback: () => { log('reverting to previous version behind the bridge'); activate(from); },
+    restore: async () => {
+      await healthy(8080);
+      restoreRoute();
+      await healthy(8080,'',true);
+    },
+    finish: async () => {
+      await finishBridge();
+      rmSync(journal + '/transition', { force:true });
+    },
+  });
+  log('active ' + id + ', bridge drained');
+}
+
+const unit = `[Unit]
+Description=Destinova temporary live API bridge
+After=network.target
+[Service]
+User=destinova
+WorkingDirectory=${dir}
+EnvironmentFile=/etc/destinova/live.env
+ExecStart=/usr/bin/env PORT=18080 /usr/bin/node server.mjs
+LimitNOFILE=100000
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+`;
+const override = `[Service]
+ExecStart=
+ExecStart=/usr/local/bin/destinova-update test
+ExecStart=/usr/bin/flock -n /run/destinova-rollout.lock /usr/bin/node ${installed} update
+TimeoutStartSec=15min
+`;
+
+async function install() {
+  validateHost();
+  check(git('rev-parse','HEAD') === '58196939b331f92a1a821231095de7a543327565', 'production has changed, verify again');
+  check(!diverted() && !run('/usr/bin/ss','-Hlnt','sport = :18080'), 'route or standby port occupied');
+  check(state('destinova-update.timer') === 'active', 'timer disabled');
+  const old = pid(service);
+  check(state(service) === 'active' && Number(old) > 0, 'live service not active');
+  await healthy(8080,'',true);
+  // An older timer invocation may still have the original restart command
+  // queued. Never announce readiness until that invocation has finished.
+  const source = read(fileURLToPath(import.meta.url));
+  for (const folder of ['/usr/local/lib/destinova', journal, '/etc/systemd/system/destinova-update.service.d'])
+    mkdirSync(folder, { recursive:true, mode:0o755 });
+  const files = [[installed,source],['/etc/systemd/system/'+bridge,unit],[drop,override]];
+  for (const [file,data] of files) check(!existsSync(file) || read(file) === data, 'existing file differs: '+file);
+  for (const [file,data] of files) atomic(file,data);
+  ctl('daemon-reload');
+  for (let i=0; i<120 && ['active','activating'].includes(state('destinova-update.service')); i++) await sleep(1000);
+  check(state('destinova-update.service') === 'inactive','update job not idle, verify before promotion');
+  check(ctl('show','-p','ExecStart','--value','destinova-update.service').includes(installed+' update'), 'timer override missing');
+  check(!ctl('show','-p','ExecStart','--value','destinova-update.service').includes('destinova-update live'), 'old live command still registered');
+  check(state(bridge) === 'inactive', 'standby already running');
+  check(pid(service) === old, 'live PID changed during setup');
+  await healthy(8080,'',true);
+  log('READY ' + createHash('sha256').update(source).digest('hex').slice(0,12) + ' PID '+old+' unchanged');
+}
+
+async function update() {
+  if (existsSync(journal + '/transition')) {
+    // A previous invocation was interrupted. Only return to a healthy primary.
+    await healthy(8080);
+    restoreRoute();
+    await healthy(8080,'',true);
+    await finishBridge();
+    rmSync(journal + '/transition');
+    log('recovered interrupted handoff');
+    return;
+  }
+  check(!diverted(), 'unexpected handoff rule');
+  git('fetch','-q','--depth','1','origin','deploy');
+  const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
+  if (from === to) return;
+  validateHost();
+  const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
+  check(type !== 'review', 'schema, model or dependency update needs compatibility review');
+  check(!existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
+  await healthy(8080,'',true);
+  if (type === 'static') git('checkout','-q','--detach',to);
+  else {
+    try { await rollout(from,to); }
+    catch (error) {
+      atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
+      throw error;
+    }
+  }
+}
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    if (process.argv[2] === 'install') await install();
+    else if (process.argv[2] === 'update') await update();
+    else throw Error('expected install or update');
+  } catch (e) {
+    console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);
+    process.exitCode = 1;
+  }
+}
