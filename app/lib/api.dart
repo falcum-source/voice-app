@@ -570,6 +570,17 @@ class Role {
   );
 }
 
+/// Where this copy of the app came from (see the x-app-store header).
+final String _appStore = kIsWeb
+    ? 'none'
+    : defaultTargetPlatform == TargetPlatform.iOS
+    ? 'apple'
+    : !const bool.fromEnvironment('STORE_APP')
+    ? 'none'
+    : defaultTargetPlatform == TargetPlatform.android
+    ? 'google'
+    : 'microsoft';
+
 /// Which app this is, sent with every request ('windows', 'android', 'ios', 'macos', 'web' or 'other').
 final String platformName = kIsWeb
     ? 'web'
@@ -2373,6 +2384,9 @@ class Api {
       ..headers['x-app-build'] = '${const int.fromEnvironment('APP_BUILD')}'
       // And its version name, shown to Destinova's admins on profile cards (who is on what).
       ..headers['x-app-version'] = const String.fromEnvironment('APP_VERSION', defaultValue: 'dev')
+      // Where this copy came from, for the admins' statistics: the Microsoft Store's or Google Play's copy (STORE_APP),
+      // the App Store's, or the site's installer / APK ('none').
+      ..headers['x-app-store'] = _appStore
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
     final sidebar = path == '/api/groups';
     final poll = sentWith != null && method == 'GET' &&

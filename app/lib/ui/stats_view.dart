@@ -178,6 +178,7 @@ List<Widget> _overview(Map<String, dynamic> s) {
       _Metric('Awaiting verification', users['unverified']),
       _Metric('Suspended', users['suspended']),
     ]),
+    if (s['apps'] is Map) SettingsSection('Apps', _apps((s['apps'] as Map).cast<String, dynamic>())),
     SettingsSection('Sign-ups', [
       _Metric('Today (UTC)', users['today']),
       _Metric('Last 7 days', users['week']),
@@ -294,6 +295,36 @@ Widget _usage(String label, num used, num total, int threshold, {String? detail}
     progress: ratio?.clamp(0.0, 1.0).toDouble(),
     alert: ratio != null && ratio * 100 > threshold,
   );
+}
+
+/// How many people use each app (ever, and in the last 30 days), and where the Windows and Android copies came from.
+List<Widget> _apps(Map<String, dynamic> apps) {
+  const names = {'windows': 'Windows', 'android': 'Android', 'ios': 'iPhone / iPad', 'browser': 'Browser'};
+  const sources = {
+    'windows': {'microsoft': 'Microsoft Store', 'none': 'Installer (.exe)'},
+    'android': {'google': 'Google Play', 'none': 'APK from the site'},
+  };
+  String count(Map<String, dynamic>? m) => '${m?['total'] ?? 0} · ${m?['month'] ?? 0} last 30 days';
+  return [
+    for (final MapEntry(key: platform, value: app as Map) in apps.entries) ...[
+      _Metric(names[platform] ?? platform, count(app.cast<String, dynamic>())),
+      if (sources[platform] case final from?)
+        for (final (key, label) in [...from.entries.map((e) => (e.key, e.value)), ('unknown', 'Not known yet (older app)')])
+          if (key != 'unknown' || (app['from'] as Map?)?[key] != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 16),
+              child: _Metric(label, count(((app['from'] as Map?)?[key] as Map?)?.cast<String, dynamic>())),
+            ),
+    ],
+    const Padding(
+      padding: EdgeInsets.all(14),
+      child: Text(
+        'Everyone who has used each app, and who used it in the last 30 days. Apps from before this update don\'t say '
+        'where they came from until they update.',
+        style: TextStyle(color: mutedText, fontSize: 12),
+      ),
+    ),
+  ];
 }
 
 class _Metric extends StatelessWidget {

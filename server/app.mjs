@@ -775,9 +775,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const pq = {
     has: db.prepare('SELECT 1 FROM user_platforms WHERE user_id = ? AND platform = ?'),
-    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at, build, version) VALUES (?, ?, ?, ?, ?)
+    note: db.prepare(`INSERT INTO user_platforms (user_id, platform, last_at, build, version, store) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at,
-        build = coalesce(excluded.build, build), version = coalesce(excluded.version, version)`),
+        build = coalesce(excluded.build, build), version = coalesce(excluded.version, version),
+        store = coalesce(excluded.store, store)`),
     apps: db.prepare('SELECT platform, last_at, build, version FROM user_platforms WHERE user_id = ? ORDER BY last_at DESC'),
     // A new platform affects one member only. A new role still needs a full backfill.
     grantPlatform: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id)
@@ -792,6 +793,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     inRole: db.prepare('SELECT user_id FROM member_roles WHERE role_id = ?'),
     setPlatform: db.prepare('UPDATE roles SET platform = ? WHERE id = ?'),
     counts: db.prepare(`SELECT platform, COUNT(*) AS n FROM user_platforms WHERE user_id != 'deleted' GROUP BY platform`),
+    // Per app and where it came from: everyone, and who used it since a time.
+    byStore: db.prepare(`SELECT platform, store, COUNT(*) AS n, SUM(last_at >= ?) AS recent FROM user_platforms
+      WHERE user_id != 'deleted' GROUP BY platform, store`),
     people: db.prepare(`SELECT u.username, p.platform, p.last_at FROM user_platforms p JOIN users u ON u.id = p.user_id
       ORDER BY u.username COLLATE NOCASE, p.platform`),
   };
@@ -810,24 +814,26 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const appBuildOf = req => {
     const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
     const version = String(req.get('x-app-version') ?? '').trim().slice(0, 40);
-    return { build: build > 0 ? build : null, version: /^[\w.+-]+$/.test(version) ? version : null };
+    const store = String(req.get('x-app-store') ?? '').toLowerCase();
+    return { build: build > 0 ? build : null, version: /^[\w.+-]+$/.test(version) ? version : null,
+      store: ['microsoft', 'google', 'apple', 'none'].includes(store) ? store : null };
   };
-  const platformWritten = new Map(); // `user:platform` → { at, build, version } last written (once an hour, or on a new build)
-  function notePlatform(userId, platform, { build = null, version = null } = {}) {
+  const platformWritten = new Map(); // `user:platform` → { at, build, version, store } last written (once an hour, or on a new build)
+  function notePlatform(userId, platform, { build = null, version = null, store = null } = {}) {
     if (!platform) return;
     const key = `${userId}:${platform}`;
     const at = now();
     const last = platformWritten.get(key);
-    if (last && at - last.at < 3600e3 && last.build === build && last.version === version) return;
+    if (last && at - last.at < 3600e3 && last.build === build && last.version === version && last.store === store) return;
     // Keep write order so we only visit expired entries and the first fresh one.
     for (const [id, entry] of platformWritten) {
       if (at - entry.at < 3600e3) break;
       platformWritten.delete(id);
     }
     platformWritten.delete(key);
-    platformWritten.set(key, { at, build, version });
+    platformWritten.set(key, { at, build, version, store });
     const first = !pq.has.get(userId, platform);
-    pq.note.run(userId, platform, now(), build, version);
+    pq.note.run(userId, platform, now(), build, version, store);
     if (!first) return;
     for (const { group_id } of pq.grantPlatform.all(userId, platform)) groupChanged(group_id);
   }
@@ -5157,6 +5163,22 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       },
       // How many people have used each app (since this was first counted).
       platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
+      // The same per app, with who used it in the last 30 days and where each copy came from (store: 'microsoft',
+      // 'google', 'apple' or 'none' for the site's installer/APK; 'unknown' for apps from before they said).
+      apps: (() => {
+        const apps = Object.fromEntries(PLATFORMS.map(([p]) => [p, { total: 0, month: 0, from: {} }]));
+        for (const r of pq.byStore.all(daysAgo(30))) {
+          const app = apps[r.platform] ??= { total: 0, month: 0, from: {} };
+          // The browser and iPhone have only one source.
+          const from = r.platform === 'browser' ? 'none' : r.platform === 'ios' ? 'apple' : r.store ?? 'unknown';
+          app.total += r.n;
+          app.month += r.recent ?? 0;
+          app.from[from] ??= { total: 0, month: 0 };
+          app.from[from].total += r.n;
+          app.from[from].month += r.recent ?? 0;
+        }
+        return apps;
+      })(),
       online,
       active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
       voice: await liveKit.inVoice?.(ourRoom) ?? null,

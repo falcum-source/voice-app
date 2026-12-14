@@ -112,3 +112,21 @@ test('the owners and admins see which app versions someone is on, on their profi
   assert.equal((await api('GET', `/api/users/${cara.id}`, { token: dan.token })).body.apps, undefined);
   assert.equal((await api('GET', `/api/users/${cara.id}`, { token: cara.token })).body.apps, undefined);
 });
+
+test('the statistics count each app and where the Windows and Android copies came from', async () => {
+  const [ann, bob] = [await person('sann'), await person('sbob')];
+  const owner = (await api('POST', '/api/login', { body: { login: 'boss@example.com', password: 'password123' } })).body;
+  await api('GET', '/api/me', { token: ann.token, platform: 'windows', headers: { 'x-app-store': 'microsoft' } });
+  await api('GET', '/api/me', { token: bob.token, platform: 'windows', headers: { 'x-app-store': 'none' } });
+  await api('GET', '/api/me', { token: ann.token, platform: 'android', headers: { 'x-app-store': 'google' } });
+  // An older app says nothing.
+  await api('GET', '/api/me', { token: bob.token, platform: 'android' });
+  await api('GET', '/api/me', { token: bob.token, platform: 'ios' });
+
+  const { apps, platforms } = (await api('GET', '/api/admin/stats', { token: owner.token })).body;
+  assert.equal(apps.windows.total, platforms.windows);
+  assert.ok(apps.windows.from.microsoft.total >= 1 && apps.windows.from.microsoft.month >= 1);
+  assert.ok(apps.windows.from.none.total >= 1);
+  assert.ok(apps.android.from.google.total >= 1 && apps.android.from.unknown.total >= 1);
+  assert.equal(apps.ios.from.apple.total, apps.ios.total);
+});
