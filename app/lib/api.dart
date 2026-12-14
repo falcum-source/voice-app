@@ -2065,11 +2065,14 @@ class ChatPicture {
 
 /// A picture you're about to send, made ready by preparePicture.
 class OutgoingPicture {
-  OutgoingPicture(this.bytes, this.type, this.width, this.height);
+  OutgoingPicture(this.bytes, this.type, this.width, this.height, {this.poster});
   final Uint8List bytes;
   final String type;
   final int width;
   final int height;
+
+  /// A video's first frame (a JPEG) when it's already known, e.g. a forwarded video's; otherwise it's made here.
+  final Uint8List? poster;
 
   /// A video (video/mp4, video/quicktime or video/webm), not a picture.
   bool get video => type.startsWith('video/');
@@ -3835,7 +3838,9 @@ class Api {
     final what = picture.video ? 'video' : 'picture';
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
     // while it uploads.
-    final poster = lock != null && picture.video ? videoPoster(picture.bytes, picture.type) : null;
+    final poster = lock != null && picture.video
+        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type))
+        : null;
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',

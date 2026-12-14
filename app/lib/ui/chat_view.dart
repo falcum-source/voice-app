@@ -2712,11 +2712,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     Future<ChatPicture> resend(ChatPicture sent) async {
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
+      // A video keeps the first frame it already has, rather than one made again (which can fail).
+      final frame = sent.posterPicture;
+      final poster = frame == null ? null : await Pictures.instance.load(api, frame).catchError((Object _) => null);
       final picture = OutgoingPicture(
         bytes,
         sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
         sent.width,
         sent.height,
+        poster: poster,
       );
       return api.uploadPicture(channelId, picture);
     }
