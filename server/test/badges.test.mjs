@@ -120,3 +120,26 @@ test('an admin gives the Supporter badge, which shows on the card until they tur
   assert.equal(await card(), undefined);
   assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.supporters.length, 0);
 });
+
+test('an owner gives the Developer badge; admins and others can\'t', async () => {
+  const signUp = async (email, username) =>
+    (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+  const boss = (await call('POST', '/api/login', null, { login: 'boss@example.com', password: 'hunter2hunter2' })).body;
+  const dev = await signUp('dev@example.com', 'dev');
+  const helper = await signUp('helper@example.com', 'helper');
+  await call('POST', '/api/admin/admins', boss.token, { name: 'helper' });
+  assert.equal((await call('POST', '/api/admin/developers', helper.token, { name: 'dev' })).status, 403);
+  assert.equal((await call('POST', '/api/admin/developers', dev.token, { name: 'dev' })).status, 403);
+  await call('PUT', '/api/me/badges', dev.token, { badges: ['developer'] });
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges.shown, []);
+
+  const given = await call('POST', '/api/admin/developers', boss.token, { name: 'dev' });
+  assert.equal(given.status, 200);
+  assert.deepEqual(given.body.developers.map(d => d.id), [dev.user.id]);
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: ['developer'], shown: ['developer'] });
+  // Admins see the list too, but can't take it.
+  assert.equal((await call('GET', '/api/admin/admins', helper.token)).body.developers.length, 1);
+  assert.equal((await call('DELETE', `/api/admin/developers/${dev.user.id}`, helper.token)).status, 403);
+  await call('DELETE', `/api/admin/developers/${dev.user.id}`, boss.token);
+  assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: [], shown: [] });
+});

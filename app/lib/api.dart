@@ -3381,6 +3381,8 @@ class Api {
   Future<Map<String, dynamic>> giveMembership(String name, int days) =>
       _send('POST', '/api/admin/memberships', {'name': name, 'days': days});
   Future<Map<String, dynamic>> endMembership(String userId) => _send('DELETE', '/api/admin/memberships/$userId');
+  Future<Map<String, dynamic>> addDeveloper(String name) => _send('POST', '/api/admin/developers', {'name': name});
+  Future<Map<String, dynamic>> removeDeveloper(String userId) => _send('DELETE', '/api/admin/developers/$userId');
   Future<Map<String, dynamic>> addSupporter(String name) => _send('POST', '/api/admin/supporters', {'name': name});
   Future<Map<String, dynamic>> removeSupporter(String userId) => _send('DELETE', '/api/admin/supporters/$userId');
 
@@ -4288,8 +4290,8 @@ class Profile {
   /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
   final List<AppSeen>? apps;
 
-  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'tester' (one of the app's testers) and
-  /// 'supporter' (given by an admin).
+  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'developer' (given by an owner), 'tester'
+  /// (one of the app's testers) and 'supporter' (given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 
