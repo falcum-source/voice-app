@@ -5809,11 +5809,24 @@ class _LinkTextState extends State<_LinkText> {
     r'https?://[^\s<>"]+[^\s<>".,;:!?)\]]|(?<![\w@])@[A-Za-z0-9_.]*[A-Za-z0-9_]|(?<![\w#&/])#[^\s#<>]+',
     caseSensitive: false,
   );
-  final _taps = <TapGestureRecognizer>[];
+  // Tap handlers for links, tags, #channels and spoilers, kept from one build to the next (by what they're on): a
+  // rebuild while a finger or mouse is down (the bubble's squeeze after 120 ms, a new message) used to throw away
+  // the one following the press, so the link sometimes didn't open.
+  final _taps = <String, TapGestureRecognizer>{};
+  final _used = <String>{};
+
+  TapGestureRecognizer _tap(String what, VoidCallback onTap) {
+    var key = what;
+    for (var n = 1; _used.contains(key); n++) {
+      key = '$what#$n';
+    }
+    _used.add(key);
+    return (_taps[key] ??= TapGestureRecognizer())..onTap = onTap;
+  }
 
   @override
   void dispose() {
-    for (final t in _taps) {
+    for (final t in _taps.values) {
       t.dispose();
     }
     super.dispose();
@@ -5836,10 +5849,18 @@ class _LinkTextState extends State<_LinkText> {
 
   @override
   Widget build(BuildContext context) {
-    for (final t in _taps) {
+    _used.clear();
+    final built = _build(context);
+    // Drop the ones this build no longer has (the text changed, a spoiler was opened).
+    _taps.removeWhere((key, t) {
+      if (_used.contains(key)) return false;
       t.dispose();
-    }
-    _taps.clear();
+      return true;
+    });
+    return built;
+  }
+
+  Widget _build(BuildContext context) {
     final style = TextStyle(color: widget.color, fontSize: 14.5, height: 1.3);
     // Markdown (see markdown.dart): bold, italics, code, spoilers, quotes, lists and headings.
     if (!hasMarkdown(widget.text)) return Text.rich(TextSpan(style: style, children: _plain(widget.text)));
@@ -5997,8 +6018,7 @@ class _LinkTextState extends State<_LinkText> {
       final spoiler = run.spoiler == null ? null : '$line:${run.spoiler}';
       if (spoiler != null && !_revealed.contains(spoiler)) {
         // Hidden: a dark bar until tapped.
-        final tap = TapGestureRecognizer()..onTap = () => setState(() => _revealed.add(spoiler));
-        _taps.add(tap);
+        final tap = _tap('spoiler:$spoiler', () => setState(() => _revealed.add(spoiler)));
         final bar = Colors.grey.shade800;
         spans.add(
           TextSpan(
@@ -6028,8 +6048,7 @@ class _LinkTextState extends State<_LinkText> {
         if (channel == null) {
           spans.addAll(_words(url));
         } else {
-          final tap = TapGestureRecognizer()..onTap = () => _openChannel(channel);
-          _taps.add(tap);
+          final tap = _tap('channel:${channel.id}', () => _openChannel(channel));
           spans.add(
             TextSpan(
               text: '#${channel.name}',
@@ -6058,8 +6077,7 @@ class _LinkTextState extends State<_LinkText> {
         final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
         TapGestureRecognizer? tap;
         if (person != null) {
-          tap = TapGestureRecognizer()..onTap = () => _openMentioned(context, chat!, person);
-          _taps.add(tap);
+          tap = _tap('tag:$url', () => _openMentioned(context, chat!, person));
         }
         spans.add(
           TextSpan(
@@ -6077,17 +6095,15 @@ class _LinkTextState extends State<_LinkText> {
         continue;
       }
       // Invite and friend links open here ("Join …?"); other addresses in the browser.
-      final tap = TapGestureRecognizer()
-        ..onTap = () {
-          final state = AppScope.of(context);
-          final link = appLinkOf(url, state.api);
-          if (link != null) {
-            unawaited(openAppLink(context, state, link));
-          } else {
-            unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication));
-          }
-        };
-      _taps.add(tap);
+      final tap = _tap('link:$url', () {
+        final state = AppScope.of(context);
+        final link = appLinkOf(url, state.api);
+        if (link != null) {
+          unawaited(openAppLink(context, state, link));
+        } else {
+          unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication));
+        }
+      });
       spans.add(
         TextSpan(
           text: url,
