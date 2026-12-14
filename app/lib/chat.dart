@@ -14,6 +14,7 @@ import 'api.dart';
 import 'live.dart';
 import 'message_outbox.dart';
 import 'pictures.dart';
+import 'ui/window_active.dart' show windowActive;
 import 'video_source.dart';
 import 'voice_messages.dart';
 
@@ -94,8 +95,10 @@ class ChannelChat extends ChangeNotifier {
     return left.isNegative ? Duration.zero : left;
   }
 
-  /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
-  bool visible = true;
+  /// False while the chat isn't on screen (app in the background, minimized, in the tray or behind another window), so
+  /// arriving messages stay unread and the other side doesn't see them as read. Taken from [windowActive] each time,
+  /// not only when the app's state changes: a chat opened (or opened again) while the app is away starts unseen too.
+  bool get visible => windowActive.value;
 
   /// How far you had read when the chat opened (null until the server's first page says, or from a server too old to
   /// say). The chat is marked read as soon as it shows, so this is kept from before that: the "New messages" line
@@ -911,7 +914,7 @@ class ChannelChat extends ChangeNotifier {
     final names = <String>[];
     for (final reader in reads) {
       if (reader.seq < message.seq) continue;
-      if (members == 2) return _readAt(reader.at);
+      if (members == 2) return readAtLabel(reader.at);
       count++;
       if (members > 2 && count >= members - 1) return 'Seen by everyone';
       if (count <= 3) names.add(shownName(reader.username));
@@ -921,7 +924,18 @@ class ChannelChat extends ChangeNotifier {
     return 'Seen by ${names.join(', ')}';
   }
 
-  static String _readAt(DateTime? at) {
+  /// Everyone who has read up to [message] (yourself not counted), the latest readers first.
+  List<ReadMark> seenBy(ChatMessage message) {
+    if (message.pending || message.failed) return const [];
+    return [for (final r in reads) if (r.seq >= message.seq) r]..sort((a, b) {
+      final x = a.at, y = b.at;
+      if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+      return y.compareTo(x);
+    });
+  }
+
+  /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
+  static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
     String two(int n) => n.toString().padLeft(2, '0');
     final clock = '${two(at.hour)}:${two(at.minute)}';
