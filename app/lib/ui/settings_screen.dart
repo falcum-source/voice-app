@@ -439,6 +439,12 @@ class AccountSettings extends StatelessWidget {
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
           ListTile(
+            leading: const Icon(Icons.devices),
+            title: const Text('Sign out everywhere'),
+            subtitle: const Text('Ends all sessions, including this one. Your encrypted message history is kept.'),
+            onTap: () => _signOutEverywhere(context),
+          ),
+          ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Sign out'),
             onTap: () async {
@@ -457,6 +463,24 @@ class AccountSettings extends StatelessWidget {
         ]),
       ],
     );
+  }
+
+  Future<void> _signOutEverywhere(BuildContext context) async {
+    final state = AppScope.of(context);
+    final password = await askText(
+      context,
+      title: 'Sign out everywhere',
+      label: 'Password',
+      action: 'Sign out everywhere',
+      obscure: true,
+    );
+    if (password == null || password.isEmpty) return;
+    try {
+      await state.signOutEverywhere(password);
+      if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
+    } on ApiException catch (e) {
+      if (context.mounted) showError(context, e);
+    }
   }
 
   Future<void> _deleteAccount(BuildContext context) async {

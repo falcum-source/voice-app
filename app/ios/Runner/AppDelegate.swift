@@ -113,6 +113,10 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Remove copies left by older builds. NotificationService now uses Keychain.
+    let oldKeys = UserDefaults(suiteName: "group.com.destinovacall.app")
+    oldKeys?.removeObject(forKey: "e2ee.private")
+    oldKeys?.removeObject(forKey: "e2ee.public")
     // Notifications (flutter_local_notifications): tapping one opens its chat.
     UNUserNotificationCenter.current().delegate = self
     // Dark behind Flutter, not white: wherever the Flutter view doesn't cover the window for a moment (an iPad
@@ -285,19 +289,6 @@ import UserNotifications
         case "register":
           UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
             DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
-          }
-          result(nil)
-        case "shareKey":
-          // Your encryption key, for the notification extension (NotificationService) to open encrypted messages in
-          // pushes; nil on signing out. Kept in the app group, as the app keeps it in its own settings.
-          let shared = UserDefaults(suiteName: "group.com.destinovacall.app")
-          let key = call.arguments as? [String: String]
-          if let key, let mine = key["private"], let pub = key["public"] {
-            shared?.set(mine, forKey: "e2ee.private")
-            shared?.set(pub, forKey: "e2ee.public")
-          } else {
-            shared?.removeObject(forKey: "e2ee.private")
-            shared?.removeObject(forKey: "e2ee.public")
           }
           result(nil)
         case "clear":

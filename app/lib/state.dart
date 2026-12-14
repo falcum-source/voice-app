@@ -23,6 +23,7 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
+import 'device_secrets.dart';
 import 'push.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
@@ -199,7 +200,13 @@ class AppState extends ChangeNotifier {
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
-    final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs), prefs: prefs));
+    final migrated = await DeviceSecrets.migrate(prefs);
+    final token = migrated ? await DeviceSecrets.read('token') : null;
+    final state = AppState(prefs, Api(server, token: token, device: _deviceId(prefs), prefs: prefs));
+    if (!migrated) {
+      state.signInNote = 'Could not move your old sign-in or key to protected storage. Unlock your device and restart '
+          'to retry. Signing in again removes the old local copies.';
+    }
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     MemoryTrim.trimRequests.addListener(state._trimInactive);
@@ -353,13 +360,8 @@ class AppState extends ChangeNotifier {
       unawaited(loadShop());
       if (starting) notifyListeners();
       await unlocking;
-      // Your encryption key isn't on this device (signed in from before encryption, or the key was made on another
-      // device) and only your password opens it: sign in again once, and encryption turns on by itself.
-      if (api.e2ee.needsPassword) {
-        signInNote = 'Sign in again to turn on end-to-end encryption for your messages on this device.';
-        await signOut();
-        return;
-      }
+      // If protected storage is unavailable, the DM unlock prompt can
+      // recover the key with the password without ending the session.
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
       // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
       // The apps don't wait for it either now: joining voice does (VoiceController.startCleared), and the server only
@@ -828,7 +830,11 @@ class AppState extends ChangeNotifier {
     final (token, me) = await request;
     api.token = token;
     user = me;
-    await _prefs.setString('token', token);
+    // A new sign-in supersedes any incomplete migration.
+    for (final name in ['e2ee.key', 'token']) {
+      if (_prefs.containsKey(name)) await _prefs.remove(name);
+    }
+    await DeviceSecrets.save('token', token);
     unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
     final confirmed = await api.isAdmin().catchError((Object _) => false);
@@ -866,6 +872,14 @@ class AppState extends ChangeNotifier {
         return;
       } catch (_) {}
     }
+  }
+
+  Future<void> signOutEverywhere(String password) async {
+    final session = api.token;
+    await api.signOutEverywhere(password);
+    if (api.token != session) return;
+    live.stop();
+    await _forget();
   }
 
   Future<void> signOut() async {
@@ -1115,7 +1129,7 @@ class AppState extends ChangeNotifier {
     _lastDmId = null;
     alerts.clear();
     Avatars.instance.clear();
-    await _prefs.remove('token');
+    await DeviceSecrets.save('token', null);
     await _prefs.remove('lastView');
     for (final key in ['saved.me', 'saved.admin', 'saved.groups', 'saved.sidebar']) {
       await _prefs.remove(key);
