@@ -2516,6 +2516,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           emojis: emojis,
           actions: actions,
           sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
+          seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
           bubble: _Bubble(message, chat: chat, lifted: true),
         ),
       ),
@@ -2524,6 +2525,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     setState(() => heldId = null);
     try {
       switch (picked) {
+        case _seenList:
+          _showSeen(message);
         case _moreEmoji:
           final emoji = await pickEmoji(context, group: _group, custom: true);
           if (emoji != null) await _react(message, emoji);
@@ -2833,6 +2836,28 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (!mounted) return;
     if (replyTo?.id == message.id) setState(() => replyTo = null);
     if (editing?.id == message.id) _cancelCompose();
+  }
+
+  /// The "Seen" row for a message of yours: in a chat of two, when they read it; otherwise how many have.
+  _SeenInfo _seenInfo(ChatMessage message) {
+    final readers = chat.seenBy(message);
+    final people = [for (final r in readers) r.username];
+    if (chat.members == 2) {
+      if (readers.isEmpty) return const _SeenInfo('Not read yet', []);
+      final r = readers.first;
+      return _SeenInfo(r.seq == message.seq ? ChannelChat.readAtLabel(r.at) : 'Read', people);
+    }
+    if (readers.isEmpty) return const _SeenInfo('Not seen yet', []);
+    return _SeenInfo('${readers.length} Seen', people, opens: true);
+  }
+
+  void _showSeen(ChatMessage message) {
+    showModalBottomSheet<void>(
+      sheetAnimationStyle: sheetMotion(context),
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _SeenSheet(message: message, chat: chat, nameOf: _nameOf),
+    );
   }
 
   /// Every reaction on a message: how many of each and who picked them, with a tab per emoji.
@@ -6207,6 +6232,22 @@ class _TypingRowState extends State<_TypingRow> {
 /// What the + in the reactions bar pops with: open every emoji.
 const _moreEmoji = '+';
 
+/// Popped by the "Seen" row of a held message of yours: show who has read it.
+const _seenList = '_seen';
+
+/// The "Seen" row at the top of a held message's actions (your own messages): how many have read it, with the
+/// pictures of the latest few.
+class _SeenInfo {
+  const _SeenInfo(this.label, this.people, {this.opens = false});
+  final String label;
+
+  /// The latest readers' usernames (at most three shown).
+  final List<String> people;
+
+  /// Tapping it lists everyone who has read it.
+  final bool opens;
+}
+
 /// Every emoji in some text, in order (as the server counts them for your recent ones).
 // (Put together from parts: the analyzer doesn't know Unicode emoji properties, which Dart and browsers do.)
 final _emojiPattern = RegExp(
@@ -6255,6 +6296,7 @@ class _HoldLayer extends StatelessWidget {
     required this.emojis,
     required this.actions,
     this.sent,
+    this.seen,
     required this.bubble,
   });
   final Animation<double> animation;
@@ -6270,10 +6312,14 @@ class _HoldLayer extends StatelessWidget {
 
   /// When the message was sent, shown at the top of the actions ("Sent today at 14:32").
   final String? sent;
+
+  /// Who has read it, at the top of the actions (your own messages only).
+  final _SeenInfo? seen;
   final Widget bubble;
 
   static const _barHeight = 52.0;
   static const _sentHeight = 30.0;
+  static const _seenHeight = 50.0;
   static const _itemHeight = 46.0;
   static const _menuWidth = 210.0;
   static const _gap = 10.0;
@@ -6286,7 +6332,9 @@ class _HoldLayer extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
-    final menuH = actions.isEmpty ? 0.0 : actions.length * _itemHeight + (sent == null ? 0 : _sentHeight) + 12 + _gap;
+    final menuH = actions.isEmpty
+        ? 0.0
+        : actions.length * _itemHeight + (sent == null ? 0 : _sentHeight) + (seen == null ? 0 : _seenHeight + 9) + 12 + _gap;
     final h = rect.height;
 
     // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
@@ -6432,6 +6480,10 @@ class _HoldLayer extends StatelessWidget {
                               ),
                             ),
                           ),
+                        if (seen != null) ...[
+                          _SeenRow(seen!, height: _seenHeight),
+                          const Divider(height: 9, thickness: 1, indent: 12, endIndent: 12, color: Colors.white12),
+                        ],
                         for (final a in actions)
                           InkWell(
                             onTap: () => Navigator.pop(context, a),
@@ -6472,6 +6524,124 @@ class _HoldLayer extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// "✓✓ 3 Seen" with the latest readers' pictures overlapping on the right; tapping it lists them all.
+class _SeenRow extends StatelessWidget {
+  const _SeenRow(this.seen, {required this.height});
+  final _SeenInfo seen;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = seen.people.take(3).toList();
+    const size = 24.0, overlap = 9.0;
+    final row = SizedBox(
+      height: height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Icon(
+              seen.people.isEmpty ? Icons.done_rounded : Icons.done_all_rounded,
+              size: 19,
+              color: Colors.white70,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                seen.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 15, color: seen.people.isEmpty ? Colors.white60 : Colors.white),
+              ),
+            ),
+            if (shown.isNotEmpty)
+              SizedBox(
+                width: size + (shown.length - 1) * (size - overlap),
+                height: size,
+                child: Stack(
+                  children: [
+                    // The newest reader on top, at the right.
+                    for (var i = shown.length - 1; i >= 0; i--)
+                      Positioned(
+                        right: i * (size - overlap),
+                        child: Container(
+                          decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFF1C1D22)),
+                          padding: const EdgeInsets.all(1.5),
+                          child: Avatar(shown[i], size: size - 3),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!seen.opens) return row;
+    return InkWell(onTap: () => Navigator.pop(context, _seenList), child: row);
+  }
+}
+
+/// Everyone who has read a message of yours, the latest first, with when (where it's known for this message).
+class _SeenSheet extends StatelessWidget {
+  const _SeenSheet({required this.message, required this.chat, required this.nameOf});
+  final ChatMessage message;
+  final ChannelChat chat;
+  final String Function(String username) nameOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: chat,
+      builder: (context, _) {
+        final readers = chat.seenBy(message);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                  child: Text(
+                    readers.isEmpty ? 'Seen by' : 'Seen by ${readers.length}',
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (readers.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('Nobody has seen it yet', textAlign: TextAlign.center, style: TextStyle(color: mutedText)),
+                  ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 12),
+                    children: [
+                      for (final r in readers)
+                        ListTile(
+                          leading: Avatar(r.username, size: 36),
+                          title: Text(nameOf(r.username), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          // Their read time is when they read up to where they are now: it's this message's only
+                          // while that's still this one.
+                          subtitle: r.seq == message.seq && r.at != null
+                              ? Text(ChannelChat.readAtLabel(r.at), style: const TextStyle(color: mutedText))
+                              : null,
+                          trailing: const Icon(Icons.done_all_rounded, size: 18, color: mutedText),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

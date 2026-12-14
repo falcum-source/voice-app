@@ -914,7 +914,7 @@ class ChannelChat extends ChangeNotifier {
     final names = <String>[];
     for (final reader in reads) {
       if (reader.seq < message.seq) continue;
-      if (members == 2) return _readAt(reader.at);
+      if (members == 2) return readAtLabel(reader.at);
       count++;
       if (members > 2 && count >= members - 1) return 'Seen by everyone';
       if (count <= 3) names.add(shownName(reader.username));
@@ -924,7 +924,18 @@ class ChannelChat extends ChangeNotifier {
     return 'Seen by ${names.join(', ')}';
   }
 
-  static String _readAt(DateTime? at) {
+  /// Everyone who has read up to [message] (yourself not counted), the latest readers first.
+  List<ReadMark> seenBy(ChatMessage message) {
+    if (message.pending || message.failed) return const [];
+    return [for (final r in reads) if (r.seq >= message.seq) r]..sort((a, b) {
+      final x = a.at, y = b.at;
+      if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+      return y.compareTo(x);
+    });
+  }
+
+  /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
+  static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
     String two(int n) => n.toString().padLeft(2, '0');
     final clock = '${two(at.hour)}:${two(at.minute)}';
