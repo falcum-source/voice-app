@@ -1,13 +1,13 @@
 // /search in the chat: looks up a Critical Ops player through the game's public API
-// (https://criticalopsgame.com/api/). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
-// one the old token-free API is tried (it may be switched off: then /search can't reach Critical Ops). A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
+// (https://criticalopsgame.com/api/, v2 with a token). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
+// one the old token-free API is tried (switched off by Dec 2026: it answers Endpoint Not Found). A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
 const API = 'https://default.prod.copsapi.criticalforce.fi/api/public/v2';
 // The old API, without a token: used only while no token is set, for as long as Critical Ops keeps it on.
 const OLD_API = 'https://default.prod.copsapi.criticalforce.fi/api/public';
 const CACHE_MS = 5 * 60e3;
 // The API gives an account's age as the most it can be ('1y' is under a year), so it's said that way.
 const AGES = { '1w': 'under a week', '1m': 'under a month', '3m': 'under 3 months', '1y': 'under a year',
-  '2y': 'under 2 years', '3y': 'under 3 years', '4y': 'under 4 years', '5y+': '4+ years' };
+  '2y': 'under 2 years', '3y': 'under 3 years', '4y': 'under 4 years', '5y+': '5+ years' };
 
 export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, log = console } = {}) {
   // Tokens are cops_ and 48 hex digits; say so at start if the one in the settings looks cut short or mistyped.
