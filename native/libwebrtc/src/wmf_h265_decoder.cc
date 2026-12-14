@@ -511,7 +511,7 @@ int32_t WmfH265Decoder::DecodeFfmpeg(const EncodedImage& input_image) {
     // 0: yuv420p, 12: yuvj420p (the same layout, full range).
     if (have && callback_ && (frame->format == 0 || frame->format == 12) && frame->width > 0 &&
         frame->height > 0) {
-      scoped_refptr<I420Buffer> i420 = I420Buffer::Create(frame->width, frame->height);
+      scoped_refptr<I420Buffer> i420 = Picture(frame->width, frame->height);
       libyuv::I420Copy(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1],
                        frame->data[2], frame->linesize[2], i420->MutableDataY(), i420->StrideY(),
                        i420->MutableDataU(), i420->StrideU(), i420->MutableDataV(), i420->StrideV(),
@@ -550,6 +550,9 @@ void WmfH265Decoder::Stop() {
     if (device_manager_) decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
     decoder_.Reset();
   }
+  output_buffer_.Reset();
+  provides_samples_ = false;
+  output_size_ = 0;
   staging_.Reset();
   context_.Reset();
   device_manager_.Reset();
@@ -649,10 +652,8 @@ HRESULT WmfH265Decoder::Drain() {
     if (FAILED(hr)) return hr;
     DWORD size = std::max<DWORD>(output_size_, (std::max<UINT32>(coded_width_, 16) *
                                                 std::max<UINT32>(coded_height_, 16) * 3) / 2);
-    Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-    hr = MFCreateAlignedMemoryBuffer(size, MF_64_BYTE_ALIGNMENT, &buffer);
+    hr = output_buffer_.Attach(own.Get(), size);
     if (FAILED(hr)) return hr;
-    own->AddBuffer(buffer.Get());
     output.pSample = own.Get();
   }
   DWORD status = 0;
@@ -674,6 +675,12 @@ HRESULT WmfH265Decoder::Drain() {
   }
   if (made) made->Release();
   return hr;
+}
+
+scoped_refptr<I420Buffer> WmfH265Decoder::Picture(int width, int height) {
+  auto picture = pictures_.CreateI420Buffer(width, height);
+  if (!picture) picture = I420Buffer::Create(width, height);
+  return picture;
 }
 
 bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
@@ -757,7 +764,7 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
   uv = y + static_cast<size_t>(pitch) * rows;
 
   scoped_refptr<I420Buffer> i420 =
-      I420Buffer::Create(static_cast<int>(visible_width_), static_cast<int>(visible_height_));
+      Picture(static_cast<int>(visible_width_), static_cast<int>(visible_height_));
   libyuv::NV12ToI420(y, pitch, uv, pitch, i420->MutableDataY(), i420->StrideY(),
                      i420->MutableDataU(), i420->StrideU(), i420->MutableDataV(), i420->StrideV(),
                      static_cast<int>(visible_width_), static_cast<int>(visible_height_));

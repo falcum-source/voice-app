@@ -2,6 +2,9 @@
 // told, and the picture check (with a stand-in for the classifier).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
@@ -90,9 +93,56 @@ test('reports, decisions and suspensions', async () => {
   const second = (await api('POST', '/api/reports', { token: ana.token, body: { userId: troll.id, reason: 'Annoying' } })).body.report;
   await api('POST', `/api/admin/reports/${second.id}/resolve`, { token: mod.token, body: {} });
   assert.match((await api('GET', '/api/me/reports', { token: ana.token })).body.reports[0].outcome, /didn’t find a rule broken/);
+  const log = async () => (await api('GET', `/api/admin/users/${troll.id}/log`, { token: mod.token }))
+    .body.reports.find(r => r.id === second.id);
+  const decision = await log();
+  assert.equal(decision.resolvedBy, mod.username);
+  assert.equal(decision.canRevert, true);
+  const revert = token => api('POST', `/api/admin/reports/${second.id}/revert`, { token, body: { resolvedAt: decision.resolvedAt } });
+  assert.equal((await revert(ana.token)).status, 403);
+  assert.equal((await revert(mod.token)).status, 200);
+  assert.equal((await revert(mod.token)).status, 409);
+  const reopened = (await api('GET', '/api/admin/reports', { token: mod.token })).body.reports.find(r => r.id === second.id);
+  assert.equal(reopened.resolvedAt, null);
+  assert.equal(reopened.resolvedBy, null);
+  assert.equal(reopened.action, null);
+  assert.equal(reopened.history[0].resolvedBy, mod.username);
+  assert.equal(reopened.history[0].revertedBy, mod.username);
+  assert.equal(reopened.history[0].action, 'dismissed');
+  const pending = (await api('GET', '/api/me/reports', { token: ana.token })).body.reports[0];
+  assert.equal(pending.resolvedAt, null);
+  assert.ok(!('history' in pending) && !('resolvedBy' in pending));
+  await api('POST', `/api/admin/reports/${second.id}/resolve`, { token: mod.token, body: { note: 'Checked again' } });
+  assert.equal((await revert(mod.token)).status, 409);
+  assert.equal((await log()).note, 'Checked again');
   const third = (await api('POST', '/api/reports', { token: ana.token, body: { userId: troll.id, reason: 'Again threats' } })).body.report;
   await api('POST', `/api/admin/reports/${third.id}/resolve`, { token: mod.token, body: { suspendDays: -1 } });
   assert.match((await api('POST', '/api/login', { body: { login: 'troll', password: 'password123' } })).body.error, /suspended permanently/);
+});
+
+test('revert lifts only the suspension or ban still owned by that report', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const target = await person('suspensiontarget');
+  const login = () => api('POST', '/api/login', { body: { login: 'suspensiontarget', password: 'password123' } });
+  const suspend = async days => {
+    const { id } = (await api('POST', '/api/reports', { token: mod, body: { userId: target.id, reason: 'Abuse' } })).body.report;
+    await api('POST', `/api/admin/reports/${id}/resolve`, { token: mod, body: { suspendDays: days } });
+    const report = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === id);
+    assert.equal(report.suspensionHere, true);
+    return report;
+  };
+  const revert = r => api('POST', `/api/admin/reports/${r.id}/revert`, { token: mod, body: { resolvedAt: r.resolvedAt } });
+  const first = await suspend(7);
+  const second = await suspend(-1);
+  assert.equal((await revert(first)).status, 200);
+  assert.match((await login()).body.error, /suspended permanently/);
+  assert.equal((await revert(second)).status, 200);
+  assert.equal((await login()).status, 200);
+  const third = await suspend(2);
+  assert.equal((await revert({ ...third, resolvedAt: 0 })).status, 409);
+  assert.equal((await login()).status, 403);
+  assert.equal((await revert(third)).status, 200);
+  assert.equal((await login()).status, 200);
 });
 
 test('pictures: in servers sexual ones are removed (appealable); elsewhere clearly sexual ones refused, borderline ones reported; encrypted messages reported with what the app showed', async () => {
@@ -134,6 +184,10 @@ test('pictures: in servers sexual ones are removed (appealable); elsewhere clear
   const removed = (await api('GET', '/api/admin/reports?all=1', { token: admin.body.token })).body.reports
     .filter(r => r.source === 'auto' && r.action === 'removed automatically');
   assert.equal(removed.length, 2);
+  assert.equal(removed[0].canRevert, false);
+  assert.equal((await api('POST', `/api/admin/reports/${removed[0].id}/revert`, {
+    token: admin.body.token, body: { resolvedAt: removed[0].resolvedAt },
+  })).status, 409);
   assert.ok(removed.every(r => r.hasPicture && shownName(r.target.username) === 'ben'));
 
   // An encrypted DM: the server can't read it, so the report carries what the reporter's app showed.
@@ -160,6 +214,7 @@ test('a flagged profile picture can be removed and blocked', async () => {
   verdicts.set(4, { explicit: 0.5, sexy: 0.1, verdict: 'review' });
   const put = (who, bytes) => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes });
   assert.equal((await put(fay, picture(4))).status, 200);
+  assert.equal((await put(gus, picture(4))).status, 200);
   const report = (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.target.id === fay.id);
   assert.equal(report.profilePicture, true);
   await api('POST', `/api/admin/reports/${report.id}/resolve`, { token: mod, body: { removePicture: true } });
@@ -173,6 +228,16 @@ test('a flagged profile picture can be removed and blocked', async () => {
     assert.match((await again.json()).error, /removed by Destinova’s moderators/);
   }
   assert.equal((await put(fay, picture(0))).status, 200);
+  const other = (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.target.id === gus.id);
+  await api('POST', `/api/admin/reports/${other.id}/resolve`, { token: mod, body: { removePicture: true, suspendDays: 2 } });
+  const both = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === other.id);
+  assert.ok(both.suspensionHere && both.blockHere);
+  const revert = r => api('POST', `/api/admin/reports/${r.id}/revert`, { token: mod, body: { resolvedAt: r.resolvedAt } });
+  assert.equal((await revert(done)).status, 200);
+  assert.equal((await put(fay, picture(4))).status, 400);
+  assert.equal((await revert(both)).status, 200);
+  assert.equal((await put(fay, picture(4))).status, 200);
+  assert.equal((await api('POST', '/api/login', { body: { login: 'pfpgus', password: 'password123' } })).status, 200);
 });
 
 test('reports say why from a list, carry the reporter’s screenshots, and admins see the person’s log', async () => {
@@ -363,6 +428,12 @@ test('a picture the check removed from a server can be appealed: let through, or
   assert.equal((await send(gus, 40)).status, 400);
   assert.match((await api('GET', '/api/me/reports', { token: fay.token })).body.removed[0].outcome, /accepted/);
 
+  const accepted = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === first);
+  assert.equal((await api('POST', `/api/admin/reports/${first}/revert`, {
+    token: mod, body: { resolvedAt: accepted.resolvedAt },
+  })).status, 200);
+  assert.equal((await send(fay, 40)).status, 400);
+
   // Turned down: it stays removed.
   const second = (await send(fay, 41)).body.appeal;
   await api('POST', `/api/appeals/${second}`, { token: fay.token, body: {} });
@@ -405,6 +476,12 @@ test('a refused profile picture is kept for the admins, who block it or let them
   const again = await put(ivy, picture(5));
   assert.equal(again.status, 400);
   assert.match((await again.json()).error, /removed by Destinova’s moderators/);
+  const blocked = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === ivyReport.id);
+  assert.ok(!blocked.hasPicture && blocked.blockHere);
+  assert.equal((await api('POST', `/api/admin/reports/${blocked.id}/revert`, {
+    token: mod, body: { resolvedAt: blocked.resolvedAt },
+  })).status, 200);
+  assert.equal((await put(hal, picture(5))).status, 200);
 });
 
 test('a refused banner goes back up when the admins let them keep it', async () => {
@@ -472,6 +549,8 @@ test('a flagged profile picture can be kept, and a blocked one unblocked', async
   await api('POST', `/api/admin/reports/${kaiReport.id}/resolve`, { token: mod, body: { keepPicture: true } });
   const after = (await reports()).find(r => r.id === kaiReport.id);
   assert.equal(after.pictureBlocked, false);
+  assert.equal(after.history[0].resolvedBy, after.resolvedBy);
+  assert.equal(after.history[0].action, 'removed the profile picture, blocked the picture');
   assert.match(after.action, /^removed the profile picture, blocked the picture; later unblocked the picture, let them keep the profile picture$/);
   assert.equal((await avatarOf(kai)).status, 200);
   assert.equal((await put(kai, picture(7))).status, 200);
@@ -496,4 +575,32 @@ test('open safety reports precede newer routine reports and leave priority when 
   const updated = await queue();
   assert.deepEqual(updated.slice(0, 2).sort(), ['child', 'selfharm']);
   assert.deepEqual(updated.slice(2), ['spam', 'threats']);
+});
+
+test('upgrade preserves picture blocks and links only unambiguous active suspensions', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'moderation-upgrade-'));
+  let db = openDatabase(dir);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  db.exec(`ALTER TABLE users DROP COLUMN suspension_report_id;
+    DROP TABLE blocked_pictures;
+    CREATE TABLE blocked_pictures (hash TEXT PRIMARY KEY, blocked_at INTEGER NOT NULL, blocked_by TEXT, report_id TEXT);
+    INSERT INTO blocked_pictures VALUES ('hash', 1, 'mod', 'temporary')`);
+  const now = Date.now();
+  const addUser = db.prepare(`INSERT INTO users (id, username, email, password, created_at, suspended_until, suspended_reason)
+    VALUES (?, ?, ?, 'unused', 1, ?, 'reason')`);
+  const addReport = db.prepare(`INSERT INTO reports (id, target_id, target_name, reason, created_at, resolved_at, action, note, resolved_by)
+    VALUES (?, ?, 'name', 'abuse', 1, ?, ?, 'reason', 'mod')`);
+  for (const id of ['temporary', 'permanent', 'ambiguous']) {
+    addUser.run(id, id + '#1234', id + '@example.com', id === 'temporary' ? now + 864e5 : 8.64e15);
+    addReport.run(id, id, now, id === 'temporary' ? 'suspended the account for 1 day' : 'banned the account');
+  }
+  addReport.run('other', 'ambiguous', now - 1000, 'banned the account');
+  db.close();
+  db = openDatabase(dir);
+  const source = id => db.prepare('SELECT suspension_report_id AS id FROM users WHERE id = ?').get(id).id;
+  assert.equal(source('temporary'), 'temporary');
+  assert.equal(source('permanent'), 'permanent');
+  assert.equal(source('ambiguous'), null);
+  assert.equal(db.prepare('SELECT report_id FROM blocked_pictures WHERE hash = ?').get('hash').report_id, 'temporary');
+  db.exec("INSERT INTO blocked_pictures VALUES ('hash', 2, 'mod', 'other')");
 });

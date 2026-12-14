@@ -121,3 +121,27 @@ public final class BroadcastMeter {
         return (text, issue)
     }
 }
+
+// Copy each payload byte directly to its final position in the network packet.
+// A slice of Data need not start at index zero.
+func broadcastChunks(header: Data, payload: Data, size: Int, continuation: Data) -> Data {
+    let count = size > 0 && !payload.isEmpty ? (payload.count - 1) / size : 0
+    var packet = Data(capacity: header.count + payload.count + count * continuation.count)
+    packet.append(header)
+    guard count > 0 else {
+        packet.append(payload)
+        return packet
+    }
+    payload.withUnsafeBytes { bytes in
+        let base = bytes.bindMemory(to: UInt8.self).baseAddress!
+        packet.append(base, count: size)
+        var offset = size
+        while offset < bytes.count {
+            packet.append(continuation)
+            let length = min(size, bytes.count - offset)
+            packet.append(base + offset, count: length)
+            offset += length
+        }
+    }
+    return packet
+}

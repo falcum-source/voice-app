@@ -40,14 +40,13 @@ enum ReplayExport {
     refresh()
   }
 
-  static func refresh() {
-    if #available(iOS 17.0, *) { updateActivity() }
+  static func refresh(status: @autoclosure () -> [String: Any]? = ReplayRequest.readStatus()) {
+    if #available(iOS 17.0, *) { updateActivity(ReplayRequest.current(in: status())) }
     queue.async { scan() }
   }
 
   @available(iOS 17.0, *)
-  private static func updateActivity() {
-    let active = ReplayRequest.current()
+  private static func updateActivity(_ active: [String: Any]?) {
     if active != nil || Date() > expires { pending = nil }
     let info = active ?? pending
     let seconds = info?["seconds"] as? Int ?? 0
@@ -84,8 +83,9 @@ enum ReplayExport {
   }
 
   private static func assemble(_ dir: URL) throws {
-    let parts = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-      .filter { $0.pathExtension == "mov" && $0.lastPathComponent != "assembled.mov" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    // Segment names are zero-padded. Sort them before constructing asset URLs.
+    let parts = try fm.contentsOfDirectory(atPath: dir.path)
+      .filter { $0.hasSuffix(".mov") && $0 != "assembled.mov" }.sorted()
     let movie = AVMutableComposition()
     guard !parts.isEmpty,
           let video = movie.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
@@ -95,10 +95,10 @@ enum ReplayExport {
     var hasAudio = false
     for part in parts {
       try autoreleasepool {
-        let asset = AVURLAsset(url: part)
-        guard let track = asset.tracks(withMediaType: .video).first,
-              track.timeRange.duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        let asset = AVURLAsset(url: dir.appendingPathComponent(part))
+        guard let track = asset.tracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
         let range = track.timeRange
+        guard range.duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
         try video.insertTimeRange(range, of: track, at: cursor)
         if let source = asset.tracks(withMediaType: .audio).first {
           let span = range.intersection(source.timeRange)

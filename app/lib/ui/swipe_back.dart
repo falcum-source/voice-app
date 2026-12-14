@@ -67,7 +67,10 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
                 if (shown >= .999) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
-                  child: BackdropFilter(filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma), child: background),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                    child: Opacity(opacity: shown, child: background),
+                  ),
                 );
               },
             ),

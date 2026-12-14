@@ -1,9 +1,10 @@
 // Cameras in voice rooms and calls: the button that turns yours on or off, someone's camera filling their tile, and
 // a bigger view (the same one shared screens use). Cameras start off; see VoiceController.setCamera.
 import 'package:livekit_client/livekit_client.dart'
-    show VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
+    show AdaptiveStreamPixelDensity, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
 
+import '../audio_mode.dart' show isPhone;
 import '../api.dart' show shownName;
 import '../voice.dart';
 import 'screen_share.dart' show ScreensOnView, openVideo;
@@ -48,6 +49,9 @@ class CameraPicture extends StatelessWidget {
               : VideoTrackRenderer(
                   track,
                   fit: VideoViewFit.cover,
+                  adaptiveStreamPixelDensity: isPhone
+                      ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0))
+                      : AdaptiveStreamPixelDensity.auto,
                   mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
                 ),
         ),
@@ -71,13 +75,14 @@ class CameraPicture extends StatelessWidget {
 /// A small camera picture in place of someone's round picture (in a call's row of people), ringed green while they
 /// talk like the picture is.
 class CameraBubble extends StatelessWidget {
-  const CameraBubble(this.member, {super.key, required this.size});
+  const CameraBubble(this.member, {super.key, required this.size, required this.speaking});
+  final bool speaking;
   final VoiceMember member;
   final double size;
 
   @override
   Widget build(BuildContext context) => SpeakingFade(
-    speaking: member.speaking,
+    speaking: speaking,
     builder: (context, t, child) => Container(
       width: size,
       height: size,

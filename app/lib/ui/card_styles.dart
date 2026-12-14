@@ -1599,11 +1599,7 @@ class _Frame extends CustomPainter {
     ).createShader(rect);
     final border = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
     if (glow) {
-      // Feather the rim in narrow bands without blurring the whole card.
-      final halo = Paint()..shader = shader..style = PaintingStyle.stroke;
-      for (final (width, alpha) in const [(22.0, 12), (15.0, 19), (10.0, 29), (6.0, 46)]) {
-        canvas.drawRRect(border, halo..strokeWidth = width * _scale(size) + 2..color = Colors.white.withAlpha(alpha));
-      }
+      _rimGlow(canvas, border, Colors.white, 7 * _scale(size) + 2, shader: shader);
     }
     canvas.drawRRect(
       border,
@@ -3379,15 +3375,17 @@ class _Frame extends CustomPainter {
     return d / d.distance;
   }
 
-  // Feather both sides using nested strokes. A blur of the entire card's
-  // bounding box is particularly expensive at high device pixel ratios.
-  static void _rimGlow(Canvas canvas, RRect edge, Color color, double width) {
-    final paint = Paint()..style = PaintingStyle.stroke;
-    for (final (spread, opacity) in const [(4.0, .08), (3.0, .12), (2.1, .16), (1.3, .21), (.6, .28)]) {
-      canvas.drawRRect(edge, paint
-        ..strokeWidth = width * spread
-        ..color = color.withValues(alpha: color.a * opacity));
-    }
+  // Blur only the stroke mask. The solid rim and the card contents stay sharp.
+  static void _rimGlow(Canvas canvas, RRect edge, Color color, double width, {Shader? shader}) {
+    canvas.drawRRect(
+      edge,
+      Paint()
+        ..color = color
+        ..shader = shader
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, min(12.0, width * .75)),
+    );
   }
 
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
@@ -3571,6 +3569,12 @@ class _Frame extends CustomPainter {
     // One path per colour band: each flame again, shorter and thinner, in the next colour.
     const bands = [1.0, .7, .45, .22];
     final layers = [for (final _ in bands) Path()];
+    // Share one unit-radius gradient across the outward flames.
+    final outerPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [colors.last, colors[2], colors[1], colors.first.withValues(alpha: 0)],
+        stops: const [0, .22, .52, 1],
+      ).createShader(Rect.fromCircle(center: Offset.zero, radius: 1));
     for (var i = 0; i < points.length; i++) {
       final (p, inward) = points[i];
       final r = Random(i * 17 + 3);
@@ -3582,11 +3586,19 @@ class _Frame extends CustomPainter {
       final width = (7.5 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
       final way = _flameWay(inward, .8);
+      // Fade the outer flames from a hot base into the halo at the tip.
+      if (i.isEven) {
+        final reach = (8 + 9 * boil + 4 * sway) * scale;
+        final outer = _flameWay(-inward, .5);
+        canvas.save();
+        canvas.translate(p.dx, p.dy);
+        canvas.scale(reach);
+        final flame = Path();
+        _addFlame(flame, Offset.zero, outer, 1, width * .7 / reach, sway);
+        canvas.drawPath(flame, outerPaint);
+        canvas.restore();
+      }
       for (final (k, f) in bands.indexed) {
-        if (i.isEven) {
-          final reach = (8 + 9 * boil + 4 * sway) * scale;
-          _addFlame(layers[k], p, _flameWay(-inward, .5), reach * f, width * .7 * f, sway);
-        }
         _addFlame(layers[k], p, way, length * f, width * (.35 + .65 * f), sway);
       }
     }

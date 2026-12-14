@@ -275,7 +275,11 @@ bool FlutterWindow::OnCreate() {
           }));
         } else if (method == "screenSharpen") {
           // The desktop capturer in libwebrtc reads this before handing off each frame.
-          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", BoolArgument(args, "on") ? L"1" : nullptr);
+          const wchar_t* strength = BoolArgument(args, "gentle") ? L"2" : L"1";
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", BoolArgument(args, "on") ? strength : nullptr);
+          result->Success();
+        } else if (method == "screenUpscale") {
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", BoolArgument(args, "on") ? L"1" : nullptr);
           result->Success();
         } else if (method == "screenSoundDevice") {
           // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.

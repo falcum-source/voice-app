@@ -103,7 +103,8 @@ edit("RTMP/RTMPMuxer", "let timedelta = try audioTimestamp.update(when)",
             if when.isHostTimeValid { BroadcastMeter.shared.audio(when.seconds) }""")
 
 # Feed the optional local comparison writer the compressed samples accepted by the muxer.
-edit("RTMP/RTMPMuxer", "stream.frameCount += 1", """stream.frameCount += 1
+if "if !stream.externalVideo {" not in (sources / "RTMP/RTMPMuxer.swift").read_text():
+    edit("RTMP/RTMPMuxer", "stream.frameCount += 1", """stream.frameCount += 1
             BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: keyframe)""")
 
 # Force a clean random access point on the first frame after a capture interruption.
@@ -111,18 +112,50 @@ edit("Extension/VTCompressionSession+Extension", "frameProperties: nil,",
      """frameProperties: BroadcastMeter.shared.forceKeyframe(at: presentationTimeStamp.seconds)
                 ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil,""")
 
-# One network submission per encoded sample, preserving RTMP continuation headers.
-# Avoid holding a completion closure and atomic queue updates for each 8 KB chunk.
-edit("RTMP/RTMPNWSocket", """for i in 0..<chunks.count - 1 {
-            doOutput(data: chunks[i])
+# Reuse the pinned pod's header builder, without materialising header+payload
+# only to split it back apart. Keep split() for non-NW transports and the
+# extended timestamp case, whose continuation offsets differ from header size.
+chunk = sources / "RTMP/RTMPChunk.swift"
+text = chunk.read_text()
+if "func prepareBroadcastHeader(" not in text:
+    # Upgrade cached copies of the previous packet builder too.
+    if "    func broadcastPacket(" in text:
+        start = text.index("    func broadcastPacket(")
+        text = text[:start] + text[text.index("    func split(", start):]
+    start = text.index("            guard _data.isEmpty else {")
+    body = text.index("            _data.append(type.toBasicHeader(streamId))", start)
+    end = text.index("            var data = Data()", body)
+    header = "\n".join(line[4:] for line in text[body:end].rstrip().splitlines())
+    text = text[:start] + "            prepareBroadcastHeader(message)\n" + text[end:]
+    methods = """    private func prepareBroadcastHeader(_ message: RTMPMessage) {
+        guard _data.isEmpty else { return }
+""" + header + """
+    }
+
+    func broadcastPacket(_ size: Int) -> Data {
+        guard let message else { return _data }
+        if message.timestamp >= RTMPChunk.maxTimestamp || type == .two || type == .three {
+            return split(size).reduce(into: Data()) { $0.append($1) }
         }
-        doOutput(data: chunks.last!)""", """if chunks.count == 1 {
-            doOutput(data: chunks[0])
-        } else {
-            var packet = Data(capacity: chunks.reduce(0) { $0 + $1.count })
-            for part in chunks { packet.append(part) }
-            doOutput(data: packet)
-        }""")
+        prepareBroadcastHeader(message)
+        let payload = message.payload
+        message.length = _data.count + payload.count
+        return broadcastChunks(header: _data, payload: payload, size: size,
+                               continuation: payload.count > size ? RTMPChunkType.three.toBasicHeader(streamId) : Data())
+    }
+
+"""
+    insert = text.index("    func split(")
+    chunk.chmod(chunk.stat().st_mode | 0o200)
+    chunk.write_text(text[:insert] + methods + text[insert:])
+socket = sources / "RTMP/RTMPNWSocket.swift"
+send = "doOutput(data: chunk.broadcastPacket(chunkSizeS))"
+if send not in socket.read_text():
+    # Also handle cached pods with the earlier split-and-join patch.
+    text = socket.read_text()
+    start = text.index("let chunks: [Data] = chunk.split(chunkSizeS)")
+    end = text.index("if logger.isEnabledFor(level: .trace)", start)
+    edit("RTMP/RTMPNWSocket", text[start:end], send + "\n        ")
 
 # Standalone capture uses the same VideoToolbox session and no network session.
 # Only the video codec is needed. The recorder takes mixed PCM from ReplayKit.
@@ -141,3 +174,29 @@ edit("RTMP/RTMPMuxer", "func append(_ sampleBuffer: CMSampleBuffer) {",
             BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: !sampleBuffer.isNotSync)
             return
         }""")
+
+# The vertical encoder is shared by the replay writer and YouTube. Feed its
+# compressed H.264 frames straight to the second muxer, starting at an IDR.
+edit("RTMP/RTMPStream", "public var fcPublishName: String?", """public var fcPublishName: String?
+    public var externalVideo = false
+
+    public func appendEncodedVideo(_ sample: CMSampleBuffer) {
+        lockQueue.async { [weak self] in
+            guard let self, self.externalVideo, case .publishing = self.readyState,
+                  self.muxer.isRunning.value else { return }
+            if self.muxer.videoFormat == nil {
+                guard !sample.isNotSync, let format = sample.formatDescription else { return }
+                self.muxer.videoFormat = format
+            }
+            self.muxer.append(sample)
+        }
+    }""")
+edit("RTMP/RTMPStream", "if !videoInputFormats.isEmpty {", "if externalVideo || !videoInputFormats.isEmpty {")
+# Keep the global primary-stream tap and timing counters isolated.
+edit("RTMP/RTMPMuxer", """stream.frameCount += 1
+            BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: keyframe)
+            """ + hook, """stream.frameCount += 1
+            if !stream.externalVideo {
+                BroadcastMeter.shared.copyVideo(sampleBuffer, keyframe: keyframe)
+                """ + hook + """
+            }""")

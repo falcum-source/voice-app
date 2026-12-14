@@ -66,3 +66,25 @@ test('the invite opens a public channel picked by the server', async () => {
   await api('PATCH', `/api/channels/${welcome}`, { token: ana.token, body: { viewRoles: null } });
   assert.equal((await set(null)).body.group.settings.inviteChannelId, null);
 });
+
+test('welcome screens are manager-controlled and shown on new membership only', async () => {
+  const [owner, member, next] = await Promise.all(['host', 'guest', 'third'].map(n => person('welcome' + n)));
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Team' } })).body;
+  const path = `/api/groups/${group.id}/settings`;
+  const join = user => api('POST', '/api/groups/join', { token: user.token, body: { code: group.inviteCode } });
+  const save = (welcomeScreen, user = owner) => api('PATCH', path, { token: user.token, body: { welcomeScreen } });
+  const id = group.channels[0].id;
+  const screen = { greeting: 'Hello!', rules: 'Be kind.\nNo spam.', channels: [id] };
+  assert.equal((await save({ ...screen, channels: ['missing'] })).status, 400);
+  assert.equal((await save({ ...screen, greeting: ' ' })).status, 400);
+  assert.equal((await save({ ...screen, rules: 'x'.repeat(1501) })).status, 400);
+  assert.deepEqual((await save(screen)).body.group.settings.welcomeScreen, screen);
+  assert.deepEqual((await join(member)).body.welcomeScreen, screen);
+  assert.equal((await join(member)).body.welcomeScreen, undefined);
+  assert.equal((await save(null, member)).status, 403);
+  const role = (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, body: { name: 'Crew' } })).body.group.roles.find(r => r.name === 'Crew');
+  await api('PATCH', `/api/channels/${id}`, { token: owner.token, body: { viewRoles: [role.id] } });
+  assert.equal((await save(screen)).status, 400);
+  assert.deepEqual((await join(next)).body.welcomeScreen.channels, []);
+  assert.equal((await save(null)).body.group.settings.welcomeScreen, null);
+});
