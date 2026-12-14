@@ -194,7 +194,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           child: FilledButton.icon(
             onPressed: !active || out.replayFailed ? null : () async {
               final requested = await out.saveReplay();
-              if (context.mounted) showMessage(context, requested ? 'Saving replay…' : 'Replay buffer is not ready yet.');
+              if (mounted) showMessage(context, requested ? 'Saving replay…' : 'Replay buffer is not ready yet.');
             },
             icon: const Icon(Icons.replay_rounded),
             label: Text('Save Replay · ${out.buffered} / $duration s'),
