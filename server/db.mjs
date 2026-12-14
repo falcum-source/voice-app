@@ -8,7 +8,7 @@ import { join } from 'node:path';
 export function openDatabase(dataDir) {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     file = join(dataDir, 'destinova.db');
   }
   const db = new DatabaseSync(file);
@@ -937,7 +937,7 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).
 export function startBackups(db, dataDir) {
   const folder = join(dataDir, 'backups');
-  mkdirSync(folder, { recursive: true });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
   const backUp = () => {
     try {
       const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;

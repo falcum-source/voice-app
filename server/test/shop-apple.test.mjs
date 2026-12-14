@@ -46,7 +46,7 @@ after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } }
 
 test('purchases from the iPhone, a renewal, a refund, and a purchase made for another account', async () => {
   const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    adminEmails: ['boss@example.com'], shop: { enabled: true, appleRoot: root } }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], shop: { enabled: true, appleRoot: root } }).listen(0);
   servers.push(server);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

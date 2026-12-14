@@ -12,7 +12,7 @@ const post = (path, body, token) => fetch(base + path, {
   body: JSON.stringify(body),
 });
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), adminEmails: ['boss@example.com'] }).listen(0);
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });

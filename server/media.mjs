@@ -34,7 +34,7 @@ const STEPS = [
 
 export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
   dir = resolve(dir);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   let key = db.prepare("SELECT value FROM server_keys WHERE name = 'media'").get()?.value;
   if (!key) {

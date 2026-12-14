@@ -1,6 +1,7 @@
 // Text channels: making them, sending, replies, reactions, "Seen by", typing, editing, deleting and live updates.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
@@ -249,7 +250,21 @@ test('videos: sent like pictures, shown as a video (apps from before videos see 
   const got = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } });
   assert.equal(got.headers.get('content-type'), 'video/mp4');
   assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
-  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(251 * 1024 * 1024)]))).status, 413);
+  // Reject the declared size before reading the rest of the video. Allocating and
+  // copying 251 MiB synchronously here can stall both ends of a pooled connection.
+  const status = await new Promise((resolve, reject) => {
+    const req = request(`${base}/api/channels/${general}/videos?width=1280&height=720`, {
+      method: 'POST', agent: false, signal: AbortSignal.timeout(10000),
+      headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'application/octet-stream',
+        'content-length': 251 * 1024 * 1024 },
+    }, res => {
+      res.resume();
+      res.on('end', () => { req.destroy(); resolve(res.statusCode); });
+    });
+    req.on('error', reject);
+    req.write(mp4);
+  });
+  assert.equal(status, 413);
 });
 
 test('categories: new servers get two, channels and rooms move in and out of them, deleting one keeps what was in it', async () => {

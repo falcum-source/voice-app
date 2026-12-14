@@ -97,3 +97,25 @@ test('forgotten password: code by email, new password, other sign-ins ended', as
 test('health says whether email is set up', async () => {
   assert.equal((await api('GET', '/api/health')).body.email, true);
 });
+
+test('concurrent resets consume a code only once', async () => {
+  const email = 'once@example.com';
+  await api('POST', '/api/signup', { body: { email, username: 'once', password: 'password123' } });
+  await api('POST', '/api/signup/verify', { body: { email, code: lastCodeTo(email) } });
+  await api('POST', '/api/password/forgot', { body: { email } });
+  const body = { email, code: lastCodeTo(email), password: 'newpassword123' };
+  const responses = await Promise.all([1, 2].map(() => api('POST', '/api/password/reset', { body })));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 400]);
+  const winner = responses.find(r => r.status === 200);
+  assert.equal((await api('GET', '/api/me', { token: winner.body.token })).status, 200);
+});
+
+test('early API errors also prevent caching and cross-site framing', async () => {
+  const response = await fetch(base + '/API/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{',
+  });
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+});

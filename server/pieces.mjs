@@ -18,7 +18,7 @@ const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
 const OPEN_PER_SIGN_IN = 8;
 
 export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = Date.now } = {}) {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const uploads = new Map(); // id → { path, size, got: Set of offsets, bytes, authorization, at }
 
   const drop = id => {
@@ -75,7 +75,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       }
       const id = randomBytes(16).toString('base64url');
       const path = join(dir, id);
-      const fd = openSync(path, 'w');
+      const fd = openSync(path, 'wx', 0o600);
       try { ftruncateSync(fd, size); } finally { closeSync(fd); }
       uploads.set(id, { path, size, got: new Set(), bytes: 0, authorization, at: now() });
       return { id, piece: MAX_PIECE_BYTES };

@@ -33,15 +33,16 @@ async function person(username) {
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const [ana, ben] = [await person('medana'), await person('medben')];
-  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
-  const general = group.channels[0].id;
+  // Generate the fixture before opening HTTP connections. Synchronous ffmpeg can outlast keep-alive.
   // A big, wasteful video: 1440p, nearly lossless, its index at the end.
   const source = join(dir, 'source.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30',
     '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'libx264', '-crf', '8', '-c:a', 'aac', source]);
   const original = readFileSync(source);
   rmSync(source);
+  const [ana, ben] = [await person('medana'), await person('medben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
+  const general = group.channels[0].id;
   const uploaded = await fetch(`${base}/api/channels/${general}/videos?width=2560&height=1440`, {
     method: 'POST', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'video/mp4' }, body: original,
   });

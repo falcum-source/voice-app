@@ -170,13 +170,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
     pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
       FROM pictures WHERE id = ?`),
-    poster: db.prepare('SELECT channel_id, poster, enc FROM pictures WHERE id = ?'),
+    poster: db.prepare('SELECT id, user_id, attached, channel_id, poster, enc FROM pictures WHERE id = ?'),
     setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
     attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
     pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
-    pictureFile: db.prepare('SELECT image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
+    pictureFile: db.prepare('SELECT id, user_id, attached, image, file, type, channel_id, kind, name, enc, video FROM pictures WHERE id = ?'),
     insertVideoFile: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video, file, size)
       VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?, 1, ?, ?)`),
     attachPicture: db.prepare('UPDATE pictures SET attached = 1 WHERE id = ?'),
@@ -1282,7 +1282,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       try {
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture) fail(404, 'That picture is gone.');
-        channelFor(req, picture.channel_id);
+        checkPictureAccess(req, picture);
         res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=31536000, immutable' });
         // A file is only ever downloaded, never shown in the browser as a page from this site (it could be anything,
         // even a web page with scripts in it).
@@ -1308,7 +1308,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       try {
         const row = q.poster.get(req.params.pictureId);
         if (!row?.poster?.length) fail(404, 'That video has no picture.');
-        channelFor(req, row.channel_id);
+        checkPictureAccess(req, row);
         res.set({ 'content-type': row.enc ? 'application/octet-stream' : 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
         res.end(Buffer.from(row.poster));
       } catch (error) {
@@ -1335,7 +1335,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.get('/api/pictures/:pictureId/stream', auth, route(req => {
       const picture = q.pictureInfo.get(req.params.pictureId);
       if (!picture || !picture.video) fail(404, 'That video is gone.');
-      channelFor(req, picture.channel_id);
+      checkPictureAccess(req, picture);
       if (picture.enc) fail(400, 'Encrypted videos can’t be streamed.');
       return { url: media.link(picture.id, req.user.id) };
     }));
@@ -1346,6 +1346,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (file === undefined) fail(403, 'That link has run out. Open the video again.');
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture || !picture.video) fail(404, 'That video is gone.');
+        // The signed user may have lost access since the link was issued.
+        checkPictureAccess({ user: { id: String(req.query.u) } }, picture);
         res.set('cache-control', 'private, max-age=21600');
         // The file the link was made for (a smaller copy may have replaced it since; it's kept while links to it last).
         media.send(req, res, next, file ? { file, type: picture.type === 'application/octet-stream' ? 'video/mp4' : picture.type }
@@ -1854,6 +1856,26 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!helpers.length || group.kind !== 'server') return false;
     const mine = new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
     return helpers.some(id => mine.has(id));
+  }
+  // Ticket attachments are JSON lists of server-generated IDs. Only private tickets
+  // viewed by non-managers need the extra lookup, including replies by helpers.
+  const ownTicketMedia = db.prepare(`SELECT 1 FROM tickets t
+    WHERE t.channel_id = ? AND t.user_id = ? AND (
+      EXISTS (SELECT 1 FROM json_each(t.pictures) WHERE value = ?) OR
+      EXISTS (SELECT 1 FROM ticket_replies r, json_each(r.pictures) p
+        WHERE r.ticket_id = t.id AND p.value = ?)
+    ) LIMIT 1`);
+  function checkPictureAccess(req, picture) {
+    const { channel, group } = channelFor(req, picture.channel_id);
+    const userId = req.user.id;
+    if (!picture.attached) {
+      if (picture.user_id !== userId) fail(404, 'That picture is gone.');
+      return;
+    }
+    if (channel.kind === 'tickets' && ticketSettings(channel).private &&
+        !managesTickets(group, userId, channel) && !ownTicketMedia.get(channel.id, userId, picture.id, picture.id)) {
+      fail(404, 'That picture is gone.');
+    }
   }
   function ticketFor(req, { send = false } = {}) {
     const ticket = tq.one.get(req.user.id, req.params.ticketId);
