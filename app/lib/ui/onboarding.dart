@@ -303,9 +303,17 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
                       children: [
                         Flexible(
                           child: page > 0
-                              ? TextButton(onPressed: () => setState(() => page--), child: const Text('Back'))
+                              ? TextButton(
+                                  style: TextButton.styleFrom(foregroundColor: color),
+                                  onPressed: () => setState(() => page--),
+                                  child: const Text('Back'),
+                                )
                               : (!canClose
-                                    ? TextButton(onPressed: () => Navigator.pop(context), child: const Text('Later'))
+                                    ? TextButton(
+                                        style: TextButton.styleFrom(foregroundColor: color),
+                                        onPressed: () => Navigator.pop(context),
+                                        child: const Text('Later'),
+                                      )
                                     : const SizedBox()),
                         ),
                         const SizedBox(width: 8),
@@ -589,7 +597,8 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
         ),
       );
 
-  Widget _colors() => Padding(
+  Widget _colors() => Container(
+    width: double.infinity,
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
