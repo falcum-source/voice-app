@@ -2487,6 +2487,13 @@ const channelKinds = [
         'Only Destinova\'s admins can make one.',
     Icons.new_releases_outlined,
   ),
+  (
+    'guess',
+    'Guess the rank',
+    'People post a gameplay clip and the rank they were; everyone else watches and guesses it. Points and a '
+        'leaderboard. Only Destinova\'s admins can make one.',
+    Icons.military_tech_outlined,
+  ),
 ];
 
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
@@ -2530,7 +2537,7 @@ Future<void> addChannel(BuildContext context, AppState state, Group group, {Stri
                     ),
                     const SizedBox(height: 6),
                     for (final (id, name, about, icon) in channelKinds)
-                      if (id != 'updates' || state.admin)
+                      if ((id != 'updates' && id != 'guess') || state.admin)
                         ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -2584,7 +2591,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
             onTap: () => Navigator.pop(context, 'access'),
           ),
           // Slow mode: not for the audit log (nobody writes in it) nor a tickets channel (tickets, not messages).
-          if (channel.kind != 'audit' && channel.kind != 'tickets')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess')
             ListTile(
               leading: const Icon(Icons.timer_outlined),
               title: const Text('Slow mode'),
@@ -2595,7 +2602,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               onTap: () => Navigator.pop(context, 'slow'),
             ),
           // Links only: every message has to have a link (moderators can still write anything).
-          if (channel.kind != 'audit' && channel.kind != 'tickets')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess')
             SwitchListTile(
               secondary: const Icon(Icons.link),
               title: const Text('Links only'),

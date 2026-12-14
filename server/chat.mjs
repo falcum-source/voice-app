@@ -196,7 +196,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // only what's posted after they joined lights up.
     markGroupRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at)
       SELECT id, @me, n, @at FROM (SELECT c.id, MAX(COALESCE((SELECT MAX(seq) FROM messages m WHERE m.channel_id = c.id), 0),
-        COALESCE((SELECT MAX(number) FROM tickets t WHERE t.channel_id = c.id), 0)) AS n FROM channels c WHERE c.group_id = @group)
+        COALESCE((SELECT MAX(number) FROM tickets t WHERE t.channel_id = c.id), 0),
+        COALESCE((SELECT MAX(number) FROM guess_clips g WHERE g.channel_id = c.id), 0)) AS n FROM channels c WHERE c.group_id = @group)
       WHERE n > 0
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     // Unread: messages by others after the newest one you've seen (not deleted, not from someone you blocked).
@@ -211,7 +212,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       -- A tickets channel has no messages: tickets others opened since you last looked at its list are its unread.
       + (SELECT COUNT(*) FROM (SELECT 1 FROM tickets t WHERE c.kind = 'tickets' AND t.channel_id = c.id AND t.user_id != @me
         AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap)) AS n,
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap))
+      -- A guess-the-rank channel: clips others posted since you last looked.
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND g.user_id != @me
+        AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
       c.kind, c.ticket_settings
       FROM channels c WHERE c.group_id = @group`),
     // Drive the range scan from each channel and its read cursor. Otherwise
@@ -644,7 +649,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
     return list.filter(id => roles.has(id));
   }
-  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates'];
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
+  // Channels that hold something else than messages (tickets, guess-the-rank clips).
+  const NO_MESSAGES = { tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
   const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -872,7 +879,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const at = now();
     let changed = 0;
     for (const c of visibleChannels(groupId, userId)) {
-      const newest = c.kind === 'tickets' ? tq.newest.get(c.id).n : q.latestSeq.get(c.id).seq ?? 0;
+      const newest = c.kind === 'tickets' ? tq.newest.get(c.id).n : c.kind === 'guess' ? gq.newest.get(c.id).n : q.latestSeq.get(c.id).seq ?? 0;
       if (newest > (q.readSeq.get(c.id, userId)?.seq ?? 0)) {
         q.markRead.run(c.id, userId, newest, at);
         bump(c.id);
@@ -1009,11 +1016,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
       // Destinova's own update notes: only its admins choose which servers get them.
       if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
+      if (kind === 'guess' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make a guess-the-rank channel.');
       const id = randomUUID();
       const categoryId = categoryOf(group.id, req.body.categoryId);
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
       if (categoryId) q.setCategory.run(categoryId, id);
-      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel' }[kind];
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel', guess: 'guess-the-rank channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
       if (kind === 'updates') shareUpdate();
       groupChanged(group.id);
@@ -1125,7 +1133,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     app.post('/api/channels/:channelId/messages', auth, sendLimit, route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      if (NO_MESSAGES[channel.kind]) fail(400, `#${channel.name} ${NO_MESSAGES[channel.kind]}.`);
       // Check access first, then acknowledge a lost POST response without
       // consuming slow mode, attaching media or emitting notifications twice.
       const tag = typeof req.body.sendTag === 'string' && /^[a-f0-9]{32}$/.test(req.body.sendTag) ? req.body.sendTag : null;
@@ -1591,6 +1599,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     })));
 
     ticketRoutes(app, { auth, route, sendLimit });
+    guessRoutes(app, { auth, route, sendLimit });
     pollRoutes(app, { auth, route, sendLimit });
   }
 
@@ -1656,7 +1665,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.post('/api/channels/:channelId/polls', auth, sendLimit, route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       if (group.kind !== 'server') fail(400, 'Polls work in server channels only: this chat is end-to-end encrypted, and a poll wouldn’t be.');
-      if (channel.kind === 'tickets') fail(400, `#${channel.name} takes tickets, not messages: open a ticket instead.`);
+      if (NO_MESSAGES[channel.kind]) fail(400, `#${channel.name} ${NO_MESSAGES[channel.kind]}.`);
       mayWriteIn(group, req.user.id);
       const clean = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
       const question = clean(req.body?.question);
@@ -2115,6 +2124,170 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       });
       bump(ticket.channel_id);
       if (!mine) audit(group.id, req.user.id, `deleted ticket #${ticket.number} (“${ticket.title}”) in #${channel.name}`);
+    }));
+  }
+
+  // ---------- Guess-the-rank channels ----------
+  // A guess channel (kind 'guess'; only Destinova's admins make one) is a game: people post a gameplay clip and say
+  // which rank they were, kept hidden. Everyone else watches it and guesses the rank; once you've guessed (one guess,
+  // no changing it) you see the answer and how everyone guessed. Points: 3 for the exact rank, 1 for one off.
+  // Whoever can manage channels sets the list of ranks (lowest first) and words shown above the clips.
+  const DEFAULT_GUESS_RANKS = ['Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Master', 'Spec Ops', 'Elite Ops'];
+  const MAX_GUESS_RANKS = 20;
+  function guessSettings(channel) {
+    let saved = null;
+    try {
+      saved = JSON.parse(channel?.guess_settings ?? 'null');
+    } catch {}
+    if (!saved || typeof saved !== 'object') saved = {};
+    return {
+      ranks: Array.isArray(saved.ranks) && saved.ranks.length ? saved.ranks : DEFAULT_GUESS_RANKS,
+      intro: typeof saved.intro === 'string' ? saved.intro : '',
+    };
+  }
+  const gq = {
+    list: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
+        (SELECT rank FROM guess_guesses x WHERE x.clip_id = g.id AND x.user_id = @me) AS my_guess
+      FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.channel_id = @channel
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id)
+      ORDER BY g.number DESC LIMIT 500`),
+    one: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
+        (SELECT rank FROM guess_guesses x WHERE x.clip_id = g.id AND x.user_id = ?) AS my_guess
+      FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.id = ?`),
+    spread: db.prepare('SELECT rank, COUNT(*) AS n FROM guess_guesses WHERE clip_id = ? GROUP BY rank'),
+    next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM guess_clips WHERE channel_id = ?'),
+    newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ?'),
+    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+    guess: db.prepare('INSERT OR IGNORE INTO guess_guesses (clip_id, user_id, rank, created_at) VALUES (?, ?, ?, ?)'),
+    remove: db.prepare('DELETE FROM guess_clips WHERE id = ?'),
+    setSettings: db.prepare('UPDATE channels SET guess_settings = ? WHERE id = ?'),
+    // Everyone's points over the channel's clips: 3 for the exact rank, 1 for one off.
+    board: db.prepare(`SELECT x.user_id, u.username,
+        SUM(CASE WHEN x.rank = g.rank THEN 3 WHEN ABS(x.rank - g.rank) = 1 THEN 1 ELSE 0 END) AS points,
+        SUM(x.rank = g.rank) AS exact, COUNT(*) AS guesses
+      FROM guess_guesses x JOIN guess_clips g ON g.id = x.clip_id JOIN users u ON u.id = x.user_id
+      WHERE g.channel_id = ? GROUP BY x.user_id ORDER BY points DESC, exact DESC, guesses ASC LIMIT 50`),
+  };
+  // A clip as the app shows it. Its rank (the answer) and how everyone guessed only once you've guessed, or for your own.
+  function clipShape(row, settings, userId) {
+    const mine = row.user_id === userId;
+    const revealed = mine || row.my_guess != null;
+    let spread = null;
+    if (revealed) {
+      spread = settings.ranks.map(() => 0);
+      for (const { rank, n } of gq.spread.all(row.id)) if (rank >= 0 && rank < spread.length) spread[rank] = n;
+    }
+    return {
+      id: row.id, number: row.number, author: { id: row.user_id, username: row.username }, createdAt: row.created_at,
+      video: pictureShape(row.video), note: row.note, guesses: row.guesses ?? 0, mine,
+      ...(row.my_guess != null && { myGuess: row.my_guess }),
+      ...(revealed && { rank: row.rank, spread }),
+    };
+  }
+  function guessChannel(req, id, { send = false } = {}) {
+    const found = channelFor(req, id, { send });
+    if (found.channel.kind !== 'guess') fail(400, `#${found.channel.name} isn’t a guess-the-rank channel.`);
+    return found;
+  }
+  const managesGuesses = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
+  function clipFor(req, { send = false } = {}) {
+    const clip = gq.one.get(req.user.id, req.params.clipId);
+    if (!clip) fail(404, 'That clip is gone.');
+    return { clip, ...guessChannel(req, clip.channel_id, { send }) };
+  }
+  const rankIn = (settings, value) => {
+    const rank = Number(value);
+    if (!Number.isInteger(rank) || rank < 0 || rank >= settings.ranks.length) fail(400, 'Choose one of the ranks.');
+    return rank;
+  };
+
+  function guessRoutes(app, { auth, route, sendLimit }) {
+    // The channel's clips (newest first), the leaderboard, and what you may do.
+    app.get('/api/channels/:channelId/guess', auth, route(req => {
+      const { channel, group } = guessChannel(req, req.params.channelId);
+      const { send } = access(channel, group, req.user.id);
+      const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      const newest = gq.newest.get(channel.id).n;
+      if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
+      const settings = guessSettings(channel);
+      return {
+        clips: gq.list.all({ me: req.user.id, channel: channel.id }).map(c => clipShape(c, settings, req.user.id)),
+        board: gq.board.all(channel.id).map(r => ({
+          user: { id: r.user_id, username: r.username }, points: r.points, exact: r.exact, guesses: r.guesses,
+        })),
+        settings, seenUpTo, canPost: send, canManage: managesGuesses(group, req.user.id),
+        canSetUp: can(group, req.user.id, 'manage_channels'),
+      };
+    }));
+
+    // The ranks to choose from (lowest first) and the words above the clips (whoever can manage channels).
+    app.put('/api/channels/:channelId/guess-settings', auth, route(req => {
+      const { channel, group } = guessChannel(req, req.params.channelId);
+      allowedGroup(req, 'manage_channels', group.id);
+      const next = guessSettings(channel);
+      if (req.body?.ranks !== undefined) {
+        if (req.body.ranks === null) next.ranks = DEFAULT_GUESS_RANKS;
+        else {
+          if (!Array.isArray(req.body.ranks) || req.body.ranks.length < 2) fail(400, 'Add at least two ranks.');
+          if (req.body.ranks.length > MAX_GUESS_RANKS) fail(400, `Up to ${MAX_GUESS_RANKS} ranks.`);
+          next.ranks = req.body.ranks.map(r => text(r, { min: 1, max: 24, name: 'A rank’s name' }));
+        }
+      }
+      if (req.body?.intro !== undefined) {
+        next.intro = req.body.intro == null ? '' : longText(req.body.intro, { min: 0, max: 1000, name: 'The words above the clips' });
+      }
+      gq.setSettings.run(JSON.stringify(next), channel.id);
+      audit(group.id, req.user.id, `changed the ranks in #${channel.name}`);
+      bump(channel.id);
+      return { settings: next };
+    }));
+
+    // A clip to guess: { videoId (uploaded to this channel first), rank (index in the ranks), note? }.
+    app.post('/api/channels/:channelId/guess', auth, sendLimit, route(req => {
+      const { channel, group } = guessChannel(req, req.params.channelId, { send: true });
+      mayWriteIn(group, req.user.id);
+      const settings = guessSettings(channel);
+      const rank = rankIn(settings, req.body?.rank);
+      const video = String(req.body?.videoId ?? '');
+      const p = video && q.pictureInfo.get(video);
+      if (!p || p.channel_id !== channel.id || p.user_id !== req.user.id || p.attached || !p.video || p.enc || attachmentKind(video)) {
+        fail(404, 'The clip didn’t upload. Try adding it again.');
+      }
+      const note = req.body?.note == null ? '' : longText(req.body.note, { min: 0, max: 300, name: 'The note' });
+      const id = randomUUID();
+      const at = now();
+      transaction(() => {
+        gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at);
+        q.attachPicture.run(video);
+        q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
+      });
+      bump(channel.id);
+      groupChanged(group.id);
+      return { clip: clipShape(gq.one.get(req.user.id, id), settings, req.user.id) };
+    }));
+
+    // Your guess for a clip: { rank }. One each, not on your own clip; gives the clip with its answer.
+    app.put('/api/guess-clips/:clipId/guess', auth, sendLimit, route(req => {
+      const { clip, channel, group } = clipFor(req);
+      if (clip.user_id === req.user.id) fail(400, 'That’s your own clip.');
+      notMuted(group, req.user.id);
+      const settings = guessSettings(channel);
+      gq.guess.run(clip.id, req.user.id, rankIn(settings, req.body?.rank), now());
+      bump(channel.id);
+      return { clip: clipShape(gq.one.get(req.user.id, clip.id), settings, req.user.id) };
+    }));
+
+    app.delete('/api/guess-clips/:clipId', auth, route(req => {
+      const { clip, channel, group } = clipFor(req);
+      const mine = clip.user_id === req.user.id;
+      if (!mine && !managesGuesses(group, req.user.id)) fail(403, 'Only the person who posted it, or a moderator, can delete it.');
+      transaction(() => {
+        q.dropPicture.run(clip.video);
+        gq.remove.run(clip.id);
+      });
+      bump(channel.id);
+      if (!mine) audit(group.id, req.user.id, `deleted clip #${clip.number} in #${channel.name}`);
     }));
   }
 

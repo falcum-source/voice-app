@@ -912,6 +912,30 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'ticket_settings')) {
     db.exec('ALTER TABLE channels ADD COLUMN ticket_settings TEXT');
   }
+  // "Guess the rank" channels (kind 'guess', only Destinova's admins make them): people post a gameplay clip with the
+  // rank they were (kept hidden), and everyone else guesses it. Numbered per channel like tickets (for unread). `rank`
+  // is the index in the channel's list of ranks (guess_settings: JSON { ranks, intro }, NULL for the default ranks).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'guess_settings')) {
+    db.exec('ALTER TABLE channels ADD COLUMN guess_settings TEXT');
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS guess_clips (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    video TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS guess_clips_by_channel ON guess_clips (channel_id, number)');
+  db.exec(`CREATE TABLE IF NOT EXISTS guess_guesses (
+    clip_id TEXT NOT NULL REFERENCES guess_clips(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rank INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (clip_id, user_id)
+  )`);
   // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
