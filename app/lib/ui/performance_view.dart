@@ -228,6 +228,19 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
             ),
           ),
       ]),
+      if (state.voice.canTestSingleConnection)
+        SettingsSection('Voice connection', [
+          AppSwitchTile(
+            title: const Text('Use one WebRTC connection (trial)'),
+            subtitle: const Text('Send and receive on one connection to try joining faster. Applies on your next call.'),
+            value: state.voice.singleConnection,
+            onChanged: (value) async {
+              setState(() => state.voice.singleConnection = value);
+              final saved = await state.prefs.setBool('testSingleConnection', value);
+              if (mounted && !saved) _say('Couldn’t save the setting on this device.');
+            },
+          ),
+        ]),
       if (WebRtcLibrary.trials.isNotEmpty) _webrtcLibrary(),
       SettingsSection('Live graph', [
         Padding(
