@@ -26,7 +26,6 @@ import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.rtmp.RtmpStream
-import com.pedro.library.util.BitrateAdapter
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -43,7 +42,13 @@ class StreamService : Service(), ConnectChecker {
     private var stream: RtmpStream? = null
     private var scene: StreamScene? = null
     private var projection: MediaProjection? = null
-    private var adapter: BitrateAdapter? = null
+    // The video bitrate follows the connection, not the picture. The library's own adapter set it from the bitrate
+    // just measured, so a calm scene (a menu, a loading screen) pulled it down and the next busy one stayed blurry for
+    // up to a minute. Here it only goes down while the connection can't keep up, and back up 25% every 5 seconds.
+    private var rateMax = 0
+    private var rateNow = 0
+    private var rateSum = 0L
+    private var rateCount = 0
     private var connected = false
     private var stopping = false
     private var where = "Twitch"
@@ -124,12 +129,16 @@ class StreamService : Service(), ConnectChecker {
             s.setRecordController(recorder)
         }
         if (local) {
+            rateMax = 0
             s.startRecord(cacheDir.path, null, RecordController.Listener { })
             connected = true
             goForeground("Local capture")
             send(mapOf("state" to "local"))
         } else {
-            adapter = BitrateAdapter { bitrate -> s.setVideoBitrateOnFly(bitrate) }.apply { setMaxBitrate(size.third) }
+            rateMax = size.third
+            rateNow = size.third
+            rateSum = 0
+            rateCount = 0
             send(mapOf("state" to "connecting"))
             s.startStream(settings.url)
             replay?.let { s.startRecord(cacheDir.path, null, RecordController.Listener { }) }
@@ -259,7 +268,23 @@ class StreamService : Service(), ConnectChecker {
     override fun onNewBitrate(bitrate: Long) {
         main.post {
             val s = stream ?: return@post
-            adapter?.adaptBitrate(bitrate, s.getStreamClient().hasCongestion())
+            if (rateMax > 0) {
+                rateSum += bitrate
+                if (++rateCount >= 5) {
+                    val measured = (rateSum / rateCount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    rateSum = 0
+                    rateCount = 0
+                    val next = if (s.getStreamClient().hasCongestion()) {
+                        (minOf(rateNow, maxOf(measured, 1)) * 0.8).toInt().coerceAtLeast((rateMax * 0.15).toInt())
+                    } else {
+                        (rateNow * 1.25).toInt().coerceAtMost(rateMax)
+                    }
+                    if (next != rateNow) {
+                        rateNow = next
+                        s.setVideoBitrateOnFly(next)
+                    }
+                }
+            }
             send(mapOf("state" to "live", "bitrate" to bitrate))
         }
     }

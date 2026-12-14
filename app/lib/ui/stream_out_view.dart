@@ -36,6 +36,19 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   // Keep the editor mounted when the heartbeat changes only the bitrate or buffer count.
   late final wideEditor = StreamLayoutPanel(key: const ValueKey(false), scene: StreamOverlay.instance);
   late final verticalEditor = StreamLayoutPanel(key: const ValueKey(true), scene: StreamOverlay.portrait);
+  // Streaming both: the one being edited with the other's preview next to it.
+  late final wideBoth = StreamLayoutPanel(
+    key: const ValueKey('wide both'),
+    scene: StreamOverlay.instance,
+    beside: StreamOverlay.portrait,
+    onBeside: () => setState(() => editPortrait = true),
+  );
+  late final verticalBoth = StreamLayoutPanel(
+    key: const ValueKey('vertical both'),
+    scene: StreamOverlay.portrait,
+    beside: StreamOverlay.instance,
+    onBeside: () => setState(() => editPortrait = false),
+  );
   // Back from Android's "Display over other apps" page: whether the clip button may show now.
   AppLifecycleListener? resumed;
 
@@ -347,17 +360,6 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   onSelectionChanged: busy ? null : (values) => out.saveCaptureQuality(values.first, secondary: true),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Edit wide')),
-                    ButtonSegment(value: true, label: Text('Edit vertical')),
-                  ],
-                  selected: {portrait},
-                  onSelectionChanged: (values) => setState(() => editPortrait = values.first),
-                ),
-              ),
             ] else if (out.canChooseLayout)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -369,7 +371,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               ),
             Padding(
               padding: const EdgeInsets.all(12),
-              child: portrait ? verticalEditor : wideEditor,
+              child: out.dual ? (portrait ? verticalBoth : wideBoth) : (portrait ? verticalEditor : wideEditor),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

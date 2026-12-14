@@ -167,6 +167,46 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+/// The open chat beside the channels (PC/tablet). The page around it is built again for everything the app hears
+/// (a poll, someone's status, anything in a call); the chat and each message on screen were laid out again with it.
+/// This keeps the chat as it is until something it shows from the app's state has changed. The chat listens to its
+/// own messages itself, and so do its title, buttons and call panel (as on a phone, where nothing above the chat
+/// rebuilds it either).
+class _HeldChat extends StatefulWidget {
+  const _HeldChat(this.state, {super.key});
+  final AppState state;
+
+  @override
+  State<_HeldChat> createState() => _HeldChatState();
+}
+
+class _HeldChatState extends State<_HeldChat> {
+  Widget? _kept;
+  List<Object?> _from = const [];
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    final chat = s.chat;
+    if (chat == null) return _kept ?? const SizedBox.shrink(); // on its way out
+    final from = <Object?>[
+      chat,
+      chat.isServer ? s.group : null,
+      chat.isServer ? null : s.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
+      s.openRequest,
+      s.openRestricted,
+      s.user,
+      s.admin,
+      s.myEmojis,
+      namesTurn,
+    ];
+    final kept = _kept;
+    if (kept != null && listEquals(from, _from)) return kept;
+    _from = from;
+    return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+  }
+}
+
 /// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window. The
 /// channels / DMs column can be dragged wider or narrower at its right edge ([AppState.channelsWidth]), keeping room
 /// for the chat.
@@ -251,14 +291,14 @@ class _WideLayout extends StatelessWidget {
     );
     final content = state.showFriends
         ? (state.chat != null
-              ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
+              ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
               : state.starting
               ? const LoadingMessages()
               : FriendsView(state))
         : group == null
         ? _belowStatusBar(state.starting ? const LoadingMessages() : const NoGroupView())
         : state.chat != null
-        ? ChatView(state, state.chat!, key: ValueKey(state.chat!.channelId))
+        ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
         : inThisGroup
         ? SafeArea(left: false, right: false, child: VoiceView(state))
         : _belowStatusBar(MembersView(state, group));

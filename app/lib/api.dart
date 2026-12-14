@@ -13,6 +13,7 @@ import 'e2ee.dart';
 import 'guess.dart';
 import 'message_outbox.dart';
 import 'perf_context.dart';
+import 'picture_cache.dart';
 import 'pictures.dart';
 import 'video_poster.dart';
 import 'upload_session.dart';
@@ -469,15 +470,23 @@ String? _learnName(Map json) {
   if (username is! String) return null;
   final font = json['nameFont'];
   if (font is String && font.isNotEmpty) {
+    if (_nameFonts[username] != font) namesTurn++;
     _nameFonts[username] = font;
-  } else {
-    _nameFonts.remove(username);
+  } else if (_nameFonts.remove(username) != null) {
+    namesTurn++;
   }
   final shown = json['displayName'];
-  if (shown is String && shown.isNotEmpty) return _displayNames[username] = shown;
-  _displayNames.remove(username);
+  if (shown is String && shown.isNotEmpty) {
+    if (_displayNames[username] != shown) namesTurn++;
+    return _displayNames[username] = shown;
+  }
+  if (_displayNames.remove(username) != null) namesTurn++;
   return null;
 }
+
+/// Goes up each time someone's display name or name font really changed: what shows names without listening for
+/// them (the chat beside the channels on a PC) is built again only then.
+int namesTurn = 0;
 
 /// Goes through an answer from the server for everyone it names (see _learnName).
 void learnNames(Object? json) {
@@ -2386,6 +2395,7 @@ class Api {
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
     void Function(String)? onText,
+    bool closeGiven = false,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token;
@@ -2413,16 +2423,30 @@ class Api {
     late http.Response response;
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
-    final own = client == null ? http.Client() : null;
+    // Reading (the polls every few seconds, opening a chat) goes over a connection kept from the last request when
+    // that was moments ago: a connection of its own for each meant a new handshake with the server every time.
+    final kept = client == null && method == 'GET' ? _keptConnection() : null;
+    final own = client == null && kept == null ? http.Client() : null;
     final took = Stopwatch()..start();
     try {
-      final sending = (client ?? own!).send(request);
+      final sending = (client ?? kept?.client ?? own!).send(request);
       response = await (() async => http.Response.fromStream(await sending))().timeout(timeout);
       PerfContextCollector.instance.request(path, took.elapsedMilliseconds, response.bodyBytes.length);
-    } catch (_) {
+    } catch (e) {
+      if (kept != null) {
+        // Not used again after anything went wrong on it. A kept connection the server or the network had already
+        // dropped fails at once: asked once more over a new one, as before (reading twice changes nothing).
+        kept.retire();
+        if (identical(_kept, kept)) _kept = null;
+        if (e is! TimeoutException && kept.usedBefore) {
+          return _send(method, path, body, timeout, http.Client(), onText, true);
+        }
+      }
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     } finally {
       own?.close();
+      if (closeGiven) client?.close();
+      kept?.done();
     }
     Map<String, dynamic> json = {};
     try {
@@ -2454,11 +2478,36 @@ class Api {
     return json;
   }
 
+  // ---------- Kept connection ----------
+  _KeptConnection? _kept;
+
+  /// The connection to read over, or null for one of its own as before: on the website (the browser keeps its own),
+  /// and until this network is known not to cut connections after a few KB (see Pieces: a kept one would hang there).
+  /// One that wasn't used for a while isn't trusted (the phone slept, the network changed): a new one takes its place.
+  _KeptConnection? _keptConnection() {
+    if (kIsWeb || !_wholeNetworks.contains(_base)) return null;
+    final now = DateTime.now();
+    var kept = _kept;
+    if (kept != null && now.difference(kept.lastUsed).abs() > const Duration(seconds: 10)) {
+      kept.retire();
+      kept = null;
+    }
+    kept ??= _kept = _KeptConnection();
+    kept.use(now);
+    return kept;
+  }
+
   // ---------- Pieces ----------
   // Some networks cut a connection to the server after its first few KB (Russia does this to many foreign servers):
   // small requests work there, but pictures, videos and uploads hang. On such a network they go in pieces of a few KB,
   // each over a new connection (see the server's pieces.mjs). Found once per server by a test download.
   static final Map<String, Future<bool>> _cutNetworks = {};
+  /// Servers whose test download came whole on this network.
+  static final Set<String> _wholeNetworks = {};
+
+  @visibleForTesting
+  static void wholeNetworkForTest(String base, {bool whole = true}) =>
+      whole ? _wholeNetworks.add(base) : _wholeNetworks.remove(base);
   static const _piece = 8000;
   static const _piecesAtOnce = 6;
 
@@ -2471,6 +2520,7 @@ class Api {
     final uri = Uri.parse('$base/api/probe');
     try {
       await _fresh('GET', uri, const {}, null, timeout: const Duration(seconds: 10), tries: 1);
+      _wholeNetworks.add(base);
       return false; // came whole (or a server from before, without the test download)
     } catch (_) {}
     try {
@@ -3929,7 +3979,8 @@ class Api {
   Future<String?> videoLink(String id) async {
     if (await _inPieces) return null; // the player's own requests would hang there: downloaded in pieces instead
     try {
-      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20));
+      // On the pictures' kept connection: a new one (a full secure handshake) before the player can even start.
+      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20), _pictureClient);
       final url = json['url'];
       return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
     } catch (_) {
@@ -3969,6 +4020,7 @@ class Api {
       '/api/links/preview?url=${Uri.encodeQueryComponent(url)}',
       null,
       const Duration(seconds: 20),
+      _pictureClient, // the card's picture comes over the same kept connection right after
     );
     final card = json['preview'];
     return card is Map<String, dynamic> ? LinkPreview.fromJson(card) : null;
@@ -3977,12 +4029,25 @@ class Api {
   /// A picture of a link card, fetched through the server ([path] comes with the card).
   Future<Uint8List?> linkImage(String path) => _bytes('GET', path);
 
+  /// Pictures up to this size are kept on the device (picture_cache.dart), so they show at once the next time the
+  /// app is opened instead of downloading again. As they came from the server: one from an encrypted chat stays
+  /// scrambled on disk. A picture never changes once sent, so a kept one is always right. Videos have their own
+  /// (video_source.dart).
+  static const _keptPictureBytes = 8 << 20;
+
   Future<Uint8List?> picture(ChatPicture picture) async {
-    final bytes = await _bytes(
-      'GET',
-      '/api/pictures/${picture.id}',
-      timeout: Duration(minutes: picture.video ? 10 : 1),
-    );
+    final server = baseUrl, key = 'chat:${picture.id}';
+    var bytes = picture.video ? null : (await cachedPicture(server, key, chat: true))?.$1;
+    if (bytes == null) {
+      bytes = await _bytes(
+        'GET',
+        '/api/pictures/${picture.id}',
+        timeout: Duration(minutes: picture.video ? 10 : 1),
+      );
+      if (bytes != null && !picture.video && bytes.length <= _keptPictureBytes && token != null) {
+        unawaited(cachePicture(server, key, bytes, chat: true));
+      }
+    }
     final (chatId, enc) = (picture.chatId, picture.enc);
     if (bytes == null || chatId == null || enc == null) return bytes;
     return e2ee.openPicture(chatId, enc, bytes);
@@ -4918,4 +4983,33 @@ class Gif {
     json['url'] as String,
     json['preview'] as String,
   );
+}
+
+/// A connection several requests share (see Api._keptConnection). Closed once it's retired and the last request on it
+/// has ended: closing it earlier would cut the others off.
+class _KeptConnection {
+  final http.Client client = http.Client();
+  DateTime lastUsed = DateTime.now();
+  int _users = 0;
+  int _uses = 0;
+  bool _retired = false;
+
+  /// Whether an earlier request went over it (so a failure may be the old connection's, not the network's).
+  bool get usedBefore => _uses > 1;
+
+  void use(DateTime now) {
+    lastUsed = now;
+    _users++;
+    _uses++;
+  }
+
+  void done() {
+    if (_users > 0) _users--;
+    if (_retired && _users == 0) client.close();
+  }
+
+  void retire() {
+    _retired = true;
+    if (_users == 0) client.close();
+  }
 }

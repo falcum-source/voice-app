@@ -10,6 +10,7 @@ import '../main.dart' show AppScope;
 import 'dialogs.dart' show askText, confirm;
 import 'link_card.dart' show LinkPicture;
 import 'theme.dart';
+import 'window_active.dart';
 
 /// Whether [text] is only a GIPHY GIF's link (sent from the picker): the chat shows the GIF, not the link.
 bool isGifLink(String text) => _gifLink.hasMatch(text.trim());
@@ -651,10 +652,14 @@ class _GifPickerState extends State<_GifPicker> {
                                   // GIPHY's straight from GIPHY; any other GIF through the server.
                                   child: gif.preview.startsWith('/')
                                       ? LinkPicture(api: widget.api, path: gif.preview)
-                                      : Image.network(
-                                          gif.preview,
-                                          fit: BoxFit.cover,
-                                          errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+                                      // Moves only while the app is the window in use: a picker left open kept the
+                                      // app drawing behind another window.
+                                      : WhileActive(
+                                          child: Image.network(
+                                            gif.preview,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+                                          ),
                                         ),
                                 ),
                                 Positioned(

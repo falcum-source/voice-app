@@ -91,16 +91,19 @@ class _ProfileBannerState extends State<ProfileBanner> {
             : LayoutBuilder(
                 // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). Moves only while
                 // the app is the window you're using.
+                // On a layer of its own, at a width rounded up to a step of 32 (see ServerBanner).
                 builder: (context, constraints) => WhileActive(
-                  child: Image.memory(
-                    picture,
-                    cacheWidth: constraints.maxWidth.isFinite
-                        ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context)).ceil()
-                        : null,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.medium,
-                    errorBuilder: (_, _, _) => const SizedBox(),
+                  child: RepaintBoundary(
+                    child: Image.memory(
+                      picture,
+                      cacheWidth: constraints.maxWidth.isFinite
+                          ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context) / 32).ceil() * 32
+                          : null,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => const SizedBox(),
+                    ),
                   ),
                 ),
               ),

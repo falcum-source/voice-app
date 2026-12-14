@@ -433,15 +433,26 @@ class MicProcessing {
   // headset's microphone chosen in game audio mode, which uses Apple's call processing too (audio_mode.dart).
   bool get _engineNoise => noiseSuppression && !(isIOS && (!iphoneGameAudio.value || iphoneBluetoothMic));
 
-  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => AudioCaptureOptions(
-    deviceId: deviceId,
-    noiseSuppression: _engineNoise && filter == null,
-    echoCancellation: echoCancellation,
-    autoGainControl: iphoneFix('appleGain'),
-    highPassFilter: _engineNoise,
-    typingNoiseDetection: _engineNoise && filter == null,
-    processor: filter,
-  );
+  // The website: [WebMicOptions], which keeps these settings when a microphone is picked in Settings.
+  AudioCaptureOptions captureOptions({String? deviceId, NoiseFilter? filter}) => kIsWeb
+      ? WebMicOptions(
+          deviceId: deviceId,
+          noiseSuppression: _engineNoise && filter == null,
+          echoCancellation: echoCancellation,
+          autoGainControl: iphoneFix('appleGain'),
+          highPassFilter: _engineNoise,
+          typingNoiseDetection: _engineNoise && filter == null,
+          processor: filter,
+        )
+      : AudioCaptureOptions(
+          deviceId: deviceId,
+          noiseSuppression: _engineNoise && filter == null,
+          echoCancellation: echoCancellation,
+          autoGainControl: iphoneFix('appleGain'),
+          highPassFilter: _engineNoise,
+          typingNoiseDetection: _engineNoise && filter == null,
+          processor: filter,
+        );
 
   // ignore: experimental_member_use
   AudioProcessingOptions get processingOptions => AudioProcessingOptions(
@@ -449,6 +460,81 @@ class MicProcessing {
     echoCancellation: echoCancellation,
     autoGainControl: iphoneFix('appleGain'),
     highPassFilter: _engineNoise,
+  );
+}
+
+/// The website's microphone settings. With a microphone picked in Settings, the voice library asks the browser for
+/// that device only and leaves the clean-up settings out (a browser takes no "optional" list next to a device), so
+/// the browser turned its own noise suppression, automatic volume and echo cancelling back on: under the app's own
+/// noise removal that pumped and hissed, and echo cancelling stayed on with headphones. Here they're asked for as
+/// plain wishes beside the device, which every browser takes (one it doesn't know is ignored).
+/// Every microphone track on the website uses this class: the library refuses to restart a track with settings of
+/// another class, and changes them through [copyWith].
+class WebMicOptions extends AudioCaptureOptions {
+  const WebMicOptions({
+    super.deviceId,
+    super.noiseSuppression,
+    super.echoCancellation,
+    super.autoGainControl,
+    super.highPassFilter,
+    super.echoCancellationMode,
+    super.noiseSuppressionMode,
+    super.autoGainControlMode,
+    super.highPassFilterMode,
+    super.voiceIsolation,
+    super.typingNoiseDetection,
+    super.stopAudioCaptureOnMute,
+    super.processor,
+  });
+
+  @override
+  Map<String, dynamic> toMediaConstraintsMap() {
+    final map = super.toMediaConstraintsMap();
+    if (map.containsKey('optional')) return map;
+    return {
+      ...map,
+      'echoCancellation': echoCancellation,
+      'noiseSuppression': noiseSuppression,
+      'autoGainControl': autoGainControl,
+      'voiceIsolation': noiseSuppression,
+    };
+  }
+
+  @override
+  WebMicOptions copyWith({
+    String? deviceId,
+    bool? noiseSuppression,
+    bool? echoCancellation,
+    bool? autoGainControl,
+    bool? highPassFilter,
+    // ignore: experimental_member_use
+    AudioProcessingMode? echoCancellationMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? noiseSuppressionMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? autoGainControlMode,
+    // ignore: experimental_member_use
+    AudioProcessingMode? highPassFilterMode,
+    // ignore: experimental_member_use
+    AudioProcessingOptions? processing,
+    bool? voiceIsolation,
+    bool? typingNoiseDetection,
+    bool? stopAudioCaptureOnMute,
+    TrackProcessor<AudioProcessorOptions>? processor,
+  }) => WebMicOptions(
+    deviceId: deviceId ?? this.deviceId,
+    noiseSuppression: processing?.noiseSuppression ?? noiseSuppression ?? this.noiseSuppression,
+    echoCancellation: processing?.echoCancellation ?? echoCancellation ?? this.echoCancellation,
+    autoGainControl: processing?.autoGainControl ?? autoGainControl ?? this.autoGainControl,
+    highPassFilter: processing?.highPassFilter ?? highPassFilter ?? this.highPassFilter,
+    echoCancellationMode: processing?.echoCancellationMode ?? echoCancellationMode ?? this.echoCancellationMode,
+    noiseSuppressionMode: processing?.noiseSuppressionMode ?? noiseSuppressionMode ?? this.noiseSuppressionMode,
+    autoGainControlMode: processing?.autoGainControlMode ?? autoGainControlMode ?? this.autoGainControlMode,
+    highPassFilterMode: processing?.highPassFilterMode ?? highPassFilterMode ?? this.highPassFilterMode,
+    voiceIsolation: voiceIsolation ?? this.voiceIsolation,
+    typingNoiseDetection: typingNoiseDetection ?? this.typingNoiseDetection,
+    stopAudioCaptureOnMute: stopAudioCaptureOnMute ?? this.stopAudioCaptureOnMute,
+    processor: processor ?? this.processor,
   );
 }
 
@@ -1681,10 +1767,18 @@ class VoiceController extends ChangeNotifier {
     try {
       final caps = await rtc.getRtpReceiverCapabilities('video');
       const notCodecs = {'rtx', 'red', 'ulpfec', 'flexfec-03'};
+      // An Android phone whose chip has no AV1 decoder would decode an AV1 stream on its processor, as the iPhone
+      // did (most of a core at 1440p): it doesn't ask for AV1 either. Not known (an older app shell): as before.
+      var softAv1 = _iPhone;
+      if (isAndroid) {
+        try {
+          softAv1 = await const MethodChannel('destinova/device').invokeMethod<bool>('hardwareAv1') == false;
+        } catch (_) {}
+      }
       _plays = {
         for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
           if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
-      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(_iPhone && c == 'av1')).toList()..sort();
+      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(softAv1 && c == 'av1')).toList()..sort();
     } catch (e) {
       debugPrint('Video codecs played: $e');
       _plays = const [];
@@ -4861,12 +4955,17 @@ class VoiceController extends ChangeNotifier {
         final track = publication.track;
         if (track == null) continue;
         // A stream's sound plays only while you watch it (see [_applyListening]).
-        final own = publication.source == TrackSource.screenShareAudio
+        final stream = publication.source == TrackSource.screenShareAudio;
+        final own = stream
             ? (streamMuted(person.identity) || !_watching.contains(person.identity)
                   ? 0.0
                   : streamVolumeOf(person.identity))
             : volumeOf(person.identity);
-        unawaited(setTrackVolume(track, own * all).catchError((Object e) => debugPrint('Volume: $e')));
+        // "Voice volume" above 100% (160% to start with on a phone) is for voices. A stream's sound is a game or
+        // music already at full level: boosted, its loud parts were cut off flat (distortion). It still follows the
+        // slider down, and has its own slider.
+        final overall = stream ? min(all, 1.0) : all;
+        unawaited(setTrackVolume(track, own * overall).catchError((Object e) => debugPrint('Volume: $e')));
       }
     }
   }
