@@ -6,7 +6,6 @@
 // It also streams to Twitch, YouTube or another RTMP server (StreamOut below), when the app asked for that just before
 // the sheet opened (Settings → Stream to Twitch or YouTube): then nothing goes to the app or the call.
 
-import Accelerate
 import AVFoundation
 import CoreImage
 import ImageIO
@@ -1318,7 +1317,6 @@ final class StreamOut: NSObject {
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
                                        StreamAlerts(config: $0, container: container, width: width, height: height)
                                    },
-                                   visualizer: map["visualizer"] as? [String: Any],
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
                                        CameraInset(config: $0, canvas: CGSize(width: width, height: height), registry: &cameras)
                                    }, screen: StreamPicture.rect(map["screenRect"]), bufferLimit: map["limitCaptureBuffers"] as? Bool == true ? 4 : 8),
@@ -1329,7 +1327,6 @@ final class StreamOut: NSObject {
                 let scene = StreamPicture(width: profile.width, height: profile.height, motionFilter: false,
                     fit: map["verticalFit"] as? String ?? "bars",
                     overlay: layer("verticalOverlay"), badge: layer("verticalBadge"), alerts: nil,
-                    visualizer: map["verticalVisualizer"] as? [String: Any],
                     cameras: (map["verticalCameras"] as? [[String: Any]] ?? []).compactMap {
                         CameraInset(config: $0, canvas: CGSize(width: profile.width, height: profile.height), registry: &cameras)
                     }, screen: StreamPicture.rect(map["verticalScreenRect"]), bufferLimit: 3)
@@ -1502,7 +1499,6 @@ final class StreamOut: NSObject {
             vertical?.append(&frame)
         case .audioApp:
             let mixed = voice.mixed(into: sampleBuffer, alert: picture.alerts?.sound) ?? sampleBuffer
-            AudioBands.shared.feed(mixed)
             replay?.append(mixed, video: false)
             vertical?.output.live?.append(mixed, video: false)
             if !local { stream.append(mixed) }
@@ -1747,8 +1743,6 @@ final class StreamPicture {
     private var overlay: CIImage?
     private let badge: CIImage?
     let alerts: StreamAlerts?
-    /// An audio visualiser source (StreamVisualizer), drawn over the layout.
-    private let visualizer: StreamVisualizer?
     /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
     private(set) var cameras: [CameraInset]
     /// Where the screen goes (a source in the app's scene), in pixels from the top left: nil fills the picture, an
@@ -1779,8 +1773,7 @@ final class StreamPicture {
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
     init(width: Int, height: Int, motionFilter: Bool, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
-         visualizer: [String: Any]? = nil, cameras: [CameraInset] = [], screen: CGRect? = nil, bufferLimit: Int = 8) {
-        self.visualizer = visualizer.flatMap { StreamVisualizer(config: $0, height: height) }
+         cameras: [CameraInset] = [], screen: CGRect? = nil, bufferLimit: Int = 8) {
         self.screen = screen
         poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: bufferLimit] as CFDictionary
         size = CGSize(width: width, height: height)
@@ -2098,7 +2091,6 @@ final class StreamPicture {
         }
         if let overlay = currentOverlay { picture = overlay.composited(over: picture) }
         let now = sample.time
-        if let bars = visualizer?.layer(at: now) { picture = bars.composited(over: picture) }
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
         if let badge = badge, let t = StreamPicture.badgeTime(at: elapsed) {
@@ -2779,9 +2771,9 @@ private func streamBox(_ value: Any?, height: Int) -> CGRect? {
     return CGRect(x: r[0].intValue, y: height - r[1].intValue - r[3].intValue, width: r[2].intValue, height: r[3].intValue)
 }
 
-private func streamLayer(in box: CGRect, limit: CGFloat = 960, draw: (CGContext, CGSize) -> Void) -> CIImage? {
+private func streamLayer(in box: CGRect, draw: (CGContext, CGSize) -> Void) -> CIImage? {
     // Limit temporary allocations on high resolution streams.
-    let scale = min(1, limit / max(box.width, box.height))
+    let scale = min(1, 960 / max(box.width, box.height))
     let size = CGSize(width: ceil(box.width * scale), height: ceil(box.height * scale))
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
@@ -2789,189 +2781,6 @@ private func streamLayer(in box: CGRect, limit: CGFloat = 960, draw: (CGContext,
     guard let cg = image.cgImage else { return nil }
     return CIImage(cgImage: cg, options: [.colorSpace: NSNull()]).transformed(by:
         CGAffineTransform(translationX: box.minX, y: box.minY).scaledBy(x: box.width / size.width, y: box.height / size.height))
-}
-
-/// How loud each part of the stream's sound is (bass on the left, treble on the right), for the audio visualiser:
-/// 32 bands from a 1024-point FFT of what the stream sends (the phone's sound and your voice). Only works while a
-/// visualiser is on the stream ([active]); otherwise feeding it costs nothing.
-final class AudioBands {
-    static let shared = AudioBands()
-    static let count = 32
-    private static let size = 1024
-    private let lock = NSLock()
-    private var levels = [Float](repeating: 0, count: AudioBands.count)
-    private var updated = 0.0
-    private var active = false
-    private var setup: FFTSetup?
-    private var window = [Float](repeating: 0, count: AudioBands.size)
-    private var recent = [Float](repeating: 0, count: AudioBands.size)
-    private var filled = 0
-    private var rate = 48000.0
-    private var edges: [Int] = []
-
-    func activate() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !active else { return }
-        active = true
-        setup = vDSP_create_fftsetup(vDSP_Length(10), FFTRadix(kFFTRadix2))
-        vDSP_hann_window(&window, vDSP_Length(AudioBands.size), Int32(vDSP_HANN_NORM))
-    }
-
-    /// The levels now (0...1 each), and when they were last measured (the system uptime).
-    func current() -> ([Float], Double) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (levels, updated)
-    }
-
-    /// Takes the stream's sound (the 16-bit stereo buffers StreamVoice.mixed makes; others are skipped).
-    func feed(_ sampleBuffer: CMSampleBuffer) {
-        guard active, let setup,
-              let description = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
-              format.mFormatID == kAudioFormatLinearPCM, format.mBitsPerChannel == 16, format.mChannelsPerFrame == 2,
-              format.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0,
-              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-        var length = 0
-        var pointer: UnsafeMutablePointer<Int8>?
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length, totalLengthOut: nil,
-                                          dataPointerOut: &pointer) == kCMBlockBufferNoErr, let pointer else { return }
-        let frames = min(CMSampleBufferGetNumSamples(sampleBuffer), length / 4)
-        guard frames > 0 else { return }
-        if format.mSampleRate != rate || edges.isEmpty {
-            rate = format.mSampleRate
-            // Log-spaced band edges (FFT bins) from 50 Hz to 14 kHz, each band at least one bin wide.
-            let bin = rate / Double(AudioBands.size)
-            edges = (0...AudioBands.count).map { i in
-                Int((50 * pow(14000.0 / 50, Double(i) / Double(AudioBands.count))) / bin)
-            }
-            for i in 1..<edges.count where edges[i] <= edges[i - 1] { edges[i] = edges[i - 1] + 1 }
-            edges = edges.map { min($0, AudioBands.size / 2 - 1) }
-        }
-        // The newest 1024 samples, as mono from -1 to 1.
-        let samples = UnsafeRawPointer(pointer).assumingMemoryBound(to: Int16.self)
-        let take = min(frames, AudioBands.size)
-        let keep = AudioBands.size - take
-        if keep > 0 {
-            recent.withUnsafeMutableBufferPointer { buffer in
-                guard let base = buffer.baseAddress else { return }
-                memmove(base, base + take, keep * MemoryLayout<Float>.size)
-            }
-        }
-        let from = frames - take
-        for i in 0..<take {
-            recent[keep + i] = (Float(samples[(from + i) * 2]) + Float(samples[(from + i) * 2 + 1])) / 65536
-        }
-        filled = min(AudioBands.size, filled + take)
-        guard filled == AudioBands.size else { return }
-        var windowed = [Float](repeating: 0, count: AudioBands.size)
-        vDSP_vmul(recent, 1, window, 1, &windowed, 1, vDSP_Length(AudioBands.size))
-        var real = [Float](repeating: 0, count: AudioBands.size / 2)
-        var imaginary = [Float](repeating: 0, count: AudioBands.size / 2)
-        var power = [Float](repeating: 0, count: AudioBands.size / 2)
-        real.withUnsafeMutableBufferPointer { r in
-            imaginary.withUnsafeMutableBufferPointer { im in
-                var split = DSPSplitComplex(realp: r.baseAddress!, imagp: im.baseAddress!)
-                windowed.withUnsafeBytes {
-                    vDSP_ctoz($0.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, vDSP_Length(AudioBands.size / 2))
-                }
-                vDSP_fft_zrip(setup, &split, 1, vDSP_Length(10), FFTDirection(FFT_FORWARD))
-                vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(AudioBands.size / 2))
-            }
-        }
-        // Each band's loudest bin, in decibels against a full-scale sine (about N² with zrip's scaling), mapped so
-        // quiet sound sits low and loud music reaches the top.
-        let full = Float(AudioBands.size * AudioBands.size)
-        var next = [Float](repeating: 0, count: AudioBands.count)
-        for b in 0..<AudioBands.count {
-            let lo = max(1, edges[b]), hi = max(lo + 1, edges[b + 1])
-            var peak: Float = 0
-            for k in lo..<min(hi, power.count) { peak = max(peak, power[k]) }
-            let db = 10 * log10(max(peak / full, 1e-12))
-            next[b] = max(0, min(1, (db + 62) / 52))
-        }
-        lock.lock()
-        levels = next
-        updated = ProcessInfo.processInfo.systemUptime
-        lock.unlock()
-    }
-}
-
-/// An audio visualiser on the stream (a source in the app's layout: lib/stream_overlay.dart, its look like
-/// lib/ui/stream_visualizer.dart): 32 bars, a wave or a ring that move with the stream's sound. Redrawn at most 30 times
-/// a second, small (at most 640 pixels wide), and not at all while the sound doesn't change.
-final class StreamVisualizer {
-    private let box: CGRect
-    private let style: String
-    private let color: UIColor
-    private var shown = [Float](repeating: 0, count: AudioBands.count)
-    private var lastDraw = -1.0
-    private var image: CIImage?
-
-    init?(config: [String: Any], height: Int) {
-        guard let box = streamBox(config["rect"], height: height) else { return nil }
-        self.box = box
-        style = config["style"] as? String ?? "Bars"
-        let c = (config["color"] as? NSNumber)?.uint32Value ?? 0xFFC9F569
-        color = UIColor(red: CGFloat((c >> 16) & 0xFF) / 255, green: CGFloat((c >> 8) & 0xFF) / 255,
-                        blue: CGFloat(c & 0xFF) / 255, alpha: CGFloat((c >> 24) & 0xFF) / 255)
-        AudioBands.shared.activate()
-    }
-
-    func layer(at time: Double) -> CIImage? {
-        guard time.isFinite else { return image }
-        let dt = lastDraw < 0 ? 1.0 / 30 : time - lastDraw
-        if dt >= 0, dt < 1 / 30.5, image != nil { return image }
-        let (levels, updated) = AudioBands.shared.current()
-        // Silent (nothing new for a while) falls back down.
-        let fresh = ProcessInfo.processInfo.systemUptime - updated < 0.25
-        var moving = false
-        for i in 0..<shown.count {
-            let target = fresh ? levels[i] : 0
-            let before = shown[i]
-            // Up fast, down smoothly.
-            shown[i] = target > before ? before + (target - before) * 0.65 : max(target, before - Float(max(0, dt)) * 1.6)
-            if abs(shown[i] - before) > 0.002 { moving = true }
-        }
-        lastDraw = time
-        if !moving, image != nil { return image }
-        let levelsNow = shown
-        let ink = color
-        let style = style
-        image = streamLayer(in: box, limit: 640) { ctx, size in
-            let count = levelsNow.count
-            let step = size.width / CGFloat(count)
-            let mid = CGPoint(x: size.width / 2, y: size.height / 2)
-            ctx.setStrokeColor(ink.cgColor)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.setLineWidth(max(1, min(step * 0.6, size.height * 0.055)))
-            let path = CGMutablePath()
-            for i in 0..<count {
-                let level = CGFloat(levelsNow[i])
-                let x = step * (CGFloat(i) + 0.5)
-                let amplitude = size.height * (0.02 + level * 0.43)
-                switch style {
-                case "Ring":
-                    let angle = CGFloat(i) * .pi / 16
-                    let radius = min(size.width, size.height) * 0.5
-                    func point(_ r: CGFloat) -> CGPoint { CGPoint(x: mid.x + cos(angle) * radius * r, y: mid.y + sin(angle) * radius * r) }
-                    path.move(to: point(0.52))
-                    path.addLine(to: point(0.56 + level * 0.38))
-                case "Wave":
-                    let y = mid.y + (i.isMultiple(of: 2) ? amplitude : -amplitude)
-                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
-                default:
-                    path.move(to: CGPoint(x: x, y: mid.y - amplitude))
-                    path.addLine(to: CGPoint(x: x, y: mid.y + amplitude))
-                }
-            }
-            ctx.addPath(path)
-            ctx.strokePath()
-        }
-        return image
-    }
 }
 
 /// Alert audio is mixed into ReplayKit's samples, never played through the phone speaker.

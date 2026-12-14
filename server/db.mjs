@@ -629,6 +629,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'show_channels')) {
     db.exec('ALTER TABLE users ADD COLUMN show_channels INTEGER NOT NULL DEFAULT 1');
   }
+  // A linked Spotify account, for "Listening on Spotify" (see spotify.mjs): its refresh token (encrypted), the
+  // account's name, and whether what's playing shows (1: yes, their choice).
+  for (const [column, type] of [['spotify_token', 'TEXT'], ['spotify_name', 'TEXT'], ['show_spotify', 'INTEGER NOT NULL DEFAULT 1']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
   // Talking streaks (see streaks.mjs): how many days in a row they've talked, up to streak_last ('YYYY-MM-DD',
   // Belgian time; NULL: never).
   for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {

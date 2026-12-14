@@ -860,6 +860,7 @@ class VoiceController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
+      if (canTestSingleConnection) singleConnection = prefs.getBool('testSingleConnection') ?? false;
       if (_testApp) testCodec = ScreenCodec.values.asNameMap()[prefs.getString('testScreenCodec')] ?? ScreenCodec.auto;
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
@@ -2845,10 +2846,10 @@ class VoiceController extends ChangeNotifier {
     List<String>? plays;
     var turnedDown = false;
     try {
-      // The voice server's offer names the track in one section; this app's answer for that section lists the codecs
-      // it said it plays (none: the section was turned down).
+      // Match the remote track to our local codec list by mid. With one
+      // connection the server answers our offer on the publisher instead.
       // ignore: invalid_use_of_internal_member
-      final pc = room.engine.subscriber?.pc;
+      final pc = (room.engine.subscriber ?? room.engine.publisher)?.pc;
       final id = track.mediaStreamTrack.id;
       final offer = (await pc?.getRemoteDescription())?.sdp;
       final answer = (await pc?.getLocalDescription())?.sdp;
@@ -3774,6 +3775,14 @@ class VoiceController extends ChangeNotifier {
     rtcConfiguration: const RTCConfiguration(iceCandidatePoolSize: 1),
   );
 
+  // Compare one ICE/DTLS transport with LiveKit's separate send and receive
+  // transports. The SDK falls back to two when /rtc/v1 isn't supported.
+  bool get canTestSingleConnection => _testApp && Desktop.available;
+  bool singleConnection = false;
+  // Avoid repeating a failed /rtc/v1 probe on every rejoin to an older server.
+  String? _dualOnlyServer;
+  static final _singleConnectOptions = _windowsConnectOptions.copyWith(singlePeerConnection: true);
+
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
     final roomOptions = RoomOptions(
@@ -3908,8 +3917,12 @@ class VoiceController extends ChangeNotifier {
       if (!identical(room, _prepared)) _discardPrepared();
       _prepared = null;
       _preparedWith = null;
+      final pool = canTestSingleConnection;
+      final single = pool && singleConnection && _dualOnlyServer != pass.url;
+      final cleaned = single ? Completer<void>() : null;
       _events = room.createListener()
         ..on<RoomDisconnectedEvent>((event) {
+          if (cleaned != null && !cleaned.isCompleted) cleaned.complete();
           if (_room == room) {
             Sounds.instance.left();
             error = event.reason == DisconnectReason.participantRemoved ? 'You were removed from voice.' : null;
@@ -4053,18 +4066,29 @@ class VoiceController extends ChangeNotifier {
       // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
       unawaited(_readPlays());
       opened = true;
-      final pool = _testApp && Desktop.available;
+      final options = single ? _singleConnectOptions : (pool ? _windowsConnectOptions : _connectOptions);
       final stopObserving = timing.observeHandshake(room);
+      if (single) timing.mark('requesting one peer connection');
+      if (pool && singleConnection && !single) timing.mark('server previously required dual connections');
       if (pool) timing.mark('early ICE gathering enabled');
       timing.mark('connecting to voice server');
       try {
-        await room.connect(pass.url, pass.token, connectOptions: pool ? _windowsConnectOptions : _connectOptions);
-      } on ConnectException catch (e) {
+        await room.connect(pass.url, pass.token, connectOptions: options);
+        // A successful dual connection here means the SDK handled a 404.
+        // ignore: invalid_use_of_internal_member
+        if (single && !room.engine.signalClient.useV1SignalPath) _dualOnlyServer = pass.url;
+      } on LiveKitException catch (e) {
         // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
         // gets through. Not when the pass was refused or you've left meanwhile.
-        if (e.reason != ConnectionErrorReason.Timeout || attempt != _joins) rethrow;
-        timing.mark('connection timed out, retrying');
-        debugPrint('Joining voice timed out; trying once more: $e');
+        if (attempt != _joins || !VoiceJoin.retryWithStandard(e, single: single)) rethrow;
+        // A failed media setup already owns transports. LiveKit releases
+        // them asynchronously before emitting RoomDisconnectedEvent.
+        if (cleaned != null && e is! ConnectException) {
+          final ready = await cleaned.future.then((_) => true).timeout(const Duration(seconds: 2), onTimeout: () => false);
+          if (!ready || attempt != _joins) rethrow;
+        }
+        if (session != (api.baseUrl, api.token, api.device)) rethrow;
+        timing.mark('retrying with standard connection settings');
         await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
       } finally {
         stopObserving?.call();
@@ -4377,7 +4401,7 @@ class VoiceController extends ChangeNotifier {
     // ignore: invalid_use_of_internal_member
     final out = outgoing ? room.engine.publisher?.pc : null;
     // ignore: invalid_use_of_internal_member
-    final inbound = incoming ? room.engine.subscriber?.pc : null;
+    final inbound = incoming ? (room.engine.subscriber ?? room.engine.publisher)?.pc : null;
     final pcs = {?out, ?inbound};
     final reports = <rtc.StatsReport>[];
     for (final pc in pcs) {

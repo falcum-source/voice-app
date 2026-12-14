@@ -3923,11 +3923,12 @@ class MembersView extends StatelessWidget {
                 // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
                     ? const Text('Blocked', style: TextStyle(color: danger))
-                    : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull)
+                    : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull, m.listening)
                     ? ActivityLine(
                         activity: m.activity,
                         streaming: m.streaming != null,
                         live: m.live.firstOrNull,
+                        listening: m.listening,
                         userId: m.id,
                         api: state.api,
                       )

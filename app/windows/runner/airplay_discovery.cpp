@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <windns.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -42,6 +43,45 @@ struct Registration {
     return result == ERROR_SUCCESS;
   }
 };
+
+// The D3D11 sink creates its own resizable top-level window on the first frame.
+// Handle only that window, once per connection, without polling or copying frames.
+void CALLBACK OnVideoShown(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
+  if (!hwnd || object != OBJID_WINDOW || child != 0 ||
+      GetAncestor(hwnd, GA_ROOT) != hwnd || IsIconic(hwnd) || IsZoomed(hwnd)) return;
+  wchar_t name[64]{};
+  if (!GetClassNameW(hwnd, name, 64) || lstrcmpW(name, L"GSTD3D11") != 0) return;
+  if (GetPropW(hwnd, L"DestinovaMirror")) return;
+  RECT bounds{};
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  if (!GetWindowRect(hwnd, &bounds) ||
+      !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+  SetPropW(hwnd, L"DestinovaMirror", reinterpret_cast<HANDLE>(1));
+  SetWindowTextW(hwnd, L"Destinova - AirPlay");
+  const auto& area = monitor.rcWork;
+  const int width = area.right - area.left, height = area.bottom - area.top;
+  int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+  if (w <= 0 || h <= 0) { w = 960; h = 540; }
+  const double scale = std::min({1.0, 0.85 * width / w, 0.85 * height / h});
+  w = static_cast<int>(w * scale);
+  h = static_cast<int>(h * scale);
+  SetWindowPos(hwnd, HWND_TOP, area.left + (width - w) / 2, area.top + (height - h) / 2,
+               w, h, SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+  SetForegroundWindow(hwnd);
+}
+
+DWORD WINAPI WatchVideoWindows(void*) {
+  const auto hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr,
+                                   OnVideoShown, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+  if (!hook) return 1; // GStreamer still opens its normal video window.
+  MSG message{};
+  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+  UnhookWinEvent(hook);
+  return 0;
+}
 
 // Destinova owns the only write end. Closing its window or exiting unexpectedly
 // closes the pipe too. This thread belongs only to the optional receiver.
@@ -113,6 +153,8 @@ API int WINAPI DNSServiceRegister(Registration** out, DWORD, DWORD, const char* 
         reinterpret_cast<LPCWSTR>(&WatchParent), &module)) ExitProcess(4);
     static HANDLE watcher = CreateThread(nullptr, 0, WatchParent, nullptr, 0, nullptr);
     if (!watcher) ExitProcess(4);
+    static HANDLE windows = CreateThread(nullptr, 0, WatchVideoWindows, nullptr, 0, nullptr);
+    (void)windows;
     fprintf(stderr, "DESTINOVA_AIRPLAY_READY\n");
     fflush(stderr);
   }

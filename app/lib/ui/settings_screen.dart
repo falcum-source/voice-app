@@ -1410,11 +1410,12 @@ class SafetySettings extends StatelessWidget {
         // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
         // your screen.
         if (!Desktop.available)
-          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api)])
+          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api), _SpotifyLink(state.api)])
         else
           SettingsSection('Activity', [
             _streamingSwitch(state),
             _LiveChannels(state.api),
+            _SpotifyLink(state.api),
             AppSwitchTile(
               value: state.shareActivity,
               onChanged: state.setShareActivity,
@@ -3755,6 +3756,142 @@ class _LiveChannelsState extends State<_LiveChannels> {
         ),
     ],
   );
+}
+
+/// Privacy & safety → Activity: your Spotify account. Linked, what you're playing there shows on your profile card and
+/// under your name ("Listening to …") while you're online, unless the switch under it is off. Linking opens Spotify's
+/// sign-in in the browser; this looks every few seconds (and when the app comes back to the front) until it's done.
+class _SpotifyLink extends StatefulWidget {
+  const _SpotifyLink(this.api);
+  final Api api;
+
+  @override
+  State<_SpotifyLink> createState() => _SpotifyLinkState();
+}
+
+class _SpotifyLinkState extends State<_SpotifyLink> {
+  MySpotify? spotify; // null: not loaded (yet), or a server from before this (then nothing shows)
+  bool busy = false;
+  Timer? _waiting; // while the browser is out linking it
+  DateTime _waitUntil = DateTime(0);
+  late final AppLifecycleListener _back;
+
+  @override
+  void initState() {
+    super.initState();
+    _back = AppLifecycleListener(onResume: () => unawaited(_load()));
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _waiting?.cancel();
+    _back.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final loaded = await widget.api.mySpotify();
+      if (!mounted) return;
+      setState(() => spotify = loaded);
+      if (loaded.linked) _stopWaiting();
+    } catch (_) {
+      // Offline or a server from before this: left as it was.
+    }
+  }
+
+  void _stopWaiting() {
+    _waiting?.cancel();
+    _waiting = null;
+  }
+
+  Future<void> _link() async {
+    setState(() => busy = true);
+    try {
+      final url = await widget.api.spotifyLinkUrl();
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      // Looked at every few seconds for a few minutes, until Spotify sent the browser back.
+      _waitUntil = DateTime.now().add(const Duration(minutes: 5));
+      _stopWaiting();
+      _waiting = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (DateTime.now().isAfter(_waitUntil)) return _stopWaiting();
+        unawaited(_load());
+      });
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _unlink() async {
+    setState(() => busy = true);
+    try {
+      final saved = await widget.api.unlinkSpotify();
+      if (mounted) setState(() => spotify = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _show(bool show) async {
+    setState(() => busy = true);
+    try {
+      final saved = await widget.api.setShowSpotify(show);
+      if (mounted) setState(() => spotify = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = spotify;
+    if (now == null) return const SizedBox.shrink();
+    final playing = now.listening;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          leading: const Icon(Icons.music_note_outlined),
+          title: const Text('Spotify'),
+          subtitle: Text(
+            !now.linked
+                ? now.ready
+                      ? 'Not linked. Link it to show what you’re listening to on your profile card.'
+                      : 'Not available yet.'
+                : [
+                    now.name == null ? 'Linked' : 'Linked as ${now.name}',
+                    if (playing != null) playing.line,
+                  ].join(' · '),
+          ),
+          trailing: busy
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : now.linked
+              ? TextButton(onPressed: _unlink, child: const Text('Unlink'))
+              : now.ready
+              ? FilledButton(onPressed: _link, child: Text(_waiting != null ? 'Link again' : 'Link'))
+              : null,
+          onTap: busy || now.linked || !now.ready ? null : _link,
+        ),
+        if (now.linked)
+          AppSwitchTile(
+            value: now.show,
+            onChanged: busy ? null : _show,
+            secondary: const Icon(Icons.headphones_outlined),
+            title: const Text('Show what you’re listening to'),
+            subtitle: const Text(
+              'Shows the song you’re playing on Spotify on your profile card and under your name, while you’re online.',
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// Asks for a Twitch or YouTube channel ([site]): what was typed (empty: unlink it), or null when cancelled.

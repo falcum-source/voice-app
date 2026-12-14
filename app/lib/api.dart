@@ -43,6 +43,7 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
+    this.listening,
   });
   final String id;
   final String username;
@@ -77,6 +78,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    listening: listening,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -95,6 +97,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
+    listening: listening,
   );
 
   /// What they're playing now (the Windows app sees the game running), if anything.
@@ -105,6 +108,9 @@ class User {
 
   /// The channels they linked (Twitch, YouTube) that are live right now.
   final List<LiveStream> live;
+
+  /// What's playing on their linked Spotify right now, if anything.
+  final Listening? listening;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -131,6 +137,7 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
+    listening: Listening.fromJson(json['listening']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -147,6 +154,7 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
+    if (listening != null) 'listening': listening!.toJson(),
   };
 }
 
@@ -186,6 +194,74 @@ class Activity {
     'name': name,
     'since': since.millisecondsSinceEpoch,
     'icon': ?iconId,
+  };
+}
+
+/// What someone is listening to on their linked Spotify right now: a song (or a podcast episode), who it's by, its
+/// cover and link, and how far in it is (counting on from [started] while it plays).
+class Listening {
+  const Listening(this.title, {this.kind = 'track', this.artist, this.album, this.image, this.url, this.started, this.duration});
+
+  /// The song's (or episode's) name; empty when it's left out (swearing in it).
+  final String title;
+
+  /// 'track' or 'episode'.
+  final String kind;
+
+  /// The artists (or the podcast), and the album.
+  final String? artist;
+  final String? album;
+
+  /// The cover, on Spotify's own server (i.scdn.co).
+  final String? image;
+
+  /// The song on open.spotify.com.
+  final String? url;
+
+  /// When it would have started had it played straight through, and how long it is.
+  final DateTime? started;
+  final Duration? duration;
+
+  /// How far in it is now (null when not known).
+  Duration? get position {
+    if (started == null || duration == null) return null;
+    final at = DateTime.now().difference(started!);
+    return at.isNegative ? Duration.zero : (at > duration! ? duration! : at);
+  }
+
+  /// "Listening to Song" for the small lines (just "Listening to Spotify" when the title was left out).
+  String get line => title.isEmpty ? 'Listening to Spotify' : 'Listening to $title';
+
+  /// From the server's `listening` (absent, or from an older server: null). Only Spotify's own links and pictures.
+  static Listening? fromJson(Object? json) {
+    if (json is! Map || json['on'] != 'spotify') return null;
+    String? text(String key) => json[key] is String && (json[key] as String).isNotEmpty ? json[key] as String : null;
+    String? link(String key, String host) {
+      final uri = Uri.tryParse(text(key) ?? '');
+      return uri != null && uri.scheme == 'https' && uri.host == host ? uri.toString() : null;
+    }
+    return Listening(
+      text('title') ?? '',
+      kind: json['kind'] == 'episode' ? 'episode' : 'track',
+      artist: text('artist'),
+      album: text('album'),
+      image: link('image', 'i.scdn.co'),
+      url: link('url', 'open.spotify.com'),
+      started: json['started'] is num ? DateTime.fromMillisecondsSinceEpoch((json['started'] as num).toInt()) : null,
+      duration: json['duration'] is num ? Duration(milliseconds: (json['duration'] as num).toInt()) : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'on': 'spotify',
+    'kind': kind,
+    'title': title,
+    'artist': ?artist,
+    'album': ?album,
+    'image': ?image,
+    'url': ?url,
+    if (started != null) 'started': started!.millisecondsSinceEpoch,
+    if (duration != null) 'duration': duration!.inMilliseconds,
   };
 }
 
@@ -2736,6 +2812,19 @@ class Api {
     await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube, 'show': ?show}, const Duration(seconds: 40)),
   );
 
+  /// Your Spotify link: whether it's linked, the account and whether what you play shows.
+  Future<MySpotify> mySpotify() async => MySpotify.fromJson(await _send('GET', '/api/me/spotify'));
+
+  /// Spotify's sign-in address, to open in the browser to link your account.
+  Future<String> spotifyLinkUrl() async => (await _send('POST', '/api/me/spotify/link'))['url'] as String;
+
+  /// Whether what you play on Spotify shows to others.
+  Future<MySpotify> setShowSpotify(bool show) async =>
+      MySpotify.fromJson(await _send('PUT', '/api/me/spotify', {'show': show}));
+
+  /// Unlinks your Spotify account.
+  Future<MySpotify> unlinkSpotify() async => MySpotify.fromJson(await _send('DELETE', '/api/me/spotify'));
+
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>
       _bytes('GET', '/api/users/$userId/activity-icon?v=$iconId');
@@ -4276,6 +4365,32 @@ class MyChannels {
       live: LiveStream.listFrom(json['live']),
     );
   }
+}
+
+/// Your Spotify link (Settings → Privacy & safety → Activity).
+class MySpotify {
+  const MySpotify({this.ready = false, this.linked = false, this.name, this.show = true, this.listening});
+
+  /// Whether the server has Spotify set up at all.
+  final bool ready;
+  final bool linked;
+
+  /// The Spotify account's name.
+  final String? name;
+
+  /// Whether what you play shows to others.
+  final bool show;
+
+  /// What's playing now, as others see it.
+  final Listening? listening;
+
+  factory MySpotify.fromJson(Map<String, dynamic> json) => MySpotify(
+    ready: json['ready'] == true,
+    linked: json['linked'] == true,
+    name: json['name'] is String ? json['name'] as String : null,
+    show: json['show'] != false,
+    listening: Listening.fromJson(json['listening']),
+  );
 }
 
 /// Someone's profile card: who they are, what you share, and how you're connected.

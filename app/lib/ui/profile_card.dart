@@ -938,6 +938,15 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                       const SizedBox(height: 12),
                     ],
+                    // What's on their linked Spotify: the song, who it's by, its cover and how far in it is.
+                    if (p.user.listening case final music?) ...[
+                      _box([
+                        Text('LISTENING ON SPOTIFY', style: _sectionStyle),
+                        const SizedBox(height: 8),
+                        _Listening(music),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
@@ -1762,6 +1771,120 @@ class _StreamingNowState extends State<_StreamingNow> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+/// A song (or podcast episode) playing on someone's Spotify: its cover, title, artist and album, and how far in it is
+/// (counting on while the card is open), with a button that opens it in Spotify.
+class _Listening extends StatefulWidget {
+  const _Listening(this.music);
+  final Listening music;
+
+  @override
+  State<_Listening> createState() => _ListeningState();
+}
+
+class _ListeningState extends State<_Listening> {
+  late final VisibleTimer _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = VisibleTimer(windowShown, const Duration(seconds: 1), () => setState(() {}), refreshOnResume: true);
+  }
+
+  @override
+  void dispose() {
+    _tick.dispose();
+    super.dispose();
+  }
+
+  static String _time(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    final music = widget.music;
+    final muted = CardTone.muted(context);
+    final note = Container(
+      width: 56,
+      height: 56,
+      color: spotifyGreen.withValues(alpha: .18),
+      child: const Icon(Icons.music_note_rounded, color: spotifyGreen, size: 28),
+    );
+    final position = music.position, length = music.duration;
+    final under = [?music.artist, if (music.album != null && music.album != music.title) music.album!];
+    final open = music.url == null ? null : () => launchUrl(Uri.parse(music.url!), mode: LaunchMode.externalApplication);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: music.image == null
+                  ? note
+                  : Image.network(
+                      music.image!,
+                      width: 56,
+                      height: 56,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => note,
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    music.title.isEmpty ? (music.kind == 'episode' ? 'A podcast' : 'A song') : music.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  ),
+                  for (final line in under)
+                    Text(line, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: muted, fontSize: 12)),
+                ],
+              ),
+            ),
+            if (open != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Tooltip(
+                  message: 'Open in Spotify',
+                  child: IconButton(
+                    onPressed: open,
+                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    color: spotifyGreen,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (position != null && length != null && length > Duration.zero) ...[
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: position.inMilliseconds / length.inMilliseconds,
+              minHeight: 4,
+              color: spotifyGreen,
+              backgroundColor: muted.withValues(alpha: .25),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text(_time(position), style: TextStyle(color: muted, fontSize: 11)),
+              const Spacer(),
+              Text(_time(length), style: TextStyle(color: muted, fontSize: 11)),
+            ],
+          ),
+        ],
       ],
     );
   }

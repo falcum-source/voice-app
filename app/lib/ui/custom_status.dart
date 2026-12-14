@@ -35,12 +35,14 @@ class CustomStatusLine extends StatelessWidget {
 /// What someone is doing right now as one small, muted line with its icon, as under their name in a DM and in a
 /// server's member list: "Streaming Hollow Knight" ([streaming]: sharing their screen in a call you can get into; with
 /// the game they're in, else "Streaming now"), "Live on Twitch" ([live]: a channel they linked is live), "Playing
-/// Hollow Knight" ([activity]: a game), or an app they added by its own text. Nothing when they're doing none of it.
+/// Hollow Knight" ([activity]: a game), an app they added by its own text, or "Listening to Song" ([listening]: their
+/// linked Spotify). Nothing when they're doing none of it.
 class ActivityLine extends StatelessWidget {
-  const ActivityLine({super.key, this.activity, this.streaming = false, this.live, this.userId, this.api});
+  const ActivityLine({super.key, this.activity, this.streaming = false, this.live, this.listening, this.userId, this.api});
   final Activity? activity;
   final bool streaming;
   final LiveStream? live;
+  final Listening? listening;
 
   /// Whose activity it is and the server to ask, for the program's own icon (as on their profile card). Without
   /// them, or while it loads, a plain one shows.
@@ -48,13 +50,31 @@ class ActivityLine extends StatelessWidget {
   final Api? api;
 
   /// Whether there's anything to show for these.
-  static bool has(Activity? activity, bool streaming, LiveStream? live) =>
-      activity != null || streaming || live != null;
+  static bool has(Activity? activity, bool streaming, LiveStream? live, [Listening? listening]) =>
+      activity != null || streaming || live != null || listening != null;
 
   @override
   Widget build(BuildContext context) {
     final activity = this.activity;
-    if (!has(activity, streaming, live)) return const SizedBox.shrink();
+    if (!has(activity, streaming, live, listening)) return const SizedBox.shrink();
+    // Only music: what they're listening to, with a note in Spotify's green.
+    if (activity == null && !streaming && live == null) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.music_note_rounded, size: 14, color: spotifyGreen),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              listening!.line,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: mutedText, fontSize: 12, height: 1.2),
+            ),
+          ),
+        ],
+      );
+    }
     final onAir = streaming || live != null;
     final plain = Icon(
       onAir
@@ -108,6 +128,9 @@ class ActivityLine extends StatelessWidget {
     );
   }
 }
+
+/// Spotify's own green, for "Listening on Spotify".
+const spotifyGreen = Color(0xFF1DB954);
 
 // Others' program icons, by their id (they don't change for an id), shared by the profile card and the small lines.
 final _activityIcons = <String, Future<Uint8List?>>{};
