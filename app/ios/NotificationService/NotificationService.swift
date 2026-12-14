@@ -1,7 +1,7 @@
 // Opens an encrypted DM or group chat message in its push notification, so it shows the words instead of
 // "New message". iOS runs this for a push the server marks `mutable-content`, before showing it. The server can't read
 // the message; it sends it scrambled (`e.m`) with the conversation's key locked for you (`e.k`), and this opens both
-// with your private key, which the app keeps in the app group for it (lib/push.dart, AppDelegate "shareKey").
+// with your private key, from the device-only Keychain while unlocked.
 // The same steps as lib/e2ee.dart: X25519 + HKDF-SHA256 for the key, AES-256-GCM bound to the conversation for the words.
 // Anything that doesn't open leaves the push as the server sent it.
 //
@@ -10,6 +10,7 @@
 // on this build's server, `DestinovaServer` in Info.plist); iOS draws the rest. That needs Communication Notifications
 // on the app's ID (IPHONE_SETUP.md, step 3e); without it, or without a picture, the push shows as before.
 import CryptoKit
+import Security
 import Intents
 import UserNotifications
 
@@ -74,8 +75,10 @@ class NotificationService: UNNotificationServiceExtension {
     let sender = INPerson(
       personHandle: INPersonHandle(value: username, type: .unknown), nameComponents: nil,
       displayName: content.title, image: image, contactIdentifier: nil, customIdentifier: username)
+    // iOS rebuilds the heading from the intent. Only one-to-one DMs have no conversation name.
+    let group = content.subtitle.isEmpty ? nil : INSpeakableString(spokenPhrase: content.subtitle)
     let intent = INSendMessageIntent(
-      recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: nil,
+      recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: group,
       conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil)
     let interaction = INInteraction(intent: intent, response: nil)
     interaction.direction = .incoming
@@ -87,15 +90,30 @@ class NotificationService: UNNotificationServiceExtension {
     }
   }
 
+  private static func keyPair() -> [String: String]? {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrAccessGroup as String: appGroup,
+      kSecAttrService as String: "Destinova.encryption",
+      kSecAttrAccount as String: "e2ee.key",
+      kSecReturnData as String: true,
+      kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail
+    ]
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+      let data = item as? Data else { return nil }
+    return try? JSONDecoder().decode([String: String].self, from: data)
+  }
+
   static func open(_ info: [AnyHashable: Any]) -> String? {
     guard let e = info["e"] as? [String: Any],
       let chat = e["c"] as? String,
       let message = (e["m"] as? String).flatMap({ Data(base64Encoded: $0) }),
       let locked = (e["k"] as? String).flatMap({ Data(base64Encoded: $0) }),
       locked.count > 32 + 28, message.count >= 28,
-      let shared = UserDefaults(suiteName: appGroup),
-      let mine = shared.string(forKey: "e2ee.private").flatMap({ Data(base64Encoded: $0) }),
-      let myPublic = shared.string(forKey: "e2ee.public").flatMap({ Data(base64Encoded: $0) })
+      let shared = keyPair(),
+      let mine = shared["private"].flatMap({ Data(base64Encoded: $0) }),
+      let myPublic = shared["public"].flatMap({ Data(base64Encoded: $0) })
     else { return nil }
     do {
       let me = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: mine)

@@ -79,10 +79,11 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
   };
 }
 
-const KINDS = ['dm', 'groupChat', 'mention', 'reply'];
+// alert: the owners' own warnings about the server (size-alerts.mjs).
+const KINDS = ['dm', 'groupChat', 'mention', 'reply', 'alert'];
 
 /// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
-export function createPush({ db, now, sender, fail }) {
+export function createPush({ db, now, sessionCutoff, sender, fail }) {
   db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -105,14 +106,14 @@ export function createPush({ db, now, sender, fail }) {
     forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
     devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
-      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
+      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
     show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
     shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
     unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
     // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
     all: db.prepare(`SELECT d.token, d.sandbox, d.created_at, u.username, u.status,
-        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session) AS signed_in
+        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session AND s.user_id = d.user_id AND s.used_at >= ?) AS signed_in
       FROM push_devices d JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC LIMIT 500`),
   };
 
@@ -151,12 +152,13 @@ export function createPush({ db, now, sender, fail }) {
   }
 
   // What the person chose for [kind] (on by default), and whether they muted the server.
-  function wants(device, kind, groupId) {
-    if (device.status === 'dnd') return false;
+  function pushChoice(device, kind, groupId) {
+    if (device.status === 'dnd') return null;
     let n = null;
     try { n = JSON.parse(device.settings ?? '{}')?.notifications; } catch {}
-    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return false;
-    return n?.choices?.[kind]?.notify !== false;
+    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return null;
+    const choice = n?.choices?.[kind];
+    return choice?.notify === false ? null : { sound: choice?.sound !== false };
   }
 
   /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed, from }) on their iPhones.
@@ -169,30 +171,36 @@ export function createPush({ db, now, sender, fail }) {
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
       let devices;
-      try { devices = q.devices.all(r.userId); } catch (error) {
+      try { devices = q.devices.all(r.userId, sessionCutoff()); } catch (error) {
         note({ event: 'error', kind: r.kind, reason: error.message });
         continue;
       }
-      if (!devices.length) note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
-      for (const d of devices) {
-        if (!wants(d, r.kind, r.groupId)) {
+      if (!devices.length) {
+        note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
+        continue;
+      }
+      // The settings and status come from the same user row on every device.
+      const choice = pushChoice(devices[0], r.kind, r.groupId);
+      if (!choice) {
+        for (const d of devices) {
           note({ event: 'skipped (their choice, muted or Do not disturb)', kind: r.kind, user: d.username, token: d.token.slice(-6) });
-          continue;
         }
-        let sound = !((quietUntil.get(r.userId) ?? 0) > now());
-        if (sound) try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
-        const payload = {
-          aps: {
-            alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
-            ...(sound && { sound: 'default' }),
-            'thread-id': r.target,
-            ...((r.sealed || r.from) && { 'mutable-content': 1 }),
-          },
-          target: r.target,
-          ...(r.sealed && { e: r.sealed }),
-          ...(r.from && { f: r.from }),
-        };
-        q.show.run(r.userId, r.target);
+        continue;
+      }
+      const sound = choice.sound && (quietUntil.get(r.userId) ?? 0) <= now();
+      const payload = {
+        aps: {
+          alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
+          ...(sound && { sound: 'default' }),
+          'thread-id': r.target,
+          ...((r.sealed || r.from) && { 'mutable-content': 1 }),
+        },
+        target: r.target,
+        ...(r.sealed && { e: r.sealed }),
+        ...(r.from && { f: r.from }),
+      };
+      q.show.run(r.userId, r.target);
+      for (const d of devices) {
         sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
       }
     }
@@ -221,7 +229,7 @@ export function createPush({ db, now, sender, fail }) {
     const read = targets.filter(target => q.unshow.run(userId, target).changes > 0);
     if (!read.length) return;
     let devices;
-    try { devices = q.devices.all(userId); } catch (error) {
+    try { devices = q.devices.all(userId, sessionCutoff()); } catch (error) {
       note({ event: 'error', kind: 'read', reason: error.message });
       return;
     }
@@ -240,7 +248,7 @@ export function createPush({ db, now, sender, fail }) {
     const iso = ms => new Date(ms).toISOString();
     return {
       on: Boolean(sender),
-      devices: q.all.all().map(d => ({
+      devices: q.all.all(sessionCutoff()).map(d => ({
         user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, signedIn: d.signed_in === 1,
         doNotDisturb: d.status === 'dnd', savedAt: iso(d.created_at),
       })),
@@ -253,7 +261,7 @@ export function createPush({ db, now, sender, fail }) {
     const user = db.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(String(username ?? ''));
     if (!user) fail(404, 'No such person.');
     if (!sender) return { sent: 0, on: false };
-    const devices = q.devices.all(user.id);
+    const devices = q.devices.all(user.id, sessionCutoff());
     for (const d of devices) {
       sender.send(d.token, d.sandbox === 1, { aps: { alert: { title: 'Destinova', body: 'Test notification' }, sound: 'default' } })
         .then(({ status, reason }) => note({ event: 'test', user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null }),

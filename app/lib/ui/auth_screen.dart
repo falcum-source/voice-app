@@ -7,7 +7,6 @@ import '../api.dart';
 import '../main.dart';
 import 'dialogs.dart';
 import 'password_field.dart';
-import 'motion.dart';
 import 'theme.dart';
 
 /// Which step of signing in the screen shows.

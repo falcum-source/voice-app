@@ -19,6 +19,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_secrets.dart';
+import 'attachment_aes_stub.dart' if (dart.library.ffi) 'attachment_aes_io.dart';
+
 /// What the app shows for a message whose key this device doesn't have.
 const unreadableText = '🔒 This message can’t be opened on this device.';
 
@@ -78,16 +81,22 @@ class E2ee extends ChangeNotifier {
   /// After signing in with [password] (or opening the app signed in, without one): unlocks your key pair, making one
   /// first if your account has none.
   Future<void> start({String? password}) async {
-    if (_keyPair == null) await _loadSaved();
+    final epoch = ++_epoch;
+    needsPassword = true;
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
+    if (epoch != _epoch) return;
     if (stored == null) {
-      // A key kept here from before a password reset is no good anymore.
       _forgetKeyPair();
-      if (password != null) await _makeKeyPair(password);
+      if (password != null) await _makeKeyPair(password, epoch);
     } else if (_keyPair == null || _publicKey != stored['publicKey']) {
-      _forgetKeyPair();
-      if (password != null) await _unlock(stored, password);
+      if (_keyPair != null) _forgetKeyPair();
+      if (password != null) {
+        await _unlock(stored, password, epoch);
+      } else {
+        await _loadSaved(stored['publicKey'] as String, epoch);
+      }
     }
+    if (epoch != _epoch) return;
     accountHasKey = stored != null || _keyPair != null;
     needsPassword = _keyPair == null;
     if (_keyPair != null) await loadChatKeys();
@@ -96,12 +105,15 @@ class E2ee extends ChangeNotifier {
 
   /// Opens your stored key pair with [password]. False when the password isn't right.
   Future<bool> unlockWith(String password) async {
+    final epoch = ++_epoch;
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
     if (stored == null) {
-      await _makeKeyPair(password);
-    } else if (!await _unlock(stored, password)) {
+      if (epoch != _epoch) return false;
+      await _makeKeyPair(password, epoch);
+    } else if (!await _unlock(stored, password, epoch)) {
       return false;
     }
+    if (epoch != _epoch) return false;
     needsPassword = false;
     accountHasKey = true;
     security.clear();
@@ -112,23 +124,24 @@ class E2ee extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _makeKeyPair(String password) async {
+  Future<void> _makeKeyPair(String password, int epoch) async {
     final pair = await _x25519.newKeyPair();
     final private = Uint8List.fromList(await pair.extractPrivateKeyBytes());
     final public = base64.encode((await pair.extractPublicKey()).bytes);
     final salt = SecretKeyData.random(length: 16).bytes;
     final lock = await _passwordKey(password, salt, _iterations);
     final locked = await _aes.encrypt(private, secretKey: lock);
+    if (epoch != _epoch) return;
     await send('PUT', '/api/me/keys', {
       'publicKey': public,
       'privateKey': base64.encode(locked.concatenation()),
       'salt': base64.encode(salt),
       'iterations': _iterations,
     });
-    await _keep(private, public);
+    await _keep(private, public, epoch);
   }
 
-  Future<bool> _unlock(Map<String, dynamic> stored, String password) async {
+  Future<bool> _unlock(Map<String, dynamic> stored, String password, int epoch) async {
     try {
       final lock = await _passwordKey(
         password,
@@ -139,8 +152,7 @@ class E2ee extends ChangeNotifier {
         SecretBox.fromConcatenation(base64.decode(stored['privateKey'] as String), nonceLength: 12, macLength: 16),
         secretKey: lock,
       );
-      await _keep(Uint8List.fromList(private), stored['publicKey'] as String);
-      return true;
+      return await _keep(Uint8List.fromList(private), stored['publicKey'] as String, epoch);
     } on SecretBoxAuthenticationError {
       return false;
     }
@@ -152,39 +164,36 @@ class E2ee extends ChangeNotifier {
     bits: 256,
   ).deriveKeyFromPassword(password: password, nonce: salt);
 
-  Future<void> _keep(Uint8List private, String public) async {
-    _keyPair = await _x25519.newKeyPairFromSeed(private);
+  // Discard work that finishes after sign-out or another sign-in.
+  int _epoch = 0;
+
+  Future<bool> _keep(Uint8List private, String public, int epoch, {bool persist = true}) async {
+    if (private.length != 32 || epoch != _epoch) return false;
+    final pair = await _x25519.newKeyPairFromSeed(private);
+    final derived = base64.encode((await pair.extractPublicKey()).bytes);
+    if (derived != public || epoch != _epoch) return false;
+    _keyPair = pair;
     _publicKey = public;
-    _share(base64.encode(private), public);
-    await _prefs?.setString('e2ee.key', jsonEncode({'private': base64.encode(private), 'public': public}));
+    if (persist && _prefs != null) {
+      await DeviceSecrets.save('e2ee.key', jsonEncode({'private': base64.encode(private), 'public': public}));
+    }
+    return epoch == _epoch;
   }
 
-  /// Gets your key pair (base64 private and public halves; null when there's none) whenever it changes: the iPhone
-  /// gives it to its notification extension, which opens encrypted messages in push notifications (see push.dart).
-  static set onKey(void Function(String? private, String? public)? handler) {
-    _onKey = handler;
-    handler?.call(_sharedKey?.$1, _sharedKey?.$2);
-  }
-
-  static void Function(String? private, String? public)? _onKey;
-  static (String, String)? _sharedKey;
-
-  static void _share(String? private, String? public) {
-    _sharedKey = private == null || public == null ? null : (private, public);
-    _onKey?.call(private, public);
-  }
-
-  Future<void> _loadSaved() async {
-    final saved = _prefs?.getString('e2ee.key');
-    if (saved == null) return;
+  Future<void> _loadSaved(String public, int epoch) async {
+    if (_prefs == null) return;
+    final saved = await DeviceSecrets.read('e2ee.key');
+    if (saved == null || epoch != _epoch) return;
     try {
       final json = jsonDecode(saved) as Map<String, dynamic>;
-      _keyPair = await _x25519.newKeyPairFromSeed(base64.decode(json['private'] as String));
-      _publicKey = json['public'] as String;
-      _share(json['private'] as String, _publicKey);
+      if (json['public'] == public &&
+          await _keep(base64.decode(json['private'] as String), public, epoch, persist: false)) {
+        return;
+      }
     } catch (_) {
-      _forgetKeyPair();
+      // A damaged record must never unlock a different account.
     }
+    if (epoch == _epoch) _forgetKeyPair();
   }
 
   void _forgetKeyPair() {
@@ -192,12 +201,13 @@ class E2ee extends ChangeNotifier {
     _publicKey = null;
     _chatKeys.clear();
     _opened.clear();
-    _share(null, null);
-    unawaited(_prefs?.remove('e2ee.key'));
+    if (_prefs != null) unawaited(DeviceSecrets.save('e2ee.key', null));
   }
 
   /// Signing out: nothing of your keys stays on this device.
   void forget() {
+    _epoch++;
+    _making.clear();
     _forgetKeyPair();
     needsPassword = false;
     accountHasKey = false;
@@ -235,7 +245,7 @@ class E2ee extends ChangeNotifier {
         SecretBox.fromConcatenation(bytes.sublist(32), nonceLength: 12, macLength: 16),
         secretKey: lock,
       );
-      _chatKeys['$chatId:$version'] = SecretKey(key);
+      if (pair == _keyPair) _chatKeys['$chatId:$version'] = SecretKey(key);
     } catch (_) {
       // Locked for an older key pair of yours (before a password reset): it can't be opened.
     }
@@ -343,7 +353,9 @@ class E2ee extends ChangeNotifier {
     final cacheKey = '$chatId:$version:$cipher';
     final known = _opened.remove(cacheKey);
     if (known != null) return _opened[cacheKey] = known;
+    final epoch = _epoch;
     final text = await _decryptText(chatId, version, cipher);
+    if (epoch != _epoch) return null;
     if (text != null) {
       _opened[cacheKey] = text;
       if (_opened.length > 2000) _opened.remove(_opened.keys.first);
@@ -374,13 +386,12 @@ class E2ee extends ChangeNotifier {
       return compute(_sealInBackground, (secret, aad, bytes));
     }
     final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
-    return Uint8List.fromList(box.concatenation());
+    return box.concatenation();
   }
 
-  /// Pictures, videos and files are scrambled and opened in the background, not where the screen is drawn: in the
-  /// apps that's the app's own (Dart) AES, which took the screen a second or more for a photo and much longer for a
-  /// video, so everything stuttered while one was sent or opened in a DM, and the phone heated up. Small ones (and the
-  /// website, where the browser does it) stay where they are: starting a background worker costs more than they do.
+  /// Keep large attachments off the UI thread. iOS uses CryptoKit, Windows
+  /// and Android ARM64 use RustCrypto on the worker, and Dart remains the
+  /// fallback. Browsers already have Web Crypto.
   static bool _offThread(int length) => !kIsWeb && length > 64 * 1024;
 
   /// Opens [bytes] (nonce, scrambled bytes, tag) with [key] in the background (see [_offThread]); null if it can't.
@@ -404,7 +415,7 @@ class E2ee extends ChangeNotifier {
   }
 
   /// The iPhone's own AES (CryptoKit, in AppDelegate.swift): many times faster than Dart's, so a picture or video
-  /// costs the phone almost nothing. Elsewhere (or if it's ever missing) Dart's, in the background.
+  /// costs the phone almost nothing. If unavailable, use the background worker.
   static const _aesChannel = MethodChannel('destinova/aes');
   static bool _nativeAes = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -423,20 +434,25 @@ class E2ee extends ChangeNotifier {
 
   static Future<Uint8List> _sealInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, bytes) = job;
-    final box = await AesGcm.with256bits().encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
-    return Uint8List.fromList(box.concatenation());
+    final aes = AesGcm.with256bits();
+    final (handled, packet) = attachmentAes(secret, aad, bytes, nonce: aes.newNonce());
+    if (handled) return packet!;
+    final box = await aes.encrypt(bytes, secretKey: SecretKey(secret), aad: aad);
+    return box.concatenation();
   }
 
   static Future<Uint8List?> _openInBackground((Uint8List, List<int>, Uint8List) job) async {
     final (secret, aad, box) = job;
     try {
-      return Uint8List.fromList(
-        await AesGcm.with256bits().decrypt(
-          SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16),
-          secretKey: SecretKey(secret),
-          aad: aad,
-        ),
+      final (handled, result) = attachmentAes(secret, aad, box);
+      if (handled) return result; // Authentication failure is final.
+      // The worker owns this packet for the entire operation.
+      final plain = await AesGcm.with256bits().decrypt(
+        SecretBox.fromConcatenation(box, nonceLength: 12, macLength: 16, copy: false),
+        secretKey: SecretKey(secret),
+        aad: aad,
       );
+      return plain is Uint8List ? plain : Uint8List.fromList(plain);
     } catch (_) {
       return null;
     }
@@ -472,7 +488,8 @@ class E2ee extends ChangeNotifier {
   /// An encrypted picture's bytes as downloaded, opened (null when they can't be).
   Future<Uint8List?> openPicture(String chatId, int version, Uint8List bytes) async {
     final opened = await _decrypt(chatId, version, bytes);
-    return opened == null ? null : Uint8List.fromList(opened);
+    if (opened == null) return null;
+    return opened is Uint8List ? opened : Uint8List.fromList(opened);
   }
 
   /// The conversation a channel belongs to, when it's a DM or group chat (learned from its pages and the DM list).

@@ -8,6 +8,7 @@ import '../main.dart' show AppScope;
 import 'font_choices.dart' show nameStyleOf;
 import 'window_active.dart';
 import 'settled.dart';
+import 'small_picture.dart';
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
 
@@ -129,13 +130,12 @@ class RoleIcon extends StatelessWidget {
       // A moving role picture moves only while the app is the window you're using (it's next to names in the
       // member list, on screen the whole time).
       child: WhileActive(
-        child: Image.memory(
-          bytes,
+        child: Image(
+          image: smallPicture(context, bytes, size),
           width: size,
           height: size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
         ),
       ),
     );
@@ -205,26 +205,20 @@ class MemberName extends StatelessWidget {
     final text = role == null
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
-    // Their talking streak (3 days or more in a row): from the server's member list, else as last seen elsewhere.
-    final member = group?.members.where((m) => m.id == userId).firstOrNull;
-    final streak = member != null && member.streak > 0 ? member.streak : AppScope.of(context).streakOf(userId);
-    if (iconRole == null && streak <= 0) return text;
+    if (iconRole == null) return text;
     final size = (style?.fontSize ?? 14) * 1.2;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(child: text),
-        if (iconRole != null) ...[
-          const SizedBox(width: 4),
-          Tooltip(message: iconRole.name, child: RoleIcon(iconRole, size: size)),
-        ],
-        if (streak > 0) ...[const SizedBox(width: 4), StreakFlame(streak, size: size)],
+        const SizedBox(width: 4),
+        Tooltip(message: iconRole.name, child: RoleIcon(iconRole, size: size)),
       ],
     );
   }
 }
 
-/// A talking streak by someone's name: a flame with how many days in a row they've talked.
+/// A DM's streak (only in that DM, for its two people): a flame with how many days in a row you've both talked.
 class StreakFlame extends StatelessWidget {
   const StreakFlame(this.days, {super.key, this.size = 16});
   final int days;
@@ -232,7 +226,7 @@ class StreakFlame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Tooltip(
-    message: '$days-day talking streak',
+    message: '$days-day streak: you’ve both talked here $days days in a row',
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [

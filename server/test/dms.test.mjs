@@ -55,6 +55,9 @@ test('DMs, group chats, profile cards', async () => {
 
   // Blocking stops the DM.
   await api('POST', `/api/blocks/${ana.id}`, { token: ben.token });
+  const blocked = (await api('GET', '/api/dms', { token: ben.token })).body.dms.find(d => d.id === dm.id);
+  assert.equal(blocked.last, null);
+  assert.equal(blocked.unread, 0);
   assert.equal((await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { text: 'hello?' } })).status, 403);
   await api('DELETE', `/api/blocks/${ana.id}`, { token: ben.token });
   await befriend(ana, ben);
@@ -75,6 +78,16 @@ test('DMs, group chats, profile cards', async () => {
 
   // In a group chat the owner can't delete other people's messages for everyone (only in a server).
   const benSays = (await api('POST', `/api/channels/${chat.channelId}/messages`, { token: ben.token, body: { text: 'gg' } })).body.message;
+  const inbox = (await api('GET', '/api/dms', { token: ana.token })).body.dms;
+  const summaries = [dm, chat].map(group => inbox.find(d => d.id === group.id));
+  assert.deepEqual(summaries.map(d => [d.channelId, d.unread, d.last.text, d.last.mine]),
+    [[dm.channelId, 0, 'hey', true], [chat.channelId, 1, 'gg', false]]);
+  for (const summary of summaries) {
+    assert.equal(summary.last.deleted, false);
+    const single = (await api('GET', `/api/dms/${summary.id}`, { token: ana.token })).body.dm;
+    assert.deepEqual(summary.members, single.members);
+    assert.deepEqual(summary.last, single.last);
+  }
   assert.equal((await api('DELETE', `/api/messages/${benSays.id}`, { token: ana.token })).status, 403);
 
   // The owner leaves: the chat goes to whoever has been in it longest.
@@ -174,4 +187,43 @@ test('Message requests: DMs from people who aren’t friends wait until accepted
   // Old apps still read and set the friends-only switch.
   assert.deepEqual((await api('PUT', '/api/me/privacy', { token: ida.token, body: { dmsFriendsOnly: true } })).body, { dms: 'friends', dmsFriendsOnly: true });
   assert.deepEqual((await api('PUT', '/api/me/privacy', { token: ida.token, body: { dms: 'open' } })).body, { dms: 'open', dmsFriendsOnly: false });
+});
+
+test('Closing a DM hides it until something new; deleting it clears it for you only', async () => {
+  const [fay, gus] = [await person('mo'), await person('ned')];
+  await befriend(fay, gus);
+  const dm = (await api('POST', '/api/dms', { token: fay.token, body: { userIds: [gus.id] } })).body.dm;
+  const send = (who, text) => api('POST', `/api/channels/${dm.channelId}/messages`, { token: who.token, body: { text } });
+  const list = async who => (await api('GET', '/api/dms', { token: who.token })).body.dms.map(d => d.id);
+  const texts = async who => (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: who.token })).body.messages.map(m => m.text);
+  await send(fay, 'one');
+
+  // Closed: gone from your list only; their next message brings it back.
+  assert.equal((await api('POST', `/api/dms/${dm.id}/close`, { token: fay.token })).status, 200);
+  assert.deepEqual(await list(fay), []);
+  assert.deepEqual(await list(gus), [dm.id]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await send(gus, 'two');
+  assert.deepEqual(await list(fay), [dm.id]);
+
+  // Opening it again (messaging them from their card) brings it back too.
+  await api('POST', `/api/dms/${dm.id}/close`, { token: fay.token });
+  assert.deepEqual(await list(fay), []);
+  await api('POST', '/api/dms', { token: fay.token, body: { userIds: [gus.id] } });
+  assert.deepEqual(await list(fay), [dm.id]);
+
+  // Deleted: your history is gone and it's closed; theirs stays.
+  assert.equal((await api('POST', `/api/dms/${dm.id}/delete`, { token: fay.token })).status, 200);
+  assert.deepEqual(await list(fay), []);
+  assert.deepEqual(await texts(fay), []);
+  assert.deepEqual(await texts(gus), ['one', 'two']);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await send(gus, 'three');
+  const back = (await api('GET', '/api/dms', { token: fay.token })).body.dms;
+  assert.deepEqual(back.map(d => [d.id, d.unread, d.last.text]), [[dm.id, 1, 'three']]);
+  assert.deepEqual(await texts(fay), ['three']);
+
+  // Only for conversations you're in.
+  const hal = await person('ola');
+  assert.equal((await api('POST', `/api/dms/${dm.id}/delete`, { token: hal.token })).status, 404);
 });

@@ -1,13 +1,13 @@
-<!-- id: 2026-12-13-iphone -->
+<!-- id: 2026-12-14-account-security -->
 ## Added
-- The Home search now opens right out of the search bar.
+- Sign out everywhere from Your account.
+- Restrict people, close DMs or delete a conversation for yourself.
+- Set up server onboarding with rules and role questions.
+- Play Guess the Rank with Critical Ops clips.
+- Added an audio visualiser for stream layouts.
 
 ## Fixed
-- The microphone you pick stays picked, and the mic list shows which one is recording.
-- Sharing your screen with sound no longer picks up the call's own voices.
-- The home screen icon now changes reliably to match your colour.
-- The DM list uses less memory and battery. Moving emojis in its previews no longer play all the time.
-
-## To test
-- Picking a microphone in a call.
-- Sharing your screen with sound in a call.
+- Better protection for sign-ins and encrypted chat keys.
+- More reliable voice reconnections and message loading.
+- Fixed animations freezing after returning to the app.
+- Encrypted push previews stay hidden while the phone is locked.

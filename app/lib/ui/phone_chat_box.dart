@@ -12,7 +12,6 @@ import 'chat_view.dart' show ChatView;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dms_view.dart' show DmAvatar, DmList, newMessage;
 import 'home_screen.dart' show channelIcon;
-import 'motion.dart';
 import 'theme.dart';
 
 /// What's open in a [PhoneChatBox], kept by its owner so it's still open when the box comes back: the DM, or the

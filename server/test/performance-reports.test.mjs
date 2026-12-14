@@ -70,3 +70,36 @@ test('without TICKETS_KEY reports aren’t taken', async () => {
   plain.closeAllConnections(); plain.close();
   assert.equal(sent.status, 404);
 });
+
+test('concurrent report uploads keep one owner and authenticate the encrypted bytes', async () => {
+  const tokens = [await signUp('one@ex.com', 'one'), await signUp('two@ex.com', 'two')];
+  const id = 'a1b2c3d4e5f60999';
+  const path = '/api/performance-reports/' + id;
+  const texts = ['α'.repeat(250000), 'β'.repeat(200000)];
+  const results = await Promise.all(tokens.map((token, i) => put(path, texts[i], token)));
+  const statuses = results.map(r => r.status);
+  const winner = statuses.indexOf(200);
+  assert.deepEqual([...statuses].sort(), [200, 404]);
+  const read = () => admin('/api/admin/performance-reports/' + id);
+  assert.equal(await (await read()).text(), texts[winner]);
+  const { data } = db.prepare('SELECT data FROM performance_reports WHERE id = ?').get(id);
+  data[12] ^= 1;
+  db.prepare('UPDATE performance_reports SET data = ? WHERE id = ?').run(data, id);
+  assert.equal((await read()).status, 410);
+});
+
+test('read a report written by the previous synchronous AES-GCM codec', async () => {
+  const { createCipheriv, createHash, randomBytes } = await import('node:crypto');
+  const { gzipSync } = await import('node:zlib');
+  const key = createHash('sha256').update('destinova performance reports\0').update(KEY).digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const original = 'Earlier performance report 🧪';
+  const encrypted = Buffer.concat([cipher.update(gzipSync(original)), cipher.final()]);
+  const data = Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
+  const id = 'a0b0c0d0e0f01997';
+  db.prepare(`INSERT INTO performance_reports (id, user_id, created_at, updated_at, done, size, data)
+    VALUES (?, 'deleted', 0, 0, 1, ?, ?)`).run(id, Buffer.byteLength(original), data);
+  const read = await admin('/api/admin/performance-reports/' + id);
+  assert.equal(await read.text(), original);
+});

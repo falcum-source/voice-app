@@ -8,7 +8,7 @@ import { join } from 'node:path';
 export function openDatabase(dataDir) {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     file = join(dataDir, 'destinova.db');
   }
   const db = new DatabaseSync(file);
@@ -152,7 +152,12 @@ export function openDatabase(dataDir) {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
+    -- Role pings start with @, but survive edits that remove the role name.
+    CREATE INDEX IF NOT EXISTS messages_by_mention ON messages(channel_id, seq)
+      WHERE deleted = 0 AND (instr(text, '@') > 0 OR reply_to IS NOT NULL OR edited_at IS NOT NULL);
     CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel_id, seq);
+    -- Profile cards count visible DM messages without reading their bodies.
+    CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(channel_id, user_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id);
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
@@ -288,6 +293,29 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // A server's onboarding (Server settings → Onboarding): what someone who joins sees first. A welcome (title, text,
+  // colour, button), rules to accept, and questions whose answers give roles (rules and questions are JSON). While it's
+  // on, whoever joined and hasn't finished it (onboarding_members, done 0) can read but not write; their answers are kept
+  // there so they can change them later.
+  db.exec(`CREATE TABLE IF NOT EXISTS onboarding (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    color INTEGER,
+    button TEXT NOT NULL DEFAULT '',
+    rules TEXT NOT NULL DEFAULT '[]',
+    questions TEXT NOT NULL DEFAULT '[]',
+    channels TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS onboarding_members (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    done INTEGER NOT NULL DEFAULT 0,
+    answers TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (group_id, user_id)
+  )`);
   // A server's own emojis, used in messages and reactions as :name: (unique in the server), and its icon.
   db.exec(`CREATE TABLE IF NOT EXISTS group_emojis (
     id TEXT PRIMARY KEY,
@@ -406,6 +434,7 @@ export function openDatabase(dataDir) {
   // it from the admins), whether a person or the picture check made it, and what the admins decided.
   const reportColumns = { message_id: 'TEXT', channel_id: 'TEXT', content: 'TEXT', evidence: 'BLOB', evidence_type: 'TEXT',
     source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT',
+    decision_history: 'TEXT', allowed_hash: 'TEXT',
     // Child-safety reports (see moderation.mjs): the reported person's email, kept even if they delete their account,
     // and held (1) when the message was hidden for everyone as soon as it was reported.
     target_email: 'TEXT', held: 'INTEGER',
@@ -418,16 +447,41 @@ export function openDatabase(dataDir) {
   // site_admin (1): made one of Destinova's admins by an owner (ADMIN_EMAILS), from the app (Settings → Admins).
   // app_tester: 1 added as one of the app's testers by an admin (Settings → Admins), -1 taken off, 0 as their account's
   // age says (see isTester in moderation.mjs). supporter (1): given the Supporter badge by an admin (Settings → Admins).
-  // badges: the badges they chose to show on their profile card ('admin', 'tester', 'supporter', comma-separated; see
+  // developer (1): given the Developer badge by an owner (Settings → Admins).
+  // badges: the badges they chose to show on their profile card ('admin', 'developer', 'tester', 'supporter', comma-separated; see
   // GET /api/me), shown only while they hold them.
   const userColumns = { suspended_until: 'INTEGER', suspended_reason: 'TEXT', site_admin: 'INTEGER NOT NULL DEFAULT 0',
-    app_tester: 'INTEGER NOT NULL DEFAULT 0', supporter: 'INTEGER NOT NULL DEFAULT 0', badges: 'TEXT' };
+    app_tester: 'INTEGER NOT NULL DEFAULT 0', supporter: 'INTEGER NOT NULL DEFAULT 0', developer: 'INTEGER NOT NULL DEFAULT 0',
+    badges: 'TEXT' };
   for (const [table, columns] of [['reports', reportColumns], ['users', userColumns]]) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS reports_by_target ON reports(target_id)');
-  // Pictures and videos an admin let through on appeal (by fingerprint, for that person): the check skips them after.
+  db.exec('CREATE INDEX IF NOT EXISTS reports_allowed ON reports(target_id, allowed_hash) WHERE allowed_hash IS NOT NULL');
+  // Older accounts only recorded the suspension's end and reason. Link an existing restriction
+  // only when one decision matches both, allowing for the time between suspension and resolution.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'suspension_report_id')) {
+    db.exec('BEGIN');
+    try {
+      db.exec('ALTER TABLE users ADD COLUMN suspension_report_id TEXT');
+      const decisions = db.prepare(`SELECT id, action, resolved_at FROM reports WHERE target_id = ?
+        AND resolved_by IS NOT NULL AND coalesce(note, 'breaking the community rules') = ?`);
+      const link = db.prepare('UPDATE users SET suspension_report_id = ? WHERE id = ?');
+      for (const user of db.prepare('SELECT id, suspended_until, suspended_reason FROM users WHERE suspended_until > ?').all(Date.now())) {
+        const matches = decisions.all(user.id, user.suspended_reason).filter(r => {
+          if (user.suspended_until === 8.64e15) return r.action?.includes('banned the account');
+          const days = r.action?.match(/suspended the account for ([0-9.]+) days?/)?.[1];
+          if (!days) return false;
+          const elapsed = r.resolved_at - (user.suspended_until - Math.min(Number(days), 3650) * 864e5);
+          return elapsed >= 0 && elapsed < 60000;
+        });
+        if (matches.length === 1) link.run(matches[0].id, user.id);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  // Legacy pictures and videos an admin let through on appeal (by fingerprint, for that person): the check skips them after.
   db.exec(`CREATE TABLE IF NOT EXISTS allowed_pictures (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     hash TEXT NOT NULL,
@@ -457,12 +511,25 @@ export function openDatabase(dataDir) {
   )`);
   // Pictures an admin blocked from a report (see moderation.mjs), by the SHA-256 of their bytes: the same picture is
   // refused wherever someone puts it up again (profile picture, banner, chat, emoji, icons).
-  db.exec(`CREATE TABLE IF NOT EXISTS blocked_pictures (
-    hash TEXT PRIMARY KEY,
+  // Two reports can independently block the same bytes.
+  const createBlocks = `CREATE TABLE IF NOT EXISTS blocked_pictures (
+    hash TEXT NOT NULL,
     blocked_at INTEGER NOT NULL,
     blocked_by TEXT,
-    report_id TEXT
-  )`);
+    report_id TEXT,
+    PRIMARY KEY (hash, report_id)
+  )`;
+  db.exec(createBlocks);
+  if (db.prepare('PRAGMA table_info(blocked_pictures)').all().some(c => c.name === 'report_id' && !c.pk)) {
+    db.exec('BEGIN');
+    try {
+      db.exec('ALTER TABLE blocked_pictures RENAME TO old_picture_blocks');
+      db.exec(createBlocks);
+      db.exec(`INSERT INTO blocked_pictures SELECT hash, blocked_at, blocked_by, report_id FROM old_picture_blocks;
+        DROP TABLE old_picture_blocks; COMMIT`);
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS blocked_by_report ON blocked_pictures(report_id)');
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
@@ -562,11 +629,26 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'show_channels')) {
     db.exec('ALTER TABLE users ADD COLUMN show_channels INTEGER NOT NULL DEFAULT 1');
   }
+  // A linked Spotify account, for "Listening on Spotify" (see spotify.mjs): its refresh token (encrypted), the
+  // account's name, and whether what's playing shows (1: yes, their choice).
+  for (const [column, type] of [['spotify_token', 'TEXT'], ['spotify_name', 'TEXT'], ['show_spotify', 'INTEGER NOT NULL DEFAULT 1']]) {
+    if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
   // Talking streaks (see streaks.mjs): how many days in a row they've talked, up to streak_last ('YYYY-MM-DD',
   // Belgian time; NULL: never).
   for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // DM streaks (see streaks.mjs): days in a row both people in the DM talked there, up to `last` ('YYYY-MM-DD',
+  // Belgian time); `waiting` already did on `waiting_day` while the other hadn't yet. (The users' streak_ columns
+  // above are from before, when streaks were each person's own; no longer used.)
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_streaks (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    days INTEGER NOT NULL DEFAULT 0,
+    last TEXT,
+    waiting TEXT,
+    waiting_day TEXT
+  )`);
   // How long two people have been in a call together (see together.mjs), user_a < user_b; in milliseconds.
   db.exec(`CREATE TABLE IF NOT EXISTS call_time (
     user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -584,6 +666,22 @@ export function openDatabase(dataDir) {
     group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     state TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  )`);
+  // People someone restricted: their DMs to them go to a hidden Restricted list (no unread, sound or notification),
+  // and they can't see when that person is online, what they're doing, when they're typing or that they read a message.
+  db.exec(`CREATE TABLE IF NOT EXISTS restricts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    restricted_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, restricted_id)
+  )`);
+  // DMs and group chats someone closed: gone from their list until something newer than closed_at is in it (or they
+  // open it again). Only for them; the others still see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_closed (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    closed_at INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
@@ -666,7 +764,9 @@ export function openDatabase(dataDir) {
   )`);
   // The app build and version each person last used on each platform (sent by the app as x-app-build and
   // x-app-version; apps from before 0.1.16 send no version), shown to Destinova's admins on profile cards.
-  for (const [column, type] of [['build', 'INTEGER'], ['version', 'TEXT']]) {
+  // store: where that app came from, as newer apps say (x-app-store): 'microsoft' (Microsoft Store), 'google' (Google
+  // Play), 'none' (the site's installer or APK); null for apps from before that don't say.
+  for (const [column, type] of [['build', 'INTEGER'], ['version', 'TEXT'], ['store', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(user_platforms)').all().some(c => c.name === column)) db.exec(`ALTER TABLE user_platforms ADD COLUMN ${column} ${type}`);
   }
   // A role kept up to date automatically: everyone in the server who uses that app ('windows', 'android', 'browser').
@@ -814,6 +914,39 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'ticket_settings')) {
     db.exec('ALTER TABLE channels ADD COLUMN ticket_settings TEXT');
   }
+  // "Guess the rank" channels (kind 'guess', only Destinova's admins make them): people post a gameplay clip with the
+  // rank they were (kept hidden), and everyone else guesses it. Numbered per channel like tickets (for unread). `rank`
+  // is the index in the channel's list of ranks (guess_settings: JSON { ranks, intro }, NULL for the default ranks).
+  if (!db.prepare('PRAGMA table_info(channels)').all().some(c => c.name === 'guess_settings')) {
+    db.exec('ALTER TABLE channels ADD COLUMN guess_settings TEXT');
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS guess_clips (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    video TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS guess_clips_by_channel ON guess_clips (channel_id, number)');
+  // The Critical Ops player the clip is from (their in-game name as the game's API gives it, and its id), when the
+  // rank was checked with the API (checked 1): then the rank is the player's real one, not just what they said.
+  // feed: 'pending' while the kill feed (the names) is being taken out of its video, 'failed' when it couldn't be;
+  // others only see the clip once it's done (null).
+  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0'], ['feed', 'TEXT']]) {
+    if (!db.prepare('PRAGMA table_info(guess_clips)').all().some(c => c.name === column)) {
+      db.exec(`ALTER TABLE guess_clips ADD COLUMN ${column} ${type}`);
+    }
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS guess_guesses (
+    clip_id TEXT NOT NULL REFERENCES guess_clips(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rank INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (clip_id, user_id)
+  )`);
   // A server's word filter: the words and phrases its messages may not have, one on each line (see word-filter.mjs).
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'blocked_words')) {
     db.exec("ALTER TABLE server_settings ADD COLUMN blocked_words TEXT NOT NULL DEFAULT ''");
@@ -854,6 +987,13 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
   }
+  // Keep the author's retry key atomically with the message. Deleted accounts
+  // share a sentinel ID and can legitimately have used the same key.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'send_tag')) {
+    db.exec('ALTER TABLE messages ADD COLUMN send_tag TEXT');
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS messages_by_send_tag ON messages(user_id, channel_id, send_tag)
+    WHERE send_tag IS NOT NULL AND user_id != 'deleted'`);
   // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
   if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
     db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');
@@ -867,6 +1007,20 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE server_settings ADD COLUMN invite_button_effect TEXT NOT NULL DEFAULT ''");
   }
   // The channel people joining with the server's invite open in (NULL: the app's usual one). Only a public channel.
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'welcome_screen')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN welcome_screen TEXT');
+  }
+  // The welcome screen (a greeting, rules and up to three channels) became part of onboarding: a server that had one
+  // gets onboarding with the same words, once.
+  for (const row of db.prepare(`SELECT s.group_id, s.welcome_screen FROM server_settings s
+    WHERE s.welcome_screen IS NOT NULL AND NOT EXISTS (SELECT 1 FROM onboarding o WHERE o.group_id = s.group_id)`).all()) {
+    try {
+      const screen = JSON.parse(row.welcome_screen);
+      const rules = String(screen.rules ?? '').split('\n').map(r => r.trim()).filter(Boolean).slice(0, 20);
+      db.prepare(`INSERT INTO onboarding (group_id, enabled, text, rules, channels, updated_at) VALUES (?, 1, ?, ?, ?, ?)`)
+        .run(row.group_id, String(screen.greeting ?? ''), JSON.stringify(rules), JSON.stringify(screen.channels ?? []), Date.now());
+    } catch { /* a broken one is left out */ }
+  }
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_channel_id')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN invite_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL');
   }
@@ -909,6 +1063,8 @@ export function openDatabase(dataDir) {
     active_month INTEGER NOT NULL
   )`);
   // Messages and sign-ups counted per hour or day for those charts.
+  // Include deleted sends in the rolling limits. No message bodies are read.
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_send_time ON messages(channel_id, user_id, created_at) WHERE kind IS NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_time ON messages(created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS users_by_created ON users(created_at)');
   return db;
@@ -937,7 +1093,7 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).
 export function startBackups(db, dataDir) {
   const folder = join(dataDir, 'backups');
-  mkdirSync(folder, { recursive: true });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
   const backUp = () => {
     try {
       const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;

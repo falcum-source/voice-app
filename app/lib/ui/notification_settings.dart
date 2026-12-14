@@ -41,6 +41,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
         builder: () {
           // Worked out on each rebuild, so a server unmuted here leaves the list at once.
           final mutedServers = state.groups.where((g) => alerts.isMuted(g.id)).toList();
+          final mutedChats = state.dms.where((d) => alerts.isMuted(d.id)).toList();
           return [
           SettingsSection('On this device', [
             AppSwitchTile(
@@ -231,10 +232,25 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                 trailing: TextButton(onPressed: () => alerts.setMuted(g.id, false), child: const Text('Unmute')),
               ),
           ]),
+          SettingsSection('Muted DMs and group chats', [
+            if (mutedChats.isEmpty)
+              const ListTile(
+                leading: Icon(Icons.notifications_off_outlined),
+                title: Text('None'),
+                subtitle: Text('Hold or right-click a DM or group chat in the list to mute it: no sounds or '
+                    'notifications from it. Calls still ring.'),
+              ),
+            for (final d in mutedChats)
+              ListTile(
+                leading: const Icon(Icons.notifications_off_outlined),
+                title: Text(d.title),
+                trailing: TextButton(onPressed: () => alerts.setMuted(d.id, false), child: const Text('Unmute')),
+              ),
+          ]),
           const Padding(
             padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
             child: Text(
-              'Your choices and muted servers follow your account to all your devices. Whether this device shows '
+              'Your choices and what you muted follow your account to all your devices. Whether this device shows '
               'notifications at all is set on each device.',
               style: TextStyle(color: mutedText, fontSize: 12),
             ),

@@ -57,6 +57,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# The screen audio capturer runs inside the WebRTC DLL. Local builds without
+# the standalone Rust object use the C++ mixer in loopback_buffer.h.
+set(LOOPBACK_MIX "${CMAKE_CURRENT_SOURCE_DIR}/../native/dfn/out/windows/loopback_mix.obj")
+if(TARGET flutter_webrtc_plugin AND EXISTS "${LOOPBACK_MIX}")
+  target_sources(flutter_webrtc_plugin PRIVATE "${LOOPBACK_MIX}")
+  target_compile_definitions(flutter_webrtc_plugin PRIVATE DESTINOVA_RUST_LOOPBACK)
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
@@ -106,3 +114,10 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# A small DNS-SD adapter for the optional receiver. Never loaded by Destinova.
+add_library(destinova_discovery SHARED runner/airplay_discovery.cpp)
+target_compile_features(destinova_discovery PRIVATE cxx_std_17)
+target_link_libraries(destinova_discovery PRIVATE dnsapi ws2_32)
+add_dependencies(${BINARY_NAME} destinova_discovery)
+install(TARGETS destinova_discovery RUNTIME DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)

@@ -1,19 +1,8 @@
-<!-- id: 2026-12-13-release -->
+<!-- id: 2026-12-14-chat-and-sharing -->
 ## Added
-- Search bar next to the @ button on Home.
-- Settings: "Keep profile pictures moving" keeps them animated all the time.
-- Profile cards can be pure white with dark text.
-- A support page with the contact email and common questions.
+- Want a custom invite link for your server? Ask a Destinova admin to set one up.
+- Mute DMs and group chats while keeping calls on.
+- Moderators can mute people from the call menu.
 
 ## Fixed
-- The @ suggestions stay right above the typing row when pictures are attached.
-- Custom emojis show as pictures in DM previews and pinned messages.
-- Cropped GIFs keep their colours. The picture check no longer flags anime and drawings, and a banner it wrongly took down comes back.
-
-## Removed
-- The count on the @ button.
-
-## To test
-- The search bar on Home.
-- The white profile card.
-- Keep profile pictures moving.
+- Better spam protection across chats and servers.

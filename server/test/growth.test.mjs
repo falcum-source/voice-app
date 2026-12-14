@@ -71,7 +71,7 @@ test('online and voice are recorded, and active people counted per day', async (
 });
 
 test('only admins see the history', async () => {
-  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, adminEmails: ['boss@example.com'], growthTickMs: 0 }).listen(0);
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], growthTickMs: 0 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -94,4 +94,30 @@ test('only admins see the history', async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test('repeat reads leave unchanged totals alone, refresh live data and handle same-timestamp replacements', async t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const time = Date.parse('2026-12-10T11:00:00Z');
+  let online = 3;
+  const g = createGrowth({ db, now: () => time, online: () => online, tickMs: 0, ticksPerRow: 1 });
+  const addUser = db.prepare("INSERT INTO users (id, username, email, password, created_at) VALUES (?, ?, ?, '', ?)");
+  addUser.run('a', 'alice', 'a', time - 1000);
+  g.seen('a');
+  await g.tick();
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const before = changes();
+  const initial = g.history('365d');
+  assert.equal(g.history('365d').summary.now.onlinePeak, 3);
+  assert.equal(changes(), before);
+  addUser.run('b', 'bob', 'b', time - 100);
+  g.seen('b');
+  const current = g.history('365d');
+  assert.equal(current.summary.now.active, 2);
+  assert.equal(current.summary.now.signups, initial.summary.now.signups + 1);
+  online = 5;
+  await g.tick();
+  assert.equal(g.history('365d').summary.now.onlinePeak, 5);
+  assert.equal(g.history('constructor').range, '7d');
 });

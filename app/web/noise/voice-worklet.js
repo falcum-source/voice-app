@@ -70,11 +70,11 @@ class MicChain {
     f.b0 = b0 / a0; f.b1 = b1 / a0; f.b2 = b2 / a0; f.a1 = a1 / a0; f.a2 = a2 / a0;
   }
 
-  set(settings) {
+  static normalize(settings) {
     const d = MicChain.defaults();
     const n = (v, fallback, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : fallback));
     const s = settings || {};
-    this.s = {
+    return {
       boost: n(s.boost, d.boost, 1, 5),
       eq: s.eq ?? d.eq,
       eqLow: n(s.eqLow, d.eqLow, -12, 12),
@@ -88,6 +88,10 @@ class MicChain {
       compThreshold: n(s.compThreshold, d.compThreshold, -40, -6),
       compRatio: n(s.compRatio, d.compRatio, 1.5, 10),
     };
+  }
+
+  set(settings) {
+    this.s = MicChain.normalize(settings);
     MicChain.setBiquad(this.low, 0, 200, 0.707, this.s.eqLow, this.rate);
     MicChain.setBiquad(this.mid, 1, 2500, 0.9, this.s.eqMid, this.rate);
     MicChain.setBiquad(this.high, 2, 6000, 0.707, this.s.eqHigh, this.rate);
@@ -170,16 +174,37 @@ if (typeof AudioWorkletProcessor === 'function') {
   class DestinovaVoice extends AudioWorkletProcessor {
     constructor(options) {
       super();
-      this.chain = new MicChain(sampleRate, 1, options.processorOptions);
-      this.port.onmessage = event => this.chain.set(event.data);
+      this.rust = globalThis.destinovaAudio?.(options.processorOptions.audioWasm);
+      if (this.rust) {
+        const { wasm, state } = this.rust;
+        const configure = settings => {
+          const s = MicChain.normalize(settings);
+          wasm.settings(state, s.boost, +!!s.eq, s.eqLow, s.eqMid, s.eqHigh, +!!s.level,
+            s.levelTarget, s.levelMax, s.gate, +!!s.comp, s.compThreshold, s.compRatio);
+        };
+        configure(options.processorOptions);
+        this.port.onmessage = event => configure(event.data);
+      } else {
+        this.chain = new MicChain(sampleRate, 1, options.processorOptions);
+        this.port.onmessage = event => this.chain.set(event.data);
+      }
     }
 
     process(inputs, outputs) {
       const input = inputs[0]?.[0];
       const output = outputs[0]?.[0];
       if (!output) return true;
-      if (input) this.chain.process(input, output);
-      else output.fill(0);
+      if (!input) output.fill(0);
+      else if (!this.rust) this.chain.process(input, output);
+      else {
+        const { wasm, state, samples } = this.rust;
+        for (let at = 0; at < input.length; at += samples.length) {
+          const n = Math.min(input.length - at, samples.length);
+          for (let i = 0; i < n; i++) samples[i] = input[at + i];
+          wasm.voice(state, n);
+          for (let i = 0; i < n; i++) output[at + i] = samples[i];
+        }
+      }
       return true;
     }
   }

@@ -6,7 +6,7 @@ import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 async function start(db, updateNotes) {
-  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes, adminEmails: ['upd@example.com'] }).listen(0);
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes, mail: { ready: false, trustTestOwners: true }, adminEmails: ['upd@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = async (method, path, { token, body } = {}) => {
@@ -74,7 +74,7 @@ test('each platform gets its own post, once its build is out, and notes already 
   // What the deploy has recorded so far (update-builds.json, see server.mjs): read again every few milliseconds here.
   let builds = [{ id: 'old', version: '0.1.4', text: 'Old' }];
   const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes: () => builds,
-    updateNotesEveryMs: 20, adminEmails: ['plat@example.com'] }).listen(0);
+    updateNotesEveryMs: 20, mail: { ready: false, trustTestOwners: true }, adminEmails: ['plat@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = async (method, path, { token, body } = {}) => {
@@ -129,7 +129,7 @@ test("an app's update post only reaches apps that have that build, with its unre
   const builds = [{ id: 'b', version: '0.1.6', text: 'New', platform: 'ios', build: 500 },
     { id: 'b', version: '0.1.6', text: 'New', platform: 'web', build: 500 }];
   const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, updateNotes: () => builds,
-    adminEmails: ['bld@example.com'] }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['bld@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (path, { token, body, headers = {} } = {}) => (await fetch(base + path, {

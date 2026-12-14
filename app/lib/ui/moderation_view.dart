@@ -18,11 +18,10 @@ class ModerationScreen extends StatefulWidget {
 }
 
 class _ModerationScreenState extends State<ModerationScreen> {
-  bool all = false;
   late Future<List<Map<String, dynamic>>> reports = _load();
   late Future<Map<String, dynamic>> reviewLogins = AppScope.of(context).api.reviewLogins();
 
-  Future<List<Map<String, dynamic>>> _load() => AppScope.of(context).api.moderationQueue(all: all);
+  Future<List<Map<String, dynamic>>> _load() => AppScope.of(context).api.moderationQueue(all: true);
   void _reload() => setState(() {
     reports = _load();
     reviewLogins = AppScope.of(context).api.reviewLogins();
@@ -31,48 +30,158 @@ class _ModerationScreenState extends State<ModerationScreen> {
   @override
   Widget build(BuildContext context) => SettingsPage(
     title: 'Moderation',
+    actions: [IconButton(onPressed: _reload, icon: const Icon(Icons.refresh), tooltip: 'Refresh')],
     children: [
-      Row(
+      const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Expanded(
+          Icon(Icons.shield_outlined, color: mutedText, size: 20),
+          SizedBox(width: 10),
+          Expanded(
             child: Text(
-              'Check reports soon, especially about children or threats. Content that may be child sexual abuse '
-              'must be reported to the police or Child Focus (childfocus.be) and removed straight away.',
+              'Review child safety, threats and self-harm first. Immediately report suspected child sexual abuse '
+              'content to police or Child Focus (childfocus.be) and remove it.',
               style: TextStyle(color: mutedText, fontSize: 13),
             ),
           ),
-          const SizedBox(width: 12),
-          FilterChip(
-            label: const Text('Handled too'),
-            selected: all,
-            onSelected: (v) {
-              all = v;
-              _reload();
-            },
-          ),
-          IconButton(onPressed: _reload, icon: const Icon(Icons.refresh), tooltip: 'Refresh'),
         ],
       ),
-      const SizedBox(height: 12),
+      const SizedBox(height: 16),
       FutureBuilder(
         future: reports,
         builder: (context, snapshot) {
           if (snapshot.hasError) return Text('${snapshot.error}', style: const TextStyle(color: danger));
           final list = snapshot.data;
           if (list == null) return const Center(child: CircularProgressIndicator());
-          if (list.isEmpty) {
-            return const SettingsSection('Nothing to do', [
-              ListTile(leading: Icon(Icons.check_circle_outline), title: Text('No open reports.')),
-            ]);
-          }
-          // Keyed by report: a card's pictures (and whether one was unblurred) must not pass to another report's card
-          // when the list changes.
-          return Column(children: [for (final r in list) _ReportCard(r, key: ValueKey(r['id']), onDone: _reload)]);
+          return ReportQueue(list, onDone: _reload);
         },
       ),
       _ReviewLogins(reviewLogins),
     ],
   );
+}
+
+enum _Filter {
+  open('Open'),
+  priority('Priority'),
+  appeals('Appeals'),
+  automatic('Picture checks'),
+  handled('Handled');
+
+  const _Filter(this.label);
+  final String label;
+
+  bool includes(Map<String, dynamic> report) {
+    if (report['resolvedAt'] != null) return this == handled;
+    return switch (this) {
+      _Filter.open => true,
+      _Filter.priority => _priority(report),
+      _Filter.appeals => report['appeal'] != null,
+      _Filter.automatic => report['source'] == 'auto',
+      _Filter.handled => false,
+    };
+  }
+}
+
+bool _priority(Map<String, dynamic> report) =>
+    report['childSafety'] != null || const {'child', 'threats', 'selfharm'}.contains(report['category']);
+
+class ReportQueue extends StatefulWidget {
+  const ReportQueue(this.reports, {super.key, required this.onDone});
+  final List<Map<String, dynamic>> reports;
+  final VoidCallback onDone;
+
+  @override
+  State<ReportQueue> createState() => _ReportQueueState();
+}
+
+class _ReportQueueState extends State<ReportQueue> {
+  final search = TextEditingController();
+  var filter = _Filter.open;
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = search.text.trim().toLowerCase();
+    final matches = widget.reports
+        .where(
+          (r) =>
+              query.isEmpty ||
+              [
+                r['target']['username'],
+                r['reporter'],
+                r['where']?['name'],
+                r['reason'],
+                r['content'],
+                r['appeal']?['text'],
+                r['action'],
+                r['note'],
+              ].any((field) => field is String && field.toLowerCase().contains(query)),
+        )
+        .toList();
+    final visible = matches.where(filter.includes).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: 'Search people, servers or text',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(search.clear),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final option in _Filter.values)
+              ChoiceChip(
+                showCheckmark: false,
+                label: Text('${option.label}  ${matches.where(option.includes).length}'),
+                selected: option == filter,
+                onSelected: (_) => setState(() => filter = option),
+              ),
+          ],
+        ),
+        if (widget.reports.length >= 200)
+          const Text(
+            'Search and counts cover the first 200 reports. Open reports come first.',
+            style: TextStyle(color: mutedText, fontSize: 13),
+          ),
+        const SizedBox(height: 12),
+        if (visible.isEmpty)
+          ListTile(
+            leading: Icon(query.isEmpty ? Icons.inbox_outlined : Icons.search_off),
+            title: Text(
+              query.isNotEmpty
+                  ? 'No matches in this view.'
+                  : switch (filter) {
+                      _Filter.open => 'No open reports.',
+                      _Filter.priority => 'No open priority reports.',
+                      _Filter.appeals => 'No open appeals.',
+                      _Filter.automatic => 'No open picture checks.',
+                      _Filter.handled => 'No handled reports in this list.',
+                    },
+            ),
+          ),
+        // Keep expansion and evidence state attached to the same report across searches.
+        for (final r in visible) _ReportCard(r, key: ValueKey(r['id']), onDone: widget.onDone),
+      ],
+    );
+  }
 }
 
 /// When the app review account (the one Apple's reviewers sign in with) signed in, and from which app.
@@ -97,17 +206,22 @@ class _ReviewLogins extends StatelessWidget {
       // Older servers don't have it; nothing to show then.
       if (data == null || data['username'] == null) return const SizedBox.shrink();
       final logins = (data['logins'] as List).cast<Map<String, dynamic>>();
-      return SettingsSection('App review account (${data['username']})', [
-        if (logins.isEmpty)
-          const ListTile(leading: Icon(Icons.login), title: Text('Hasn’t signed in yet.'))
-        else
-          for (final l in logins)
-            ListTile(
-              leading: const Icon(Icons.login),
-              title: Text('Signed in on ${_app(l['platform'] as String?)}'),
-              subtitle: Text(_when(DateTime.parse(l['at'] as String).millisecondsSinceEpoch)),
-            ),
-      ]);
+      return ExpansionTile(
+        leading: const Icon(Icons.login),
+        title: const Text('App review sign-ins'),
+        subtitle: Text(data['username'] as String),
+        children: [
+          if (logins.isEmpty)
+            const ListTile(leading: Icon(Icons.login), title: Text('Hasn’t signed in yet.'))
+          else
+            for (final l in logins)
+              ListTile(
+                leading: const Icon(Icons.login),
+                title: Text('Signed in on ${_app(l['platform'] as String?)}'),
+                subtitle: Text(_when(DateTime.parse(l['at'] as String).millisecondsSinceEpoch)),
+              ),
+        ],
+      );
     },
   );
 }
@@ -118,7 +232,29 @@ String _when(num ms) {
   return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
 }
 
-class _ReportCard extends StatelessWidget {
+class _Tag extends StatelessWidget {
+  const _Tag(this.icon, this.label, this.color);
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 16, color: color),
+      const SizedBox(width: 4),
+      Flexible(
+        child: Text(
+          label,
+          style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+      ),
+    ],
+  );
+}
+
+class _ReportCard extends StatefulWidget {
   const _ReportCard(this.report, {super.key, required this.onDone, this.inLog = false});
   final Map<String, dynamic> report;
   final VoidCallback onDone;
@@ -126,7 +262,17 @@ class _ReportCard extends StatelessWidget {
   /// Shown in the person's own log: no button to open it again.
   final bool inLog;
 
+  @override
+  State<_ReportCard> createState() => _ReportCardState();
+}
+
+class _ReportCardState extends State<_ReportCard> {
+  bool expanded = false;
+  Map<String, dynamic> get report => widget.report;
+  bool get inLog => widget.inLog;
+
   Future<void> _decide(BuildContext context) async {
+    final onDone = widget.onDone;
     final api = AppScope.of(context).api;
     final hasMessage = report['messageId'] != null && report['messageThere'] == true;
     var remove = hasMessage;
@@ -156,7 +302,8 @@ class _ReportCard extends StatelessWidget {
       context: context,
       builder: (context) => DisposeWith([note], child: StatefulBuilder(
         builder: (context, setState) => AlertDialog(
-          title: Text('Act on the report about ${report['target']['username']}'),
+          scrollable: true,
+          title: Text('Review report about ${report['target']['username']}'),
           content: SizedBox(
             width: 420,
             child: Column(
@@ -251,7 +398,7 @@ class _ReportCard extends StatelessWidget {
                     ? (allow ? 'Accept appeal' : 'Keep it removed')
                     : !remove && !removePicture && !keepPicture && days == 0 && !police
                     ? 'Dismiss report'
-                    : 'Do it',
+                    : 'Apply decision',
               ),
             ),
           ],
@@ -277,9 +424,39 @@ class _ReportCard extends StatelessWidget {
     }
   }
 
+  Future<void> _revert(BuildContext context) async {
+    final go = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Revert this decision?'),
+        content: Text(
+          'This report will return to the open queue so you can decide again. The previous decision stays in the history. '
+          'Removed content won’t be restored.'
+          '${report['suspensionHere'] == true ? ' This report’s suspension or ban will be lifted.' : ''}'
+          '${report['blockHere'] == true ? ' This report’s picture block will be lifted. Other blocks still apply.' : ''}'
+          '${report['unlinkedSuspension'] == true ? ' The current suspension has no confirmed source and must be lifted separately.' : ''}'
+          '${report['pictureAllowed'] == true ? ' This report’s media approval will be withdrawn.' : ''}'
+          '${report['appeal'] != null ? ' A new decision will send another email.' : ''}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Revert')),
+        ],
+      ),
+    );
+    if (go != true || !context.mounted) return;
+    try {
+      await AppScope.of(context).api.revertReport(report['id'] as String, report['resolvedAt'] as num);
+      widget.onDone();
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
   /// A picture blocked when this report was handled is fine after all: unblocked, and let through for them (a profile
   /// picture taken off is put back while they have none).
   Future<void> _unblock(BuildContext context) async {
+    final onDone = widget.onDone;
     final go = await showAppDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -303,9 +480,13 @@ class _ReportCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final onDone = widget.onDone;
     final target = report['target'] as Map<String, dynamic>;
     final where = report['where'] as Map<String, dynamic>?;
     final auto = report['source'] == 'auto';
+    final handler = report['action'] == 'removed automatically'
+        ? 'Picture check'
+        : 'Handled by ${report['resolvedBy'] ?? 'unknown moderator'}';
     final suspendedUntil = target['suspendedUntil'] as num?;
     final place = where == null
         ? ''
@@ -314,127 +495,208 @@ class _ReportCard extends StatelessWidget {
             'dm' => ' in a DM',
             _ => ' in a group chat',
           };
+    final handled = report['resolvedAt'] != null;
+    final priority = !handled && _priority(report);
+    final shots = (report['screenshots'] as num?) ?? 0;
+    final statusColor = priority
+        ? const Color(0xFFFF939E)
+        : handled
+        ? mutedText
+        : accent;
+    final reason = report['reason'] as String;
+    final source = auto ? 'Picture check' : 'Reported by ${report['reporter'] ?? 'a deleted account'}';
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(auto ? Icons.image_search_rounded : Icons.flag_outlined, size: 18, color: auto ? accent : danger),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${target['username']}$place',
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                  ),
-                ),
-                Text(_when(report['at'] as num), style: const TextStyle(color: mutedText, fontSize: 12)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${auto ? 'Picture check' : 'Reported by ${report['reporter'] ?? 'a deleted account'}'} · '
-              '${target['reports']} report${target['reports'] == 1 ? '' : 's'} about them in all'
-              '${suspendedUntil != null ? ' · suspended now' : ''}',
-              style: const TextStyle(color: mutedText, fontSize: 12),
-            ),
-            const SizedBox(height: 10),
-            Text(report['reason'] as String),
-            if (report['appeal'] case final Map<String, dynamic> appeal) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
-                child: Text(
-                  'Appealed ${_when(appeal['at'] as num)}: they say the picture check got it wrong.'
-                  '${appeal['text'] != null ? '\n“${appeal['text']}”' : ''}',
-                ),
-              ),
-            ],
-            if (report['content'] != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
-                child: Text(report['content'] as String),
-              ),
-            ],
-            if (report['childSafety'] case final Map<String, dynamic> safety) ...[
-              const SizedBox(height: 10),
-              _ChildSafety(report['id'] as String, safety),
-            ],
-            if (report['hasPicture'] == true && report['childSafety'] == null) ...[
-              const SizedBox(height: 10),
-              _Evidence(() => AppScope.of(context).api.reportedPicture(report['id'] as String)),
-            ],
-            if (((report['screenshots'] as num?) ?? 0) > 0) ...[
-              const SizedBox(height: 10),
-              const Text('Screenshots from the reporter (tap one to look):', style: TextStyle(color: mutedText, fontSize: 12)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var n = 0; n < (report['screenshots'] as num).toInt(); n++)
-                    SizedBox(
-                      width: 200,
-                      child: _Evidence(() => AppScope.of(context).api.reportScreenshotFor(report['id'] as String, n)),
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: priority ? danger.withValues(alpha: .65) : lineColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            button: true,
+            expanded: expanded,
+            child: InkWell(
+              onTap: () => setState(() => expanded = !expanded),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              _Tag(
+                                priority
+                                    ? Icons.warning_amber_rounded
+                                    : handled
+                                    ? Icons.check_circle_outline
+                                    : Icons.schedule,
+                                priority
+                                    ? 'Priority'
+                                    : handled
+                                    ? 'Handled'
+                                    : 'Open',
+                                statusColor,
+                              ),
+                              if (report['appeal'] != null) _Tag(Icons.undo_rounded, 'Appeal', const Color(0xFFFFD18B)),
+                              if (suspendedUntil != null)
+                                _Tag(
+                                  Icons.block,
+                                  suspendedUntil >= 8.64e15 ? 'Banned' : 'Suspended',
+                                  const Color(0xFFFF939E),
+                                ),
+                              Text(_when(report['at'] as num), style: const TextStyle(color: mutedText, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        Icon(expanded ? Icons.expand_less : Icons.expand_more, color: mutedText),
+                      ],
                     ),
-                ],
+                    const SizedBox(height: 6),
+                    Text('${target['username']}$place', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                    const SizedBox(height: 3),
+                    Text(reason, maxLines: expanded ? null : 2, overflow: expanded ? null : TextOverflow.ellipsis),
+                    const SizedBox(height: 6),
+                    Text(
+                      [
+                        source,
+                        '${target['reports']} total report${target['reports'] == 1 ? '' : 's'}',
+                        if (report['hasPicture'] == true || (report['childSafety']?['media'] as List?)?.isNotEmpty == true)
+                          'Media',
+                        if (shots > 0) '$shots screenshot${shots == 1 ? '' : 's'}',
+                      ].join('  ·  '),
+                      style: const TextStyle(color: mutedText, fontSize: 13),
+                    ),
+                    if (handled) Text('Outcome · ${report['action']}', style: TextStyle(color: accent)),
+                  ],
+                ),
               ),
-            ],
-            const SizedBox(height: 10),
-            if (report['resolvedAt'] != null)
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Handled: ${report['action']}${report['note'] != null ? ' (${report['note']})' : ''}',
-                    style: const TextStyle(color: mutedText),
-                  ),
-                  if (!inLog && target['id'] != null) _LogButton(target),
-                  if (report['pictureBlocked'] == true)
+                  const Divider(height: 1),
+                  if (report['appeal'] case final Map<String, dynamic> appeal) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        'Appealed ${_when(appeal['at'] as num)}: they say the picture check got it wrong.'
+                        '${appeal['text'] != null ? '\n“${appeal['text']}”' : ''}',
+                      ),
+                    ),
+                  ],
+                  if (report['content'] != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: surfaceColor, borderRadius: BorderRadius.circular(10)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Reported message', style: TextStyle(color: mutedText, fontSize: 12)),
+                          Text(report['content'] as String),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (report['childSafety'] case final Map<String, dynamic> safety) ...[
+                    const SizedBox(height: 10),
+                    _ChildSafety(report['id'] as String, safety),
+                  ],
+                  if (report['hasPicture'] == true && report['childSafety'] == null) ...[
+                    const SizedBox(height: 10),
+                    _Evidence(() => AppScope.of(context).api.reportedPicture(report['id'] as String)),
+                  ],
+                  if (shots > 0) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Screenshots from the reporter (tap one to look):',
+                      style: TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (var n = 0; n < shots; n++)
+                          SizedBox(
+                            width: 200,
+                            child: _Evidence(() => AppScope.of(context).api.reportScreenshotFor(report['id'] as String, n)),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (handled)
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      children: [
+                        Text(
+                          '$handler · ${_when(report['resolvedAt'] as num)}${report['note'] != null ? ' (${report['note']})' : ''}',
+                          style: const TextStyle(color: mutedText),
+                        ),
+                        if (!inLog && target['id'] != null) _LogButton(target, onDone),
+                        if (report['canRevert'] == true)
                     TextButton.icon(
-                      onPressed: () => _unblock(context),
+                      onPressed: () => _revert(context),
                       icon: const Icon(Icons.undo_rounded, size: 18),
-                      label: const Text('Unblock the picture'),
+                      label: const Text('Revert'),
                     ),
-                ],
-              )
-            else
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: () => _decide(context),
-                    icon: const Icon(Icons.gavel_rounded, size: 18),
-                    label: const Text('Decide'),
-                  ),
-                  if (!inLog && target['id'] != null) _LogButton(target),
-                  if (suspendedUntil != null)
-                    TextButton(
-                      onPressed: () async {
-                        try {
-                          await AppScope.of(context).api.unsuspend(target['id'] as String);
-                          onDone();
-                        } catch (e) {
-                          if (context.mounted) showError(context, e);
-                        }
-                      },
-                      child: const Text('Lift suspension'),
+                  if (report['pictureBlocked'] == true)
+                          TextButton.icon(
+                            onPressed: () => _unblock(context),
+                            icon: const Icon(Icons.undo_rounded, size: 18),
+                            label: const Text('Unblock the picture'),
+                          ),
+                      ],
+                    )
+                  else
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => _decide(context),
+                          icon: const Icon(Icons.gavel_rounded, size: 18),
+                          label: const Text('Review actions'),
+                        ),
+                        if (!inLog && target['id'] != null) _LogButton(target, onDone),
+                        if (suspendedUntil != null)
+                          TextButton(
+                            onPressed: () async {
+                              try {
+                                await AppScope.of(context).api.unsuspend(target['id'] as String);
+                                onDone();
+                              } catch (e) {
+                                if (context.mounted) showError(context, e);
+                              }
+                            },
+                            child: const Text('Lift suspension'),
+                          ),
+                      ],
                     ),
                 ],
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -509,14 +771,18 @@ class _ChildSafety extends StatelessWidget {
 
 /// Opens a reported person's log.
 class _LogButton extends StatelessWidget {
-  const _LogButton(this.target);
+  const _LogButton(this.target, this.onReturn);
+  final VoidCallback onReturn;
   final Map<String, dynamic> target;
 
   @override
   Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: () => Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => PersonLogScreen(target['id'] as String, target['username'] as String)),
-    ),
+    onPressed: () async {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => PersonLogScreen(target['id'] as String, target['username'] as String)),
+      );
+      if (context.mounted) onReturn();
+    },
     icon: const Icon(Icons.history_rounded, size: 18),
     label: Text('${target['username']}’s log'),
   );

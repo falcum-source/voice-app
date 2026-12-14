@@ -96,12 +96,12 @@ class CpuReader {
     if (cores_ <= 0) cores_ = 1;
   }
 
-  Usage Read() {
+  Usage Read(HANDLE target = GetCurrentProcess()) {
     Usage usage;
     usage.cores = cores_;
     const auto now = std::chrono::steady_clock::now();
     FILETIME created, exited, kernel, user;
-    const bool have_process = GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) != 0;
+    const bool have_process = GetProcessTimes(target, &created, &exited, &kernel, &user) != 0;
     const uint64_t process = have_process ? Ticks(kernel) + Ticks(user) : 0;
     FILETIME idle, system_kernel, system_user;
     const bool have_system = GetSystemTimes(&idle, &system_kernel, &system_user) != 0;
@@ -135,14 +135,14 @@ class CpuReader {
     constexpr double mb = 1024.0 * 1024.0;
     memory.base.cb = sizeof(memory);
     auto* counters = reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), counters, sizeof(memory))) {
+    if (GetProcessMemoryInfo(target, counters, sizeof(memory))) {
       usage.memory_mb = static_cast<double>(memory.base.PrivateUsage) / mb;
       if (memory.private_working_set > 0) {
         usage.private_ram_mb = static_cast<double>(memory.private_working_set) / mb;
       }
     } else {
       memory.base.cb = sizeof(memory.base);
-      if (GetProcessMemoryInfo(GetCurrentProcess(), counters, sizeof(memory.base))) {
+      if (GetProcessMemoryInfo(target, counters, sizeof(memory.base))) {
         usage.memory_mb = static_cast<double>(memory.base.PrivateUsage) / mb;
       }
     }
@@ -187,11 +187,17 @@ class GpuReader {
   bool available() const { return query_ && (engines_ || gpu_memory_); }
 
   // Fills in usage.gpu and usage.gpu_memory_mb; false when nothing could be read.
-  bool Read(Usage& usage) {
+  bool Read(Usage& usage, DWORD pid, ReceiverUsage& receiver) {
     if (!query_ || PdhCollectQueryData(query_) != ERROR_SUCCESS) return false;
     // Instances are named like pid_36916_luid_0x00000000_0x00015812_phys_0_eng_5_engtype_VideoEncode.
     std::map<std::pair<std::wstring, std::wstring>, double> busiest;
+    const std::wstring receiver_prefix = pid ? L"pid_" + std::to_wstring(pid) + L"_" : L"";
     for (const auto& [name, percent] : Instances(engines_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100)) {
+      if (pid && name.compare(0, receiver_prefix.size(), receiver_prefix) == 0) {
+        if (name.find(L"engtype_VideoDecode") != std::wstring::npos && percent > receiver.decode) receiver.decode = percent;
+        if (name.find(L"engtype_3D") != std::wstring::npos && percent > receiver.render) receiver.render = percent;
+        continue;
+      }
       if (name.compare(0, prefix_.size(), prefix_) != 0) continue;
       const size_t type_at = name.find(L"engtype_");
       const std::wstring engine = type_at == std::wstring::npos ? L"Other" : name.substr(type_at + 8);
@@ -242,6 +248,9 @@ struct UsageState {
   CpuReader cpu;  // read right when asked (quick), the change since the ask before
   std::vector<GpuEngineUse> gpu;  // the graphics card thread's newest reading
   double gpu_memory_mb = -1;
+  CpuReader receiver_cpu;
+  DWORD receiver_pid = 0;
+  ReceiverUsage receiver_gpu;
   bool gpu_running = false;
   bool no_gpu_counters = false;  // this Windows has none: not tried again
   bool stopped = false;
@@ -263,17 +272,21 @@ bool KeepGoing(UsageState& state, std::unique_lock<std::mutex>& hold) {
 void GpuLoop() {
   UsageState& state = State();
   GpuReader reader;
+  DWORD pid = 0;
   bool first = true;
   while (true) {
     Usage usage;
     // The first collection (in the constructor) only sets the counters' starting point.
-    const bool read = !first && reader.Read(usage);
+    ReceiverUsage receiver;
+    const bool read = !first && reader.Read(usage, pid, receiver);
     first = false;
     std::unique_lock<std::mutex> hold(state.lock);
     if (read) {
       state.gpu = std::move(usage.gpu);
       state.gpu_memory_mb = usage.gpu_memory_mb;
     }
+    if (pid == state.receiver_pid) state.receiver_gpu = receiver;
+    pid = state.receiver_pid;
     if (!reader.available()) state.no_gpu_counters = true;
     if (!reader.available() || !KeepGoing(state, hold)) {
       state.gpu_running = false;
@@ -284,12 +297,29 @@ void GpuLoop() {
 
 }  // namespace
 
-Usage ReadUsage() {
+Usage ReadUsage(DWORD receiver_pid, ReceiverUsage& receiver) {
   UsageState& state = State();
   std::lock_guard<std::mutex> hold(state.lock);
   state.asked = std::chrono::steady_clock::now();
   // The processor and memory: a few quick calls, so read here and now (never waiting on a thread).
   Usage usage = state.cpu.Read();
+  // Reuse the app's wildcard GPU collection. Never mix two receiver processes.
+  if (state.receiver_pid != receiver_pid) {
+    state.receiver_pid = receiver_pid;
+    state.receiver_cpu = CpuReader();
+    state.receiver_gpu = ReceiverUsage();
+  }
+  if (receiver_pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, receiver_pid);
+    if (process) {
+      const Usage sample = state.receiver_cpu.Read(process);
+      CloseHandle(process);
+      receiver = state.receiver_gpu;
+      receiver.cpu = sample.cpu_percent;
+      receiver.ram = sample.private_ram_mb;
+      receiver.commit = sample.memory_mb;
+    }
+  }
   if (!state.stopped && !state.gpu_running && !state.no_gpu_counters) {
     state.gpu.clear();
     state.gpu_memory_mb = -1;

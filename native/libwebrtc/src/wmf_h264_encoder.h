@@ -20,10 +20,12 @@
 #include <vector>
 
 #include "api/video/color_space.h"
+#include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
 #include "src/win/wmf_rate_cap.h"
+#include "src/win/wmf_video_io.h"
 #include "common_video/h264/h264_bitstream_parser.h"
 
 namespace webrtc {
@@ -48,15 +50,15 @@ class WmfH264Encoder : public VideoEncoder {
  private:
   HRESULT InitMediaFoundation();
   HRESULT CreateEncoder();
+  HRESULT StartEncoder(bool settings_first);
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
   uint32_t CapLimit(uint32_t wanted_bps) const;
-  void AskEncoderFor(int percent);
+  void UpdateEncoderRate();
   HRESULT ProcessInput(const VideoFrame& frame);
   HRESULT ProcessOutput();
-  HRESULT PumpEvent(bool wait);
-  HRESULT EncodeAsync(const VideoFrame& frame);
+  HRESULT PumpEvent();
   void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time);
 
   struct FrameTiming {
@@ -68,6 +70,7 @@ class WmfH264Encoder : public VideoEncoder {
 
   EncodedImageCallback* callback_ = nullptr;
   VideoCodec codec_settings_;
+  scoped_refptr<I420Buffer> scaled_;  // Only used until conversion into the MF sample.
   int32_t width_ = 0;
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
@@ -83,7 +86,8 @@ class WmfH264Encoder : public VideoEncoder {
   Microsoft::WRL::ComPtr<IMFMediaType> output_type_;
 
   bool is_async_ = false;
-  int pending_input_requests_ = 0;
+  WmfInputQueue input_queue_;
+  WmfOutputBuffer output_buffer_;
   std::map<LONGLONG, FrameTiming> frame_timing_;
   FrameTiming last_timing_;
 
@@ -95,10 +99,13 @@ class WmfH264Encoder : public VideoEncoder {
   std::vector<uint8_t> pps_;
   std::vector<uint8_t> out_;
 
-  // The hard limit on what goes out (wmf_rate_cap.h): the percent of the bitrate the encoder is asked for now, a key
+  // The hard limit on what goes out (wmf_rate_cap.h): the bitrate the encoder is asked for now, a key
   // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
   WmfRateCap cap_;
-  int asked_percent_ = 100;
+  bool settings_first_ = false;
+  bool delivered_ = false;
+  std::string start_note_;
+  uint32_t asked_bps_ = 0;
   bool key_frame_owed_ = false;
   std::string cap_note_;
   int cap_noted_ = 0;

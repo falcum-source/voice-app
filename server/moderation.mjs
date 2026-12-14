@@ -48,15 +48,17 @@ export const REPORT_CATEGORIES = {
 
 // What the admins see of a report (the queue, and a person's log).
 const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id,
-    r.content, r.evidence IS NOT NULL AS has_picture, r.refused_for, r.resolved_at, r.action, r.note, u.username AS reporter, g.name AS group_name,
-    g.kind AS group_kind, t.suspended_until, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
+    r.content, r.evidence IS NOT NULL AS has_picture, r.refused_for, r.resolved_at, r.action, r.note,
+    r.resolved_by, handler.username AS handler, r.decision_history, r.allowed_hash, u.username AS reporter, g.name AS group_name,
+    g.kind AS group_kind, t.suspended_until, t.suspension_report_id, (SELECT COUNT(*) FROM reports o WHERE o.target_id = r.target_id) AS target_reports,
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
     (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
     (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
     (SELECT b.image = r.evidence FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
     EXISTS (SELECT 1 FROM blocked_pictures b WHERE b.report_id = r.id) AS blocked_here
-  FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id`;
+  FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id
+    LEFT JOIN users handler ON handler.id = r.resolved_by`;
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
   mediaDir = null, evidenceDir = null }) {
@@ -66,7 +68,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     report: db.prepare('SELECT * FROM reports WHERE id = ?'),
     setEvidence: db.prepare('UPDATE reports SET evidence = ?, evidence_type = ? WHERE id = ? AND evidence IS NULL'),
     list: db.prepare(`${REPORT_FIELDS}
-      WHERE (? OR r.resolved_at IS NULL) ORDER BY r.resolved_at IS NOT NULL, r.created_at DESC LIMIT 200`),
+      WHERE (? OR r.resolved_at IS NULL) ORDER BY r.resolved_at IS NOT NULL,
+        CASE WHEN r.resolved_at IS NULL AND r.category IN ('child', 'threats', 'selfharm') THEN 0 ELSE 1 END,
+        r.created_at DESC LIMIT 200`),
     about: db.prepare(`${REPORT_FIELDS} WHERE r.target_id = ? ORDER BY r.created_at DESC LIMIT 200`),
     screenshotCount: db.prepare('SELECT COUNT(*) AS n FROM report_pictures WHERE report_id = ?'),
     addScreenshot: db.prepare('INSERT INTO report_pictures (report_id, n, image, type) VALUES (?, ?, ?, ?)'),
@@ -82,11 +86,22 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       WHERE m.user_id = ? AND m.kind IS NULL AND m.enc IS NULL AND g.kind = 'server' ORDER BY m.seq DESC LIMIT ?`),
     encryptedCount: db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.user_id = ? AND m.kind IS NULL AND m.enc IS NOT NULL
       AND m.created_at >= ?`),
-    resolve: db.prepare('UPDATE reports SET resolved_at = ?, action = ?, note = ?, resolved_by = ? WHERE id = ?'),
+    // An unblock can follow a decision directly. Keep the original handler as well as the latest one.
+    resolve: db.prepare(`UPDATE reports SET resolved_at = ?, action = ?, note = ?, resolved_by = ?,
+      decision_history = CASE WHEN resolved_by IS NULL THEN decision_history ELSE
+        json_insert(coalesce(decision_history, '[]'), '$[#]', json_object('action', action, 'note', note,
+          'resolvedAt', resolved_at, 'resolvedBy', (SELECT username FROM users WHERE id = reports.resolved_by))) END
+      WHERE id = ?`),
+    revert: db.prepare(`UPDATE reports SET resolved_at = NULL, resolved_by = NULL, action = NULL, note = NULL,
+      allowed_hash = NULL, decision_history = json_insert(coalesce(decision_history, '[]'), '$[#]',
+        json_object('action', action, 'note', note, 'resolvedAt', resolved_at, 'resolvedBy', ?,
+          'revertedBy', ?, 'revertedAt', ?)) WHERE id = ?`),
     mine: db.prepare(`SELECT target_name, reason, created_at, resolved_at, action FROM reports WHERE reporter_id = ?
       ORDER BY created_at DESC LIMIT 50`),
     user: db.prepare('SELECT id, username, email, suspended_until, suspended_reason FROM users WHERE id = ?'),
-    suspend: db.prepare('UPDATE users SET suspended_until = ?, suspended_reason = ? WHERE id = ?'),
+    suspend: db.prepare('UPDATE users SET suspended_until = ?, suspended_reason = ?, suspension_report_id = ? WHERE id = ?'),
+    liftForReport: db.prepare(`UPDATE users SET suspended_until = NULL, suspended_reason = NULL, suspension_report_id = NULL
+      WHERE id = ? AND suspension_report_id = ?`),
     endSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     message: db.prepare(`SELECT m.id, m.user_id, m.text, m.enc, m.deleted, m.picture_id, m.more_pictures, m.channel_id, c.group_id FROM messages m
       JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`),
@@ -104,8 +119,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     avatar: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
     block: db.prepare('INSERT OR IGNORE INTO blocked_pictures (hash, blocked_at, blocked_by, report_id) VALUES (?, ?, ?, ?)'),
-    blocked: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ?'),
-    unblock: db.prepare('DELETE FROM blocked_pictures WHERE hash = ?'),
+    blocked: db.prepare('SELECT report_id FROM blocked_pictures WHERE hash = ?'),
+    otherBlock: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ? AND report_id IS NOT ?'),
+    blockForReport: db.prepare('SELECT 1 FROM blocked_pictures WHERE hash = ? AND report_id = ?'),
+    unblockReport: db.prepare('DELETE FROM blocked_pictures WHERE report_id = ?'),
     // Removed by the picture check, and appeals against that (see judge).
     setHash: db.prepare('UPDATE reports SET picture_hash = ? WHERE id = ?'),
     setRefused: db.prepare('UPDATE reports SET refused_for = ? WHERE id = ?'),
@@ -117,10 +134,13 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     dropBanner: db.prepare('DELETE FROM banners WHERE user_id = ?'),
     putBanner: db.prepare(`INSERT INTO banners (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
-    allowed: db.prepare('SELECT 1 FROM allowed_pictures WHERE user_id = ? AND hash = ?'),
-    allow: db.prepare('INSERT OR IGNORE INTO allowed_pictures (user_id, hash) VALUES (?, ?)'),
+    // A grant belongs to its report so reverting it leaves independent approvals intact.
+    allowed: db.prepare(`SELECT 1 FROM reports WHERE target_id = ? AND allowed_hash = ?
+      UNION ALL SELECT 1 FROM allowed_pictures WHERE user_id = ? AND hash = ?`),
+    allow: db.prepare('UPDATE reports SET allowed_hash = ? WHERE id = ?'),
     appeal: db.prepare('UPDATE reports SET appeal = ?, appealed_at = ?, resolved_at = NULL, action = NULL, resolved_by = NULL WHERE id = ?'),
-    removedOfMine: db.prepare(`SELECT r.id, r.reason, r.created_at, r.appealed_at, r.resolved_at, r.action, r.note, g.name AS group_name
+    removedOfMine: db.prepare(`SELECT r.id, r.reason, r.created_at, r.appealed_at, r.resolved_at, r.action, r.note,
+      g.name AS group_name
       FROM reports r LEFT JOIN groups g ON g.id = r.group_id WHERE r.target_id = ? AND r.picture_hash IS NOT NULL
       ORDER BY r.created_at DESC LIMIT 50`),
   };
@@ -141,6 +161,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     addSupporter: db.prepare(`UPDATE users SET supporter = 1, badges = CASE WHEN supporter = 1 THEN badges
       WHEN badges IS NULL OR badges = '' THEN 'supporter' ELSE badges || ',supporter' END WHERE id = ?`),
     removeSupporter: db.prepare('UPDATE users SET supporter = 0 WHERE id = ?'),
+    developers: db.prepare("SELECT id, username FROM users WHERE developer = 1 AND id != 'deleted' ORDER BY username"),
+    addDeveloper: db.prepare(`UPDATE users SET developer = 1, badges = CASE WHEN developer = 1 THEN badges
+      WHEN badges IS NULL OR badges = '' THEN 'developer' ELSE badges || ',developer' END WHERE id = ?`),
+    removeDeveloper: db.prepare('UPDATE users SET developer = 0 WHERE id = ?'),
   };
   // The app's testers: everyone whose account is from before Destinova went public (testersBefore; not guests or the
   // app review accounts), and whoever an admin adds. users.app_tester: 1 added by an admin, -1 taken off by one, 0 as
@@ -149,6 +173,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     && !/(\.invalid|@guest\.test)$/i.test(String(user.email ?? '')));
   // Supporters: whoever an admin gives the Supporter badge (users.supporter).
   const isSupporter = user => user?.supporter === 1;
+  // Developers: whoever an owner gives the Developer badge (users.developer).
+  const isDeveloper = user => user?.developer === 1;
   const allAdminEmails = () => [...new Set([...adminEmails, ...adminQ.made.all().map(u => u.email.toLowerCase())])];
   const appeal = contactEmail ? ` If you think this is a mistake, email ${contactEmail}.` : '';
   // What someone suspended is told (when they try to sign in), or null when they aren't.
@@ -177,8 +203,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   }
   function notifyReport({ target, reason, content, source = 'user', category = null, held = false }) {
     const urgent = category === 'child' || category === 'selfharm' || category === 'threats';
-    notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
-      `${source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
+    notifyAdmins(`${urgent ? 'Urgent: ' : ''}New ${source === 'security' ? 'account security ' : source === 'auto' ? 'automatic ' : ''}report on Destinova: ${target.username}`, [
+      `${source === 'security' ? 'Destinova account protection' : source === 'auto' ? 'The picture check' : 'Someone'} reported ${target.username}.`, `Reason: ${reason}`,
       ...(content ? [`Message: ${content.slice(0, 500)}`] : []),
       ...(category === 'child' ? ['', ...(held ? ['The message has been hidden for everyone, and its pictures and videos are kept as evidence.'] : []),
         'Look at it in the app first: if it is real, mark the report as passed to the police there.', CHILD_SAFETY_HELP] : []),
@@ -224,7 +250,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     if (q.blocked.get(hashOf(bytes))) fail(400, 'That picture can’t be used: it was removed by Destinova’s moderators.');
     if (!scanner || scanner.enabled === false || blockedOnly) return;
     const hash = hashOf(bytes);
-    if (q.allowed.get(user.id, hash)) return; // let through by an admin before (an appeal, or a refused profile picture)
+    if (q.allowed.get(user.id, hash, user.id, hash)) return; // let through by an admin before (an appeal, or a refused profile picture)
     judge(await scanner.check(bytes), bytes, type, user, { what: 'A picture', where, groupId, channelId, hash: server ? hash : null });
   }
 
@@ -235,7 +261,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   async function checkVideo(takeFrames, user, { where, groupId = null, channelId = null, server = false, hash = null } = {}) {
     if (!scanner || scanner.enabled === false) return;
     if (!server) hash = null;
-    if (hash && q.allowed.get(user.id, hash)) return; // let through on appeal before
+    if (hash && q.allowed.get(user.id, hash, user.id, hash)) return; // let through on appeal before
     const frames = await takeFrames();
     let worst = null, shown = null;
     for (const frame of frames) {
@@ -292,6 +318,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       testers: adminQ.testers.all(testersBefore).map(u => ({ id: u.id, username: u.username })),
       // Supporters (see isSupporter): any admin gives or takes the Supporter badge.
       supporters: adminQ.supporters.all().map(u => ({ id: u.id, username: u.username })),
+      // Developers (see isDeveloper): only an owner gives or takes the Developer badge.
+      developers: adminQ.developers.all().map(u => ({ id: u.id, username: u.username })),
     });
     // Someone by name: name#1234, or just the name while only one person has it.
     const byName = input => {
@@ -340,6 +368,14 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
     app.delete('/api/admin/supporters/:userId', auth, admin, route(req => {
       adminQ.removeSupporter.run(req.params.userId);
+      return adminList(req);
+    }));
+    app.post('/api/admin/developers', auth, owner, route(req => {
+      adminQ.addDeveloper.run(byName(req.body?.name).id);
+      return adminList(req);
+    }));
+    app.delete('/api/admin/developers/:userId', auth, owner, route(req => {
+      adminQ.removeDeveloper.run(req.params.userId);
       return adminList(req);
     }));
 
@@ -464,7 +500,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
 
     // ---------- For the admins ----------
     const reportJson = r => ({
-      id: r.id, source: r.source, category: r.category, reason: r.reason, at: r.created_at, reporter: r.reporter ?? null,
+      id: r.id, source: r.source, category: r.category, reason: r.reason, at: r.created_at, reporter: r.source === 'security' ? 'Destinova account protection' : r.reporter ?? null,
       target: { id: r.target_id, username: r.target_name, reports: r.target_reports,
         suspendedUntil: r.suspended_until && r.suspended_until > now() ? r.suspended_until : null },
       where: r.group_id ? { id: r.group_id, kind: r.group_kind ?? 'server', name: r.group_kind === 'server' ? r.group_name : null } : null,
@@ -477,8 +513,13 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       banner: r.is_banner === 1,
       refusedBanner: r.refused_for === 'banner' && Boolean(r.has_picture),
       // Blocked when this report was handled: the admins can unblock it (the check or they got it wrong).
+      suspensionHere: r.suspension_report_id === r.id && r.suspended_until > now(),
+      unlinkedSuspension: r.suspension_report_id == null && r.suspended_until > now(),
+      blockHere: r.blocked_here === 1,
       pictureBlocked: r.blocked_here === 1 && Boolean(r.has_picture),
       screenshots: r.screenshots, resolvedAt: r.resolved_at, action: r.action, note: r.note,
+      resolvedBy: r.handler ?? null, canRevert: r.resolved_by != null && r.resolved_at != null,
+      pictureAllowed: r.allowed_hash != null, history: JSON.parse(r.decision_history ?? '[]'),
       ...(r.appealed_at && { appeal: { at: r.appealed_at, text: r.appeal ?? null } }),
       ...(r.category === 'child' && { childSafety: { help: CHILD_SAFETY_HELP, hidden: r.held === 1, email: r.target_email ?? null,
         media: q.mediaList.all(r.id).map(m => ({ n: m.n, type: m.type, video: m.video === 1, encrypted: m.enc === 1 })) } }),
@@ -542,6 +583,22 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       }
     });
 
+    app.post('/api/admin/reports/:reportId/revert', auth, admin, route(req => {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const report = q.report.get(req.params.reportId);
+        if (!report) fail(404, 'That report was not found.');
+        if (!report.resolved_by || report.resolved_at !== req.body?.resolvedAt) {
+          fail(409, 'That decision is no longer available. Refresh the reports and try again.');
+        }
+        // A refused picture's bytes may already be gone. Its block still belongs to this report.
+        q.liftForReport.run(report.target_id, report.id);
+        q.unblockReport.run(report.id);
+        q.revert.run(q.user.get(report.resolved_by)?.username ?? null, req.user.username, now(), report.id);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }));
+
     // Deciding on a report: { removeMessage, keepPicture (the reported picture is fine after all: unblocked and
     // let through for them; a refused or blocked profile picture is put back up),
     // removePicture (takes the reported picture off their
@@ -552,6 +609,14 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     app.post('/api/admin/reports/:reportId/resolve', auth, admin, route(req => {
       const report = q.report.get(req.params.reportId);
       if (!report) fail(404, 'That report was not found.');
+      if (report.resolved_at != null && !(req.body?.keepPicture === true && report.evidence && !req.body?.removePicture
+        && !req.body?.removeMessage && !req.body?.suspendDays && !req.body?.police
+        && q.blockForReport.get(hashOf(Buffer.from(report.evidence)), report.id))) {
+        fail(409, 'This report has already been handled. Refresh to see the decision.');
+      }
+      if (req.body?.keepPicture && report.evidence && q.otherBlock.get(hashOf(Buffer.from(report.evidence)), report.id)) {
+        fail(409, 'Another report blocks this picture. Review that report before restoring it.');
+      }
       const note = String(req.body?.note ?? '').trim().slice(0, 500);
       const done = [];
       if (req.body?.removeMessage && report.message_id) {
@@ -580,7 +645,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       const days = police ? -1 : Number(req.body?.suspendDays) || 0;
       if (days && report.target_id) {
         const until = days < 0 ? FOREVER : now() + Math.min(days, 3650) * 864e5;
-        q.suspend.run(until, note || 'breaking the community rules', report.target_id);
+        q.suspend.run(until, note || 'breaking the community rules', report.id, report.target_id);
         q.endSessions.run(report.target_id);
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
@@ -592,17 +657,18 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         && q.user.get(report.target_id)) {
         const bytes = Buffer.from(report.evidence);
         const hash = hashOf(bytes);
-        if (q.blocked.get(hash)) {
-          q.unblock.run(hash);
+        if (q.blockForReport.get(hash, report.id)) {
+          q.unblockReport.run(report.id);
           done.push('unblocked the picture');
         }
-        q.allow.run(report.target_id, hash);
-        const wasAvatar = report.refused_for === 'avatar' || /removed the profile picture/.test(report.action ?? '');
+        q.allow.run(hash, report.id);
+        const previous = report.action ?? JSON.parse(report.decision_history ?? '[]').at(-1)?.action ?? '';
+        const wasAvatar = report.refused_for === 'avatar' || /removed the profile picture/.test(previous);
         const avatar = q.avatar.get(report.target_id);
         if (!avatar && wasAvatar) q.putAvatar.run(report.target_id, bytes, report.evidence_type, now());
         // A banner the check refused (or one taken off when it was blocked) goes back up as their banner, unless
         // they've put up another one since.
-        const wasBanner = report.refused_for === 'banner' || /removed the banner/.test(report.action ?? '');
+        const wasBanner = report.refused_for === 'banner' || /removed the banner/.test(previous);
         const banner = q.banner.get(report.target_id);
         if (!banner && wasBanner) q.putBanner.run(report.target_id, bytes, report.evidence_type, now());
         if (wasAvatar || (avatar && Buffer.from(avatar.image).equals(bytes))) done.push('let them keep the profile picture');
@@ -615,7 +681,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       const appealed = Boolean(report.appealed_at && report.picture_hash && report.target_id);
       const allow = appealed && req.body?.allow === true;
       if (allow) {
-        q.allow.run(report.target_id, report.picture_hash);
+        q.allow.run(report.picture_hash, report.id);
         done.unshift('accepted the appeal');
       } else if (appealed) {
         done.unshift('kept it removed');
@@ -636,9 +702,9 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
 
     app.post('/api/admin/users/:userId/unsuspend', auth, admin, route(req => {
-      q.suspend.run(null, null, req.params.userId);
+      q.suspend.run(null, null, null, req.params.userId);
     }));
   }
 
-  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter, isDeveloper };
 }

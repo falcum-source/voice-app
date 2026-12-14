@@ -11,7 +11,6 @@ import '../api.dart';
 import '../emoji_names.dart';
 import '../main.dart' show AppScope;
 import 'custom_emoji.dart';
-import 'motion.dart';
 import 'theme.dart';
 
 const _categories = <(String, IconData, String)>[
@@ -137,14 +136,8 @@ Future<String?> _showPicker(BuildContext context, Group? group, bool custom) => 
   barrierDismissible: true,
   barrierLabel: 'Close',
   barrierColor: Colors.black38,
-  transitionDuration: Motion.time(context, 200),
-  transitionBuilder: (context, animation, _, child) {
-    final progress = CurvedAnimation(parent: animation, curve: Motion.enter, reverseCurve: Motion.exit);
-    return FadeTransition(
-      opacity: progress,
-      child: ScaleTransition(scale: Tween(begin: .94, end: 1.0).animate(progress), child: child),
-    );
-  },
+  transitionDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 190),
+  transitionBuilder: (context, animation, _, child) => surfaceMotion(animation, child),
   pageBuilder: (context, _, _) => _EmojiPicker(group, custom: custom),
 );
 

@@ -18,12 +18,14 @@ import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
+import 'dms_view.dart' show openDm;
 import '../crash_reports.dart';
 import '../banners.dart';
 import '../sounds.dart';
 import '../start_with_windows.dart';
 import '../main.dart';
 import '../state.dart';
+import '../phone_link.dart' show PhoneLink;
 import '../stream_out.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
@@ -41,16 +43,17 @@ import 'notification_settings.dart';
 import 'performance_view.dart';
 import 'phone_audio_sheet.dart';
 import 'profile_banner.dart';
-import 'profile_card.dart' show adminBadgeColor, supporterBadgeColor, testerBadgeColor;
+import 'profile_card.dart' show adminBadgeColor, developerBadgeColor, supporterBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
+import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
+import 'phone_link_view.dart';
 import 'stream_out_view.dart';
 import 'dialogs.dart';
 import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
-import 'motion.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
@@ -71,7 +74,10 @@ class SettingsScreen extends StatelessWidget {
       children: [
         SettingsSection('Account settings', [
           SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () {
+            unawaited(state.refreshScreenAdmin());
+            open(const VoiceSettings());
+          }),
           SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
           // Only shows for those the server shows the shop to (Destinova's admins, for now).
@@ -96,8 +102,21 @@ class SettingsScreen extends StatelessWidget {
           if (StreamOut.available)
             SettingsNavRow(
               icon: Icons.sensors_rounded,
-              title: 'Stream to Twitch or YouTube',
+              title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
+            ),
+          if (Desktop.available && !PhoneLink.canShow)
+            SettingsNavRow(
+              icon: Icons.airplay_rounded,
+              title: 'AirPlay',
+              onTap: () => open(const SettingsPage(title: 'AirPlay', children: [AirPlaySection()])),
+            ),
+          // Test apps for now: the phone's screen and sound on the PC, over Wi-Fi or a cable (phone_link.dart).
+          if (PhoneLink.canSend || PhoneLink.canShow)
+            SettingsNavRow(
+              icon: PhoneLink.canShow ? Icons.smartphone_rounded : Icons.desktop_windows_outlined,
+              title: PhoneLink.canShow ? 'Your phone' : 'Connect to PC',
+              onTap: () => open(const PhoneLinkScreen()),
             ),
           if (canStartWithWindows) const _StartWithWindowsTile(),
           // Not the Microsoft Store's copy: Windows starts that one itself, its own way.
@@ -423,6 +442,12 @@ class AccountSettings extends StatelessWidget {
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
           ListTile(
+            leading: const Icon(Icons.devices),
+            title: const Text('Sign out everywhere'),
+            subtitle: const Text('Ends all sessions, including this one. Your encrypted message history is kept.'),
+            onTap: () => _signOutEverywhere(context),
+          ),
+          ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Sign out'),
             onTap: () async {
@@ -441,6 +466,24 @@ class AccountSettings extends StatelessWidget {
         ]),
       ],
     );
+  }
+
+  Future<void> _signOutEverywhere(BuildContext context) async {
+    final state = AppScope.of(context);
+    final password = await askText(
+      context,
+      title: 'Sign out everywhere',
+      label: 'Password',
+      action: 'Sign out everywhere',
+      obscure: true,
+    );
+    if (password == null || password.isEmpty) return;
+    try {
+      await state.signOutEverywhere(password);
+      if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
+    } on ApiException catch (e) {
+      if (context.mounted) showError(context, e);
+    }
   }
 
   Future<void> _deleteAccount(BuildContext context) async {
@@ -615,6 +658,22 @@ class VoiceSettings extends StatelessWidget {
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
               ),
+              if (Desktop.available && isTestApp)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.tune_rounded),
+                  title: const Text('Sharpen shared screens'),
+                  subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
+                  value: state.voice.sharpenScreen,
+                  onChanged: state.voice.setSharpenScreen,
+                ),
+              if (Desktop.available && isTestApp && state.voice.sharpenScreen)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.blur_on_rounded),
+                  title: const Text('Gentle sharpening'),
+                  subtitle: const Text('Halves the sharpening strength for softer edges in games.'),
+                  value: state.voice.gentleSharpen,
+                  onChanged: state.voice.setGentleSharpen,
+                ),
               if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
                 title: const Text('Quality'),
@@ -625,14 +684,20 @@ class VoiceSettings extends StatelessWidget {
                     children: [
                       Text(
                         '${state.voice.screenQuality.hint} '
-                        'About ${state.voice.screenQuality.uploadMbps} Mbit/s upload. '
+                        'About ${state.voice.uploadMbpsFor(state.voice.screenQuality)} Mbit/s upload. '
                         'Viewers with slower internet get a smaller copy. Changes take effect the next time you share.',
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<ScreenQuality>(
                         showSelectedIcon: false,
                         segments: [
-                          for (final q in ScreenQuality.values) ButtonSegment(value: q, label: Text(q.label)),
+                          for (final q in ScreenQuality.values)
+                            ButtonSegment(
+                              value: q,
+                              label: Text(q.label),
+                              enabled: q != ScreenQuality.p1440fps60 || state.voice.canUpscaleScreen ||
+                                  ((state.shop?.stream1440 ?? true) && !VoiceController.tallerThan(q, VoiceController.biggestScreen)),
+                            ),
                         ],
                         selected: {state.voice.screenQuality},
                         onSelectionChanged: (picked) => state.voice.setScreenQuality(picked.first),
@@ -1367,11 +1432,12 @@ class SafetySettings extends StatelessWidget {
         // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
         // your screen.
         if (!Desktop.available)
-          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api)])
+          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api), _SpotifyLink(state.api)])
         else
           SettingsSection('Activity', [
             _streamingSwitch(state),
             _LiveChannels(state.api),
+            _SpotifyLink(state.api),
             AppSwitchTile(
               value: state.shareActivity,
               onChanged: state.setShareActivity,
@@ -1431,6 +1497,55 @@ class SafetySettings extends StatelessWidget {
                 }),
                 child: const Text('Unblock'),
               ),
+            ),
+        ]),
+        SettingsSection('Restricted people', [
+          if (state.restricted.isEmpty)
+            const ListTile(
+              leading: Icon(Icons.visibility_off_outlined),
+              title: Text('No one'),
+              subtitle: Text(
+                'People you restrict can still message you, but it comes here without a notification. They can’t '
+                'see when you’re online, what you’re doing, or when you’ve read their messages, and aren’t told.',
+              ),
+            ),
+          for (final person in state.restricted)
+            Builder(
+              builder: (context) {
+                final dm = state.restrictedDmWith(person.id);
+                final unread = dm?.unread ?? 0;
+                return ListTile(
+                  leading: Avatar(person.username, size: 32),
+                  title: Text(person.name),
+                  subtitle: Text(
+                    dm == null
+                        ? 'No messages'
+                        : unread > 0
+                        ? '$unread new message${unread == 1 ? '' : 's'}'
+                        : 'Open messages',
+                  ),
+                  // Their DM opens from here (it isn't in your DMs).
+                  onTap: dm == null
+                      ? null
+                      : () {
+                          final navigator = Navigator.of(context);
+                          navigator.popUntil((route) => route.isFirst);
+                          openDm(navigator.context, state, dm);
+                        },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (unread > 0) Badge(label: Text('$unread')),
+                      TextButton(
+                        onPressed: () => state.setRestricted(person.id, false).catchError((Object e) {
+                          if (context.mounted) showError(context, e);
+                        }),
+                        child: const Text('Unrestrict'),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
         ]),
         const _MyReports(),
@@ -1720,6 +1835,8 @@ class _ProfileState extends State<_Profile> {
 
   /// Your bio and banner as the server has them; null while loading.
   ProfileLook? look;
+  late final AppState _owner;
+  String? _session;
   String? loadError;
   final bio = TextEditingController();
   bool _started = false;
@@ -1745,6 +1862,8 @@ class _ProfileState extends State<_Profile> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
+    _owner = AppScope.of(context);
+    _session = _owner.api.token;
     bio.addListener(() => setState(() {}));
     _load();
   }
@@ -1755,12 +1874,17 @@ class _ProfileState extends State<_Profile> {
     super.dispose();
   }
 
+  void _remember(ProfileLook saved) {
+    if (_owner.api.token == _session) _owner.profileCards.myLook = saved;
+  }
+
   Future<void> _load() async {
     final state = AppScope.of(context);
     setState(() => loadError = null);
     try {
       final (loaded, _) = await state.api.myProfileAndSettings();
       if (!mounted) return;
+      _remember(loaded);
       setState(() => look = loaded);
       _savedColor = loaded.bannerColor;
       bio.text = loaded.bio;
@@ -1848,6 +1972,7 @@ class _ProfileState extends State<_Profile> {
     try {
       final (bytes, type) = await prepareBanner(chosen, area: area);
       final now = await state.api.setBanner(bytes, type);
+      _remember(now);
       if (now.banner case final version?) Banners.instance.put(state.user!.id, version, bytes);
       if (mounted) {
         setState(() => look = _withBanner(now.banner));
@@ -1864,7 +1989,7 @@ class _ProfileState extends State<_Profile> {
     final state = AppScope.of(context);
     setState(() => bannerBusy = true);
     try {
-      await state.api.removeBanner();
+      _remember(await state.api.removeBanner());
       if (mounted) setState(() => look = _withBanner(null));
     } catch (e) {
       if (mounted) showError(context, e);
@@ -1890,6 +2015,7 @@ class _ProfileState extends State<_Profile> {
       await _inTurn(() async {
         if (tap != _colorTaps) return; // tapped again since: that tap saves its colour
         final saved = await api.setProfile(bio: (look ?? before).bio, bannerColor: value);
+        _remember(saved);
         _savedColor = saved.bannerColor;
         if (mounted && tap == _colorTaps) {
           setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
@@ -1922,6 +2048,7 @@ class _ProfileState extends State<_Profile> {
     setState(() => look = styled(before, value));
     try {
       final saved = await _inTurn(() => api.setCardStyle(value));
+      _remember(saved);
       if (mounted && look?.cardStyle == value) setState(() => look = styled(look!, saved.cardStyle));
     } catch (e) {
       if (mounted) {
@@ -1940,6 +2067,7 @@ class _ProfileState extends State<_Profile> {
     setState(() => badges = (available: before.available, shown: shown));
     try {
       final saved = await _inTurn(() => api.setBadges(shown));
+      if (look != null) _remember(look!);
       if (mounted) setState(() => badges = saved);
     } catch (e) {
       if (mounted) {
@@ -1959,6 +2087,7 @@ class _ProfileState extends State<_Profile> {
       final saved = await _inTurn(() async {
         // The colour as last tapped (a colour save waiting behind this one sends the same).
         final saved = await api.setProfile(bio: text, bannerColor: (look ?? before).bannerColor);
+        _remember(saved);
         _savedColor = saved.bannerColor;
         if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: look?.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
         return saved;
@@ -2153,7 +2282,7 @@ class _ProfileState extends State<_Profile> {
                   child: Text(saving ? 'Saving…' : 'Save bio'),
                 ),
               ),
-              // Only for Destinova's admins, the app's testers and supporters: a badge next to their name on their card.
+              // Only for Destinova's admins, developers, the app's testers and supporters: a badge next to their name on their card.
               if (badges case final b? when b.available.isNotEmpty) ...[
                 const SizedBox(height: 24),
                 const Text('BADGES', style: _label),
@@ -2169,6 +2298,14 @@ class _ProfileState extends State<_Profile> {
                     title: const Text('Destinova Admin'),
                     value: b.shown.contains('admin'),
                     onChanged: (on) => _setBadge('admin', on),
+                  ),
+                if (b.available.contains('developer'))
+                  AppSwitchTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.code_rounded, color: developerBadgeColor),
+                    title: const Text('Developer'),
+                    value: b.shown.contains('developer'),
+                    onChanged: (on) => _setBadge('developer', on),
                   ),
                 if (b.available.contains('tester'))
                   AppSwitchTile(
@@ -2211,7 +2348,7 @@ class _ProfileState extends State<_Profile> {
     // Quieter words: dark grey on a white card (its other words are dark already, see CardTone).
     final muted = style.light(banner) ? CardTone.lightMuted : mutedText;
     return Container(
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.none,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: Colors.white10),
@@ -3648,6 +3785,146 @@ class _LiveChannelsState extends State<_LiveChannels> {
         ),
     ],
   );
+}
+
+/// Privacy & safety → Activity: Spotify. What you're playing shows on your profile card and under your name
+/// ("Listening to …") while you're online, unless the switch is off: in the Windows app, read from the Spotify app's
+/// window (activity.dart), and, where the server has Spotify's keys, from your linked account. Linking opens Spotify's
+/// sign-in in the browser; this looks every few seconds (and when the app comes back to the front) until it's done.
+class _SpotifyLink extends StatefulWidget {
+  const _SpotifyLink(this.api);
+  final Api api;
+
+  @override
+  State<_SpotifyLink> createState() => _SpotifyLinkState();
+}
+
+class _SpotifyLinkState extends State<_SpotifyLink> {
+  MySpotify? spotify; // null: not loaded (yet), or a server from before this (then nothing shows)
+  bool busy = false;
+  Timer? _waiting; // while the browser is out linking it
+  DateTime _waitUntil = DateTime(0);
+  late final AppLifecycleListener _back;
+
+  @override
+  void initState() {
+    super.initState();
+    _back = AppLifecycleListener(onResume: () => unawaited(_load()));
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _waiting?.cancel();
+    _back.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final loaded = await widget.api.mySpotify();
+      if (!mounted) return;
+      setState(() => spotify = loaded);
+      if (loaded.linked) _stopWaiting();
+    } catch (_) {
+      // Offline or a server from before this: left as it was.
+    }
+  }
+
+  void _stopWaiting() {
+    _waiting?.cancel();
+    _waiting = null;
+  }
+
+  Future<void> _link() async {
+    setState(() => busy = true);
+    try {
+      final url = await widget.api.spotifyLinkUrl();
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      // Looked at every few seconds for a few minutes, until Spotify sent the browser back.
+      _waitUntil = DateTime.now().add(const Duration(minutes: 5));
+      _stopWaiting();
+      _waiting = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (DateTime.now().isAfter(_waitUntil)) return _stopWaiting();
+        unawaited(_load());
+      });
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _unlink() async {
+    setState(() => busy = true);
+    try {
+      final saved = await widget.api.unlinkSpotify();
+      if (mounted) setState(() => spotify = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _show(bool show) async {
+    setState(() => busy = true);
+    try {
+      final saved = await widget.api.setShowSpotify(show);
+      if (mounted) setState(() => spotify = saved);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = spotify;
+    // The Windows app reads what the Spotify app plays without any link; elsewhere, only a link can tell.
+    final fromApp = Desktop.available;
+    if (now == null || (!now.ready && !now.linked && !fromApp)) return const SizedBox.shrink();
+    final playing = now.listening;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AppSwitchTile(
+          value: now.show,
+          onChanged: busy ? null : _show,
+          secondary: const Icon(Icons.headphones_outlined),
+          title: const Text('Show what you’re listening to on Spotify'),
+          subtitle: Text(
+            [
+              fromApp
+                  ? 'Shows the song playing in the Spotify app on this computer on your profile card and under your '
+                        'name, while you’re online.'
+                  : 'Shows the song playing on your linked Spotify on your profile card and under your name, while '
+                        'you’re online.',
+              if (playing != null && now.show) 'Now: ${playing.line.replaceFirst('Listening to ', '')}',
+            ].join(' '),
+          ),
+        ),
+        // Linking the account (only where the server has Spotify set up): what plays on your phone shows too.
+        if (now.ready || now.linked)
+          ListTile(
+            leading: const Icon(Icons.link_rounded),
+            title: const Text('Spotify account'),
+            subtitle: Text(
+              now.linked
+                  ? (now.name == null ? 'Linked' : 'Linked as ${now.name}')
+                  : 'Not linked. Link it to also show what you play on your phone or another device.',
+            ),
+            trailing: busy
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : now.linked
+                ? TextButton(onPressed: _unlink, child: const Text('Unlink'))
+                : FilledButton(onPressed: _link, child: Text(_waiting != null ? 'Link again' : 'Link')),
+            onTap: busy || now.linked ? null : _link,
+          ),
+      ],
+    );
+  }
 }
 
 /// Asks for a Twitch or YouTube channel ([site]): what was typed (empty: unlink it), or null when cancelled.

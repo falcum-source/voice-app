@@ -1,17 +1,11 @@
-<!-- id: 2026-12-13-windows -->
+<!-- id: 2026-12-14-chat-and-sharing -->
 ## Added
-- The program's own icon shows in the activity line (member list, DM title).
+- Want a custom invite link for your server? Ask a Destinova admin to set one up.
+- Mute DMs and group chats while keeping calls on.
+- Moderators can mute people from the call menu.
 
 ## Fixed
-- Blank taskbar icon after a restart when the app starts with Windows.
-- Started with Windows, the app comes to the front so the glass isn't grey.
-- Message sounds play at once when you alt-tab away.
-- The search on Home grows out of the bar and stays at the top left.
-- Profile banners are always 16:9, and the Settings preview matches the card.
-- The snow card is back to its original smooth snow.
-- Profile pictures stay round everywhere. Moving emojis in the DM list only play when you point at them.
-
-## To test
-- Restarting with "Start with Windows" on: taskbar icon and glass.
-- Message sound after alt-tabbing.
-- The Home search bar.
+- Better spam protection across chats and servers.
+- Videos download before playback for smoother seeking.
+- Screen sharing uses the original bitrates and restores 1440p for admins.
+- AirPlay Auto adjusts for fast motion.

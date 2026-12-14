@@ -10,9 +10,12 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'guess.dart';
+import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'pictures.dart';
 import 'video_poster.dart';
+import 'upload_session.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal});
@@ -40,7 +43,7 @@ class User {
     this.activity,
     this.streaming,
     this.live = const [],
-    this.streak = 0,
+    this.listening,
   });
   final String id;
   final String username;
@@ -75,7 +78,7 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
+    listening: listening,
   );
 
   /// The short line they set to show under their name ("🎮 Playing Valorant"), if they set one.
@@ -94,11 +97,8 @@ class User {
     activity: activity,
     streaming: streaming,
     live: live,
-    streak: streak,
+    listening: listening,
   );
-
-  /// Days in a row they've talked (a message or a call), from 3 on; 0 when it isn't shown.
-  final int streak;
 
   /// What they're playing now (the Windows app sees the game running), if anything.
   final Activity? activity;
@@ -108,6 +108,9 @@ class User {
 
   /// The channels they linked (Twitch, YouTube) that are live right now.
   final List<LiveStream> live;
+
+  /// What's playing on their linked Spotify right now, if anything.
+  final Listening? listening;
 
   /// In a server's member list, when the server has levels on: their level there.
   final int? level;
@@ -134,7 +137,7 @@ class User {
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
     live: LiveStream.listFrom(json['live']),
-    streak: (json['streak'] as num?)?.toInt() ?? 0,
+    listening: Listening.fromJson(json['listening']),
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -151,7 +154,7 @@ class User {
     if (activity != null) 'activity': activity!.toJson(),
     if (streaming != null) 'streaming': streaming!.toJson(),
     if (live.isNotEmpty) 'live': [for (final l in live) l.toJson()],
-    if (streak > 0) 'streak': streak,
+    if (listening != null) 'listening': listening!.toJson(),
   };
 }
 
@@ -191,6 +194,74 @@ class Activity {
     'name': name,
     'since': since.millisecondsSinceEpoch,
     'icon': ?iconId,
+  };
+}
+
+/// What someone is listening to on their linked Spotify right now: a song (or a podcast episode), who it's by, its
+/// cover and link, and how far in it is (counting on from [started] while it plays).
+class Listening {
+  const Listening(this.title, {this.kind = 'track', this.artist, this.album, this.image, this.url, this.started, this.duration});
+
+  /// The song's (or episode's) name; empty when it's left out (swearing in it).
+  final String title;
+
+  /// 'track' or 'episode'.
+  final String kind;
+
+  /// The artists (or the podcast), and the album.
+  final String? artist;
+  final String? album;
+
+  /// The cover, on Spotify's own server (i.scdn.co).
+  final String? image;
+
+  /// The song on open.spotify.com.
+  final String? url;
+
+  /// When it would have started had it played straight through, and how long it is.
+  final DateTime? started;
+  final Duration? duration;
+
+  /// How far in it is now (null when not known).
+  Duration? get position {
+    if (started == null || duration == null) return null;
+    final at = DateTime.now().difference(started!);
+    return at.isNegative ? Duration.zero : (at > duration! ? duration! : at);
+  }
+
+  /// "Listening to Song" for the small lines (just "Listening to Spotify" when the title was left out).
+  String get line => title.isEmpty ? 'Listening to Spotify' : 'Listening to $title';
+
+  /// From the server's `listening` (absent, or from an older server: null). Only Spotify's own links and pictures.
+  static Listening? fromJson(Object? json) {
+    if (json is! Map || json['on'] != 'spotify') return null;
+    String? text(String key) => json[key] is String && (json[key] as String).isNotEmpty ? json[key] as String : null;
+    String? link(String key, String host) {
+      final uri = Uri.tryParse(text(key) ?? '');
+      return uri != null && uri.scheme == 'https' && uri.host == host ? uri.toString() : null;
+    }
+    return Listening(
+      text('title') ?? '',
+      kind: json['kind'] == 'episode' ? 'episode' : 'track',
+      artist: text('artist'),
+      album: text('album'),
+      image: link('image', 'i.scdn.co'),
+      url: link('url', 'open.spotify.com'),
+      started: json['started'] is num ? DateTime.fromMillisecondsSinceEpoch((json['started'] as num).toInt()) : null,
+      duration: json['duration'] is num ? Duration(milliseconds: (json['duration'] as num).toInt()) : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'on': 'spotify',
+    'kind': kind,
+    'title': title,
+    'artist': ?artist,
+    'album': ?album,
+    'image': ?image,
+    'url': ?url,
+    if (started != null) 'started': started!.millisecondsSinceEpoch,
+    if (duration != null) 'duration': duration!.inMilliseconds,
   };
 }
 
@@ -499,6 +570,17 @@ class Role {
   );
 }
 
+/// Where this copy of the app came from (see the x-app-store header).
+final String _appStore = kIsWeb
+    ? 'none'
+    : defaultTargetPlatform == TargetPlatform.iOS
+    ? 'apple'
+    : !const bool.fromEnvironment('STORE_APP')
+    ? 'none'
+    : defaultTargetPlatform == TargetPlatform.android
+    ? 'google'
+    : 'microsoft';
+
 /// Which app this is, sent with every request ('windows', 'android', 'ios', 'macos', 'web' or 'other').
 final String platformName = kIsWeb
     ? 'web'
@@ -567,6 +649,119 @@ class VoiceMove {
     json['roomName'] as String? ?? '',
     json['by'] as String? ?? '',
   );
+}
+
+/// A server's onboarding: what someone joining sees first (a welcome, rules to accept and questions whose answers give
+/// roles). `{server}` in [title] and [text] is the server's name ([filled]).
+class Onboarding {
+  const Onboarding({
+    this.enabled = false,
+    this.title = '',
+    this.text = '',
+    this.color,
+    this.button = '',
+    this.rules = const [],
+    this.questions = const [],
+    this.channels = const [],
+  });
+  final bool enabled;
+
+  /// "Start here": up to three public channels offered at the end, to open one.
+  final List<String> channels;
+  final String title;
+  final String text;
+
+  /// The welcome's colour (0xRRGGBB); null: the app's accent.
+  final int? color;
+
+  /// The last button's words ('' : "Finish").
+  final String button;
+  final List<String> rules;
+  final List<OnboardingQuestion> questions;
+
+  static String filled(String words, String server) => words.replaceAll('{server}', server);
+
+  factory Onboarding.fromJson(Map<String, dynamic> json) => Onboarding(
+    enabled: json['enabled'] == true,
+    title: json['title'] as String? ?? '',
+    text: json['text'] as String? ?? '',
+    color: (json['color'] as num?)?.toInt(),
+    button: json['button'] as String? ?? '',
+    rules: (json['rules'] as List?)?.cast<String>() ?? const [],
+    questions: [for (final q in json['questions'] as List? ?? []) OnboardingQuestion.fromJson(q as Map<String, dynamic>)],
+    channels: (json['channels'] as List?)?.cast<String>() ?? const [],
+  );
+  Map<String, Object?> toJson() => {
+    'enabled': enabled,
+    'title': title,
+    'text': text,
+    'color': color,
+    'button': button,
+    'rules': rules,
+    'questions': [for (final q in questions) q.toJson()],
+    'channels': channels,
+  };
+}
+
+class OnboardingQuestion {
+  const OnboardingQuestion({
+    required this.id,
+    this.title = '',
+    this.description = '',
+    this.multiple = false,
+    this.required = false,
+    this.options = const [],
+  });
+  final String id;
+  final String title;
+  final String description;
+
+  /// Whether more than one answer can be picked.
+  final bool multiple;
+
+  /// Whether it has to be answered to finish.
+  final bool required;
+  final List<OnboardingOption> options;
+  factory OnboardingQuestion.fromJson(Map<String, dynamic> json) => OnboardingQuestion(
+    id: json['id'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    multiple: json['multiple'] == true,
+    required: json['required'] == true,
+    options: [for (final o in json['options'] as List? ?? []) OnboardingOption.fromJson(o as Map<String, dynamic>)],
+  );
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    'description': description,
+    'multiple': multiple,
+    'required': required,
+    'options': [for (final o in options) o.toJson()],
+  };
+}
+
+/// One answer to an onboarding question: picking it gives [roleIds] (and so the channels those roles see).
+class OnboardingOption {
+  const OnboardingOption({required this.id, this.label = '', this.description = '', this.emoji, this.roleIds = const []});
+  final String id;
+  final String label;
+  final String description;
+  final String? emoji;
+  final List<String> roleIds;
+  factory OnboardingOption.fromJson(Map<String, dynamic> json) => OnboardingOption(
+    id: json['id'] as String? ?? '',
+    label: json['label'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    emoji: json['emoji'] as String?,
+    roleIds: (json['roleIds'] as List?)?.cast<String>() ?? const [],
+  );
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label,
+    'description': description,
+    if (emoji != null && emoji!.isNotEmpty) 'emoji': emoji,
+    'roleIds': roleIds,
+  };
 }
 
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
@@ -748,6 +943,7 @@ class GroupSummary {
     this.latestFrom,
     this.latestFromName,
     this.latestText,
+    this.latestChannel,
   });
   final String id;
   final String name;
@@ -757,6 +953,7 @@ class GroupSummary {
   final String? latestFrom;
   final String? latestFromName;
   final String? latestText;
+  final String? latestChannel;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -792,6 +989,7 @@ class GroupSummary {
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
     latestText: (json['latest'] as Map?)?['text'] as String?,
+    latestChannel: (json['latest'] as Map?)?['channel'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -1335,7 +1533,22 @@ class Group {
     this.levels = false,
     this.categories = const [],
     this.canMentionEveryone = false,
+    this.onboarding,
+    this.onboardingPending = false,
+    this.onboardingAnswers = const {},
   });
+
+  /// The server's onboarding: there for its members while it's on, and always for those who can change it.
+  final Onboarding? onboarding;
+
+  /// Whether you joined while onboarding was on and haven't gone through it yet (you can read but not write).
+  final bool onboardingPending;
+
+  /// Your answers from going through it (question id → answer ids), to change them later.
+  final Map<String, List<String>> onboardingAnswers;
+
+  /// Whether you can see the onboarding as a member (it's on).
+  bool get hasOnboarding => onboarding?.enabled == true;
 
   /// Whether you can use @everyone and @here, and mention roles that don't let just anyone (your roles allow it, or
   /// the server lets everyone).
@@ -1373,7 +1586,7 @@ class Group {
   /// Where someone is: 0 for the owner, else their highest role's place in [roles] (+1); people with no role are last.
   int rankOf(String userId) {
     if (userId == ownerId) return 0;
-    final member = members.where((m) => m.id == userId).firstOrNull;
+    final member = memberById(userId);
     if (member == null) return 1 << 30;
     for (final (i, r) in roles.indexed) {
       if (member.roleIds.contains(r.id)) return i + 1;
@@ -1394,6 +1607,10 @@ class Group {
 
   /// Only the owner gets these.
   final ServerSettings? settings;
+
+  // Server updates replace the group. Build this index only for groups whose members are displayed.
+  late final _membersById = {for (final member in members) member.id: member};
+  User? memberById(String id) => _membersById[id];
 
   /// Nicknames by username, for members who set one.
   late final Map<String, String> _nicknames = {
@@ -1416,14 +1633,22 @@ class Group {
 
   /// The icon shown next to someone's name: their highest role that has one.
   Role? iconRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => r.hasIcon).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (r.hasIcon && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   /// Someone's highest role that colours names (not [Role.plain]), whose colours their name shows in; null with none.
   Role? topRoleOf(String userId) {
-    final member = members.where((m) => m.id == userId).firstOrNull;
-    return member == null ? null : rolesOf(member).where((r) => !r.plain).firstOrNull;
+    final member = memberById(userId);
+    if (member == null) return null;
+    for (final r in roles) {
+      if (!r.plain && member.roleIds.contains(r.id)) return r;
+    }
+    return null;
   }
 
   final String id;
@@ -1455,6 +1680,12 @@ class Group {
     levels: json['levels'] == true,
     categories: [for (final c in json['categories'] as List? ?? []) ChannelCategory.fromJson(c as Map<String, dynamic>)],
     canMentionEveryone: json['canMentionEveryone'] == true,
+    onboarding: json['onboarding'] is Map<String, dynamic> ? Onboarding.fromJson(json['onboarding'] as Map<String, dynamic>) : null,
+    onboardingPending: json['onboardingPending'] == true,
+    onboardingAnswers: {
+      for (final e in (json['onboardingAnswers'] as Map<String, dynamic>? ?? const {}).entries)
+        e.key: (e.value as List).cast<String>(),
+    },
   );
 }
 
@@ -1490,12 +1721,21 @@ class Reaction {
   ], mine: json['mine'] == true);
 }
 
-/// The reactions anyone can pick, the same as the dashboard's.
-const reactionEmojis = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+/// A message translated with "Translate": the words, the language they came from (null if not known) and whether it
+/// was already in the language asked for.
+class MessageTranslation {
+  const MessageTranslation({required this.text, this.from, this.same = false});
+  factory MessageTranslation.fromJson(Map<String, dynamic> j) =>
+      MessageTranslation(text: j['text'] as String? ?? '', from: j['from'] as String?, same: j['same'] == true);
+  final String text;
+  final String? from;
+  final bool same;
+}
 
 class ChatMessage {
   ChatMessage({
     required this.id,
+    this.sendTag,
     required this.seq,
     required this.userId,
     required this.username,
@@ -1549,6 +1789,12 @@ class ChatMessage {
   /// message; null for a normal message.
   final String? kind;
   final String id;
+
+  final String? sendTag;
+
+  // Only local matches may select a widget key. Actions always use the server id.
+  String? localId;
+  String get rowId => localId ?? id;
 
   /// The order it was sent in; 0 while it's still sending.
   final int seq;
@@ -1639,6 +1885,7 @@ class ChatMessage {
   }
 
   factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
+    sendTag: json['sendTag'] as String?,
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
     userId: json['userId'] as String,
@@ -1829,11 +2076,14 @@ class ChatPicture {
 
 /// A picture you're about to send, made ready by preparePicture.
 class OutgoingPicture {
-  OutgoingPicture(this.bytes, this.type, this.width, this.height);
+  OutgoingPicture(this.bytes, this.type, this.width, this.height, {this.poster});
   final Uint8List bytes;
   final String type;
   final int width;
   final int height;
+
+  /// A video's first frame (a JPEG) when it's already known, e.g. a forwarded video's; otherwise it's made here.
+  final Uint8List? poster;
 
   /// A video (video/mp4, video/quicktime or video/webm), not a picture.
   bool get video => type.startsWith('video/');
@@ -1845,10 +2095,11 @@ const maxVideoBytes = 250 * 1024 * 1024;
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
-  if (String.fromCharCodes(bytes.sublist(4, 8)) == 'ftyp') {
-    return String.fromCharCodes(bytes.sublist(8, 12)) == 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  final header = ByteData.sublistView(bytes);
+  if (header.getUint32(4) == 0x66747970) { // ftyp
+    return header.getUint32(8) == 0x71742020 ? 'video/quicktime' : 'video/mp4';
   }
-  if (bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3) return 'video/webm';
+  if (header.getUint32(0) == 0x1a45dfa3) return 'video/webm';
   return null;
 }
 
@@ -2086,7 +2337,8 @@ class Friends {
 }
 
 class VoicePass {
-  VoicePass(this.url, this.token, this.roomName, {this.muted = false});
+  VoicePass(this.url, this.token, this.roomName, {this.muted = false, this.joinState = false});
+  final bool joinState;
   final String url;
   final String token;
   final String roomName;
@@ -2096,7 +2348,8 @@ class VoicePass {
 }
 
 class Api {
-  Api(this.baseUrl, {this.token, this.device = '', SharedPreferences? prefs}) : e2ee = E2ee(prefs) {
+  Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs})
+      : e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
     e2ee.send = _send;
   }
 
@@ -2109,7 +2362,19 @@ class Api {
 
   /// The server address. In the browser version it's the site the page came from.
   String baseUrl;
-  String? token;
+  String? _token;
+  String? get token => _token;
+  set token(String? value) {
+    if (value == _token) return;
+    _token = value;
+    _retryServer = null;
+    _lastDms = null;
+    _pollCache.clear();
+  }
+
+  // At most the sidebar and one recent group. Always ask the server again,
+  // even when we can reuse the bytes. A 403/404 must never serve cached data.
+  final _pollCache = <bool, ({Uri uri, String etag, String body})>{};
 
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
@@ -2120,6 +2385,7 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
+    void Function(String)? onText,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token;
@@ -2133,7 +2399,16 @@ class Api {
       ..headers['x-app-build'] = '${const int.fromEnvironment('APP_BUILD')}'
       // And its version name, shown to Destinova's admins on profile cards (who is on what).
       ..headers['x-app-version'] = const String.fromEnvironment('APP_VERSION', defaultValue: 'dev')
+      // Where this copy came from, for the admins' statistics: the Microsoft Store's or Google Play's copy (STORE_APP),
+      // the App Store's, or the site's installer / APK ('none').
+      ..headers['x-app-store'] = _appStore
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
+    final sidebar = path == '/api/groups';
+    final poll = sentWith != null && method == 'GET' &&
+        (sidebar || (path.startsWith('/api/groups/') && path.endsWith('?mark=')));
+    final cached = poll ? _pollCache[sidebar] : null;
+    final validate = cached != null && cached.uri == uri;
+    if (validate) request.headers['if-none-match'] = cached.etag;
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
@@ -2151,7 +2426,17 @@ class Api {
     }
     Map<String, dynamic> json = {};
     try {
-      json = jsonDecode(response.body) as Map<String, dynamic>;
+      final text = validate && response.statusCode == 304 ? cached.body : response.body;
+      json = jsonDecode(text) as Map<String, dynamic>;
+      onText?.call(text);
+      if (poll && token == sentWith && response.statusCode == 200) {
+        final etag = response.headers['etag'];
+        if (etag != null && response.bodyBytes.length <= 512 * 1024) {
+          _pollCache[sidebar] = (uri: uri, etag: etag, body: text);
+        } else {
+          _pollCache.remove(sidebar);
+        }
+      }
     } catch (_) {}
     if (response.statusCode >= 400) {
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
@@ -2241,8 +2526,13 @@ class Api {
     Uint8List? body,
     Duration timeout,
   ) async {
-    if (await _inPieces) {
-      if (body != null && body.length > _piece) return _upInPieces(method, uri, headers, body, timeout);
+    final cut = await _inPieces;
+    final attachment = method == 'POST' && RegExp(r'/api/channels/[^/]+/(pictures|videos|files|voice)$').hasMatch(uri.path);
+    if (body != null && headers.containsKey('authorization') &&
+        ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
+      return _upInPieces(method, uri, headers, body, timeout, cut);
+    }
+    if (cut) {
       if (method == 'GET') return _downInPieces(uri, headers);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
@@ -2281,36 +2571,36 @@ class Api {
     );
   }
 
+  final _uploads = UploadSessions();
+
   Future<http.Response> _upInPieces(
     String method,
     Uri uri,
     Map<String, String> headers,
     Uint8List body,
     Duration timeout,
-  ) async {
-    final auth = {if (token != null) 'authorization': 'Bearer $token'};
-    final start = await _fresh('POST', Uri.parse('$_base/api/uploads'), {
-      ...auth,
-      'content-type': 'application/json',
-    }, utf8.encode(jsonEncode({'size': body.length})));
-    if (start.statusCode == 404) return _fresh(method, uri, headers, body, timeout: timeout, tries: 1); // from before
-    if (start.statusCode >= 400) return start;
-    final id = (jsonDecode(start.body) as Map<String, dynamic>)['id'] as String;
-    var next = 0;
-    Future<void> sendSome() async {
-      while (next < body.length) {
-        final at = next, end = math.min(at + _piece, body.length);
-        next = end;
-        final sent = await _fresh('PUT', Uri.parse('$_base/api/uploads/$id?at=$at'), {
-          ...auth,
-          'content-type': 'application/octet-stream',
-        }, Uint8List.sublistView(body, at, end));
-        if (sent.statusCode >= 400) throw ApiException(sent.statusCode, 'Couldn’t send it all. Try again.');
-      }
-    }
-
-    await Future.wait([for (var i = 0; i < _piecesAtOnce; i++) sendSome()]);
-    return _fresh(method, uri, {...headers, 'x-upload': id}, null, timeout: timeout, tries: 1);
+    bool cut,
+  ) {
+    final auth = headers['authorization']!;
+    final base = _base;
+    if (!uri.toString().startsWith('$base/')) throw StateError('Server changed during upload');
+    return _uploads.send(
+      body: body,
+      base: base,
+      path: uri.path,
+      authorization: auth,
+      small: cut,
+      current: () => _base == base && auth == 'Bearer $token',
+      request: (verb, target, metadata, data) {
+        if (cut) return _fresh(verb, target, metadata, data, tries: 1);
+        final request = http.Request(verb, target)
+          ..headers.addAll(metadata)
+          ..bodyBytes = data;
+        return _pictureClient.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
+      },
+      finish: (id) => _fresh(method, uri, {...headers, 'x-upload': ?id}, id == null ? body : null,
+          timeout: timeout, tries: 1),
+    );
   }
 
   /// Sends raw bytes (or nothing) and gets raw bytes back; for pictures. A 404 answer gives null.
@@ -2319,8 +2609,12 @@ class Api {
     String path, {
     Uint8List? body,
     String? type,
+    (String, String?)? session,
     Duration timeout = const Duration(seconds: 30),
   }) async {
+    if (session != null && session != (baseUrl, token)) {
+      throw ApiException(0, 'Your sign-in changed. Try again.');
+    }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'};
     late http.Response response;
@@ -2442,7 +2736,10 @@ class Api {
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
 
   /// The shop (see shop_view.dart), or null when it doesn't show for you (it's hidden from all but admins for now).
-  Future<ShopInfo?> shop() async => ShopInfo.maybe(await _send('GET', '/api/shop'));
+  Future<ShopInfo?> shop() async => ShopInfo.maybe(await shopJson());
+
+  /// GET /api/shop as it comes: also says, when the shop doesn't show, whether you're a member ('noWatermark').
+  Future<Map<String, dynamic>> shopJson() => _send('GET', '/api/shop');
 
   /// Claims a seasonal card while its season lasts (free).
   Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
@@ -2544,6 +2841,22 @@ class Api {
     await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube, 'show': ?show}, const Duration(seconds: 40)),
   );
 
+  /// What the Spotify app on this computer is playing: its window title ("Artist - Song"; null: nothing).
+  Future<void> setListening(String? window) => _send('PUT', '/api/me/listening', {'window': ?window});
+
+  /// Your Spotify link: whether it's linked, the account and whether what you play shows.
+  Future<MySpotify> mySpotify() async => MySpotify.fromJson(await _send('GET', '/api/me/spotify'));
+
+  /// Spotify's sign-in address, to open in the browser to link your account.
+  Future<String> spotifyLinkUrl() async => (await _send('POST', '/api/me/spotify/link'))['url'] as String;
+
+  /// Whether what you play on Spotify shows to others.
+  Future<MySpotify> setShowSpotify(bool show) async =>
+      MySpotify.fromJson(await _send('PUT', '/api/me/spotify', {'show': show}));
+
+  /// Unlinks your Spotify account.
+  Future<MySpotify> unlinkSpotify() async => MySpotify.fromJson(await _send('DELETE', '/api/me/spotify'));
+
   /// The icon of what [userId] is doing now ([iconId] from their activity).
   Future<Uint8List?> activityIcon(String userId, String iconId) =>
       _bytes('GET', '/api/users/$userId/activity-icon?v=$iconId');
@@ -2583,6 +2896,8 @@ class Api {
     final json = await _send('POST', '/api/login', {'login': login, 'password': password});
     return (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
   }
+
+  Future<void> signOutEverywhere(String password) => _send('POST', '/api/logout-all', {'password': password});
 
   Future<void> signOut() => _send('POST', '/api/logout');
 
@@ -2631,10 +2946,17 @@ class Api {
 
   Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
+  // These polls compare the entire response. Preserve the decoded JSON for
+  // name updates and model construction, and reuse its original text.
+  Future<(Map<String, dynamic>, String)> _pollList(String path) async {
+    String? text;
+    final json = await _send('GET', path, null, const Duration(seconds: 15), null, (body) => text = body);
+    return (json, text ?? '{}');
+  }
+
   /// Your servers, and the answer as text (for the poll to tell whether anything changed).
   Future<(List<GroupSummary>, String)> groups() async {
-    final json = await _send('GET', '/api/groups');
-    final raw = jsonEncode(json);
+    final (json, raw) = await _pollList('/api/groups');
     return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
   }
   Future<Group> group(String id) async =>
@@ -2836,6 +3158,14 @@ class Api {
   Future<Group> orderRoles(String groupId, List<String> roleIds) =>
       _groupFrom(_send('PUT', '/api/groups/$groupId/roles/order', {'roleIds': roleIds}));
 
+  /// Changes the server's onboarding (all of it).
+  Future<Group> saveOnboarding(String groupId, Onboarding onboarding) =>
+      _groupFrom(_send('PUT', '/api/groups/$groupId/onboarding', onboarding.toJson()));
+
+  /// Goes through the server's onboarding: rules accepted and the answers picked (question id → answer ids).
+  Future<Group> finishOnboarding(String groupId, Map<String, List<String>> answers) =>
+      _groupFrom(_send('POST', '/api/groups/$groupId/onboarding', {'rulesAccepted': true, 'answers': answers}));
+
   /// Changes the join and leave messages. Pass a channel id of '' to turn one off.
   Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) =>
       _groupFrom(_send('PATCH', '/api/groups/$groupId/settings', changes));
@@ -2872,6 +3202,10 @@ class Api {
 
   Future<String> newInviteCode(String id) async =>
       (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
+
+  /// Sets a server's invite link to a code of your own (site admins only for now); the old link stops working.
+  Future<String> customInviteCode(String id, String code) async =>
+      (await _send('POST', '/api/groups/$id/invite', {'code': code}))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
 
@@ -2927,12 +3261,20 @@ class Api {
       json['url'] as String,
       json['token'] as String,
       json['room'] as String,
+      joinState: json['joinState'] == true,
       muted: json['muted'] == true,
     );
   }
 
   /// Takes you out of any voice room you're still shown in from this device.
   Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
+
+  /// "Connect your phone to your PC" (phone_link.dart): says this device is here ([kind] 'pc' or 'phone', [name]),
+  /// sends [send] ({to: device, message}) to your other devices, and gets back your other devices that are here and
+  /// the messages sent to this one.
+  Future<Map<String, dynamic>> phoneLink(String kind, String name, {List<Map<String, Object?>> send = const []}) =>
+      _send('POST', '/api/phone-link', {'device': device, 'kind': kind, 'name': name, if (send.isNotEmpty) 'send': send});
+  Future<void> phoneLinkLeft() => _send('POST', '/api/phone-link/left', {'device': device});
 
   /// The pass for a DM's or group chat's call.
   Future<VoicePass> callPass(String chatId) async {
@@ -2983,10 +3325,14 @@ class Api {
   VoiceMove? lastMove;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
-  Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
+  Future<void> joinedVoice(String roomId, {({bool micOff, bool deafened})? initial}) =>
+      _send('POST', '/api/rooms/$roomId/joined', initial == null ? null : {
+        'micOff': initial.micOff,
+        'deafened': initial.deafened,
+      });
 
-  /// A room's voice (or with [call] a DM's or group chat's call) was closed before this app was properly in it: the
-  /// server takes this device out of it if it's still there, and tells everyone who sees the room.
+  /// This device closed a room or call, including an interrupted join.
+  /// Remove it from that room only and update the people who can see it.
   Future<void> droppedVoice(String id, {required bool call}) =>
       _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
 
@@ -3017,8 +3363,8 @@ class Api {
 
   /// Your friends and requests, and the answer as text (as for [groups]).
   Future<(Friends, String)> friends() async {
-    final json = await _send('GET', '/api/friends');
-    return (Friends.fromJson(json), jsonEncode(json));
+    final (json, raw) = await _pollList('/api/friends');
+    return (Friends.fromJson(json), raw);
   }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
@@ -3038,6 +3384,15 @@ class Api {
   ];
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
+
+  /// People you restricted: they can still message you, but their DMs go to Restricted, without a notification, and
+  /// they can't see when you're online, typing or have read their messages.
+  Future<List<User>> restricted() async => [
+    for (final u in (await _send('GET', '/api/restricts'))['restricted'] as List? ?? [])
+      User.fromJson(u as Map<String, dynamic>),
+  ];
+  Future<void> restrict(String userId) => _send('POST', '/api/restricts/$userId');
+  Future<void> unrestrict(String userId) => _send('DELETE', '/api/restricts/$userId');
 
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
   /// can't see an encrypted one, and whether it was hidden for everyone at once, as for a child at risk). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
@@ -3076,9 +3431,6 @@ class Api {
 
   Future<void> reportPicture(String reportId, Uint8List bytes) =>
       _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
-
-  /// Your reports and what came of them.
-  Future<List<MyReport>> myReports() async => (await myReportsAndRemoved()).$1;
 
   /// Your reports, and your pictures and videos the check removed from servers (with your appeals).
   Future<(List<MyReport>, List<RemovedPicture>)> myReportsAndRemoved() async {
@@ -3145,6 +3497,9 @@ class Api {
     if (police) 'police': true,
     if (allow) 'allow': true,
   });
+  Future<void> revertReport(String reportId, num resolvedAt) =>
+      _send('POST', '/api/admin/reports/$reportId/revert', {'resolvedAt': resolvedAt});
+
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
@@ -3154,6 +3509,13 @@ class Api {
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
   Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
   Future<Map<String, dynamic>> removeTester(String userId) => _send('DELETE', '/api/admin/testers/$userId');
+  /// Admins: memberships given without payment ({days: the lengths to pick, members: [{id, username, until}]}).
+  Future<Map<String, dynamic>> givenMemberships() => _send('GET', '/api/admin/memberships');
+  Future<Map<String, dynamic>> giveMembership(String name, int days) =>
+      _send('POST', '/api/admin/memberships', {'name': name, 'days': days});
+  Future<Map<String, dynamic>> endMembership(String userId) => _send('DELETE', '/api/admin/memberships/$userId');
+  Future<Map<String, dynamic>> addDeveloper(String name) => _send('POST', '/api/admin/developers', {'name': name});
+  Future<Map<String, dynamic>> removeDeveloper(String userId) => _send('DELETE', '/api/admin/developers/$userId');
   Future<Map<String, dynamic>> addSupporter(String name) => _send('POST', '/api/admin/supporters', {'name': name});
   Future<Map<String, dynamic>> removeSupporter(String userId) => _send('DELETE', '/api/admin/supporters/$userId');
 
@@ -3250,6 +3612,43 @@ class Api {
   );
   Future<void> deleteTicket(String ticketId) => _send('DELETE', '/api/tickets/$ticketId');
 
+  // ---------- Guess-the-rank channels (gameplay clips with a hidden rank; guess.dart) ----------
+  Future<GuessList> guessClips(String channelId) async =>
+      GuessList.fromJson(await _send('GET', '/api/channels/$channelId/guess'));
+  Future<GuessClip> postGuessClip(
+    String channelId, {
+    required String videoId,
+    required int rank,
+    String note = '',
+    String? ign,
+  }) async => GuessClip.fromJson(
+    (await _send('POST', '/api/channels/$channelId/guess', {
+          'videoId': videoId,
+          'rank': rank,
+          'note': note,
+          'ign': ?ign,
+        }))['clip']
+        as Map<String, dynamic>,
+  );
+  /// A Critical Ops player by their in-game name, with the ranks they can post a clip as.
+  Future<GuessPlayer> guessPlayer(String channelId, String name) async => GuessPlayer.fromJson(
+    (await _send('GET', '/api/channels/$channelId/guess/player?name=${Uri.encodeQueryComponent(name)}'))['player']
+        as Map<String, dynamic>,
+  );
+  Future<GuessClip> guessRank(String clipId, int rank) async => GuessClip.fromJson(
+    (await _send('PUT', '/api/guess-clips/$clipId/guess', {'rank': rank}))['clip'] as Map<String, dynamic>,
+  );
+  Future<void> deleteGuessClip(String clipId) => _send('DELETE', '/api/guess-clips/$clipId');
+  Future<GuessSettings> setGuessSettings(String channelId, {List<String>? ranks, String? intro, bool? checkCops}) async =>
+      GuessSettings.fromJson(
+        (await _send('PUT', '/api/channels/$channelId/guess-settings', {
+              'ranks': ?ranks,
+              'intro': ?intro,
+              'checkCops': ?checkCops,
+            }))['settings']
+            as Map<String, dynamic>?,
+      );
+
   /// Whether you get a notification for each update posted in an updates channel.
   Future<void> followUpdates(String channelId, bool follow) =>
       _send('PUT', '/api/channels/$channelId/follow', {'follow': follow});
@@ -3263,12 +3662,6 @@ class Api {
       _send('PATCH', '/api/channels/$channelId', {'slowMode': seconds});
   Future<void> setLinksOnly(String channelId, bool on) =>
       _send('PATCH', '/api/channels/$channelId', {'linksOnly': on});
-
-  /// The order a server's channels / voice rooms are listed in.
-  Future<void> reorderChannels(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/channels/order', {'ids': ids});
-  Future<void> reorderRooms(String groupId, List<String> ids) =>
-      _send('PUT', '/api/groups/$groupId/rooms/order', {'ids': ids});
 
   // ---------- Categories ----------
   Future<Group> addCategory(String groupId, String name) =>
@@ -3322,6 +3715,7 @@ class Api {
       null,
       Duration(seconds: mark != null ? 45 : 15),
     );
+    _retryServer = json['retrySafe'] == true ? baseUrl : null;
     final channel = json['channel'] as Map<String, dynamic>;
     if (channel['kind'] != 'server' && channel['groupId'] is String) {
       final chatId = channel['groupId'] as String;
@@ -3339,7 +3733,7 @@ class Api {
     if (chatId == null) return null;
     // Your conversations may be encrypted (your key is on another device): nothing goes out unencrypted until this
     // device is unlocked.
-    if (e2ee.needsPassword && e2ee.accountHasKey) {
+    if (e2ee.needsPassword) {
       throw ApiException(0, 'Enter your password to unlock encrypted messages on this device first.');
     }
     final key = await e2ee.keyToSend(chatId);
@@ -3349,9 +3743,47 @@ class Api {
     return key == null ? null : (chatId, key);
   }
 
+  final MessageOutbox _outbox;
+  String? _retryServer;
+
+  bool queuedSend(String channel, String? tag) {
+    final session = token;
+    return session != null && tag != null && !_outbox.empty &&
+        _outbox.contains(MessageOutbox.scope(baseUrl, session, channel), tag);
+  }
+
+  void forgetSend(String channel, String tag) {
+    final session = token;
+    if (session != null) _outbox.forget(MessageOutbox.scope(baseUrl, session, channel), tag);
+  }
+
+  /// Replay only after the open channel confirms membership and durable
+  /// send IDs. No background pollers and no blind retry on older servers.
+  Future<void> resumeSends(String channel, bool Function() current, void Function(ChatMessage) delivered,
+      void Function(String, ApiException) refused) async {
+    final session = token, base = baseUrl;
+    if (session == null || _retryServer != base || _outbox.empty) return;
+    bool active() => current() && session == token && base == baseUrl && _retryServer == base;
+    await _outbox.resume(MessageOutbox.scope(base, session, channel), session, active, (body) async {
+      try {
+        final saved = await _postMessage(channel, body);
+        if (active()) delivered(saved);
+        return true;
+      } on ApiException catch (error) {
+        // Only a transport error or a transient server failure can be retried.
+        if (error.status < 400 || error.status >= 500 || error.status == 429 || error.status == 408) return false;
+        if (active()) refused(body['sendTag'] as String, error);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
   Future<ChatMessage> sendMessage(
     String channelId,
     String text, {
+    String? sendTag,
     String? replyTo,
     String? pictureId,
     List<String> morePictureIds = const [],
@@ -3359,8 +3791,10 @@ class Api {
     bool replyPing = true,
     String? fallback,
   }) async {
+    final session = token, base = baseUrl;
     final lock = await _lockFor(channelId);
-    final json = await _send('POST', '/api/channels/$channelId/messages', {
+    final body = <String, dynamic>{
+      'sendTag': ?sendTag,
       if (lock == null)
         'text': text
       else ...{
@@ -3378,7 +3812,30 @@ class Api {
       'pictureId': ?pictureId,
       if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,
-    });
+    };
+    void checkSession() {
+      if (base != baseUrl || session != token) throw ApiException(401, 'Your sign-in changed.');
+    }
+    checkSession();
+    if (sendTag == null || session == null || _retryServer != base) return _postMessage(channelId, body);
+    final scope = MessageOutbox.scope(base, session, channelId);
+    if (!_outbox.begin(scope, sendTag)) throw ApiException(0, 'Already retrying this message.');
+    try {
+      await _outbox.save(scope, session, body);
+      checkSession();
+      final message = await _postMessage(channelId, body);
+      _outbox.forget(scope, sendTag);
+      return message;
+    } on ApiException catch (e) {
+      if (e.status >= 400 && e.status < 500) _outbox.forget(scope, sendTag);
+      rethrow;
+    } finally {
+      _outbox.end(scope, sendTag);
+    }
+  }
+
+  Future<ChatMessage> _postMessage(String channelId, Map<String, dynamic> body) async {
+    final json = await _send('POST', '/api/channels/$channelId/messages', body);
     final message = json['message'] as Map<String, dynamic>;
     final chatId = e2ee.chatOf(channelId);
     if (chatId != null) await e2ee.openMessage(chatId, message);
@@ -3387,14 +3844,18 @@ class Api {
 
   /// Uploads a picture (or a video) to send in a channel; the message that sends it names the returned id.
   Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     final what = picture.video ? 'video' : 'picture';
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
     // while it uploads.
-    final poster = lock != null && picture.video ? videoPoster(picture.bytes, picture.type) : null;
+    final poster = lock != null && picture.video
+        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type))
+        : null;
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+      session: session,
       body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
       type: lock == null ? picture.type : 'application/octet-stream',
       timeout: Duration(minutes: picture.video ? 30 : 2),
@@ -3409,6 +3870,7 @@ class Api {
           await _bytes(
             'PUT',
             '/api/pictures/${json['id']}/poster',
+            session: session,
             body: await e2ee.encryptBytes(lock.$1, lock.$2, frame),
             type: 'application/octet-stream',
             timeout: const Duration(minutes: 1),
@@ -3425,6 +3887,7 @@ class Api {
   /// returned id. In an encrypted chat its bytes are scrambled, and so are a file's name and a voice message's
   /// loudness bars.
   Future<(ChatFile?, ChatVoice?)> uploadFile(String channelId, OutgoingFile file) async {
+    final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     Future<String> hide(String words) async =>
         lock == null ? words : await e2ee.encryptText(lock.$1, lock.$2, words);
@@ -3443,6 +3906,7 @@ class Api {
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${file.voice ? 'voice' : 'files'}?$query',
+      session: session,
       body: lock == null ? file.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, file.bytes),
       type: lock == null ? file.type : 'application/octet-stream',
       timeout: const Duration(minutes: 10),
@@ -3468,6 +3932,23 @@ class Api {
       final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20));
       final url = json['url'];
       return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// How many bytes a sent video is, from a one-byte request (null when the server doesn't say, or on a network that
+  /// cuts connections, where nothing is downloaded ahead).
+  Future<int?> videoBytes(String id) async {
+    if (kIsWeb || await _inPieces) return null;
+    try {
+      final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
+        ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
+      final response = await http.Response.fromStream(
+        await _pictureClient.send(request).timeout(const Duration(seconds: 15)),
+      );
+      final total = RegExp(r'/(\d+)$').firstMatch(response.headers['content-range'] ?? '')?.group(1);
+      return response.statusCode == 206 && total != null ? int.parse(total) : null;
     } catch (_) {
       return null;
     }
@@ -3539,6 +4020,11 @@ class Api {
       (json['next'] as num?)?.toInt(),
     );
   }
+
+  /// [text] translated into the language [to] ("en", "zh-CN") by the server (Google's free translator). Only for
+  /// text that isn't end-to-end encrypted: it leaves this device.
+  Future<MessageTranslation> translate(String text, String to) async =>
+      MessageTranslation.fromJson(await _send('POST', '/api/translate', {'text': text, 'to': to}));
 
   /// A Critical Ops player by their in-game name, for /search (the server asks the game's API).
   Future<CopsPlayer> copsPlayer(String name) async => CopsPlayer.fromJson(
@@ -3651,11 +4137,13 @@ class Api {
     String? groupId,
     String words = '',
     String? from,
+    String? has,
     DateTime? after,
     DateTime? before,
     int? beforeSeq,
   }) async {
     final params = {
+      'has': ?has,
       if (words.trim().isNotEmpty) 'q': words.trim(),
       if (from != null && from.isNotEmpty) 'from': from,
       if (after != null) 'after': '${after.millisecondsSinceEpoch}',
@@ -3683,25 +4171,31 @@ class Api {
 
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
-  /// them), and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, List<DmChat>, String)> dms() async {
-    final json = await _send('GET', '/api/dms');
-    final raw = jsonEncode(json);
+  /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
+    final session = token;
+    final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
     // conversation's last message again.
     final last = _lastDms;
-    if (last != null && last.$3 == raw) return last;
+    if (session == token && last != null && last.$3 == raw) return last;
     final made = (
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
+      [for (final d in json['restricted'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
     );
     // One that couldn't be opened yet (its key comes later) is opened again next time.
-    _lastDms = [...made.$1, ...made.$2].any((d) => d.lastText == unreadableText) ? null : made;
+    if (session == token) {
+      final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
+          made.$2.any((d) => d.lastText == unreadableText) ||
+          made.$4.any((d) => d.lastText == unreadableText);
+      _lastDms = unreadable ? null : made;
+    }
     return made;
   }
 
-  (List<DmChat>, List<DmChat>, String)? _lastDms;
+  (List<DmChat>, List<DmChat>, String, List<DmChat>)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>
@@ -3727,6 +4221,17 @@ class Api {
 
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+
+  /// Closes DM or group chat [id]: it leaves your list until something new comes in it (or you open it again).
+  Future<void> closeDm(String id) => _send('POST', '/api/dms/$id/close');
+
+  /// Deletes DM or group chat [id] for you only: its messages so far are gone for you (the others keep theirs), and
+  /// it's closed.
+  Future<void> deleteDm(String id) => _send('POST', '/api/dms/$id/delete');
+
+  /// Takes [userId] out of group chat [id]'s call (only its owner can); they stay in the chat.
+  Future<void> disconnectFromCall(String id, String userId) =>
+      _send('POST', '/api/dms/$id/members/$userId/disconnect');
 }
 
 /// One of your reports, and what came of it.
@@ -3816,6 +4321,7 @@ class ShopInfo {
     required this.trialUntil,
     required this.memberUntil,
     required this.stream1440,
+    this.noWatermark = false,
     required this.styles,
     required this.bundles,
     required this.membershipPrice,
@@ -3831,6 +4337,7 @@ class ShopInfo {
   final DateTime? trialUntil;
   final DateTime? memberUntil;
   final bool stream1440;
+  final bool noWatermark; // a member: no "Powered by Destinova" on what they stream and record
   final List<ShopStyle> styles;
   final List<ShopBundle> bundles;
   final int membershipPrice;
@@ -3850,6 +4357,7 @@ class ShopInfo {
       trialUntil: at(j['trialUntil']),
       memberUntil: at(j['memberUntil']),
       stream1440: j['stream1440'] != false,
+      noWatermark: j['noWatermark'] == true,
       styles: [for (final s in (j['styles'] as List?) ?? const []) ShopStyle.fromJson(s as Map<String, dynamic>)],
       bundles: [for (final b in (j['bundles'] as List?) ?? const []) ShopBundle.fromJson(b as Map<String, dynamic>)],
       membershipPrice: (membership['price'] as num?)?.toInt() ?? 0,
@@ -3924,6 +4432,32 @@ class MyChannels {
   }
 }
 
+/// Your Spotify link (Settings → Privacy & safety → Activity).
+class MySpotify {
+  const MySpotify({this.ready = false, this.linked = false, this.name, this.show = true, this.listening});
+
+  /// Whether the server has Spotify set up at all.
+  final bool ready;
+  final bool linked;
+
+  /// The Spotify account's name.
+  final String? name;
+
+  /// Whether what you play shows to others.
+  final bool show;
+
+  /// What's playing now, as others see it.
+  final Listening? listening;
+
+  factory MySpotify.fromJson(Map<String, dynamic> json) => MySpotify(
+    ready: json['ready'] == true,
+    linked: json['linked'] == true,
+    name: json['name'] is String ? json['name'] as String : null,
+    show: json['show'] != false,
+    listening: Listening.fromJson(json['listening']),
+  );
+}
+
 /// Someone's profile card: who they are, what you share, and how you're connected.
 class Profile {
   Profile({
@@ -3935,6 +4469,7 @@ class Profile {
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.restricted = false,
     this.badges = const [],
     this.channels = const [],
     this.apps,
@@ -3958,8 +4493,8 @@ class Profile {
   /// The app versions they last used, newest first: only sent to Destinova's owners and admins (null for anyone else).
   final List<AppSeen>? apps;
 
-  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'tester' (one of the app's testers) and
-  /// 'supporter' (given by an admin).
+  /// The badges they chose to show: 'admin' (one of Destinova's admins), 'developer' (given by an owner), 'tester'
+  /// (one of the app's testers) and 'supporter' (given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 
@@ -3971,6 +4506,9 @@ class Profile {
   /// 'friends', 'incoming' (they asked you), 'outgoing' (you asked them) or null.
   final String? friend;
   final bool blocked;
+
+  /// You restricted them: their DM goes to Restricted (Privacy & safety), and they can't see your status.
+  final bool restricted;
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
@@ -3987,6 +4525,7 @@ class Profile {
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      restricted: json['restricted'] == true,
       badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
       channels: LinkedChannel.listFrom(user['channels']),
       apps: switch (json['apps']) {
@@ -4056,9 +4595,13 @@ class DmChat {
     this.lastFromName,
     this.lastMine = false,
     this.inCall = const [],
+    this.streak = 0,
   });
   final String id;
   final bool isGroup;
+
+  /// A DM's streak: days in a row you both talked in it, from 3 on; 0 when it isn't shown. Only the two of you see it.
+  final int streak;
 
   /// Who's in this conversation's call right now.
   final List<User> inCall;
@@ -4100,6 +4643,7 @@ class DmChat {
     lastFromName: lastFromName,
     lastMine: lastMine,
     inCall: inCall,
+    streak: streak,
   );
 
   factory DmChat.fromJson(Map<String, dynamic> json) {
@@ -4120,6 +4664,7 @@ class DmChat {
       lastFromName: last?['displayName'] as String?,
       lastMine: last?['mine'] == true,
       inCall: [for (final u in (json['inCall'] as List? ?? [])) User.fromJson(u as Map<String, dynamic>)],
+      streak: (json['streak'] as num?)?.toInt() ?? 0,
     );
   }
 }

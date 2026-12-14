@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../visible_timer.dart';
+import 'window_active.dart' show windowShown;
 import 'cursor_page_stub.dart' if (dart.library.js_interop) 'cursor_page_web.dart';
 import 'server_settings.dart' show pickColor;
 import 'motion.dart';
@@ -684,7 +686,8 @@ class CursorPicture extends StatefulWidget {
 }
 
 class _CursorPictureState extends State<CursorPicture> {
-  Timer? _timer;
+  VisibleTimer? _timer;
+  bool _shown = false;
   int _step = 0;
 
   @override
@@ -695,23 +698,35 @@ class _CursorPictureState extends State<CursorPicture> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = TickerMode.valuesOf(context).enabled;
+    _timer?.shown = _shown;
+  }
+
+  @override
   void didUpdateWidget(CursorPicture old) {
     super.didUpdateWidget(old);
     if (old.set != widget.set || old.picture != widget.picture) _restart();
   }
 
   void _restart() {
-    _timer?.cancel();
+    _timer?.dispose();
     _timer = null;
     final (seq, ms) = _timing(widget.set, widget.picture);
     if (CursorStyle.instance.moving && ms > 0 && seq.length > 1) {
-      _timer = Timer.periodic(Duration(milliseconds: ms), (_) => setState(() => _step = (_step + 1) % seq.length));
+      _timer = VisibleTimer(
+        windowShown,
+        Duration(milliseconds: ms),
+        () => setState(() => _step = (_step + 1) % seq.length),
+        initialVisibility: _shown,
+      );
     }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _timer?.dispose();
     CursorStyle.instance.removeListener(_restart);
     super.dispose();
   }

@@ -41,7 +41,14 @@ Widget _circle(double size) => Container(
 
 /// Where a server's channels and rooms (or your DMs) will be.
 class LoadingChannels extends StatelessWidget {
-  const LoadingChannels({super.key});
+  const LoadingChannels({super.key, this.layout});
+  final (int, int)? layout;
+
+  Iterable<double> _widths(List<double> sample, int? count) sync* {
+    for (var i = 0; i < (count ?? sample.length); i++) {
+      yield sample[i % sample.length];
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Pulse(
@@ -51,18 +58,20 @@ class LoadingChannels extends StatelessWidget {
       children: [
         _bar(140, height: 16),
         const SizedBox(height: 26),
-        for (final w in const [110.0, 150.0, 90.0, 130.0])
+        for (final w in _widths(const [110.0, 150.0, 90.0, 130.0], layout?.$1))
           Padding(
             padding: const EdgeInsets.only(bottom: 18),
-            child: Row(children: [_bar(14, height: 14), const SizedBox(width: 10), _bar(w)]),
+            child: Row(children: [_bar(14, height: 14), const SizedBox(width: 10), Flexible(child: _bar(w))]),
           ),
-        const SizedBox(height: 12),
-        _bar(80, height: 10),
-        const SizedBox(height: 18),
-        for (final w in const [120.0, 100.0])
+        if (layout?.$2 != 0) ...[
+          const SizedBox(height: 12),
+          _bar(80, height: 10),
+          const SizedBox(height: 18),
+        ],
+        for (final w in _widths(const [120.0, 100.0], layout?.$2))
           Padding(
             padding: const EdgeInsets.only(bottom: 18),
-            child: Row(children: [_bar(14, height: 14), const SizedBox(width: 10), _bar(w)]),
+            child: Row(children: [_bar(14, height: 14), const SizedBox(width: 10), Flexible(child: _bar(w))]),
           ),
       ],
     ),

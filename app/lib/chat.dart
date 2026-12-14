@@ -2,13 +2,19 @@
 // Sending, reacting, editing and deleting show at once and are saved behind; a failure puts things back.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
+import 'dart:typed_data' show Uint32List;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_places.dart';
+import 'core/core.dart';
 import 'api.dart';
 import 'live.dart';
+import 'message_outbox.dart';
 import 'pictures.dart';
+import 'ui/window_active.dart' show windowActive;
 import 'video_source.dart';
 import 'voice_messages.dart';
 
@@ -54,13 +60,21 @@ class ChannelChat extends ChangeNotifier {
   final String myId;
   final String myName;
 
+  /// Messages translated with "Translate" while this chat is open, by message id: the text that was translated (an edit
+  /// makes it stale) and its translation, null while it's on its way.
+  final translations = ValueNotifier<Map<String, (String, MessageTranslation?)>>(const {});
+
   List<ChatMessage> messages = [];
   List<ReadMark> reads = [];
-  List<String> typing = [];
+  // Typing alone should never rebuild media players, messages or the composer.
+  final _typing = ValueNotifier<List<String>>(const []);
+  ValueListenable<List<String>> get typingChanges => _typing;
+  List<String> get typing => _typing.value;
   int members = 0;
   bool more = false;
   bool loaded = false;
-  bool loadingOlder = false;
+  Completer<void>? _older;
+  bool get loadingOlder => _older != null;
   String? error;
 
   /// Slow mode (a server's channel): the seconds between someone's messages (0: off), whether it leaves you out
@@ -81,8 +95,10 @@ class ChannelChat extends ChangeNotifier {
     return left.isNegative ? Duration.zero : left;
   }
 
-  /// False while the chat isn't on screen (app in the background), so arriving messages stay unread.
-  bool visible = true;
+  /// False while the chat isn't on screen (app in the background, minimized, in the tray or behind another window), so
+  /// arriving messages stay unread and the other side doesn't see them as read. Taken from [windowActive] each time,
+  /// not only when the app's state changes: a chat opened (or opened again) while the app is away starts unseen too.
+  bool get visible => windowActive.value;
 
   /// How far you had read when the chat opened (null until the server's first page says, or from a server too old to
   /// say). The chat is marked read as soon as it shows, so this is kept from before that: the "New messages" line
@@ -99,35 +115,157 @@ class ChannelChat extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool _unseen(ChatMessage m) =>
-      openedReadSeq != null && m.seq > openedReadSeq! && m.seq <= _openedNewestSeq && !m.mine && !m.deleted;
-
-  /// The unread messages loaded so far (your own never count).
-  int get unreadCount => messages.where(_unseen).length;
-
-  /// Whether every unread message is loaded, so [firstUnread] is really the first (else older pages are needed).
-  bool get unreadAllLoaded {
-    if (!more) return true;
-    final oldest = messages.where((m) => m.seq > 0).firstOrNull;
-    return oldest != null && openedReadSeq != null && oldest.seq <= openedReadSeq! + 1;
+  // The list and deletion flags are mutable. Compute once per build directly
+  // on the objects, without serializing the whole history or caching stale rows.
+  ({int count, ChatMessage? first}) get unread {
+    final read = openedReadSeq;
+    final newest = _openedNewestSeq;
+    if (read == null || newest == 0 || read >= newest) return (count: 0, first: null);
+    final rows = messages;
+    var count = 0;
+    ChatMessage? first;
+    for (var i = _after(read); i < rows.length; i++) {
+      final m = rows[i];
+      if (m.seq == 0 || m.seq > newest) break;
+      if (m.mine || m.deleted) continue;
+      first ??= m;
+      count++;
+    }
+    return (count: count, first: first != null && unreadAllLoaded ? first : null);
   }
 
-  /// The first message you hadn't read when the chat opened, once it's loaded; null when there was none.
-  ChatMessage? get firstUnread => unreadAllLoaded ? messages.where(_unseen).firstOrNull : null;
+  /// Pagination only needs the oldest confirmed message, even after clearing the divider.
+  bool get unreadAllLoaded {
+    if (!more) return true;
+    final read = openedReadSeq;
+    if (read == null) return false;
+    for (final m in messages) {
+      if (m.seq > 0) return m.seq <= read + 1;
+    }
+    return false;
+  }
+
+  int get unreadCount => unread.count;
+  ChatMessage? get firstUnread => unread.first;
+
+  // Confirmed rows are ordered by sequence, followed by pending sends (0).
+  // Find the first later row or the pending tail without walking the history.
+  int _after(int seq) {
+    var lo = 0, hi = messages.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      final n = messages[mid].seq;
+      if (n > 0 && n <= seq) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  List<ChatMessage> _mergePage(List<ChatMessage> incoming) {
+    final fresh = [for (final m in incoming) if (!m.deleted) m];
+    if (messages.isEmpty) return fresh;
+    final keep = loaded && incoming.isNotEmpty ? _after(incoming.first.seq - 1) : 0;
+    var pending = messages.length;
+    while (pending > keep && messages[pending - 1].seq == 0) {
+      pending--;
+    }
+    if (keep == 0 && pending == messages.length) return fresh;
+    // Keep a new list for the timeline, copying references in bulk without
+    // packing every old sequence into the native bridge on each refresh.
+    final length = keep + fresh.length + (messages.length - pending);
+    return List<ChatMessage>.filled(length, messages.first, growable: true)
+      ..setRange(0, keep, messages)
+      ..setRange(keep, keep + fresh.length, fresh)
+      ..setRange(keep + fresh.length, length, messages, pending);
+  }
+
+  Uint32List? _deliveryOrder(ChatMessage temp, ChatMessage saved) {
+    if (!coreAvailable || saved.seq.abs() > 9007199254740991) return null;
+    final input = Float64List(1 + 2 * messages.length);
+    input[0] = saved.seq.toDouble();
+    var i = 1;
+    for (final m in messages) {
+      if (m.seq.abs() > 9007199254740991) return null;
+      input[i++] = m.seq.toDouble();
+      input[i++] = m.id == temp.id ? 1 : (m.id == saved.id ? 2 : 0);
+    }
+    return CoreOp.delivered.numbers(input);
+  }
 
   String? _mark;
   String? _lastPage; // the newest page from the server as last applied
   bool _closed = false;
   int _readSent = 0;
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
-  int _tempIds = 0;
+  static int _tempIds = 0;
+  // One stable idempotency key per optimistic row, including manual retries.
+  static final _random = Random.secure();
+  static String _newTag() => List.generate(8, (_) => _random.nextInt(65536).toRadixString(16).padLeft(4, '0')).join();
+  final _sending = <String, ChatMessage>{};
+  final _rowIds = <String, (int, String)>{};
+  int _lastDelivered = 0;
+
+  // A refresh begun before a send can arrive after its confirmation. Its
+  // mark still triggers the next fetch, but its history would undo the send.
+  bool _predatesSend(ChannelPage page, int startedAt) =>
+      startedAt < _lastDelivered && (page.messages.lastOrNull?.seq ?? 0) < _lastDelivered;
+
+  void _confirm(ChatMessage temp, ChatMessage saved) {
+    // Whichever response arrives first primes the preview before the UI
+    // swaps models. This also covers a live update beating the POST.
+    final file = temp.outgoingFile;
+    if (file != null && file.voice && saved.voice != null) {
+      VoicePlayer.instance.keep(saved.voice!.id, file.bytes);
+    }
+    if (temp.outgoing != null) {
+      for (final part in [temp, ...temp.more]) {
+        final media = part.outgoing;
+        final picture = part.picture;
+        if (media == null || picture == null) continue;
+        if (media.video) {
+          unawaited(keepVideo(picture.id, media.bytes));
+        } else {
+          Pictures.instance.put(picture.id, media.bytes);
+        }
+      }
+    }
+    saved.localId = temp.id;
+    _rowIds[saved.id] = (saved.seq, temp.id);
+    if (saved.seq > _lastDelivered) _lastDelivered = saved.seq;
+    if (saved.seq > _readSent) _readSent = saved.seq;
+  }
+
+  void _matchSends(List<ChatMessage> incoming) {
+    if (_sending.isEmpty && _rowIds.isEmpty) return;
+    final oldest = incoming.firstOrNull?.seq;
+    if (oldest != null) _rowIds.removeWhere((_, row) => row.$1 < oldest);
+    Set<ChatMessage>? confirmed;
+    for (final m in incoming) {
+      if (!m.mine) continue;
+      final temp = m.sendTag == null ? null : _sending.remove(m.sendTag);
+      if (temp != null) {
+        _confirm(temp, m);
+        (confirmed ??= {}).add(temp);
+      } else {
+        m.localId = _rowIds[m.id]?.$2;
+      }
+    }
+    if (confirmed != null) {
+      messages = [for (final m in messages) if (m.seq != 0 || !confirmed.contains(m)) m];
+    }
+  }
 
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
   Future<String?> _refresh() async {
     if (_closed) return null;
     try {
+      final startedAt = _lastDelivered;
       final page = await api.messages(channelId);
       if (_closed) return null;
+      if (_predatesSend(page, startedAt)) return page.mark;
       _apply(page);
       if (error != null) {
         error = null;
@@ -152,8 +290,13 @@ class ChannelChat extends ChangeNotifier {
     var failures = 0;
     while (!_closed) {
       try {
+        final startedAt = _lastDelivered;
         final page = await api.messages(channelId, mark: _mark);
         if (_closed) return;
+        if (_predatesSend(page, startedAt)) {
+          _mark = page.mark;
+          continue;
+        }
         _apply(page);
         failures = 0;
         error = null;
@@ -177,8 +320,27 @@ class ChannelChat extends ChangeNotifier {
   void _apply(ChannelPage page, {bool fromCache = false}) {
     // The check every 25 seconds mostly finds nothing new: then nothing changes, nothing is saved and nothing is
     // redrawn (each redraw rebuilds the whole chat).
+    if (!fromCache && page.raw?['retrySafe'] == true) {
+      unawaited(api.resumeSends(channelId, () => !_closed && visible, (saved) {
+        final temp = _sending.remove(saved.sendTag);
+        if (temp == null) return; // A restored send arrives via the live page.
+        _confirm(temp, saved);
+        _replacePending(temp, saved);
+        notifyListeners();
+      }, (tag, error) {
+        final temp = _sending.remove(tag);
+        if (temp == null) return;
+        api.forgetSend(channelId, tag);
+        temp.failReason = error.message;
+        notifyListeners();
+      }));
+    }
+    if (!listEquals(typing, page.typing)) _typing.value = page.typing;
     if (!fromCache && page.raw != null) {
-      final text = jsonEncode(page.raw);
+      final content = {...page.raw!}
+        ..remove('mark')
+        ..remove('typing');
+      final text = jsonEncode(content);
       if (loaded && text == _lastPage) {
         _mark = page.mark;
         return;
@@ -196,10 +358,10 @@ class ChannelChat extends ChangeNotifier {
     // read; taken before markRead below moves it on.
     if (!fromCache && openedReadSeq == null && page.readSeq != null) {
       openedReadSeq = page.readSeq;
-      _openedNewestSeq = page.messages.lastOrNull?.seq ?? 0;
+      final newest = page.messages.lastOrNull?.seq ?? 0;
+      _openedNewestSeq = newest > page.readSeq! ? newest : 0;
     }
     reads = page.reads;
-    typing = page.typing;
     members = page.members;
     // A kept page's wait is old news; only the server's newest says how long is left.
     if (!fromCache) {
@@ -212,18 +374,6 @@ class ChannelChat extends ChangeNotifier {
         if (slowModeUntil == null || until.isAfter(slowModeUntil!)) slowModeUntil = until;
       }
     }
-    // The newest page replaces what it covers; older pages already loaded above it stay.
-    final oldest = page.messages.isEmpty ? null : page.messages.first.seq;
-    final kept = !loaded
-        ? <ChatMessage>[]
-        : [
-            for (final m in messages)
-              if (oldest != null && m.seq > 0 && m.seq < oldest) m,
-          ];
-    final pending = [
-      for (final m in messages)
-        if (m.seq == 0) m,
-    ];
     // A poll you're voting on keeps showing your picks until the vote is through.
     for (final m in page.messages) {
       final wanted = _wantedVotes[m.id];
@@ -232,7 +382,8 @@ class ChannelChat extends ChangeNotifier {
       _serverPolls[m.id] = poll;
       m.poll = _withPicks(poll, wanted);
     }
-    messages = [...kept, ...page.messages.where((m) => !m.deleted), ...pending];
+    _matchSends(page.messages);
+    messages = _mergePage(page.messages);
     if (!loaded) more = page.more;
     loaded = true;
     notifyListeners();
@@ -242,7 +393,13 @@ class ChannelChat extends ChangeNotifier {
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
     if (!visible || _closed) return;
-    final newest = messages.where((m) => m.seq > 0).lastOrNull?.seq ?? 0;
+    var newest = 0;
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].seq > 0) {
+        newest = messages[i].seq;
+        break;
+      }
+    }
     if (newest <= _readSent) return;
     _readSent = newest;
     unawaited(api.markRead(channelId, newest).catchError((Object _) {}));
@@ -254,23 +411,38 @@ class ChannelChat extends ChangeNotifier {
   /// Loads the page of messages before the oldest one shown. [auto]: asked for because the top of the chat came into
   /// view rather than by scrolling, so not again straight after a failure.
   Future<void> loadOlder({bool auto = false}) async {
-    if (loadingOlder || !more || !loaded) return;
+    final active = _older;
+    if (active != null) return active.future;
+    if (_closed || !more || !loaded) return;
     if (auto && _olderFailed != null && DateTime.now().difference(_olderFailed!) < const Duration(minutes: 1)) return;
     final first = messages.where((m) => m.seq > 0).firstOrNull;
     if (first == null) return;
-    loadingOlder = true;
+    final pending = _older = Completer<void>();
     notifyListeners();
     try {
       final page = await api.messages(channelId, before: first.seq);
-      final have = messages.map((m) => m.id).toSet();
-      messages = [...page.messages.where((m) => !have.contains(m.id) && !m.deleted), ...messages];
+      if (_closed) return;
+      // Confirmed messages are ordered by sequence. A disjoint older
+      // page needs no scan of the history, even after a live refresh.
+      final oldest = messages.where((m) => m.seq > 0).firstOrNull;
+      final rows = page.messages.where((m) => !m.deleted).toList();
+      final ids = {for (final m in rows) m.id};
+      if (oldest != null && rows.any((m) => m.seq >= oldest.seq)) {
+        for (final m in messages) {
+          if (ids.isEmpty) break;
+          ids.remove(m.id);
+        }
+      }
+      rows.removeWhere((m) => !ids.remove(m.id));
+      if (rows.isNotEmpty) messages = rows..addAll(messages);
       more = page.more;
       _olderFailed = null;
     } catch (_) {
       // Tried again on the next scroll.
       _olderFailed = DateTime.now();
     } finally {
-      loadingOlder = false;
+      _older = null;
+      pending.complete();
       notifyListeners();
     }
   }
@@ -280,10 +452,8 @@ class ChannelChat extends ChangeNotifier {
   Future<bool> loadUnread({int pages = 20}) async {
     for (var i = 0; i < pages && !unreadAllLoaded && !_closed; i++) {
       // Another load (from scrolling) is already going: wait for it rather than asking twice.
-      while (loadingOlder && !_closed) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-      if (unreadAllLoaded) break;
+      if (loadingOlder) await _older!.future;
+      if (_closed || unreadAllLoaded) break;
       final before = messages.length;
       await loadOlder();
       if (messages.length == before && _olderFailed != null) return false;
@@ -323,7 +493,7 @@ class ChannelChat extends ChangeNotifier {
       final first = messages.where((m) => m.seq > 0).firstOrNull;
       if (!more || first == null || (seq != null && first.seq < seq) || pages >= 40) return false;
       if (loadingOlder) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await _older!.future;
         continue;
       }
       final before = messages.length;
@@ -344,13 +514,15 @@ class ChannelChat extends ChangeNotifier {
     OutgoingPicture? picture,
     List<OutgoingPicture> morePictures = const [],
     OutgoingFile? file,
+    List<OutgoingFile> followingFiles = const [],
   }) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final words = text.trim();
     if (words.isEmpty && picture == null && file == null) return;
-    clearUnread();
+    _openedNewestSeq = 0; // Notify together with the new bubble.
     final temp = ChatMessage(
       id: 'pending-${_tempIds++}',
+      sendTag: _newTag(),
       seq: 0,
       userId: myId,
       username: myName,
@@ -372,9 +544,73 @@ class ChannelChat extends ChangeNotifier {
       replyPing: replyPing,
     );
     if (picture != null) temp.more = [for (final p in morePictures) temp.part(outgoing: p)];
-    messages = [...messages, temp];
+    // Insert the entire selection in one frame. File uploads can overlap,
+    // but their message posts must retain the user's selection order.
+    final batch = [
+      temp,
+      for (final next in followingFiles)
+        ChatMessage(
+          id: 'pending-${_tempIds++}',
+          sendTag: _newTag(),
+          seq: 0,
+          userId: myId,
+          username: myName,
+          mine: true,
+          text: '',
+          at: temp.at,
+          pending: true,
+          outgoingFile: next,
+        ),
+    ];
+    messages = [...messages, ...batch];
     notifyListeners();
-    await _deliver(temp, replyTo?.id);
+    final first = _deliver(temp, replyTo?.id);
+    if (batch.length == 1) return first;
+    // Albums already use two upload slots. Avoid simultaneous large
+    // encryption buffers when a video or a large file is being sent.
+    var previous = first;
+    Future<void>? older;
+    for (var i = 1; i < batch.length; i++) {
+      final before = batch[i - 1];
+      if (before.outgoing != null || (before.outgoingFile?.bytes.length ?? 0) > _parallelLimit ||
+          batch[i].outgoingFile!.bytes.length > _parallelLimit) {
+        await previous;
+      } else if (older != null) {
+        await older;
+      }
+      older = previous;
+      previous = _deliver(batch[i], null, after: previous);
+    }
+    await previous;
+  }
+
+  static const _parallelLimit = 12 << 20;
+
+  Future<void> _uploadAlbum(ChatMessage temp) async {
+    final parts = [temp, ...temp.more];
+    Future<void> upload(ChatMessage part) async {
+      part.picture = await api.uploadPicture(channelId, part.outgoing!);
+    }
+
+    // Keep completed uploads on their original parts for retries. Each
+    // pair settles before an error is surfaced or another pair is started.
+    final small = <Future<void>>[];
+    for (final part in parts) {
+      final media = part.outgoing;
+      if (media == null || part.picture != null) continue;
+      if (media.bytes.length > _parallelLimit) {
+        if (small.isNotEmpty) await Future.wait(small);
+        small.clear();
+        await upload(part);
+      } else {
+        small.add(upload(part));
+        if (small.length == 2) {
+          await Future.wait(small);
+          small.clear();
+        }
+      }
+    }
+    if (small.isNotEmpty) await Future.wait(small);
   }
 
   Future<void> retry(ChatMessage failed) async {
@@ -388,16 +624,13 @@ class ChannelChat extends ChangeNotifier {
     await _deliver(failed, failed.replyTo?.id);
   }
 
-  Future<void> _deliver(ChatMessage temp, String? replyId) async {
-    _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
+  Future<void> _deliver(ChatMessage temp, String? replyId, {Future<void>? after}) async {
+    final session = api.token, base = api.baseUrl;
+    final wasTyping = after == null && _typingSent.millisecondsSinceEpoch != 0;
+    if (wasTyping) _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
+    String? tag;
     try {
-      // The picture goes up first (once: trying again reuses it), then the message that shows it.
-      final outgoing = temp.outgoing;
-      if (outgoing != null && temp.picture == null) temp.picture = await api.uploadPicture(channelId, outgoing);
-      // The rest of an album the same way, each once.
-      for (final part in temp.more) {
-        if (part.outgoing != null && part.picture == null) part.picture = await api.uploadPicture(channelId, part.outgoing!);
-      }
+      if (temp.outgoing != null) await _uploadAlbum(temp);
       // A file or voice message the same way.
       final outgoingFile = temp.outgoingFile;
       if (outgoingFile != null && temp.file == null && temp.voice == null) {
@@ -406,50 +639,66 @@ class ChannelChat extends ChangeNotifier {
           ..file = file
           ..voice = voice;
       }
+      if (after != null) await after;
+      if (api.token != session || base != api.baseUrl) throw ApiException(401, 'Your sign-in changed.');
+      // Never match by text: rapid identical messages are separate sends.
+      tag = temp.sendTag ?? _newTag();
+      _sending[tag] = temp;
       final saved = await api.sendMessage(
         channelId,
         temp.text,
+        sendTag: tag,
         replyTo: replyId,
         replyPing: temp.replyPing,
         pictureId: temp.picture?.id ?? temp.file?.id ?? temp.voice?.id,
         morePictureIds: [for (final part in temp.more) part.picture!.id],
         fallback: outgoingFile?.fallback,
       );
-      // Your voice message plays without downloading it again.
-      if (outgoingFile != null && outgoingFile.voice && saved.voice != null) {
-        VoicePlayer.instance.keep(saved.voice!.id, outgoingFile.bytes);
+      // Live delivery can win the race with the POST response.
+      if (!_sending.containsKey(tag)) return;
+      _confirm(temp, saved);
+      final last = messages.length - 1;
+      if (last >= 0 && identical(messages[last], temp) &&
+          (last == 0 || (messages[last - 1].seq > 0 && messages[last - 1].seq < saved.seq))) {
+        // Common case: already in order. Avoid packing and sorting all history.
+        messages = List.of(messages)..[last] = saved;
+      } else {
+        _replacePending(temp, saved);
       }
-      // Kept here, so they show (or play) without downloading them again.
-      for (final (sent, picture) in [
-        (outgoing, saved.picture),
-        for (final part in temp.more) (part.outgoing, part.picture),
-      ]) {
-        if (sent == null || picture == null) continue;
-        if (sent.video) {
-          unawaited(keepVideo(picture.id, sent.bytes));
-        } else {
-          Pictures.instance.put(picture.id, sent.bytes);
-        }
-      }
-      final arrived = messages.any((m) => m.id == saved.id);
-      messages = [
-        for (final m in messages)
-          if (m.id == temp.id) ...[if (!arrived) saved] else m,
-      ];
-      // Still-sending ones stay at the bottom.
-      messages.sort((a, b) => a.seq == 0 || b.seq == 0 ? (a.seq == 0 ? 1 : 0) - (b.seq == 0 ? 1 : 0) : a.seq.compareTo(b.seq));
-      _readSent = saved.seq > _readSent ? saved.seq : _readSent;
       // Slow mode: the wait starts now (the server's next page says the same).
       if (slowMode > 0 && !slowModeExempt) slowModeUntil = DateTime.now().add(Duration(seconds: slowMode));
     } catch (e) {
+      if (after != null) await after;
+      if (tag != null && !_sending.containsKey(tag)) return;
+      if (wasTyping && _typingSent.millisecondsSinceEpoch == 0 && !_closed) {
+        unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
+      }
       temp
         ..pending = false
         ..failed = true
-        // Refused (not just unreachable): the server's words say why, e.g. slow mode or the word filter.
         ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null
         ..appealId = e is ApiException ? e.appeal : null;
+    } finally {
+      if (!temp.failed) _sending.remove(tag);
     }
     notifyListeners();
+  }
+
+  void _replacePending(ChatMessage temp, ChatMessage saved) {
+    final order = _deliveryOrder(temp, saved);
+    if (order != null) {
+      messages = [for (final i in order) i == messages.length ? saved : messages[i]];
+    } else {
+      final arrived = messages.any((m) => m.id == saved.id);
+      // Confirmed history is already ordered. Insert once without sorting
+      // equal-sequence pending rows, which would shuffle a large selection.
+      final rows = [for (final m in messages) if (m.id != temp.id) m];
+      if (!arrived && rows.length < messages.length) {
+        final at = rows.indexWhere((m) => m.seq == 0 || m.seq > saved.seq);
+        rows.insert(at < 0 ? rows.length : at, saved);
+      }
+      messages = rows;
+    }
   }
 
   /// Its removed picture or video was appealed: it says so, and can't be appealed again.
@@ -462,6 +711,11 @@ class ChannelChat extends ChangeNotifier {
   }
 
   void discard(ChatMessage failed) {
+    final tag = failed.sendTag;
+    if (tag != null) {
+      _sending.remove(tag);
+      api.forgetSend(channelId, tag);
+    }
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     messages = [...messages]..remove(failed);
     notifyListeners();
@@ -573,18 +827,24 @@ class ChannelChat extends ChangeNotifier {
 
   /// [poll] with your picks set to [picked]: the counts moved to match.
   static Poll _withPicks(Poll poll, List<int> picked) {
-    final hadVote = poll.options.any((o) => o.mine);
+    final counts = CoreOp.poll.numbers([
+      poll.voters,
+      picked.isNotEmpty ? 1 : 0,
+      for (final (i, o) in poll.options.indexed) ...[o.votes, o.mine ? 1 : 0, picked.contains(i) ? 1 : 0],
+    ]);
+    final hadVote = counts == null && poll.options.any((o) => o.mine);
     return Poll(
       question: poll.question,
       multi: poll.multi,
       ended: poll.ended,
       endsAt: poll.endsAt,
-      voters: poll.voters + (hadVote && picked.isEmpty ? -1 : 0) + (!hadVote && picked.isNotEmpty ? 1 : 0),
+      voters:
+          counts?[0] ?? poll.voters + (hadVote && picked.isEmpty ? -1 : 0) + (!hadVote && picked.isNotEmpty ? 1 : 0),
       options: [
         for (final (i, o) in poll.options.indexed)
           PollOption(
             text: o.text,
-            votes: o.votes - (o.mine ? 1 : 0) + (picked.contains(i) ? 1 : 0),
+            votes: counts?[i + 1] ?? o.votes - (o.mine ? 1 : 0) + (picked.contains(i) ? 1 : 0),
             mine: picked.contains(i),
           ),
       ],
@@ -651,21 +911,32 @@ class ChannelChat extends ChangeNotifier {
   String? receiptFor(ChatMessage message) {
     if (message.pending) return 'Sending…';
     if (message.failed) return null;
-    final readers = [
-      for (final r in reads)
-        if (r.seq >= message.seq) r,
-    ];
-    final seen = [for (final r in readers) shownName(r.username)];
-    if (seen.isEmpty) return 'Sent';
-    if (members > 2 && seen.length >= members - 1) return 'Seen by everyone';
-    // A DM: "Read" and when.
-    if (members == 2) return _readAt(readers.first.at);
-    // More than a few names don't fit under a message: a count instead.
-    if (seen.length > 3) return 'Seen by ${seen.length} people';
-    return 'Seen by ${seen.join(', ')}';
+    var count = 0;
+    final names = <String>[];
+    for (final reader in reads) {
+      if (reader.seq < message.seq) continue;
+      if (members == 2) return readAtLabel(reader.at);
+      count++;
+      if (members > 2 && count >= members - 1) return 'Seen by everyone';
+      if (count <= 3) names.add(shownName(reader.username));
+    }
+    if (count == 0) return 'Sent';
+    if (count > 3) return 'Seen by $count people';
+    return 'Seen by ${names.join(', ')}';
   }
 
-  static String _readAt(DateTime? at) {
+  /// Everyone who has read up to [message] (yourself not counted), the latest readers first.
+  List<ReadMark> seenBy(ChatMessage message) {
+    if (message.pending || message.failed) return const [];
+    return [for (final r in reads) if (r.seq >= message.seq) r]..sort((a, b) {
+      final x = a.at, y = b.at;
+      if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+      return y.compareTo(x);
+    });
+  }
+
+  /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
+  static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
     String two(int n) => n.toString().padLeft(2, '0');
     final clock = '${two(at.hour)}:${two(at.minute)}';
@@ -688,6 +959,7 @@ class ChannelChat extends ChangeNotifier {
   void dispose() {
     _closed = true;
     _focusTimer?.cancel();
+    _typing.dispose();
     live?.unfollow('channel:$channelId');
     if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     super.dispose();
@@ -701,36 +973,66 @@ class ChatCache {
   static const _chats = 20; // how many chats are kept
   static const _messages = 40; // how many messages of each
   static final _timers = <String, Timer>{};
+  // Keep a few decoded snapshots for quick switches. Always create fresh
+  // ChatMessage objects on read so optimistic edits stay local to their chat.
+  static final _recent = <String, Map<String, dynamic>>{};
+  static final _pending = <String, Map<String, dynamic>>{};
+
+  /// Drop only decoded history on memory pressure. Pending writes must survive.
+  static void trimMemory() => _recent.clear();
+
+  static void _remember(String id, Map<String, dynamic> page) {
+    _recent.remove(id);
+    _recent[id] = page;
+    if (_recent.length > 4) _recent.remove(_recent.keys.first);
+  }
 
   static Map<String, dynamic>? read(String channelId) {
+    final cached = _pending[channelId] ?? _recent[channelId];
+    if (cached != null) {
+      if (!_pending.containsKey(channelId)) _remember(channelId, cached);
+      return cached;
+    }
     final text = prefs?.getString('chatCache.$channelId');
     if (text == null) return null;
     try {
-      return jsonDecode(text) as Map<String, dynamic>;
+      final page = jsonDecode(text) as Map<String, dynamic>;
+      _remember(channelId, page);
+      return page;
     } catch (_) {
       return null;
     }
   }
 
-  static void forget(String channelId) => unawaited(prefs?.remove('chatCache.$channelId'));
+  static void forget(String channelId) {
+    _timers.remove(channelId)?.cancel();
+    _pending.remove(channelId);
+    _recent.remove(channelId);
+    unawaited(prefs?.remove('chatCache.$channelId'));
+  }
 
   /// Keeps [page]; written a few seconds later, and once for a burst of changes.
   static void write(String channelId, Map<String, dynamic> page) {
     final p = prefs;
     if (p == null) return;
     _timers.remove(channelId)?.cancel();
+    final messages = page['messages'] as List? ?? const [];
+    _pending[channelId] = {
+      ...page,
+      'messages': messages.length > _messages ? messages.sublist(messages.length - _messages) : messages,
+      'more': page['more'] == true || messages.length > _messages,
+      'typing': const <String>[],
+    };
+    _recent.remove(channelId);
     _timers[channelId] = Timer(const Duration(seconds: 3), () {
       _timers.remove(channelId);
-      final messages = page['messages'] as List? ?? const [];
-      final kept = {
-        ...page,
-        'messages': messages.length > _messages ? messages.sublist(messages.length - _messages) : messages,
-        'more': page['more'] == true || messages.length > _messages,
-        'typing': const <String>[],
-      };
+      final kept = _pending.remove(channelId)!;
+      _remember(channelId, kept);
       final order = [for (final id in p.getStringList('chatCache.order') ?? const <String>[]) if (id != channelId) id, channelId];
       while (order.length > _chats) {
-        unawaited(p.remove('chatCache.${order.removeAt(0)}'));
+        final oldest = order.removeAt(0);
+        _recent.remove(oldest);
+        unawaited(p.remove('chatCache.$oldest'));
       }
       unawaited(p.setStringList('chatCache.order', order));
       unawaited(p.setString('chatCache.$channelId', jsonEncode(kept)));
@@ -744,8 +1046,12 @@ class ChatCache {
       timer.cancel();
     }
     _timers.clear();
+    _pending.clear();
+    _recent.clear();
     final p = prefs;
     if (p == null) return;
+    MessageOutbox.clear(p);
+    ChatPlaces.instance.clear(p);
     for (final id in p.getStringList('chatCache.order') ?? const <String>[]) {
       unawaited(p.remove('chatCache.$id'));
     }

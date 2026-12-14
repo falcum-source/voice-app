@@ -2,12 +2,15 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createMedia } from '../media.mjs';
 
 let server, base, dir;
 before(async () => {
@@ -32,16 +35,35 @@ async function person(username) {
 }
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
+test('upload signatures are bounded and exact across chunk boundaries', async t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const media = createMedia({ db, dir });
+  for (const chunks of [[Buffer.from('abc')], [Buffer.alloc(131072, 7)], [Buffer.alloc(5, 1), Buffer.alloc(128000, 2)]]) {
+    const body = Buffer.concat(chunks);
+    const req = Readable.from(chunks);
+    req.get = () => undefined;
+    const file = await media.receive(req, 'signature', body.length, () => new Error('size'));
+    assert.deepEqual(file.head, body.subarray(0, 64));
+    assert.equal(file.head.buffer.byteLength, 64);
+    assert.equal(file.hash, createHash('sha256').update(body).digest('hex'));
+    assert.deepEqual(readFileSync(join(dir, file.name)), body);
+    media.remove(file.name);
+  }
+});
+
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const [ana, ben] = [await person('medana'), await person('medben')];
-  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
-  const general = group.channels[0].id;
+  // Generate the fixture before opening HTTP connections. On slow builders
+  // synchronous encoding can outlast the keep-alive timeout.
   // A big, wasteful video: 1440p, nearly lossless, its index at the end.
   const source = join(dir, 'source.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30',
     '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'libx264', '-crf', '8', '-c:a', 'aac', source]);
   const original = readFileSync(source);
   rmSync(source);
+  const [ana, ben] = [await person('medana'), await person('medben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Clips' } })).body.group;
+  const general = group.channels[0].id;
   const uploaded = await fetch(`${base}/api/channels/${general}/videos?width=2560&height=1440`, {
     method: 'POST', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'video/mp4' }, body: original,
   });
@@ -61,6 +83,12 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.ok(jpeg.length < 200_000);
   assert.equal((await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
 
+  // Its size from a one-byte request (the app asks before downloading an encrypted video ahead).
+  const one = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token, range: 'bytes=0-0' } });
+  assert.equal(one.status, 206);
+  assert.equal((await one.arrayBuffer()).byteLength, 1);
+  assert.match(one.headers.get('content-range'), /^bytes 0-0\/\d+$/);
+
   // A link only for someone who can see it.
   assert.equal((await api('GET', `/api/pictures/${video.id}/stream`, { token: ben.token })).status, 404);
   const { url } = (await api('GET', `/api/pictures/${video.id}/stream`, { token: ana.token })).body;
@@ -72,12 +100,12 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.equal((await fetch(base + url.replace(/e=\d+/, 'e=1'))).status, 403);
 
   // Made smaller in a moment: the same address then gives the smaller copy, with its index first.
-  let got;
-  for (let i = 0; i < 100; i++) {
-    got = Buffer.from(await (await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } })).arrayBuffer());
-    if (got.length < original.length) break;
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  // Check only the length while ffmpeg works. Re-downloading the entire source every
+  // 200 ms starved the compressor on busy runners and teardown removed its output.
+  const path = `${base}/api/pictures/${video.id}`;
+  const headers = { authorization: 'Bearer ' + ana.token };
+  await waitForCompression(path, headers, original.length);
+  const got = Buffer.from(await (await fetch(path, { headers })).arrayBuffer());
   assert.ok(got.length < original.length / 2, `${got.length} < ${original.length}`);
   assert.ok(got.indexOf('moov') < got.indexOf('mdat'));
   // The old link still plays the copy it was made for.
@@ -85,7 +113,6 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
 });
 
 test('videos get smaller as they get older: 720p after a week, 480p after a month', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const { createMedia } = await import('../media.mjs');
   const db = openDatabase(':memory:');
   db.exec('PRAGMA foreign_keys = OFF');
   const folder = mkdtempSync(join(tmpdir(), 'destinova-media-age-'));
@@ -94,7 +121,7 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   const source = join(folder, 'clip-0000-0000-0000-000000000000-00000000');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30',
     '-t', '2', '-c:v', 'libx264', '-crf', '8', '-f', 'mp4', source]);
-  const name = source.split('/').pop();
+  const name = basename(source);
   db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, file, size)
     VALUES ('clip', 'c', 'u', X'', 'video/mp4', 1920, 1080, ?, 1, ?, 1)`).run(clock, name);
   const row = () => db.prepare('SELECT file, step FROM pictures WHERE id = ?').get('clip');
@@ -121,4 +148,46 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   assert.equal(row().step, 3);
   assert.equal(height(), 480);
   rmSync(folder, { recursive: true, force: true });
+});
+
+async function waitForCompression(url, headers, size) {
+  const end = Date.now() + 180_000;
+  do {
+    const response = await fetch(url, { method: 'HEAD', headers });
+    assert.equal(response.status, 200);
+    const length = Number(response.headers.get('content-length'));
+    if (length > 0 && length < size) return;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < end);
+  assert.fail('Video was not compressed within three minutes');
+}
+
+test('simultaneous uploads remain independently playable before and after queued compression', { skip: !hasFfmpeg }, async () => {
+  const file = join(dir, 'batch.mp4');
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+    '-t', '1', '-c:v', 'libx264', '-crf', '8', file]);
+  const clip = readFileSync(file);
+  const { token } = await person('batchtester');
+  const headers = { authorization: 'Bearer ' + token };
+  const { group } = (await api('POST', '/api/groups', { token, body: { name: 'Batch' } })).body;
+  const path = '/api/channels/' + group.channels[0].id;
+  const ids = await Promise.all(Array.from({ length: 4 }, async () => {
+    const upload = await fetch(base + path + '/videos?width=1280&height=720', {
+      method: 'POST', headers: { ...headers, 'content-type': 'video/mp4' }, body: clip,
+    });
+    assert.equal(upload.status, 200);
+    const { video } = await upload.json();
+    assert.equal((await api('POST', path + '/messages', { token, body: { text: '', pictureId: video.id } })).status, 200);
+    const url = base + '/api/pictures/' + video.id;
+    const read = async () => {
+      const part = await fetch(url, { headers: { ...headers, range: 'bytes=0-31' } });
+      assert.equal(part.status, 206);
+      assert.equal(Buffer.from(await part.arrayBuffer()).toString('ascii', 4, 8), 'ftyp');
+    };
+    await read();
+    await waitForCompression(url, headers, clip.length);
+    await read();
+    return video.id;
+  }));
+  assert.equal(new Set(ids).size, 4);
 });

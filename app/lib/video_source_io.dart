@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,10 +9,33 @@ import 'api.dart' show videoTypeOf;
 
 const _extensions = ['mp4', 'mov', 'webm'];
 
-Future<Directory> _folder() async {
-  final folder = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}destinova-videos');
-  await folder.create(recursive: true);
-  return folder;
+// Videos played or downloaded ahead are kept here; past this, the oldest are let go (once a run, before any is written).
+const _keepBytes = 1500 << 20;
+
+Future<Directory>? _made;
+Future<Directory> _folder() => _made ??= () async {
+  try {
+    final folder = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}destinova-videos');
+    await folder.create(recursive: true);
+    await _trim(folder).catchError((Object _) {});
+    return folder;
+  } catch (_) {
+    _made = null; // tried again next time
+    rethrow;
+  }
+}();
+
+Future<void> _trim(Directory folder) async {
+  final files = <(File, FileStat)>[];
+  await for (final entry in folder.list()) {
+    if (entry is File) files.add((entry, await entry.stat()));
+  }
+  files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified)); // newest first
+  var kept = 0;
+  for (final (file, stat) in files) {
+    kept += stat.size;
+    if (kept > _keepBytes || file.path.endsWith('.part')) await file.delete().catchError((Object _) => file);
+  }
 }
 
 String _name(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
@@ -23,35 +47,139 @@ Future<File> _write(String id, Uint8List bytes) async {
     _ => 'mp4',
   };
   final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$extension');
-  await file.writeAsBytes(bytes, flush: true);
-  return file;
+  // Publish only a complete file. A tap during a send waits for the same
+  // write instead of opening a truncated MP4 or downloading another copy.
+  final partial = File('${file.path}.part');
+  try {
+    await partial.writeAsBytes(bytes);
+    return await partial.rename(file.path);
+  } catch (_) {
+    await partial.delete().catchError((Object _) => partial);
+    rethrow;
+  }
 }
 
-/// Whether video [id] is kept on this device (one you sent, or played before it could stream).
+final _pending = <String, Future<File?>>{};
+
+Future<File?> _cached(String id) async {
+  final folder = await _folder();
+  for (final extension in _extensions) {
+    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
+    final stat = await kept.stat();
+    if (stat.type == FileSystemEntityType.file && stat.size > 0) return kept;
+  }
+  return null;
+}
+
+Future<File?> _obtain(String id, Future<Uint8List?> Function() load) => _pending[id] ??= () async {
+  try {
+    final file = await _cached(id);
+    if (file != null) return file;
+    final bytes = await load();
+    return bytes == null ? null : await _write(id, bytes);
+  } finally {
+    _pending.remove(id);
+  }
+}();
+
 Future<bool> hasKeptVideo(String id) async {
-  final folder = await _folder();
-  for (final extension in _extensions) {
-    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
-    if (await kept.exists() && await kept.length() > 0) return true;
+  try {
+    return await (_pending[id] ?? _cached(id)) != null;
+  } catch (_) {
+    return false;
   }
-  return false;
 }
 
-/// A player for video [id]: from the copy kept on this device, else [load]ed (null when it couldn't be).
+/// Players share file preparation, never a playback controller.
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
-  final folder = await _folder();
-  for (final extension in _extensions) {
-    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
-    if (await kept.exists() && await kept.length() > 0) return VideoPlayerController.file(kept);
-  }
-  final bytes = await load();
-  if (bytes == null) return null;
-  return VideoPlayerController.file(await _write(id, bytes));
+  final file = await _obtain(id, load);
+  return file == null ? null : VideoPlayerController.file(file);
 }
 
-/// Keeps a video you just sent, so it plays without downloading it again.
+/// Windows' own player streams poorly (it stalls and stutters), so there a video is downloaded from its [link] first
+/// and played from the file: written as it comes in, not held in memory; [progress] hears how far it is (0 to 1, null
+/// when the size isn't known). Kept like the others, so playing it again starts at once. Null when it couldn't be.
+Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async {
+  final file = await (_pending[id] ??= () async {
+    try {
+      return await _cached(id) ?? await _download(id, link, progress);
+    } finally {
+      _pending.remove(id);
+    }
+  }());
+  return file == null ? null : VideoPlayerController.file(file);
+}
+
+/// Whether videos are downloaded before they play here (Windows).
+bool get downloadsBeforePlaying => Platform.isWindows;
+
+Future<File?> _download(String id, String link, void Function(double?)? progress) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  File? partial;
+  try {
+    final response = await (await client.getUrl(Uri.parse(link))).close().timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) {
+      await response.drain<void>().catchError((Object _) {});
+      return null;
+    }
+    final type = response.headers.contentType?.mimeType ?? '';
+    final extension = type == 'video/quicktime'
+        ? 'mov'
+        : type == 'video/webm'
+        ? 'webm'
+        : 'mp4';
+    final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$extension');
+    partial = File('${file.path}.part');
+    final total = response.contentLength;
+    final sink = partial.openWrite();
+    var got = 0;
+    try {
+      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        sink.add(chunk);
+        got += chunk.length;
+        progress?.call(total > 0 ? got / total : null);
+      }
+    } finally {
+      await sink.close();
+    }
+    if (total > 0 && got != total) throw const HttpException('The download stopped part way.');
+    return await partial.rename(file.path);
+  } catch (_) {
+    await partial?.delete().catchError((Object _) => partial!);
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
-    await _write(id, bytes);
+    await _obtain(id, () async => bytes);
   } catch (_) {}
+}
+
+// Downloads ahead, one at a time, newest asked first.
+final _ahead = <(String, Future<Uint8List?> Function())>[];
+var _aheadBusy = false;
+
+/// Downloads video [id] ahead (an encrypted one, which can't stream), so it plays at once when it's tapped.
+void prefetchVideo(String id, Future<Uint8List?> Function() load) {
+  if (_pending.containsKey(id) || _ahead.any((a) => a.$1 == id)) return;
+  _ahead.add((id, load));
+  if (_ahead.length > 4) _ahead.removeAt(0); // scrolled past: the oldest asks are dropped
+  if (!_aheadBusy) unawaited(_nextAhead());
+}
+
+Future<void> _nextAhead() async {
+  _aheadBusy = true;
+  try {
+    while (_ahead.isNotEmpty) {
+      final (id, load) = _ahead.removeLast();
+      try {
+        await _obtain(id, load);
+      } catch (_) {}
+    }
+  } finally {
+    _aheadBusy = false;
+  }
 }

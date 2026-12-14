@@ -3,10 +3,27 @@
 import 'dart:ui' show ViewFocusDirection, ViewFocusEvent, ViewFocusState;
 
 import 'package:destinova/ui/game_overlay.dart';
+import 'package:destinova/voice.dart' show VoiceMember;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('overlay ignores camera and share changes but retains all visible speaker changes', () {
+    VoiceMember row(String name, {bool talking = false, bool muted = false, bool deaf = false,
+        bool me = false, bool share = false}) => VoiceMember(
+      id: name, name: name, speaking: talking, muted: muted, deafened: deaf, isYou: me, sharing: share,
+    );
+    final old = [row('A'), row('B')];
+    expect(sameOverlayMembers(old, [row('A', share: true), row('B')]), isTrue);
+    expect(sameOverlayMembers(old, old.reversed.toList()), isFalse);
+    expect(sameOverlayMembers(old, [row('A')]), isFalse);
+    for (final changed in [
+      row('C'), row('B', talking: true), row('B', muted: true), row('B', deaf: true), row('B', me: true),
+    ]) {
+      expect(sameOverlayMembers(old, [row('A'), changed]), isFalse);
+    }
+  });
+
   testWidgets('the main window only takes the keyboard from the in-game chat once Windows gives it', (tester) async {
     final field = FocusNode();
     addTearDown(field.dispose);

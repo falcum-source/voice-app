@@ -1,179 +1,127 @@
-import 'package:destinova/api.dart';
-import 'package:destinova/chat.dart';
-import 'package:destinova/live.dart';
-import 'package:destinova/main.dart';
-import 'package:destinova/state.dart';
-import 'package:destinova/ui/auth_screen.dart';
-import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/motion.dart';
-import 'package:destinova/ui/theme.dart';
-import 'package:flutter/services.dart';
+import 'package:destinova/ui/swipe_back.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
-class _Offline extends LiveWatch {
-  _Offline(super.api);
-
-  @override
-  void follow(String key, Future<String?> Function() refresh) {}
-}
-
-class _SignedOut extends Fake implements AppState {
-  @override
-  String get server => '';
-
-  @override
-  String? get signInNote => null;
-
-  @override
-  bool get canChangeServer => false;
-}
 
 void main() {
-  testWidgets('changing sign-in steps keeps one form and the entered address', (tester) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      AppScope(
-        state: _SignedOut(),
-        child: MaterialApp(theme: buildTheme(), home: const AuthScreen()),
-      ),
-    );
-    await tester.enterText(find.byType(TextField).first, 'example@domain.test');
-    await tester.tap(find.text('Forgot password?'));
-    await tester.pump();
-    expect(find.byType(TextField), findsOneWidget);
-    expect(find.text('Welcome back'), findsNothing);
-    await tester.pumpAndSettle();
-    expect(find.text('example@domain.test'), findsOneWidget);
-    await tester.tap(find.text('Back to sign in'));
-    await tester.pumpAndSettle();
-    expect(find.text('Welcome back'), findsOneWidget);
-    expect(find.text('example@domain.test'), findsOneWidget);
-  });
-
-  testWidgets('a pane eases into place once and releases the previous content immediately', (tester) async {
-    Widget pane(String name, {bool reduced = false}) => MediaQuery(
-      data: MediaQueryData(disableAnimations: reduced),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: Center(
-          child: MotionIn(change: name, onMount: false, child: Text(name)),
-        ),
-      ),
-    );
-    await tester.pumpWidget(pane('first'));
-    final rest = tester.getCenter(find.text('first')).dy;
-    await tester.pumpWidget(pane('next'));
-    expect(find.text('first'), findsNothing);
-    final start = tester.getCenter(find.text('next')).dy;
-    expect(start, greaterThan(rest));
-    await tester.pump(const Duration(milliseconds: 105));
-    final halfway = tester.getCenter(find.text('next')).dy;
-    expect(halfway, inExclusiveRange(rest, (rest + start) / 2));
-    await tester.pumpWidget(pane('next'));
-    expect(tester.getCenter(find.text('next')).dy, halfway);
-    await tester.pumpAndSettle();
-    expect(tester.getCenter(find.text('next')).dy, rest);
-    await tester.pumpWidget(pane('third'));
-    await tester.pump(const Duration(milliseconds: 40));
-    await tester.pumpWidget(pane('third', reduced: true));
-    expect(tester.getCenter(find.text('third')).dy, rest);
-    await tester.pumpWidget(pane('fourth', reduced: true));
-    expect(tester.getCenter(find.text('fourth')).dy, rest);
-  });
-
-  testWidgets('rapid icon and size changes settle and respect reduced motion', (tester) async {
-    Widget control(bool active, {bool reduced = false}) => MediaQuery(
-      data: MediaQueryData(disableAnimations: reduced),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: Center(
-          child: MotionSize(
-            child: SizedBox(height: active ? 80 : 40, child: MotionIcon(active ? Icons.mic : Icons.mic_off)),
+  testWidgets(
+    'a channel switch drops old rows immediately and live updates keep the new entrance',
+    (tester) async {
+      var builds = 0;
+      Widget history(String id, {bool still = false}) => MediaQuery(
+        data: MediaQueryData(disableAnimations: still),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: PanelEntrance(
+            key: ValueKey(id),
+            history: true,
+            child: Builder(
+              builder: (_) {
+                builds++;
+                return Text(id);
+              },
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpWidget(control(false));
-    await tester.pumpWidget(control(true));
-    await tester.pump(const Duration(milliseconds: 60));
-    expect(tester.getSize(find.byType(MotionSize)).height, inExclusiveRange(40, 80));
-    await tester.pumpWidget(control(false));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.mic_off), findsOneWidget);
-    expect(find.byIcon(Icons.mic), findsNothing);
-    await tester.pumpWidget(control(true, reduced: true));
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(tester.getSize(find.byType(MotionSize)).height, 80);
-    expect(find.byIcon(Icons.mic_off), findsNothing);
-    expect(find.byIcon(Icons.mic), findsOneWidget);
+      );
+      double opacity() => tester.widget<Opacity>(find.byType(Opacity)).opacity;
+      await tester.pumpWidget(history('first'));
+      final start = opacity();
+      await tester.pump(const Duration(milliseconds: 45));
+      final halfway = opacity();
+      expect(halfway, greaterThan(start));
+      expect(builds, 1);
+      await tester.pumpWidget(history('first'));
+      expect(opacity(), halfway);
+      await tester.pumpWidget(history('second'));
+      expect(find.text('first'), findsNothing);
+      expect(opacity(), start);
+      await tester.pumpWidget(history('third', still: true));
+      expect(find.text('second'), findsNothing);
+      expect(opacity(), 1);
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('quick loads skip the spinner, slow loads show it', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const ChannelLoading());
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 160));
+    await tester.pumpWidget(const MaterialApp(home: ChannelLoading()));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('live chat eases in a new message once and keeps the composer focused', (tester) async {
-    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        MethodChannel(name),
-        (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
-      );
-    }
-    SharedPreferences.setMockInitialValues({});
-    final api = Api('http://localhost:1');
-    final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
-    ChatMessage message(int seq) => ChatMessage(
-      id: 'm$seq',
-      seq: seq,
-      userId: 'other',
-      username: 'other#0002',
-      mine: false,
-      text: 'Line $seq',
-      at: DateTime(2026, 1, 1, 12, 0, seq),
+  for (final still in [false, true]) {
+    testWidgets(
+      'menus return a selection and sheets dismiss with reduced motion $still',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: still),
+              child: child!,
+            ),
+            home: const Scaffold(body: Text('home')),
+          ),
+        );
+        final context = tester.element(find.text('home'));
+        expect(popupMotion(context).duration == Duration.zero, still);
+        expect(sheetMotion(context).duration == Duration.zero, still);
+        final result = showMenu<String>(
+          context: context,
+          popUpAnimationStyle: popupMotion(context),
+          position: const RelativeRect.fromLTRB(50, 50, 500, 500),
+          items: const [PopupMenuItem(value: 'a', child: Text('Choose'))],
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Choose'));
+        await tester.pumpAndSettle();
+        expect(await result, 'a');
+        final sheet = showModalBottomSheet<void>(
+          context: context,
+          sheetAnimationStyle: sheetMotion(context),
+          builder: (_) => const SizedBox(height: 180, child: Text('Options')),
+        );
+        await tester.pumpAndSettle();
+        await tester.drag(find.text('Options'), const Offset(0, 220));
+        await tester.pumpAndSettle();
+        expect(find.text('Options'), findsNothing);
+        await sheet;
+      },
     );
-    final chat = ChannelChat(api, 'general', channelName: 'general', myId: 'me', myName: 'me#0001', live: _Offline(api))
-      ..loaded = true
-      ..messages = [message(1)];
-    addTearDown(chat.dispose);
-    Widget view() => AppScope(
-      state: state,
-      child: MaterialApp(
-        theme: buildTheme(),
-        home: Scaffold(body: ChatView(state, chat)),
-      ),
+  }
+
+  testWidgets('phone chat follows a swipe, cancels and can be reopened', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Text('home'))),
     );
-    await tester.pumpWidget(view());
-    await tester.tap(find.byType(TextField));
-    await tester.pump(const Duration(milliseconds: 300));
-    final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
-    expect(focus.hasFocus, isTrue);
-    final panes = find.byType(MotionIn).evaluate().length;
-    chat.messages = [...chat.messages, message(2)];
-    await tester.pumpWidget(view());
-    expect(find.byType(MotionIn), findsNWidgets(panes + 1));
-    final row = find.text('Line 2', findRichText: true);
-    final start = tester.getCenter(row).dy;
-    await tester.pump(const Duration(milliseconds: 105));
-    await tester.pumpWidget(view());
-    final middle = tester.getCenter(row).dy;
-    await tester.pump(const Duration(milliseconds: 200));
-    final end = tester.getCenter(row).dy;
-    expect(middle, inExclusiveRange(end, (start + end) / 2));
-    chat.messages = [message(0), ...chat.messages];
-    await tester.pumpWidget(view());
-    expect(tester.getCenter(row).dy, end);
-    expect(focus.hasFocus, isTrue);
-    final input = tester.widget<TextField>(find.byType(TextField)).controller!;
-    input.text = 'Test draft';
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 75));
-    expect(find.text('Send'), findsOneWidget);
-    input.clear();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('Send'), findsNothing);
-    expect(focus.hasFocus, isTrue);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 1));
+    final context = tester.element(find.text('home'));
+    void open() => Navigator.of(context).push(
+      SwipeBackRoute<void>(builder: (_) => const Scaffold(body: Text('chat'))),
+    );
+    open();
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsOneWidget);
+    await tester.timedDragFrom(
+      const Offset(40, 200),
+      const Offset(125, 0),
+      const Duration(milliseconds: 500),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsOneWidget);
+    await tester.flingFrom(const Offset(40, 200), const Offset(520, 0), 1400);
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsNothing);
+    open();
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsOneWidget);
   });
 }

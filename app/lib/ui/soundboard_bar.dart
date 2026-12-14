@@ -8,7 +8,6 @@ import '../api.dart';
 import '../main.dart';
 import '../room_sounds.dart';
 import 'server_settings.dart' show openSoundboardSettings;
-import 'motion.dart';
 import 'theme.dart';
 
 class SoundboardBar extends StatelessWidget {

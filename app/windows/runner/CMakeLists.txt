@@ -21,6 +21,7 @@ add_executable(${BINARY_NAME} WIN32
   "mic_chain_windows.cpp"
   "overlay.cpp"
   "perf_graph.cpp"
+  "phone_video.cpp"
   "tray.cpp"
   "usage.cpp"
   "utils.cpp"
@@ -57,6 +58,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
 # perf_graph.cpp, overlay.cpp and banner.cpp: the performance graph, the in-game overlay and the notifications,
 # drawn with GDI+.
 target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
+# banner.cpp: the notifications' words (emojis in colour), with Direct2D and DirectWrite.
+target_link_libraries(${BINARY_NAME} PRIVATE "d2d1.lib")
 # crash_windows.cpp: a crash's call stack, with the DLLs' exported names.
 target_link_libraries(${BINARY_NAME} PRIVATE "dbghelp.lib")
 # games.cpp: programs' own names (their version info).

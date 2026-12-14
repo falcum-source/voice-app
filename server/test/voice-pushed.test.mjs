@@ -108,7 +108,7 @@ test('everyone with a server open hears at once when LiveKit says someone joined
   assert.deepEqual(asked, [], 'what LiveKit said a moment ago is still known');
   // Her microphone comes on (until her app says so, she showed as muted): that's told, once, whoever reports it.
   assert.equal(woke.group.rooms[0].inVoice[0].muted, true);
-  assert.equal((await api('POST', `/api/rooms/${room.id}/state`, { token: ana.token, body: { micOff: false, deafened: false } })).status, 200);
+  assert.equal((await api('POST', `/api/rooms/${room.id}/joined`, { token: ana.token, body: { micOff: false, deafened: false } })).status, 200);
   const unmuted = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body;
   assert.notEqual(unmuted.mark, mark);
   assert.equal(unmuted.group.rooms[0].inVoice[0].muted, false);

@@ -41,9 +41,20 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.equal((await api('GET', `/api/channels/${general}/messages`, { token: cy.token })).status, 404);
   assert.equal((await api('POST', `/api/channels/${general}/messages`, { token: cy.token, body: { text: 'hi' } })).status, 404);
 
-  const first = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '  hello   squad ' } })).body.message;
+  const sendTag = 'a0'.repeat(16);
+  const first = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '  hello   squad ', sendTag } })).body.message;
   assert.equal(first.text, 'hello   squad');
   assert.equal(first.mine, true);
+  assert.equal(first.sendTag, sendTag);
+  const retry = await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: 'hello   squad', sendTag } });
+  assert.equal(retry.body.message.id, first.id);
+  assert.equal(retry.body.message.seq, first.seq);
+  const ownPage = await api('GET', `/api/channels/${general}/messages`, { token: ana.token });
+  const otherPage = await api('GET', `/api/channels/${general}/messages`, { token: ben.token });
+  assert.equal(ownPage.body.retrySafe, true);
+  assert.equal(ownPage.body.messages.length, 1);
+  assert.equal(ownPage.body.messages.find(m => m.id === first.id).sendTag, sendTag);
+  assert.equal(otherPage.body.messages.find(m => m.id === first.id).sendTag, undefined);
 
   // Ben sees it as unread, in the group and in the group list.
   let benGroup = (await api('GET', `/api/groups/${group.id}`, { token: ben.token })).body.group;
@@ -249,7 +260,12 @@ test('videos: sent like pictures, shown as a video (apps from before videos see 
   const got = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token } });
   assert.equal(got.headers.get('content-type'), 'video/mp4');
   assert.equal(Buffer.from(await got.arrayBuffer()).length, mp4.length);
-  assert.equal((await upload(Buffer.concat([mp4, Buffer.alloc(251 * 1024 * 1024)]))).status, 413);
+  // A Blob keeps Content-Length while sharing the padding. Allocating and
+  // copying 251 MiB before fetch can outlast the test server's idle socket.
+  const padding = new Blob([Buffer.alloc(1024 * 1024)]);
+  const oversized = new Blob([mp4, ...Array(251).fill(padding)]);
+  assert.equal(oversized.size, mp4.length + 251 * 1024 * 1024);
+  assert.equal((await upload(oversized)).status, 413);
 });
 
 test('categories: new servers get two, channels and rooms move in and out of them, deleting one keeps what was in it', async () => {

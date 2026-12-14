@@ -10,7 +10,6 @@ import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
-import 'motion.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -180,6 +179,7 @@ class _FriendsViewState extends State<FriendsView> {
                     ),
                   ],
                 ),
+                onTap: () => personMenu(context, state, u),
               ),
           ],
           if (f.outgoing.isNotEmpty) ...[
@@ -193,6 +193,7 @@ class _FriendsViewState extends State<FriendsView> {
                 title: Text(u.name),
                 subtitle: const Text('Waiting for them to accept', style: TextStyle(color: mutedText)),
                 trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: const Text('Cancel')),
+                onTap: () => personMenu(context, state, u),
               ),
           ],
           const SizedBox(height: 24),
@@ -278,6 +279,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
 
 Future<void> friendMenu(BuildContext context, AppState state, User friend) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -297,6 +299,12 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
             leading: const Icon(Icons.person_remove_outlined, color: danger),
             title: const Text('Remove friend', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'remove'),
+          ),
+          ListTile(
+            leading: Icon(state.isRestricted(friend.id) ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+            title: Text(state.isRestricted(friend.id) ? 'Unrestrict' : 'Restrict'),
+            subtitle: state.isRestricted(friend.id) ? null : const Text('They won’t know, and stay your friend'),
+            onTap: () => Navigator.pop(context, state.isRestricted(friend.id) ? 'unrestrict' : 'restrict'),
           ),
           ListTile(
             leading: const Icon(Icons.block, color: danger),
@@ -331,6 +339,10 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
         )) {
           await state.setBlocked(friend.id, true);
         }
+      case 'restrict':
+        if (await confirmRestrict(context, friend.name)) await state.setRestricted(friend.id, true);
+      case 'unrestrict':
+        await state.setRestricted(friend.id, false);
     }
   } catch (e) {
     if (context.mounted) showError(context, e);

@@ -13,21 +13,47 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../memory_trim.dart';
 import '../pictures.dart';
 import '../video_source.dart';
 import 'media_download.dart';
-import 'motion.dart';
+import 'chat_preview.dart';
 import 'theme.dart';
 
 /// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
 (int, int)? videoSizeOf(Uint8List bytes) {
   // Each track has a 'tkhd' box: its matrix (how it's turned) and its width and height (16.16 fixed point).
   final data = ByteData.sublistView(bytes);
-  for (var i = 4; i + 4 <= bytes.length; i++) {
+  if (videoTypeOf(bytes) == 'video/webm') return null;
+  // Skip the encoded media, which may be hundreds of MB before the movie
+  // metadata. Retain the original scan for unusual or incomplete containers.
+  var start = 4, end = bytes.length;
+  for (var at = 0; at + 8 <= bytes.length;) {
+    var length = data.getUint32(at);
+    final type = data.getUint32(at + 4);
+    var header = 8;
+    if (length == 1) {
+      if (at + 16 > bytes.length || data.getUint32(at + 8) != 0) break;
+      length = data.getUint32(at + 12);
+      header = 16;
+    } else if (length == 0) {
+      length = bytes.length - at;
+    }
+    if (length < header || at + length > bytes.length) break;
+    if (type == 0x6d6f6f76) {
+      // moov
+      start = at + header;
+      end = at + length;
+      break;
+    }
+    if (type == 0x6d646174) start = at + length; // mdat
+    at += length;
+  }
+  for (var i = start; i + 4 <= end; i++) {
     if (bytes[i] != 0x74 || bytes[i + 1] != 0x6b || bytes[i + 2] != 0x68 || bytes[i + 3] != 0x64) continue; // tkhd
     final version = i + 4 < bytes.length ? bytes[i + 4] : 0;
     final matrix = i + 8 + (version == 1 ? 32 : 20) + 16;
-    if (matrix + 44 > bytes.length) return null;
+    if (matrix + 44 > end) return null;
     final width = data.getUint32(matrix + 36) >> 16;
     final height = data.getUint32(matrix + 40) >> 16;
     if (width == 0 || height == 0) continue; // the sound's track
@@ -47,7 +73,7 @@ class ChatVideo extends StatefulWidget {
   final Api api;
 
   /// The sent video (null while a message's is still being sent).
-  ChatPicture? get sent => message?.picture ?? video;
+  ChatPicture? get sent => message?.outgoing == null ? message?.picture ?? video : null;
 
   /// In an album: the tile it fills, instead of its own shape.
   final Size? tile;
@@ -59,78 +85,185 @@ class ChatVideo extends StatefulWidget {
 class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixin {
   VideoPlayerController? player;
   bool loading = false;
+
+  /// While a video is downloaded before it plays (Windows): how far it is (0 to 1; null when the size isn't known).
+  final _progress = ValueNotifier<double?>(null);
   String? error;
 
   // Kept while it plays, so scrolling it out of sight doesn't stop it. A paused or finished one scrolled out of
   // sight is let go (its player with it): each player holds a decoder and its frames, tens of MB.
   @override
-  bool get wantKeepAlive => player?.value.isPlaying ?? false;
+  bool get wantKeepAlive => _expanded || (player?.value.isPlaying ?? false);
   bool _wasPlaying = false;
+  bool _pausedInForeground = false;
+  Duration _resumeAt = Duration.zero;
+
+  // Preserve videos paused automatically by the OS. The plugin may restart
+  // them on resume. A manually paused player can return to its poster.
+  void _trimPlayer() {
+    final value = player?.value;
+    if (!mounted || value == null || loading || _expanded || value.isPlaying || value.isBuffering) return;
+    if (!_pausedInForeground && !value.isCompleted) return;
+    _resumeAt = value.isCompleted ? Duration.zero : value.position;
+    setState(_release);
+    updateKeepAlive();
+  }
 
   void _playingChanged() {
     final playing = player?.value.isPlaying ?? false;
     if (playing == _wasPlaying) return;
     _wasPlaying = playing;
+    _pausedInForeground = !playing && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     updateKeepAlive();
+  }
+
+  int _request = 0;
+  bool _expanded = false;
+
+  void _release() {
+    _request++;
+    final old = player;
+    player = null;
+    if (old != null) MemoryTrim.trimRequests.removeListener(_trimPlayer);
+    old?.removeListener(_playingChanged);
+    unawaited(old?.dispose());
+    _wasPlaying = false;
+    _pausedInForeground = false;
+  }
+
+  // An encrypted video can't stream: it's downloaded whole before it plays. So one that stays in sight a moment is
+  // downloaded ahead (up to [_aheadBytes]; bigger ones wait for a tap), and plays at once when it's tapped.
+  static const _aheadBytes = 60 << 20;
+
+  void _downloadAhead() {
+    final sent = widget.sent, api = widget.api;
+    if (sent == null || sent.enc == null) return;
+    Timer(const Duration(milliseconds: 800), () async {
+      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && player == null;
+      if (!same() || await hasKeptVideo(sent.id)) return;
+      final bytes = await api.videoBytes(sent.id);
+      if (bytes == null || bytes > _aheadBytes || !same()) return;
+      prefetchVideo(sent.id, () => api.picture(sent));
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _downloadAhead();
   }
 
   @override
   void didUpdateWidget(ChatVideo old) {
     super.didUpdateWidget(old);
-    // Only a different video drops the player: the same one sent (its stand-in swapped for the sent copy) goes on.
-    final was = old.sent?.id, now = widget.sent?.id;
-    if (was != null && now != null && was != now && player != null) {
-      player!.removeListener(_playingChanged);
-      unawaited(player!.dispose());
-      player = null;
+    if (old.sent?.id != widget.sent?.id || old.api != widget.api) {
+      _downloadAhead();
+      _release();
+      _resumeAt = Duration.zero;
+      loading = false;
+      error = null;
       updateKeepAlive();
     }
   }
 
   @override
   void dispose() {
-    unawaited(player?.dispose());
+    _release();
+    _progress.dispose();
     super.dispose();
   }
 
   Future<void> _play() async {
     final sent = widget.sent;
     if (sent == null || loading) return;
+    final api = widget.api;
+    final request = ++_request;
+    bool current() => mounted && request == _request;
     setState(() {
       loading = true;
       error = null;
     });
+    VideoPlayerController? made;
+    final volume = _VideoVolume.load();
     try {
-      VideoPlayerController? made;
       if (sent.enc == null && !await hasKeptVideo(sent.id)) {
-        final link = await widget.api.videoLink(sent.id);
-        if (link != null) {
-          final streaming = VideoPlayerController.networkUrl(Uri.parse(link));
-          try {
-            await streaming.initialize();
-            made = streaming;
-          } catch (_) {
-            unawaited(streaming.dispose()); // this player can't stream it: downloaded whole instead
+        if (!current()) return;
+        try {
+          final link = await api.videoLink(sent.id);
+          if (!current()) return;
+          if (link != null && downloadsBeforePlaying) {
+            _progress.value = null;
+            made = await downloadedVideo(
+              sent.id,
+              link,
+              progress: (done) {
+                if (current()) _progress.value = done;
+              },
+            );
+            if (!current()) return;
+            if (made != null) await made.initialize();
+          } else if (link != null) {
+            made = VideoPlayerController.networkUrl(Uri.parse(link));
+            await made.initialize().timeout(const Duration(seconds: 15));
           }
+        } catch (_) {
+          // A stream link or decoder can fail while a local copy still works.
+          unawaited(made?.dispose());
+          made = null;
         }
       }
+      if (!current()) return;
       if (made == null) {
-        made = await videoController(sent.id, () => widget.api.picture(sent));
-        if (made == null) throw 'That video is gone.';
+        made = await videoController(sent.id, () => api.picture(sent));
+        if (made == null) throw ApiException(404, 'That video is gone.');
+        if (!current()) return;
         await made.initialize();
       }
-      if (!mounted) return unawaited(made.dispose());
-      await made.setVolume(await _VideoVolume.load());
-      // Gone while the volume was set: its player isn't kept anywhere, so it's let go here.
-      if (!mounted) return unawaited(made.dispose());
-      setState(() => player = made);
-      made.addListener(_playingChanged);
-      await made.play();
-      _playingChanged();
+      if (!current()) return;
+      await made.setVolume(await volume);
+      if (!current()) return;
+      if (_resumeAt > Duration.zero && _resumeAt < made.value.duration) {
+        try {
+          await made.seekTo(_resumeAt);
+        } catch (_) {
+          // A non-seekable source still plays from its beginning.
+        }
+        if (!current()) return;
+      }
+      _resumeAt = Duration.zero;
+      final ready = made;
+      made = null; // ownership moves to the mounted player
+      setState(() => player = ready);
+      ready.addListener(_playingChanged);
+      MemoryTrim.trimRequests.addListener(_trimPlayer);
+      await ready.play();
+      if (current()) _playingChanged();
     } catch (e) {
-      if (mounted) setState(() => error = e is ApiException ? e.message : 'That video couldn’t be played here.');
+      if (current()) {
+        _release();
+        updateKeepAlive();
+        setState(() {
+          loading = false;
+          error = e is ApiException ? e.message : 'Playback failed. Tap to retry.';
+        });
+      }
     } finally {
-      if (mounted) setState(() => loading = false);
+      unawaited(made?.dispose());
+      if (current()) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _expand(VideoPlayerController current) async {
+    if (_expanded) return;
+    setState(() => _expanded = true);
+    updateKeepAlive();
+    try {
+      await _fullScreen(context, current, save: _save);
+    } finally {
+      if (mounted) {
+        setState(() => _expanded = false);
+        updateKeepAlive();
+      }
     }
   }
 
@@ -140,19 +273,20 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     if (sent != null) await downloadMedia(context, widget.api, [sent]);
   }
 
-  /// The video's first frame, loading (kept with the other pictures, so scrolling back doesn't load it again).
-  Future<Uint8List?>? _posterOf(ChatPicture? sent) {
-    final poster = sent?.posterPicture;
-    return poster == null ? null : Pictures.instance.load(widget.api, poster);
-  }
-
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final outgoing = widget.message?.outgoing, sent = widget.sent;
-    final width = (outgoing?.width ?? sent?.width ?? 16).toDouble();
-    final height = (outgoing?.height ?? sent?.height ?? 9).toDouble();
     final player = this.player;
+    // Once it plays, the player's own size (turned the way it's shown) wins: the size from the header can be missing
+    // (then it's taken as wide), which put tall videos such as iPhone screen recordings in a wide box.
+    final played = player != null && player.value.isInitialized ? player.value.size : Size.zero;
+    final width = played.width > 0 && played.height > 0
+        ? played.width
+        : (outgoing?.width ?? sent?.width ?? 16).toDouble();
+    final height = played.width > 0 && played.height > 0
+        ? played.height
+        : (outgoing?.height ?? sent?.height ?? 9).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 400.0);
@@ -168,11 +302,20 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
           child: ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: player != null
-                ? _Playing(player, onFullScreen: () => _fullScreen(context, player, save: _save))
+                ? _expanded
+                      ? const ColoredBox(color: Colors.black)
+                      : ChatVideoPlayer(player, onFullScreen: () => _expand(player))
                 : _Cover(
-                    poster: _posterOf(sent),
-                    sending: outgoing != null && sent == null,
+                    api: widget.api,
+                    poster: sent?.posterPicture,
+                    previewWidth:
+                        (math.max(size.width, size.height * width / math.max(1, height)) *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .ceil()
+                            .clamp(1, 640),
+                    sending: outgoing != null && sent == null && widget.message?.failed != true,
                     loading: loading,
+                    progress: _progress,
                     error: error,
                     onTap: sent == null ? null : _play,
                   ),
@@ -186,15 +329,21 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 /// Before it plays: its first frame with a play button (or why it can't).
 class _Cover extends StatelessWidget {
   const _Cover({
+    required this.api,
+    required this.previewWidth,
     required this.poster,
     required this.sending,
     required this.loading,
+    required this.progress,
     required this.error,
     required this.onTap,
   });
-  final Future<Uint8List?>? poster;
+  final Api api;
+  final int previewWidth;
+  final ChatPicture? poster;
   final bool sending;
   final bool loading;
+  final ValueNotifier<double?> progress;
   final String? error;
   final VoidCallback? onTap;
 
@@ -215,19 +364,20 @@ class _Cover extends StatelessWidget {
           children: [
             if (poster != null)
               Positioned.fill(
-                child: FutureBuilder<Uint8List?>(
-                  future: poster,
+                child: PreviewBytes(
+                  key: ValueKey((api, poster!.id)),
+                  available: Pictures.instance.has(poster!.id),
+                  load: () => Pictures.instance.load(api, poster!),
                   builder: (context, got) {
                     final bytes = got.data;
                     if (bytes == null) return const SizedBox.shrink();
-                    // At most 640 pixels across: small enough to decode as it is.
                     return Stack(
                       fit: StackFit.expand,
                       children: [
-                        Image.memory(
+                        chatPreviewImage(
                           bytes,
+                          previewWidth,
                           fit: BoxFit.cover,
-                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) => const SizedBox.shrink(),
                         ),
                         // A little darker, so the play button and label stand out on a bright frame.
@@ -239,7 +389,17 @@ class _Cover extends StatelessWidget {
               ),
             Center(
               child: sending || loading
-                  ? SizedBox.square(dimension: 34, child: CircularProgressIndicator(strokeWidth: 2.5, color: accent))
+                  ? SizedBox.square(
+                      dimension: 34,
+                      child: ValueListenableBuilder<double?>(
+                        valueListenable: progress,
+                        builder: (context, done, _) => CircularProgressIndicator(
+                          value: loading && done != null ? done.clamp(0.02, 1.0) : null,
+                          strokeWidth: 2.5,
+                          color: accent,
+                        ),
+                      ),
+                    )
                   : Container(
                       width: 58,
                       height: 58,
@@ -310,21 +470,40 @@ class _Chip extends StatelessWidget {
 }
 
 /// The video playing, with a floating bar of controls along the bottom that fades out a moment after it starts.
-class _Playing extends StatefulWidget {
-  const _Playing(this.player, {this.onFullScreen, this.big = false});
+class ChatVideoPlayer extends StatefulWidget {
+  const ChatVideoPlayer(this.player, {super.key, this.onFullScreen, this.big = false});
   final VideoPlayerController player;
   final VoidCallback? onFullScreen;
   final bool big;
 
   @override
-  State<_Playing> createState() => _PlayingState();
+  State<ChatVideoPlayer> createState() => _ChatVideoPlayerState();
 }
 
-class _PlayingState extends State<_Playing> {
+class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
   bool controls = true;
   bool hovering = false;
   bool volumeOpen = false; // the volume slider is out: on a small video the time makes room for it
   Timer? hide;
+  bool scrubbing = false;
+  late final _chrome = ValueNotifier(player.value);
+
+  // The scrubber follows fine-grained position updates. The other controls
+  // only change when the displayed second or playback state changes.
+  void _changed() {
+    final old = _chrome.value;
+    final next = player.value;
+    if (old.isPlaying != next.isPlaying ||
+        old.isBuffering != next.isBuffering ||
+        old.hasError != next.hasError ||
+        old.volume != next.volume ||
+        old.size != next.size ||
+        old.duration != next.duration ||
+        (controls && old.position.inSeconds != next.position.inSeconds) ||
+        old.isCompleted != next.isCompleted) {
+      _chrome.value = next;
+    }
+  }
 
   VideoPlayerController get player => widget.player;
 
@@ -336,19 +515,35 @@ class _PlayingState extends State<_Playing> {
   @override
   void initState() {
     super.initState();
+    player.addListener(_changed);
     _wake();
+  }
+
+  @override
+  void didUpdateWidget(ChatVideoPlayer old) {
+    super.didUpdateWidget(old);
+    if (old.player == player) return;
+    old.player.removeListener(_changed);
+    player.addListener(_changed);
+    _chrome.value = player.value;
   }
 
   @override
   void dispose() {
     hide?.cancel();
+    player.removeListener(_changed);
+    _chrome.dispose();
     super.dispose();
   }
 
   /// Shows the controls, and hides them again after a moment if it's playing and the pointer isn't on it.
   void _wake() {
     hide?.cancel();
-    if (!controls) setState(() => controls = true);
+    if (!controls) {
+      _chrome.value = player.value;
+      setState(() => controls = true);
+    }
+    if (hovering || scrubbing) return;
     hide = Timer(const Duration(milliseconds: 2500), () {
       if (mounted && player.value.isPlaying && !hovering) setState(() => controls = false);
     });
@@ -363,7 +558,7 @@ class _PlayingState extends State<_Playing> {
     if (player.value.isPlaying) {
       unawaited(player.pause());
     } else {
-      if (_ended) unawaited(player.seekTo(Duration.zero));
+      // video_player rewinds completed videos inside play().
       unawaited(player.play());
     }
     _wake();
@@ -375,7 +570,9 @@ class _PlayingState extends State<_Playing> {
       hovering = true;
       _wake();
     },
-    onHover: (_) => _wake(),
+    onHover: (_) {
+      if (!controls) _wake();
+    },
     onExit: (_) {
       hovering = false;
       _wake();
@@ -383,23 +580,28 @@ class _PlayingState extends State<_Playing> {
     child: ColoredBox(
       color: Colors.black,
       child: ValueListenableBuilder<VideoPlayerValue>(
-        valueListenable: player,
-        builder: (context, value, _) {
+        valueListenable: _chrome,
+        child: RepaintBoundary(child: VideoPlayer(player)),
+        builder: (context, value, surface) {
           final shown = controls || !value.isPlaying;
           return Stack(
             children: [
               Positioned.fill(
                 child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: _toggle,
                   child: Center(
-                    child: AspectRatio(
-                      aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9,
-                      child: VideoPlayer(player),
-                    ),
+                    child: AspectRatio(aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9, child: surface),
                   ),
                 ),
               ),
-              if (!value.isPlaying)
+              if (value.isBuffering && value.isPlaying)
+                const IgnorePointer(
+                  child: Center(
+                    child: SizedBox.square(dimension: 32, child: CircularProgressIndicator(strokeWidth: 3)),
+                  ),
+                )
+              else if (!value.isPlaying)
                 IgnorePointer(
                   child: Center(
                     child: Container(
@@ -435,27 +637,52 @@ class _PlayingState extends State<_Playing> {
                       child: LayoutBuilder(
                         builder: (context, bar) => Row(
                           children: [
-                            _ControlButton(
-                              icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                              tooltip: value.isPlaying ? 'Pause' : 'Play',
-                              onPressed: _toggle,
-                            ),
-                            Expanded(child: _Scrubber(player, value, onUsed: _wake)),
-                            if (!volumeOpen || bar.maxWidth >= 300)
+                            if (bar.maxWidth >= 120)
+                              _ControlButton(
+                                icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                tooltip: value.isPlaying ? 'Pause' : 'Play',
+                                onPressed: _toggle,
+                              ),
+                            if (bar.maxWidth >= 75)
+                              Expanded(
+                                child: _Scrubber(
+                                  player,
+                                  shown: shown,
+                                  onDrag: (active) {
+                                    scrubbing = active;
+                                    _wake();
+                                  },
+                                ),
+                              )
+                            else
+                              const Spacer(),
+                            if (bar.maxWidth >= (volumeOpen ? 340 : 260))
                               Padding(
                                 padding: const EdgeInsets.only(left: 8, right: 2),
-                                child: Text(
-                                  '${_time(value.position)} / ${_time(value.duration)}',
-                                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                child: SizedBox(
+                                  width: 85,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '${_time(value.position)} / ${_time(value.duration)}',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 11,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            _Volume(
-                              player,
-                              value,
-                              onUsed: _wake,
-                              onOpen: (open) => setState(() => volumeOpen = open),
-                            ),
-                            if (widget.onFullScreen != null)
+                            if (bar.maxWidth >= 100 || widget.onFullScreen == null && bar.maxWidth >= 34)
+                              _Volume(
+                                player,
+                                value,
+                                slider: bar.maxWidth >= 230,
+                                onUsed: _wake,
+                                onOpen: (open) => setState(() => volumeOpen = open),
+                              ),
+                            if (widget.onFullScreen != null && bar.maxWidth >= 34)
                               _ControlButton(
                                 icon: Icons.fullscreen_rounded,
                                 tooltip: 'Bigger',
@@ -501,7 +728,8 @@ class _VideoVolume {
 
 /// The sound button (sound off or back on) and, while the pointer is on it, a slider for how loud.
 class _Volume extends StatefulWidget {
-  const _Volume(this.player, this.value, {required this.onUsed, required this.onOpen});
+  const _Volume(this.player, this.value, {required this.onUsed, required this.onOpen, required this.slider});
+  final bool slider;
   final VideoPlayerController player;
   final VideoPlayerValue value;
   final VoidCallback onUsed;
@@ -520,9 +748,9 @@ class _VolumeState extends State<_Volume> {
     widget.onOpen(show);
   }
 
-  void _set(double level) {
+  void _set(double level, {bool save = true}) {
     unawaited(widget.player.setVolume(level));
-    _VideoVolume.save(level);
+    if (save) _VideoVolume.save(level);
     widget.onUsed();
   }
 
@@ -535,24 +763,31 @@ class _VolumeState extends State<_Volume> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AnimatedContainer(
-            duration: Motion.time(context, 160),
-            curve: Motion.enter,
-            width: open ? 72 : 0,
-            child: open
-                ? SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                      activeTrackColor: accent,
-                      thumbColor: accent,
-                      inactiveTrackColor: Colors.white.withValues(alpha: .2),
-                    ),
-                    child: DragsItself(child: Slider(value: volume.clamp(0.0, 1.0), onChanged: _set)),
-                  )
-                : null,
-          ),
+          if (widget.slider)
+            AnimatedContainer(
+              duration: Motion.time(context, 160),
+              curve: Motion.enter,
+              width: open ? 72 : 0,
+              child: open
+                  ? SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                        activeTrackColor: accent,
+                        thumbColor: accent,
+                        inactiveTrackColor: Colors.white.withValues(alpha: .2),
+                      ),
+                      child: DragsItself(
+                        child: Slider(
+                          value: volume.clamp(0.0, 1.0),
+                          onChanged: (v) => _set(v, save: false),
+                          onChangeEnd: _VideoVolume.save,
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
           _ControlButton(
             icon: volume == 0
                 ? Icons.volume_off_rounded
@@ -566,7 +801,6 @@ class _VolumeState extends State<_Volume> {
               } else {
                 before = volume;
                 unawaited(widget.player.setVolume(0));
-                widget.onUsed();
               }
             },
           ),
@@ -577,59 +811,104 @@ class _VolumeState extends State<_Volume> {
 }
 
 /// The bar to skip along: a thin rounded track in the accent with a knob; tap or drag it.
-class _Scrubber extends StatelessWidget {
-  const _Scrubber(this.player, this.value, {required this.onUsed});
+class _Scrubber extends StatefulWidget {
+  const _Scrubber(this.player, {required this.shown, required this.onDrag});
   final VideoPlayerController player;
-  final VideoPlayerValue value;
-  final VoidCallback onUsed;
+  final bool shown;
+  final ValueChanged<bool> onDrag;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final total = value.duration.inMilliseconds;
-      final played = total == 0 ? 0.0 : (value.position.inMilliseconds / total).clamp(0.0, 1.0);
-      final buffered = total == 0 || value.buffered.isEmpty
-          ? 0.0
-          : (value.buffered.last.end.inMilliseconds / total).clamp(0.0, 1.0);
-      void seek(double x) {
-        if (total == 0) return;
-        final at = (x / constraints.maxWidth).clamp(0.0, 1.0);
-        unawaited(player.seekTo(Duration(milliseconds: (total * at).round())));
-        onUsed();
-      }
+  State<_Scrubber> createState() => _ScrubberState();
+}
 
-      return DragsItself(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (d) => seek(d.localPosition.dx),
-          onHorizontalDragUpdate: (d) => seek(d.localPosition.dx),
-          child: SizedBox(
-            height: 38,
-            child: Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                _track(1, Colors.white.withValues(alpha: .14)),
-                _track(buffered, Colors.white.withValues(alpha: .28)),
-                _track(played, accent),
-                Positioned(
-                  left: (constraints.maxWidth * played - 6).clamp(0.0, math.max(0.0, constraints.maxWidth - 12)),
-                  child: Container(
-                    width: 12,
-                    height: 12,
-                    decoration: BoxDecoration(
-                      color: accent,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.black26),
-                    ),
+class _ScrubberState extends State<_Scrubber> {
+  double? _preview;
+  int _request = 0;
+
+  Future<void> _seek(double fraction) async {
+    final duration = widget.player.value.duration;
+    if (duration <= Duration.zero) return;
+    final request = ++_request;
+    setState(() => _preview = fraction);
+    try {
+      await widget.player.seekTo(duration * fraction);
+    } catch (_) {
+      // A stream may stop being seekable. Return the thumb to actual playback.
+    } finally {
+      if (mounted && request == _request) setState(() => _preview = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.shown) return const SizedBox(height: 38);
+    return RepaintBoundary(
+      child: ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: widget.player,
+        builder: (context, value, _) => LayoutBuilder(
+          builder: (context, constraints) {
+            final total = value.duration.inMilliseconds;
+            final played = _preview ?? (total <= 0 ? 0.0 : (value.position.inMilliseconds / total).clamp(0.0, 1.0));
+            final buffered = total <= 0 || value.buffered.isEmpty
+                ? 0.0
+                : (value.buffered.last.end.inMilliseconds / total).clamp(0.0, 1.0);
+            double at(double x) => (x / math.max(1.0, constraints.maxWidth)).clamp(0.0, 1.0);
+            void preview(double x) {
+              _request++;
+              setState(() => _preview = at(x));
+            }
+
+            // Drag locally, then ask the decoder for just the final frame.
+            return DragsItself(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) {
+                  widget.onDrag(false);
+                  unawaited(_seek(at(d.localPosition.dx)));
+                },
+                onHorizontalDragStart: (d) {
+                  widget.onDrag(true);
+                  preview(d.localPosition.dx);
+                },
+                onHorizontalDragUpdate: (d) => preview(d.localPosition.dx),
+                onHorizontalDragCancel: () {
+                  widget.onDrag(false);
+                  setState(() => _preview = null);
+                },
+                onHorizontalDragEnd: (_) {
+                  widget.onDrag(false);
+                  if (_preview != null) unawaited(_seek(_preview!));
+                },
+                child: SizedBox(
+                  height: 38,
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
+                      _track(1, Colors.white.withValues(alpha: .14)),
+                      _track(buffered, Colors.white.withValues(alpha: .28)),
+                      _track(played, accent),
+                      Positioned(
+                        left: (constraints.maxWidth * played - 6).clamp(0.0, math.max(0.0, constraints.maxWidth - 12)),
+                        child: Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: accent,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.black26),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 
   static Widget _track(double part, Color color) => FractionallySizedBox(
     widthFactor: part,
@@ -661,7 +940,7 @@ class _ControlButton extends StatelessWidget {
 
 /// The same video, as big as fits, over everything. ✕ or tapping outside closes it (it keeps its place); the download
 /// button (or right-clicking it, or pressing and holding on a phone) saves it.
-void _fullScreen(
+Future<void> _fullScreen(
   BuildContext context,
   VideoPlayerController player, {
   required Future<void> Function(BuildContext) save,
@@ -669,6 +948,7 @@ void _fullScreen(
   Future<void> menu(BuildContext context, Offset at) async {
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final picked = await showMenu<String>(
+      popUpAnimationStyle: popupMotion(context),
       context: context,
       position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
       items: [
@@ -687,7 +967,7 @@ void _fullScreen(
     if (picked == 'save' && context.mounted) await save(context);
   }
 
-  showAppDialog<void>(
+  return showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
     builder: (context) => Stack(
@@ -701,7 +981,7 @@ void _fullScreen(
               child: GestureDetector(
                 onSecondaryTapUp: (d) => menu(context, d.globalPosition),
                 onLongPressStart: (d) => menu(context, d.globalPosition),
-                child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _Playing(player, big: true)),
+                child: ClipRRect(borderRadius: BorderRadius.circular(14), child: ChatVideoPlayer(player, big: true)),
               ),
             ),
           ),

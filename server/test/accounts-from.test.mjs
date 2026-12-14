@@ -57,3 +57,17 @@ test('other live accounts don’t come over to the test site', async () => {
   assert.equal(answer.status, 403);
   assert.equal((await api(testBase, 'POST', '/api/signup', { body: { email: 'cleo@example.com', username: 'cleo', password: 'password123' } })).status, 200);
 });
+
+test('without mail, signup cannot claim a reserved owner address', async () => {
+  const site = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), adminEmails: ['owner@example.com'] }).listen(0);
+  try {
+    await new Promise(resolve => site.once('listening', resolve));
+    const base = `http://127.0.0.1:${site.address().port}`;
+    const body = { email: ' Owner@Example.com ', username: 'owner', password: 'password123' };
+    assert.equal((await api(base, 'POST', '/api/signup', { body })).status, 403);
+    assert.equal((await api(base, 'POST', '/api/signup', { body: { ...body, email: 'other@example.com' } })).status, 200);
+  } finally {
+    site.closeAllConnections();
+    site.close();
+  }
+});

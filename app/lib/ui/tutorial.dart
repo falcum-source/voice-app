@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
-import 'motion.dart';
 import 'theme.dart';
 
 class _Page {

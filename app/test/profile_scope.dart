@@ -6,9 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 class _ProfileState extends Fake implements AppState {
   @override
   Null get shop => null;
-
-  @override
-  int streakOf(String userId) => 0;
 }
 
 Widget profileScope(Widget child) => AppScope(state: _ProfileState(), child: child);

@@ -6,9 +6,10 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, db;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -69,6 +70,21 @@ test('a muted member can’t write or react until unmuted; only people with Mute
   assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${cy.id}/mute`, { token: ben.token })).status, 200);
   assert.equal((await say(channel, cy, 'free')).status, 200);
   assert.equal((await detail(group, ana)).members.find(m => m.id === cy.id).mutedUntil, undefined);
+});
+
+test('member lists show only active mutes in the requested server', async () => {
+  const [owner, a, b] = [await person('listowner'), await person('lista'), await person('listb')];
+  const { group } = await serverWith(owner, a, b);
+  const { group: other } = await serverWith(owner, a, b);
+  const put = db.prepare('INSERT INTO mutes (group_id, user_id, until) VALUES (?, ?, ?)');
+  const until = Date.now() + 60000;
+  put.run(group.id, a.id, until);
+  put.run(group.id, b.id, Date.now() - 1);
+  put.run(other.id, b.id, until + 5000);
+  const active = async g => (await detail(g, owner)).members
+    .filter(m => m.mutedUntil != null).map(m => [m.id, m.mutedUntil]);
+  assert.deepEqual(await active(group), [[a.id, until]]);
+  assert.deepEqual(await active(other), [[b.id, until + 5000]]);
 });
 
 test('/mute tells them in the channel it was typed in', async () => {

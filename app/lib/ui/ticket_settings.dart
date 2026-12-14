@@ -128,6 +128,7 @@ class _TicketSettingsDialogState extends State<_TicketSettingsDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PopupMenuButton<String>(
+            popUpAnimationStyle: popupMotion(context),
             tooltip: 'Icon',
             onSelected: (v) => setState(() => t.icon = v),
             itemBuilder: (_) => [

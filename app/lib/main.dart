@@ -38,7 +38,6 @@ import 'ui/game_overlay.dart';
 import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
-import 'ui/motion.dart';
 import 'ui/snowfall.dart';
 import 'memory_trim.dart';
 import 'ui/theme.dart';
@@ -59,14 +58,19 @@ Future<void> main(List<String> args) async {
   GraphicsCache.start();
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
   IncomingLinks.instance.start();
-  // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
+  // Phones: how hot the device is; the app does less while it's hot (device_heat.dart).
   DeviceHeat.start();
-  // Phones: decoded pictures let go in the background, and kept pictures when memory is low (memory_trim.dart).
+  // Windows and phones adjust media caches for visibility and memory pressure.
   MemoryTrim.start();
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
-  if (kIsWeb) await BrowserContextMenu.disableContextMenu();
-  await setUpWindow();
+  // Start the shared preferences read during platform setup. Appearance still
+  // applies window effects only after the native window is ready.
+  await Future.wait<void>([
+    if (kIsWeb) BrowserContextMenu.disableContextMenu(),
+    setUpWindow(),
+    SharedPreferences.getInstance().then<void>((_) {}),
+  ]);
   await Appearance.instance.load();
   // The Windows app's window and tray icon, and the website's tab icon, in the appearance's colours (app_logo.dart).
   AppIconSync.start();
@@ -106,12 +110,21 @@ Future<AppState> prepare() async {
   DoubleTapReply.init(state.prefs);
   VoiceLibrary.gameAudio = state.gameAudio;
   Future<void> engine() async {
-    await Sounds.instance.init(); // before the audio engine, whose settings must win
-    await state.roomSounds.init(); // the same
+    // Independent players. Both must finish before WebRTC sets the audio mode.
+    await Future.wait([Sounds.instance.init(), state.roomSounds.init()]);
     // The Windows app starts it with the voice library, when voice is first needed (voice_library.dart).
     if (VoiceLibrary.loaded) await startAudioEngine(gameAudio: state.gameAudio);
   }
-  if (isPhone || kIsWeb) {
+  if (isPhone) {
+    // Alerts must be ready for incoming calls. Room sounds and WebRTC can
+    // initialize alongside the first frame. Joining and warm-up await both.
+    gameAudioAtStart = state.gameAudio;
+    await Sounds.instance.init();
+    audioEngineReady = () async {
+      await state.roomSounds.init();
+      await startAudioEngine(gameAudio: gameAudioAtStart);
+    }();
+  } else if (kIsWeb) {
     await engine();
   } else {
     // Computers: the app shows first and the voice engine (loading WebRTC, its audio devices and threads) gets ready
@@ -182,6 +195,8 @@ void launch(AppState state) {
   // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
   // once (the first start) to allow Destinova to install its updates.
   unawaited(checkForAndroidUpdate(state.api.baseUrl, state.prefs, app.showUpdate, app.askForInstallPermission));
+  // Android: the copy from before the app id changed is still on the phone (it installed this one): offers to remove it.
+  unawaited(checkForOldAndroidApp(app.askToRemoveOldApp));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();
   // destinovacall.com/download opens straight on the download page, signed in or not.
@@ -360,6 +375,11 @@ class DestinovaApp extends StatelessWidget {
     if (context != null) unawaited(askToLiftBackgroundLimit(context));
   });
 
+  void askToRemoveOldApp() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(showRemoveOldApp(context));
+  });
+
   void askForInstallPermission() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(askInstallPermission(context));
@@ -430,14 +450,14 @@ class DestinovaApp extends StatelessWidget {
   }
 
   // The text size chosen in Settings → Appearance, on top of the one set for the whole phone or PC.
-  // Also: no animations (the snow included) while an iPhone or iPad is hot (device_heat.dart).
+  // Also: no animations (the snow included) while a phone or tablet is hot (device_heat.dart).
   static Widget _sized(BuildContext context, Widget child) => ValueListenableBuilder<int>(
     valueListenable: DeviceHeat.state,
     child: child,
     builder: (context, _, child) {
       final scale = Appearance.instance.textScale;
       final hot = DeviceHeat.hot;
-      if (scale == 1 && !hot) return child!;
+      // Keep the same widget tree when heat changes so the current page keeps its state.
       final media = MediaQuery.of(context);
       return MediaQuery(
         data: media.copyWith(

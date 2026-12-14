@@ -44,7 +44,7 @@ bool get showIphoneFixes => false;
 bool get onPhone =>
     defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
-const _gameAndroid = AndroidAudioSessionConfiguration(
+const gameAndroidSession = AndroidAudioSessionConfiguration(
   audioMode: AndroidAudioMode.normal,
   manageAudioFocus: false,
   streamType: AndroidAudioStreamType.music,
@@ -52,7 +52,7 @@ const _gameAndroid = AndroidAudioSessionConfiguration(
   contentType: AndroidAudioAttributesContentType.speech,
 );
 
-const _gameApple = AppleAudioSessionConfiguration(
+const gameAppleSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -67,7 +67,7 @@ const _gameApple = AppleAudioSessionConfiguration(
 // (music quality) has no microphone, so the headset goes on its call profile (HFP). That sounded poor outside Apple's
 // voice-chat mode, so it's voice chat as in other voice apps (Apple's call processing and AirPods' better call link),
 // still mixing with the game and with Apple's ducking of it kept as low as it goes.
-const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
+const gameAppleHeadsetMicSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -83,7 +83,7 @@ const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
 // other apps. Without mixing, another app starting its sound (a YouTube video on an iPad) took the sound away from the
 // call, and iOS then stopped the app in the background, so you dropped out of voice. Mixing, the other app plays on
 // (turned down by Apple's call processing, as before) and the call stays.
-const _callApple = AppleAudioSessionConfiguration(
+const callAppleSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -95,8 +95,36 @@ const _callApple = AppleAudioSessionConfiguration(
   mode: AppleAudioMode.voiceChat,
 );
 
-/// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
+/// iPhone: a Bluetooth headset's microphone is used (chosen, or by "Automatic"), so game audio keeps the headset on
+/// its call profile.
 bool iphoneBluetoothMic = false;
+
+/// iPhone: the microphone is on "Automatic" (phone_audio.dart): the headset's microphone when there is one, a
+/// Bluetooth headset's included. That puts a Bluetooth headset on its call profile (call-quality sound), so the call
+/// shows how to get full sound back: the phone's microphone (BluetoothMicTip, phone_audio_sheet.dart).
+bool iphoneMicAutomatic = true;
+
+/// iPhone: Bluetooth devices (by name) that listed no microphone on their call profile (a speaker): "Automatic"
+/// leaves them in full sound, until the app is opened again.
+final _bluetoothWithoutMic = <String>{};
+
+void iphoneBluetoothHasNoMic(String name) => _bluetoothWithoutMic.add(name);
+
+/// iPhone: whether sound plays on a Bluetooth headset now (either of its profiles), one "Automatic" uses the
+/// microphone of.
+Future<bool> iphoneSoundOnBluetooth() async {
+  try {
+    final map = await _mic.invokeMapMethod<String, Object?>('routes') ?? const {};
+    final outputs = map['outputs'];
+    if (outputs is! List) return false;
+    return outputs.whereType<Map<Object?, Object?>>().any(
+      (m) => '${m['type']}'.contains('Bluetooth') && !_bluetoothWithoutMic.contains('${m['name']}'),
+    );
+  } catch (error) {
+    debugPrint('Bluetooth check: $error');
+    return false;
+  }
+}
 
 /// iPhone: turns [iphoneBluetoothMic] on or off and, in game audio mode, sets the audio session up again for it.
 Future<void> setIphoneBluetoothMic(bool on) async {
@@ -117,7 +145,7 @@ Future<void> _setGameSession() async {
     await _mic.invokeMethod('appleDucking');
     await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
     await AudioManager.instance.setAudioSessionOptions(
-      const AudioSessionOptions.communication(apple: _gameAppleHeadsetMic),
+      const AudioSessionOptions.communication(apple: gameAppleHeadsetMicSession),
     );
     await _mic.invokeMethod('appleDucking');
     return;
@@ -126,7 +154,7 @@ Future<void> _setGameSession() async {
   final apple = iphoneFix('appleVoice');
   if (apple) await _mic.invokeMethod('appleDucking');
   await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
-  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
+  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: gameAppleSession));
   if (apple) await _mic.invokeMethod('appleDucking');
   await _mic.invokeMethod('pickMic');
 }
@@ -145,7 +173,7 @@ Future<void> startAudioEngine({required bool gameAudio}) async {
   gameAudioAtStart = gameAudio;
   try {
     await LiveKitClient.initialize(
-      initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: _gameAndroid) : null,
+      initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: gameAndroidSession) : null,
     );
   } catch (error) {
     debugPrint('Audio engine setup failed: $error');
@@ -233,6 +261,8 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
         _gameSince = DateTime.now();
       }
     }
+    // "Automatic" microphone: a Bluetooth headset's own, decided before the session is set up (not set up twice).
+    if (iphoneMicAutomatic) iphoneBluetoothMic = await iphoneSoundOnBluetooth();
     iphoneGameAudio.value = game;
     // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
     // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of
@@ -242,7 +272,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
       await _setGameSession();
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
-      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _callApple));
+      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: callAppleSession));
     }
   } catch (error) {
     debugPrint('Audio mode setup failed: $error');
@@ -256,7 +286,7 @@ const _mic = MethodChannel('destinova/mic');
 /// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Standard: DeepFilterNet 3, 1
 /// Speed: RNNoise, 2 Test: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
 /// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
-Future<void> setAppMicCleanup(int strength, int engine) async {
+Future<void> setAppMicCleanup(int strength, int engine, {bool localOnly = false}) async {
   final windowsOrAndroid = !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.android);
   if (!isIOS && !windowsOrAndroid) return;
@@ -276,8 +306,9 @@ Future<void> setAppMicCleanup(int strength, int engine) async {
 
   if (isIOS || strength == 0) return send(null);
   final here = await noiseModelDirIfHere(engine);
+  if (_cleanup != (strength, engine)) return;
   await send(here);
-  if (here != null || engine == 1) return;
+  if (localOnly || here != null || engine == 1) return;
   // Fetched meanwhile (joining voice doesn't wait for it), then sent again if the settings haven't changed.
   unawaited(
     fetchNoiseModel(engine).then((dir) async {

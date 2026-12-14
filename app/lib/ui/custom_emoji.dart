@@ -10,29 +10,54 @@ import '../main.dart' show AppScope;
 import 'theme.dart';
 import 'window_active.dart';
 import 'settled.dart';
+import 'small_picture.dart';
 
-/// Pictures fetched lately (the newest 300): each is fetched once however often it shows. A failed one is tried
-/// again next time.
-final _pictures = <String, Future<Uint8List?>>{};
-Future<Uint8List?> _cached(String key, Future<Uint8List?> Function() fetch) {
-  final had = _pictures.remove(key);
-  final picture =
-      had ??
-      keepSettled(
-        fetch().catchError((Object _) {
-          _pictures.remove(key);
-          return null;
-        }),
-      );
-  _pictures[key] = picture; // most recently used last
-  while (_pictures.length > 300) {
-    _pictures.remove(_pictures.keys.first);
+/// Shared by custom emoji, server icons and folder pictures. A few animated
+/// files can fill the phone budget long before the 300 entry limit.
+final iconPictures = IconPictureCache(maxBytes: mobilePictures ? 16 << 20 : null);
+
+class IconPictureCache {
+  IconPictureCache({required this.maxBytes});
+  final int? maxBytes;
+  final _pictures = <String, Future<Uint8List?>>{};
+  final _sizes = <String, int>{};
+  int _bytes = 0;
+
+  void clear() {
+    _pictures.clear();
+    _sizes.clear();
+    _bytes = 0;
   }
-  return picture;
-}
 
-/// :name: in words.
-final customEmojiCode = RegExp(r':[A-Za-z0-9_]{2,32}:');
+  Future<Uint8List?> load(String key, Future<Uint8List?> Function() fetch) {
+    final had = _pictures.remove(key);
+    final picture = had ?? keepSettled(fetch().catchError((Object _) => null));
+    _pictures[key] = picture;
+    if (had == null) {
+      picture.then((bytes) {
+        // A download can finish after memory pressure or a new request.
+        if (!identical(_pictures[key], picture)) return;
+        if (bytes == null) {
+          _pictures.remove(key);
+        } else if (maxBytes != null) {
+          _sizes[key] = bytes.length;
+          _bytes += bytes.length;
+          _trim();
+        }
+      });
+    }
+    _trim();
+    return picture;
+  }
+
+  void _trim() {
+    while (_pictures.length > 300 || (maxBytes != null && _bytes > maxBytes!)) {
+      final oldest = _pictures.keys.first;
+      _pictures.remove(oldest);
+      _bytes -= _sizes.remove(oldest) ?? 0;
+    }
+  }
+}
 
 /// A custom emoji in words: <:name:id> (anywhere) or :name: (a server's own, in its server).
 final _anyCustomEmoji = RegExp(r'<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9-]{8,64}>|:[A-Za-z0-9_]{2,32}:');
@@ -60,7 +85,7 @@ class CustomEmojiImage extends StatelessWidget {
     final picture = SizedBox.square(
       dimension: size,
       child: settledBuilder(
-        _cached('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
+        iconPictures.load('emoji:${emoji.id}', () => api.emojiImage(emoji.id)),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
             ? _picture(context, got.data!)
@@ -88,10 +113,15 @@ class CustomEmojiImage extends StatelessWidget {
 
   Widget _picture(BuildContext context, Uint8List bytes) {
     // Decoded at the size it's shown: one made from a GIF can be far bigger.
-    final cacheWidth = (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil();
-    Widget image(Uint8List bytes) =>
-        Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: cacheWidth);
-    if (!onlyMovesWhenPlaying || !isGif(bytes) || GifsPlay.of(context)) return WhileActive(child: image(bytes));
+    Widget image(Uint8List bytes) => Image(
+      image: smallPicture(context, bytes, size, cover: false),
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
+    );
+    if (!isGif(bytes)) return image(bytes);
+    if (!onlyMovesWhenPlaying || GifsPlay.of(context)) {
+      return WhileActive(stillWhileScrolling: mobilePictures, child: RepaintBoundary(child: image(bytes)));
+    }
     final still = stillReady(bytes);
     if (still != null) return image(still);
     return FutureBuilder(
@@ -108,6 +138,7 @@ Future<void> showEmojiMenu(BuildContext context, CustomEmoji emoji, Offset at) a
   final saved = state.myEmojis.has(emoji);
   final favourite = state.isFavoriteEmoji(emoji.token);
   final choice = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -261,11 +292,10 @@ class ServerAvatar extends StatelessWidget {
         padding: EdgeInsets.all(square ? 0 : 2),
         child: clip(
           WhileActive(
-            child: Image.memory(
-              bytes,
+            child: Image(
+              image: smallPicture(context, bytes, size),
               fit: BoxFit.cover,
               gaplessPlayback: true,
-              cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
             ),
           ),
         ),
@@ -277,7 +307,7 @@ class ServerAvatar extends StatelessWidget {
     if (version == null) return initials;
     final api = AppScope.of(context).api;
     return settledBuilder(
-      _cached('server:$id:$version', () => api.groupIcon(id)),
+      iconPictures.load('server:$id:$version', () => api.groupIcon(id)),
       builder: (context, got) => got.data == null ? initials : show(got.data!),
     );
   }
@@ -304,19 +334,18 @@ class FolderPicture extends StatelessWidget {
   Widget build(BuildContext context) {
     final api = AppScope.of(context).api;
     return settledBuilder(
-      _cached('folder:$folderId:$version', () => api.folderPicture(folderId)),
+      iconPictures.load('folder:$folderId:$version', () => api.folderPicture(folderId)),
       builder: (context, got) => got.data == null
           ? fallback
           : ClipRRect(
               borderRadius: BorderRadius.circular(round ? size / 2 : size / 3),
               child: WhileActive(
-                child: Image.memory(
-                  got.data!,
+                child: Image(
+                  image: smallPicture(context, got.data!, size),
                   width: size,
                   height: size,
                   fit: BoxFit.cover,
                   gaplessPlayback: true,
-                  cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
                 ),
               ),
             ),
