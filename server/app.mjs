@@ -5433,8 +5433,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }
 
-  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
-    pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false }));
+  app.get('/api/health', async (_req, res) => {
+    if (app.locals.backendId) res.set('X-Destinova-Backend', app.locals.backendId);
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
+      pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
+  });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 
   // ---------- Privacy policy and terms of use (see legal.mjs) ----------
