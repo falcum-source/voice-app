@@ -95,6 +95,57 @@ void main() {
     expect(stats.bitrate, contains('0.000 last, 1.000 average, 2.000 peak over 2 s'));
   });
 
+  test('resolution requests respect the hardware fallback', () {
+    for (final height in [1080, 1440, 2160]) {
+      final args = receiverArguments(hevc: true, height: height);
+      expect(args, contains('${height * 16 ~/ 9}x$height@60'));
+      expect(receiverArguments(hevc: false, height: height), contains('1920x1080@60'));
+    }
+  });
+
+  test('a 30 fps restart preserves the 60 fps run and separate measured rates', () {
+    for (final limit in [60, 30]) {
+      final run = AirPlayStats('up to $limit fps', pid: limit)..register();
+      expect(AirPlayStats.active, same(run));
+      for (var i = 0; i < limit - 1; i++) {
+        run.readEvent('0:00:00.100000000 TRACE chain  ******* (destvideo:sink) (12500 bytes, dts: none)');
+      }
+      run.readEvent('0:00:01.100000000 TRACE chain  ******* (destvideo:sink) (100 bytes, dts: none)');
+      run.sample('CPU', limit / 10);
+      run.stopped = true;
+      expect(AirPlayStats.active, isNull);
+    }
+    final report = StringBuffer();
+    AirPlayStats.writeReport(report);
+    expect(
+      report.toString(),
+      stringContainsInOrder([
+        'up to 60 fps',
+        '59.0 average',
+        '5.900/59',
+        'CPU 6.00',
+        'up to 30 fps',
+        '29.0 average',
+        '2.900/29',
+        'CPU 3.00',
+      ]),
+    );
+  });
+
+  test('history caps long gaps and older sessions', () {
+    for (var i = 0; i < 9; i++) {
+      final run = AirPlayStats('run $i')..register();
+      run.readEvent('0:00:00.000000000 TRACE chain  ******* (destvideo:sink) (12500 bytes, dts: none)');
+      run.readEvent('1:00:00.000000000 TRACE chain  ******* (destvideo:sink) (100 bytes, dts: none)');
+      run.stopped = true;
+    }
+    final report = StringBuffer();
+    AirPlayStats.writeReport(report);
+    expect(report.toString(), isNot(contains('run 0')));
+    expect('from +3540s'.allMatches(report.toString()).length, 8);
+    expect('0/0'.allMatches(report.toString()).length, 480);
+  });
+
   final archive = Platform.environment['AIRPLAY_TEST_ZIP'];
   if (archive != null) {
     test('verified UxPlay package extracts with executable and video plugin', () async {

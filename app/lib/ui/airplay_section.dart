@@ -20,6 +20,7 @@ class _AirPlaySectionState extends State<AirPlaySection> {
   AirPlaySession? session;
   bool installed = false;
   bool limitFps = false;
+  int height = 0;
   String? busy;
   String? error;
 
@@ -73,7 +74,7 @@ class _AirPlaySectionState extends State<AirPlaySection> {
   }
 
   Future<void> _start() async {
-    final current = await AirPlaySession.start(folder!, bundled: isTestApp, limitFps: limitFps);
+    final current = await AirPlaySession.start(folder!, bundled: isTestApp, limitFps: limitFps, height: height);
     if (!mounted) {
       current.ready.ignore();
       return current.stop();
@@ -122,6 +123,20 @@ class _AirPlaySectionState extends State<AirPlaySection> {
                     'Mirror in a separate window over Wi-Fi. Only runs when you start it.',
         ),
       ),
+      if (installed)
+        ListTile(
+          title: const Text('Requested resolution'),
+          subtitle: Text(
+            active ? 'Stop AirPlay to change resolution.' : 'Try 1440p for blocky motion. Auto requests 2160p with hardware HEVC. Without it, all modes use 1080p. The iPad chooses the final format.',
+          ),
+          trailing: DropdownButton<int>(
+            value: height,
+            items: [
+              for (final h in [0, 1080, 1440, 2160]) DropdownMenuItem(value: h, child: Text(h == 0 ? 'Auto' : '${h}p')),
+            ],
+            onChanged: busy != null || active ? null : (h) => setState(() => height = h ?? height),
+          ),
+        ),
       if (installed)
         AppSwitchTile(
           title: const Text('Limit mirroring to 30 fps'),

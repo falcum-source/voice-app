@@ -116,7 +116,14 @@ struct Usage {
   double gpu_memory_mb = -1;     // this app's memory on graphics cards (dedicated)
   std::vector<GpuEngineUse> gpu;  // empty where Windows has no GPU counters (before Windows 10 1709)
 };
-Usage ReadUsage();
+struct ReceiverUsage {
+  double cpu = -1;
+  double ram = -1;
+  double commit = -1;
+  double decode = -1;
+  double render = -1;
+};
+Usage ReadUsage(DWORD receiver_pid, ReceiverUsage& receiver);
 
 // Where the app's processor time and memory go, for the performance report while it records (dearer than ReadUsage:
 // it looks at every thread and at all of the app's memory, a few milliseconds).

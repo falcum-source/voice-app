@@ -318,7 +318,8 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(
               desktop::SetMicLevel(WideArgument(args, "name"), DoubleArgument(args, "level"))));
         } else if (method == "usage") {
-          const desktop::Usage usage = desktop::ReadUsage();
+          desktop::ReceiverUsage receiver;
+          const desktop::Usage usage = desktop::ReadUsage(static_cast<DWORD>(IntArgument(args, "receiverPid")), receiver);
           flutter::EncodableList gpu;
           for (const desktop::GpuEngineUse& engine : usage.gpu) {
             gpu.push_back(flutter::EncodableValue(flutter::EncodableMap{
@@ -328,6 +329,11 @@ bool FlutterWindow::OnCreate() {
             }));
           }
           result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("receiverCpu"), flutter::EncodableValue(receiver.cpu)},
+              {flutter::EncodableValue("receiverRam"), flutter::EncodableValue(receiver.ram)},
+              {flutter::EncodableValue("receiverCommit"), flutter::EncodableValue(receiver.commit)},
+              {flutter::EncodableValue("receiverDecode"), flutter::EncodableValue(receiver.decode)},
+              {flutter::EncodableValue("receiverRender"), flutter::EncodableValue(receiver.render)},
               {flutter::EncodableValue("ready"), flutter::EncodableValue(usage.ready)},
               {flutter::EncodableValue("cpu"), flutter::EncodableValue(usage.cpu_percent)},
               {flutter::EncodableValue("systemCpu"), flutter::EncodableValue(usage.system_cpu_percent)},

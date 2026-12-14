@@ -89,7 +89,7 @@ Future<bool> _hardwareHevc(Directory dir, Map<String, String> environment) async
   }
 }
 
-List<String> receiverArguments({required bool hevc, bool limitFps = false}) => [
+List<String> receiverArguments({required bool hevc, bool limitFps = false, int height = 0}) => [
   '-n',
   'Destinova',
   '-nh',
@@ -102,7 +102,11 @@ List<String> receiverArguments({required bool hevc, bool limitFps = false}) => [
   '-nofreeze',
   if (hevc) '-h265',
   '-s',
-  hevc ? '3840x2160@60' : '1920x1080@60',
+  switch ((hevc, height)) {
+    (false, _) || (true, 1080) => '1920x1080@60',
+    (true, 1440) => '2560x1440@60',
+    _ => '3840x2160@60',
+  },
   '-fps',
   limitFps ? '30' : '60',
   // UxPlay substitutes h265parse for HEVC. Count each compressed buffer
@@ -119,7 +123,12 @@ class AirPlaySession {
   final _ready = Completer<void>();
   Future<void> get ready => _ready.future.timeout(const Duration(seconds: 60));
 
-  static Future<AirPlaySession> start(Directory dir, {required bool bundled, required bool limitFps}) async {
+  static Future<AirPlaySession> start(
+    Directory dir, {
+    required bool bundled,
+    required bool limitFps,
+    required int height,
+  }) async {
     final exe = receiverBinary(dir);
     final adapter = File('${File(Platform.resolvedExecutable).parent.path}/destinova_discovery.dll');
     if (!bundled) await adapter.copy('${exe.parent.path}/dnssd.dll');
@@ -133,11 +142,13 @@ class AirPlaySession {
     };
     final hevc = await _hardwareHevc(dir, environment);
     await File('${cache.path}/destinova.uxplayrc').writeAsString('');
-    final args = receiverArguments(hevc: hevc, limitFps: limitFps);
+    final args = receiverArguments(hevc: hevc, limitFps: limitFps, height: height);
     final process = await Process.start(exe.path, args, workingDirectory: cache.path, environment: environment);
     final session = AirPlaySession._(process);
-    final stats = AirPlayStats('${args[args.indexOf('-s') + 1]} Hz, up to ${args[args.indexOf('-fps') + 1]} fps');
-    AirPlayStats.latest = stats;
+    final stats = AirPlayStats(
+      '${args[args.indexOf('-s') + 1]} Hz, up to ${args[args.indexOf('-fps') + 1]} fps',
+      pid: process.pid,
+    )..register();
     unawaited(process.exitCode.then((_) => stats.stopped = true));
     unawaited(process.stdout.drain<void>());
     process.stderr

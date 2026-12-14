@@ -1356,10 +1356,7 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
-    if (AirPlayStats.latest case final stats?) {
-      b.writeln('Last AirPlay session in this app run: ${stats.summary}');
-      b.writeln(stats.bitrate);
-    }
+    AirPlayStats.writeReport(b);
     b.writeln('In-call screen sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
       final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';

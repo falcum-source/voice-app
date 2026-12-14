@@ -367,8 +367,11 @@ class Desktop {
   /// How much the app uses now (windows/runner/usage.cpp): read every 2 seconds while asked for. Keys: ready, cpu
   /// (of the whole processor), systemCpu, cores, memoryMb, gpuMemoryMb, gpu (a list of {adapter, engine, percent}).
   /// Throws when the Windows side failed (so the report can say why there are no numbers).
-  static Future<Map<Object?, Object?>?> usage() async =>
-      available ? await _channel.invokeMethod<Map<Object?, Object?>>('usage') : null;
+  static Future<Map<Object?, Object?>?> usage({int? receiverPid}) async => available
+      ? await _channel.invokeMethod<Map<Object?, Object?>>('usage', {
+          'receiverPid': ?receiverPid,
+        })
+      : null;
 
   /// Where the app's processor time (per thread) and memory go (windows/runner/usage.cpp, ReadUsageDetail): dearer
   /// than [usage], so only asked for while the performance report records. Null where that can't be read.
