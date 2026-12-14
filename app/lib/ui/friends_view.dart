@@ -173,6 +173,7 @@ class _FriendsViewState extends State<FriendsView> {
                     ),
                   ],
                 ),
+                onTap: () => personMenu(context, state, u),
               ),
           ],
           if (f.outgoing.isNotEmpty) ...[
@@ -186,6 +187,7 @@ class _FriendsViewState extends State<FriendsView> {
                 title: Text(u.name),
                 subtitle: const Text('Waiting for them to accept', style: TextStyle(color: mutedText)),
                 trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: const Text('Cancel')),
+                onTap: () => personMenu(context, state, u),
               ),
           ],
           const SizedBox(height: 24),
