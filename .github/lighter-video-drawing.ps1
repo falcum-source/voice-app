@@ -24,9 +24,10 @@ if ($h.Contains('EncodableMap TextureCounts() const')) {
 $start = $code.IndexOf('const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(')
 $end = $code.IndexOf('void FlutterVideoRenderer::OnFrame(')
 $member = 'mutable std::shared_ptr<uint8_t[]> rgb_buffer_;'
-if ($start -lt 0 -or $end -le $start -or -not $code.Contains('frame_->ConvertToARGB(') -or -not $h.Contains($member)) {
-  Write-Host "::warning::flutter_webrtc's video renderer has changed: drawing stays as it was."
-  exit 0
+# The Windows runner can restore the previous drawing patch in its pub cache.
+$cached = $code.Contains('converted_ = frame;') -and $h.Contains('converted_;')
+if ($start -lt 0 -or $end -le $start -or (-not $cached -and -not $code.Contains('frame_->ConvertToARGB(')) -or -not $h.Contains($member)) {
+  throw "Unknown renderer: start=$start end=$end member=$($h.Contains($member)) cached=$cached"
 }
 
 $copy = @'
@@ -84,13 +85,17 @@ $firstOnce = @'
 $first = $first.Replace("`r`n", "`n")
 $firstOnce = $firstOnce.Replace("`r`n", "`n")
 $lf = $code.Replace("`r`n", "`n")
-if ($lf.Contains($first)) {
+if ($cached) {
+  Write-Host 'Video drawing: keeping the cached pixel buffer setup.'
+} elseif ($lf.Contains($first)) {
   $code = $lf.Replace($first, $firstOnce)
   Write-Host "Video drawing: the picture's buffer is made once, under the lock."
 } else {
   Write-Host "::warning::flutter_webrtc's first-frame code has changed: its buffer is made as before."
 }
-$h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
+if (-not $cached) {
+  $h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
+}
 # Measure distinct frames supplied to Flutter, excluding repeat texture reads.
 # OnFrame and CopyPixelBuffer run on different threads. Read both counters
 # from the plugin's platform thread, which owns the renderer map.
@@ -124,6 +129,9 @@ if (-not $methods.Contains('destinovaTextureCounts') -and $methods.Contains($dis
   $h = "#include <atomic>`n" + $h.Replace('  int64_t texture_id()', $fields).Replace('  void CreateVideoRendererTexture(', $counts)
   $code = $code.Replace('  frame_ = frame;', "  frame_ = frame;`n  ++received_;").Replace('  converted_ = frame;', "  converted_ = frame;`n  ++copied_;")
   Set-Content $plugin ($methods.Replace($dispatch, $handler + "`n" + $dispatch)) -NoNewline
+}
+if (-not $h.Contains('EncodableMap TextureCounts() const') -or -not $code.Contains('++received_;') -or -not $code.Contains('++copied_;')) {
+  throw 'Video frame counters missing from Windows renderer'
 }
 Set-Content $source $code -NoNewline
 Set-Content $header $h -NoNewline
