@@ -54,18 +54,27 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
       title: 'Connect to PC',
       children: [
         SettingsSection('What to send', [
-          AppSwitchTile(
-            secondary: const Icon(Icons.smartphone_rounded),
-            title: const Text('Screen'),
-            value: link.screen,
-            onChanged: on ? null : (v) => setState(() => link.screen = v || !link.sound),
-          ),
-          AppSwitchTile(
-            secondary: const Icon(Icons.volume_up_outlined),
-            title: const Text('Sound'),
-            subtitle: const Text('Games, videos and music playing on the phone.'),
-            value: link.sound,
-            onChanged: on ? null : (v) => setState(() => link.sound = v || !link.screen),
+          for (final mode in PhoneLinkMode.values)
+            ListTile(
+              leading: Icon(link.mode == mode ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+              title: Text(mode.label),
+              selected: link.mode == mode,
+              enabled: !on,
+              onTap: on ? null : () => setState(() => link.mode = mode),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Text(
+              on
+                  ? 'Disconnect to change what you send.'
+                  : switch (link.mode) {
+                      PhoneLinkMode.audioOnly =>
+                        'Tap Start Broadcast when prompted. Only app audio goes to your PC. Your screen and microphone stay private.',
+                      PhoneLinkMode.screenOnly => 'Your PC receives the screen without sound.',
+                      PhoneLinkMode.both => 'Your PC receives the screen and app audio. Your microphone stays private.',
+                    },
+              style: const TextStyle(color: mutedText, fontSize: 13),
+            ),
           ),
         ]),
         if (on)
@@ -134,8 +143,9 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
                 ? 'Connecting to ${link.other?.name ?? 'your phone'}…'
                 : 'Waiting for your phone'),
             subtitle: const Text(
-              'On your iPhone: Destinova → Settings → Connect to PC, pick this PC, choose screen, sound or both, then '
-              'Start Broadcast. Keep this page open.',
+              'Keep this page open. On your iPhone or iPad, open Destinova → Settings → Connect to PC. '
+              'Choose what to send, then connect to this PC and tap Start Broadcast. '
+              'For audio only, select Audio only or turn off Screen and leave Sound on.',
             ),
           ),
           if (link.state == 'connecting')
@@ -245,7 +255,7 @@ class _PhoneViewState extends State<_PhoneView> {
                   children: [
                     Icon(Icons.volume_up_rounded, size: 48, color: mutedText),
                     SizedBox(height: 12),
-                    Text('Playing your phone’s sound', style: TextStyle(color: mutedText)),
+                    Text('Audio only · Playing app audio', style: TextStyle(color: mutedText)),
                   ],
                 ),
               ),
