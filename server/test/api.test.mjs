@@ -271,6 +271,17 @@ test('server roles, automatic roles, and join and leave messages', async () => {
   await api('POST', '/api/groups/join', { token: joiner.token, body: { code: group.inviteCode } });
   g = (await api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group;
   assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, [member.id]);
+
+  // A join line can be replied to: with the reply's ping on it tags whoever joined, with it off it doesn't.
+  const joinLine = (await api('GET', `/api/channels/${general}/messages`, { token: owner.token })).body.messages.at(-1);
+  assert.equal(joinLine.kind, 'join');
+  const mentionsOfJoiner = async () => (await api('GET', `/api/groups/${group.id}`, { token: joiner.token })).body.group
+    .channels.find(c => c.id === general).mentions;
+  await api('POST', `/api/channels/${general}/messages`, { token: owner.token, body: { text: 'quiet hello', replyTo: joinLine.id, replyPing: false } });
+  assert.equal(await mentionsOfJoiner(), 0);
+  const answer = (await api('POST', `/api/channels/${general}/messages`, { token: owner.token, body: { text: 'welcome!', replyTo: joinLine.id } })).body.message;
+  assert.equal(answer.replyTo.id, joinLine.id);
+  assert.equal(await mentionsOfJoiner(), 1);
   g = (await api('DELETE', `/api/roles/${member.id}`, { token: owner.token })).body.group;
   assert.deepEqual(g.members.find(m => m.id === joiner.user.id).roleIds, []);
 
