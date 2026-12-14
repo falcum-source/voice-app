@@ -1,12 +1,10 @@
-<!-- id: 2026-12-14-release -->
+<!-- id: 2026-12-14-account-security -->
 ## Added
-- Stream your screen to Twitch or YouTube.
-- Search inside a DM by words, links or file type.
-- Group chat owners can disconnect people from the chat's call.
-- More profile card designs and colours. Frame effects can now reach past the card.
-
-## Changed
-- Streaks are now shared by the two people in a DM and only shown there. Old streaks start over.
+- Sign out everywhere from Your account.
+- Restrict people, close DMs or delete a conversation for yourself.
+- Set up server onboarding with rules and role questions.
+- Play Guess the Rank with Critical Ops clips.
 
 ## Fixed
-- Faster chat and navigation. Messages that fail to send are retried.
+- Better protection for sign-ins and encrypted chat keys.
+- More reliable voice reconnections and message loading.
