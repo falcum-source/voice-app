@@ -797,6 +797,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
+  // Queue the restore before plugins can consume the event, but apply it after their window
+  // changes and Windows' activation handling have finished. Use the latest glass settings.
+  constexpr UINT kRestoreGlass = WM_APP + 0x55;
+  if (message == kRestoreGlass) {
+    ReapplyGlass();
+    return 0;
+  }
+  if (glass_.set && (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
+                     message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam))) {
+    PostMessage(hwnd, kRestoreGlass, 0, 0);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -816,12 +828,5 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kTaskbarButtonCreated || (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE)) {
     desktop::TaskbarButtonCreated(hwnd);
   }
-  // Windows can drop the see-through glass (the window shown or brought to the front, Windows' look or transparency
-  // setting changed, the desktop redrawn after sleep or a display change): it goes back on each time.
-  if (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
-      message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam)) {
-    ReapplyGlass();
-  }
-
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }
