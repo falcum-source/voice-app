@@ -4,13 +4,34 @@ import 'api.dart';
 
 /// A guess-the-rank channel's ranks (lowest first) and the words shown above its clips.
 class GuessSettings {
-  const GuessSettings({this.ranks = const [], this.intro = ''});
+  const GuessSettings({this.ranks = const [], this.intro = '', this.checkCops = false});
   factory GuessSettings.fromJson(Map<String, dynamic>? json) => GuessSettings(
     ranks: [for (final r in (json?['ranks'] as List?) ?? const []) r.toString()],
     intro: json?['intro'] as String? ?? '',
+    checkCops: json?['checkCops'] == true,
   );
   final List<String> ranks;
   final String intro;
+
+  /// Each clip's rank is checked with Critical Ops: the poster gives their in-game name, and the rank has to be that
+  /// player's current or highest this season.
+  final bool checkCops;
+}
+
+/// A Critical Ops player looked up before posting a clip, and the ranks they can post as (indexes in the channel's
+/// ranks; null: unranked).
+class GuessPlayer {
+  GuessPlayer({required this.name, required this.level, this.current, this.highest});
+  factory GuessPlayer.fromJson(Map<String, dynamic> json) => GuessPlayer(
+    name: json['name'] as String? ?? '',
+    level: (json['level'] as num?)?.toInt() ?? 0,
+    current: (json['current'] as num?)?.toInt(),
+    highest: (json['highest'] as num?)?.toInt(),
+  );
+  final String name;
+  final int level;
+  final int? current;
+  final int? highest;
 }
 
 /// A clip to guess. Its [rank] (the answer) and [spread] (how many guessed each rank) only come once you've guessed,
@@ -29,6 +50,8 @@ class GuessClip {
     this.myGuess,
     this.rank,
     this.spread,
+    this.checked = false,
+    this.ign,
   });
   factory GuessClip.fromJson(Map<String, dynamic> json) {
     final author = json['author'] as Map<String, dynamic>;
@@ -46,6 +69,8 @@ class GuessClip {
       myGuess: (json['myGuess'] as num?)?.toInt(),
       rank: (json['rank'] as num?)?.toInt(),
       spread: (json['spread'] as List?)?.map((n) => (n as num).toInt()).toList(),
+      checked: json['checked'] == true,
+      ign: json['ign'] as String?,
     );
   }
   final String id;
@@ -60,6 +85,12 @@ class GuessClip {
   final int? myGuess;
   final int? rank;
   final List<int>? spread;
+
+  /// Its rank was checked with Critical Ops (it's the player's real one).
+  final bool checked;
+
+  /// The player's in-game name: only once the rank is revealed (it would give the rank away).
+  final String? ign;
 
   bool get revealed => rank != null;
 }

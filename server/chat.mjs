@@ -106,7 +106,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
   hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
@@ -2143,6 +2143,29 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return {
       ranks: Array.isArray(saved.ranks) && saved.ranks.length ? saved.ranks : DEFAULT_GUESS_RANKS,
       intro: typeof saved.intro === 'string' ? saved.intro : '',
+      // Each clip's rank is checked with Critical Ops' API: the poster gives their in-game name, and the rank has to
+      // be that player's current or highest rank this season (the game's ranks 1–9 are this list's 1st–9th).
+      checkCops: saved.checkCops !== false,
+    };
+  }
+  // A Critical Ops player looked up for a clip, with the ranks they can post as (indexes in the channel's list, null
+  // when unranked or not in the list): their current rank and their highest this season.
+  async function copsRanks(name, settings) {
+    const clean = String(name ?? '').trim().replace(/^@/, '');
+    if (!clean || clean.length > 40 || /[,\s]/.test(clean)) fail(400, 'Type your Critical Ops name (as it is in the game).');
+    if (!copsPlayer) fail(503, 'Ranks can’t be checked with Critical Ops right now.');
+    let player;
+    try {
+      player = await copsPlayer(clean);
+    } catch (error) {
+      if (error.busy) fail(503, 'Critical Ops is busy right now. Try again in a minute.');
+      fail(502, 'Couldn’t reach Critical Ops to check your rank. Try again in a moment.');
+    }
+    if (!player) fail(404, `There’s no Critical Ops player called ${clean}.`);
+    const index = n => (Number.isInteger(n) && n >= 1 && n <= settings.ranks.length ? n - 1 : null);
+    return {
+      name: player.name || clean, id: player.id == null ? null : String(player.id), level: player.level ?? 0,
+      current: index(player.ranked?.rank), highest: index(player.ranked?.highestRank),
     };
   }
   const gq = {
@@ -2157,8 +2180,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     spread: db.prepare('SELECT rank, COUNT(*) AS n FROM guess_guesses WHERE clip_id = ? GROUP BY rank'),
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM guess_clips WHERE channel_id = ?'),
     newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ?'),
-    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     guess: db.prepare('INSERT OR IGNORE INTO guess_guesses (clip_id, user_id, rank, created_at) VALUES (?, ?, ?, ?)'),
     remove: db.prepare('DELETE FROM guess_clips WHERE id = ?'),
     setSettings: db.prepare('UPDATE channels SET guess_settings = ? WHERE id = ?'),
@@ -2182,7 +2205,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       id: row.id, number: row.number, author: { id: row.user_id, username: row.username }, createdAt: row.created_at,
       video: pictureShape(row.video), note: row.note, guesses: row.guesses ?? 0, mine,
       ...(row.my_guess != null && { myGuess: row.my_guess }),
-      ...(revealed && { rank: row.rank, spread }),
+      // Checked with Critical Ops. The player's name only once the rank is out (it would give the rank away).
+      ...(row.checked && { checked: true }),
+      ...(revealed && { rank: row.rank, spread, ...(row.ign && { ign: row.ign }) }),
     };
   }
   function guessChannel(req, id, { send = false } = {}) {
@@ -2221,6 +2246,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       };
     }));
 
+    // Looks up a Critical Ops player before posting (?name=): their name, level, and the ranks they can post as.
+    app.get('/api/channels/:channelId/guess/player', auth, sendLimit, route(async req => {
+      const { channel } = guessChannel(req, req.params.channelId, { send: true });
+      return { player: await copsRanks(req.query.name, guessSettings(channel)) };
+    }));
+
     // The ranks to choose from (lowest first) and the words above the clips (whoever can manage channels).
     app.put('/api/channels/:channelId/guess-settings', auth, route(req => {
       const { channel, group } = guessChannel(req, req.params.channelId);
@@ -2237,14 +2268,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (req.body?.intro !== undefined) {
         next.intro = req.body.intro == null ? '' : longText(req.body.intro, { min: 0, max: 1000, name: 'The words above the clips' });
       }
+      if (req.body?.checkCops !== undefined) next.checkCops = req.body.checkCops === true;
       gq.setSettings.run(JSON.stringify(next), channel.id);
       audit(group.id, req.user.id, `changed the ranks in #${channel.name}`);
       bump(channel.id);
       return { settings: next };
     }));
 
-    // A clip to guess: { videoId (uploaded to this channel first), rank (index in the ranks), note? }.
-    app.post('/api/channels/:channelId/guess', auth, sendLimit, route(req => {
+    // A clip to guess: { videoId (uploaded to this channel first), rank (index in the ranks), note?, ign }. With the
+    // Critical Ops check on, ign (the in-game name) is needed and the rank has to be that player's current or highest.
+    app.post('/api/channels/:channelId/guess', auth, sendLimit, route(async req => {
       const { channel, group } = guessChannel(req, req.params.channelId, { send: true });
       mayWriteIn(group, req.user.id);
       const settings = guessSettings(channel);
@@ -2255,10 +2288,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         fail(404, 'The clip didn’t upload. Try adding it again.');
       }
       const note = req.body?.note == null ? '' : longText(req.body.note, { min: 0, max: 300, name: 'The note' });
+      let player = null;
+      if (settings.checkCops) {
+        player = await copsRanks(req.body?.ign, settings);
+        if (player.current == null && player.highest == null) fail(400, `${player.name} has no rank yet this season.`);
+        if (rank !== player.current && rank !== player.highest) {
+          const current = player.current == null ? 'unranked' : settings.ranks[player.current];
+          const best = player.highest != null && player.highest !== player.current ? ` (highest this season: ${settings.ranks[player.highest]})` : '';
+          fail(400, `Critical Ops says ${player.name} is ${current}${best}. Choose that rank.`);
+        }
+        // The video may have been taken by someone else meanwhile (the lookup waited): check it again.
+        if (q.pictureInfo.get(video)?.attached) fail(404, 'The clip didn’t upload. Try adding it again.');
+      }
       const id = randomUUID();
       const at = now();
       transaction(() => {
-        gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at);
+        gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
+          player?.name ?? null, player?.id ?? null, player ? 1 : 0);
         q.attachPicture.run(video);
         q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
       });

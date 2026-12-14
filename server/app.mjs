@@ -914,6 +914,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Clearing out files no message uses, and moving videos from before out of the database (not in tests).
   if (mediaDir) media.start();
   const chat = createChat({ db, fail, text, now, transaction, memberGroup: (...a) => memberOfAny(...a),
+    copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),

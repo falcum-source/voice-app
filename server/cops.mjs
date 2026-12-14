@@ -96,5 +96,5 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     }));
   }
 
-  return { routes, ready: true };
+  return { routes, ready: true, lookUp };
 }

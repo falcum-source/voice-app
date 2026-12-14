@@ -931,6 +931,13 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS guess_clips_by_channel ON guess_clips (channel_id, number)');
+  // The Critical Ops player the clip is from (their in-game name as the game's API gives it, and its id), when the
+  // rank was checked with the API (checked 1): then the rank is the player's real one, not just what they said.
+  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0']]) {
+    if (!db.prepare('PRAGMA table_info(guess_clips)').all().some(c => c.name === column)) {
+      db.exec(`ALTER TABLE guess_clips ADD COLUMN ${column} ${type}`);
+    }
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS guess_guesses (
     clip_id TEXT NOT NULL REFERENCES guess_clips(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

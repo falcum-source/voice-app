@@ -3599,18 +3599,37 @@ class Api {
   // ---------- Guess-the-rank channels (gameplay clips with a hidden rank; guess.dart) ----------
   Future<GuessList> guessClips(String channelId) async =>
       GuessList.fromJson(await _send('GET', '/api/channels/$channelId/guess'));
-  Future<GuessClip> postGuessClip(String channelId, {required String videoId, required int rank, String note = ''}) async =>
-      GuessClip.fromJson(
-        (await _send('POST', '/api/channels/$channelId/guess', {'videoId': videoId, 'rank': rank, 'note': note}))['clip']
-            as Map<String, dynamic>,
-      );
+  Future<GuessClip> postGuessClip(
+    String channelId, {
+    required String videoId,
+    required int rank,
+    String note = '',
+    String? ign,
+  }) async => GuessClip.fromJson(
+    (await _send('POST', '/api/channels/$channelId/guess', {
+          'videoId': videoId,
+          'rank': rank,
+          'note': note,
+          'ign': ?ign,
+        }))['clip']
+        as Map<String, dynamic>,
+  );
+  /// A Critical Ops player by their in-game name, with the ranks they can post a clip as.
+  Future<GuessPlayer> guessPlayer(String channelId, String name) async => GuessPlayer.fromJson(
+    (await _send('GET', '/api/channels/$channelId/guess/player?name=${Uri.encodeQueryComponent(name)}'))['player']
+        as Map<String, dynamic>,
+  );
   Future<GuessClip> guessRank(String clipId, int rank) async => GuessClip.fromJson(
     (await _send('PUT', '/api/guess-clips/$clipId/guess', {'rank': rank}))['clip'] as Map<String, dynamic>,
   );
   Future<void> deleteGuessClip(String clipId) => _send('DELETE', '/api/guess-clips/$clipId');
-  Future<GuessSettings> setGuessSettings(String channelId, {List<String>? ranks, String? intro}) async =>
+  Future<GuessSettings> setGuessSettings(String channelId, {List<String>? ranks, String? intro, bool? checkCops}) async =>
       GuessSettings.fromJson(
-        (await _send('PUT', '/api/channels/$channelId/guess-settings', {'ranks': ?ranks, 'intro': ?intro}))['settings']
+        (await _send('PUT', '/api/channels/$channelId/guess-settings', {
+              'ranks': ?ranks,
+              'intro': ?intro,
+              'checkCops': ?checkCops,
+            }))['settings']
             as Map<String, dynamic>?,
       );
 

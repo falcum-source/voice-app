@@ -176,7 +176,7 @@ class _GuessViewState extends State<GuessView> {
     if (list == null) return;
     final posted = await showDialog<GuessClip>(
       context: context,
-      builder: (_) => _PostClipDialog(widget.state.api, widget.chat.channelId, list.settings.ranks),
+      builder: (_) => _PostClipDialog(widget.state.api, widget.chat.channelId, list.settings),
     );
     if (posted != null && mounted) {
       showMessage(context, 'Clip posted. Others can guess it now.');
@@ -316,7 +316,11 @@ class _GuessViewState extends State<GuessView> {
               Icon(Icons.emoji_events_outlined, size: 56, color: accent),
               const SizedBox(height: 12),
               Text(
-                list.clips.isEmpty ? 'No clips yet' : 'You’ve guessed every clip',
+                list.clips.isEmpty
+                    ? 'No clips yet'
+                    : list.clips.every((c) => c.mine)
+                    ? 'No clips to guess yet'
+                    : 'You’ve guessed every clip',
                 style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 6),
@@ -817,6 +821,24 @@ class _GuessCardState extends State<_GuessCard> {
                         style: TextStyle(color: color, fontSize: 22, fontWeight: FontWeight.w900),
                       ),
                       Text(sub, style: const TextStyle(color: mutedText)),
+                      if (clip.checked) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            const Icon(Icons.verified_rounded, size: 14, color: Color(0xFF4CD787)),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                clip.ign == null
+                                    ? 'Checked with Critical Ops'
+                                    : '${clip.ign} · checked with Critical Ops',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, color: Color(0xFF4CD787)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1147,6 +1169,14 @@ class _ClipTile extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
               child: Row(
                 children: [
+                  if (clip.checked)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Tooltip(
+                        message: 'Rank checked with Critical Ops',
+                        child: Icon(Icons.verified_rounded, size: 16, color: Color(0xFF4CD787)),
+                      ),
+                    ),
                   Expanded(
                     child: Text(
                       '#${clip.number} · ${clip.mine ? 'yours' : shownName(clip.authorName)}',
@@ -1180,10 +1210,12 @@ class _ClipTile extends StatelessWidget {
 
 /// "Post clip": a video, the rank you were (kept hidden), and an optional note (map, side, what to look at).
 class _PostClipDialog extends StatefulWidget {
-  const _PostClipDialog(this.api, this.channelId, this.ranks);
+  const _PostClipDialog(this.api, this.channelId, this.settings);
   final Api api;
   final String channelId;
-  final List<String> ranks;
+  final GuessSettings settings;
+
+  List<String> get ranks => settings.ranks;
 
   @override
   State<_PostClipDialog> createState() => _PostClipDialogState();
@@ -1192,20 +1224,53 @@ class _PostClipDialog extends StatefulWidget {
 class _PostClipDialogState extends State<_PostClipDialog> {
   final draft = TicketPictureDraft();
   final note = TextEditingController();
+  final ign = TextEditingController();
   int? rank;
   bool sending = false;
+
+  /// With the Critical Ops check: the player found for the name typed (null until checked), and whether it's looking.
+  GuessPlayer? player;
+  bool looking = false;
 
   @override
   void dispose() {
     draft.dispose();
     note.dispose();
+    ign.dispose();
     super.dispose();
+  }
+
+  Future<void> _lookUp() async {
+    final name = ign.text.trim();
+    if (name.isEmpty || looking) return;
+    setState(() {
+      looking = true;
+      player = null;
+      rank = null;
+    });
+    try {
+      final found = await widget.api.guessPlayer(widget.channelId, name);
+      if (!mounted) return;
+      setState(() {
+        player = found;
+        // Their current rank to start with (else their highest).
+        rank = found.current ?? found.highest;
+      });
+      if (found.current == null && found.highest == null) {
+        showMessage(context, '${found.name} has no rank yet this season.');
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => looking = false);
+    }
   }
 
   Future<void> _send() async {
     if (sending) return;
     if (draft.adding) return showMessage(context, 'Wait a moment: the clip is still being added.');
     if (draft.videoCount != 1 || draft.pictureCount > 0) return showMessage(context, 'Add one video clip.');
+    if (widget.settings.checkCops && player == null) return showMessage(context, 'Check your Critical Ops name first.');
     if (rank == null) return showMessage(context, 'Choose the rank you were.');
     setState(() => sending = true);
     try {
@@ -1215,6 +1280,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         videoId: uploaded.videos.first,
         rank: rank!,
         note: note.text.trim(),
+        ign: widget.settings.checkCops ? player!.name : null,
       );
       if (mounted) Navigator.pop(context, clip);
     } catch (e) {
@@ -1223,6 +1289,95 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         showError(context, e);
       }
     }
+  }
+
+  /// Your Critical Ops name, checked with the game: then only the ranks it says you have (now, or your highest this
+  /// season) can be chosen. Nobody can say they're higher than they are.
+  List<Widget> _checked() {
+    final found = player;
+    final choices = <(int, String)>[
+      if (found?.current != null) (found!.current!, 'Now'),
+      if (found?.highest != null && found!.highest != found.current) (found.highest!, 'Highest this season'),
+    ];
+    return [
+      const Text('Your Critical Ops name', style: TextStyle(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 6),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: ign,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _lookUp(),
+              onChanged: (_) {
+                if (player != null) setState(() => player = null);
+              },
+              decoration: const InputDecoration(
+                hintText: 'As it is in the game',
+                helperText: 'Your rank is checked with Critical Ops. Others only see your name after they guess.',
+                helperMaxLines: 2,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: FilledButton.tonal(
+              onPressed: looking ? null : _lookUp,
+              child: looking
+                  ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Check'),
+            ),
+          ),
+        ],
+      ),
+      if (found != null) ...[
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            const Icon(Icons.verified_rounded, size: 18, color: Color(0xFF4CD787)),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                '${found.name} · level ${found.level}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (choices.isEmpty)
+          const Text('No rank yet this season, so this clip can’t be posted.', style: TextStyle(color: danger))
+        else ...[
+          const Text('Which rank is this clip from?', style: TextStyle(color: mutedText, fontSize: 13)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final (i, label) in choices)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _RankChoice(
+                      name: i < widget.ranks.length ? widget.ranks[i] : '?',
+                      index: i,
+                      count: widget.ranks.length,
+                      selected: rank == i,
+                      onTap: () => setState(() => rank = i),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(label, style: const TextStyle(fontSize: 11, color: mutedText)),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      ],
+    ];
   }
 
   @override
@@ -1251,9 +1406,13 @@ class _PostClipDialogState extends State<_PostClipDialog> {
                     ),
             ),
             const SizedBox(height: 16),
-            const Text('Your rank in this clip', style: TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            _RankLadder(ranks: widget.ranks, picked: rank, onPick: (i) => setState(() => rank = i)),
+            if (widget.settings.checkCops)
+              ..._checked()
+            else ...[
+              const Text('Your rank in this clip', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              _RankLadder(ranks: widget.ranks, picked: rank, onPick: (i) => setState(() => rank = i)),
+            ],
             const SizedBox(height: 14),
             TextField(
               controller: note,
@@ -1295,6 +1454,7 @@ class _GuessSettingsDialog extends StatefulWidget {
 class _GuessSettingsDialogState extends State<_GuessSettingsDialog> {
   late final ranks = TextEditingController(text: widget.settings.ranks.join('\n'));
   late final intro = TextEditingController(text: widget.settings.intro);
+  late bool checkCops = widget.settings.checkCops;
   bool saving = false;
 
   @override
@@ -1309,7 +1469,7 @@ class _GuessSettingsDialogState extends State<_GuessSettingsDialog> {
     if (list.length < 2) return showMessage(context, 'Add at least two ranks.');
     setState(() => saving = true);
     try {
-      await widget.api.setGuessSettings(widget.channelId, ranks: list, intro: intro.text.trim());
+      await widget.api.setGuessSettings(widget.channelId, ranks: list, intro: intro.text.trim(), checkCops: checkCops);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
@@ -1345,6 +1505,17 @@ class _GuessSettingsDialogState extends State<_GuessSettingsDialog> {
               maxLines: 4,
               maxLength: 1000,
               decoration: const InputDecoration(labelText: 'Words above the game (optional)'),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: checkCops,
+              onChanged: (v) => setState(() => checkCops = v),
+              title: const Text('Check ranks with Critical Ops'),
+              subtitle: const Text(
+                'People give their in-game name and can only post the rank the game says they have. Needs the '
+                'Critical Ops ranks in order (Iron first).',
+                style: TextStyle(fontSize: 12),
+              ),
             ),
           ],
         ),

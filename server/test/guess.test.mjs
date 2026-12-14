@@ -4,11 +4,20 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createCops } from '../cops.mjs';
+
+// A stand-in for Critical Ops' API: Player123 is Gold now (rank 4) and was Platinum (5) at best this season.
+const profile = { basic_info: { user_id: 42, name: 'Player123', player_level: { level: 57 } },
+  stats: { seasonal_stats: [], ranked: { rank: 4, highest_rank: 5 } } };
+const fetchImpl = async url => /usernames=player123/i.test(url)
+  ? { ok: true, status: 200, json: async () => [profile] }
+  : { ok: false, status: 404, text: async () => JSON.stringify({ error: 'user_not_found' }) };
+const cops = createCops({ apiKey: 'cops_' + 'a'.repeat(48), fetchImpl, log: { warn() {}, error() {} } });
 
 let server, base;
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['gadmin@example.com'] }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['gadmin@example.com'], cops }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -51,14 +60,27 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(list.canPost, true);
   assert.equal(list.canSetUp, false);
 
-  // Posting a clip: an uploaded video and one of the ranks.
+  // Looking up the player: the ranks they can post as (Gold now, Platinum at best).
+  const looked = (await api('GET', `/api/channels/${channel}/guess/player?name=Player123`, { token: ben.token })).body.player;
+  assert.deepEqual([looked.name, looked.current, looked.highest], ['Player123', 3, 4]);
+  assert.equal((await api('GET', `/api/channels/${channel}/guess/player?name=Nobody`, { token: ben.token })).status, 404);
+
+  // Posting a clip: an uploaded video, the player's in-game name, and a rank Critical Ops says they have.
   const video = await uploadVideo(channel, ben.token);
-  assert.equal((await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: video, rank: 99 } })).status, 400);
-  assert.equal((await api('POST', `/api/channels/${channel}/guess`, { token: cy.token, body: { videoId: video, rank: 3 } })).status, 404);
-  const clip = (await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: video, rank: 3, note: 'Bind, attack' } })).body.clip;
+  const post = (who, body) => api('POST', `/api/channels/${channel}/guess`, { token: who.token, body: { videoId: video, ...body } });
+  assert.equal((await post(ben, { rank: 99, ign: 'Player123' })).status, 400);
+  assert.equal((await post(ben, { rank: 3 })).status, 400); // no name
+  assert.equal((await post(ben, { rank: 3, ign: 'Nobody' })).status, 404);
+  const lie = await post(ben, { rank: 8, ign: 'Player123' });
+  assert.equal(lie.status, 400);
+  assert.match(lie.body.error, /Gold \(highest this season: Platinum\)/);
+  assert.equal((await post(cy, { rank: 3, ign: 'Player123' })).status, 404); // someone else's upload
+  const clip = (await post(ben, { rank: 3, ign: 'player123', note: 'Bind, attack' })).body.clip;
   assert.equal(clip.number, 1);
   assert.equal(clip.rank, 3); // your own clip shows its rank
-  assert.equal((await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: video, rank: 3 } })).status, 404);
+  assert.equal(clip.checked, true);
+  assert.equal(clip.ign, 'Player123'); // as the game spells it
+  assert.equal((await post(ben, { rank: 3, ign: 'Player123' })).status, 404);
 
   // Others see it (unread) but not its rank until they guess.
   const unread = (await api('GET', `/api/groups/${group.id}`, { token: cy.token })).body.group.channels.find(c => c.id === channel).unread;
@@ -67,6 +89,8 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(list.clips.length, 1);
   assert.equal(list.clips[0].rank, undefined);
   assert.equal(list.clips[0].spread, undefined);
+  assert.equal(list.clips[0].ign, undefined); // the name would give the rank away
+  assert.equal(list.clips[0].checked, true);
   assert.equal(list.clips[0].note, 'Bind, attack');
   assert.equal(shownName(list.clips[0].author.username), 'gben');
   assert.equal((await api('GET', `/api/groups/${group.id}`, { token: cy.token })).body.group.channels.find(c => c.id === channel).unread, 0);
@@ -78,6 +102,7 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(guessed.rank, 3);
   assert.equal(guessed.myGuess, 3);
   assert.equal(guessed.spread[3], 1);
+  assert.equal(guessed.ign, 'Player123');
   const again = (await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: cy.token, body: { rank: 0 } })).body.clip;
   assert.equal(again.myGuess, 3);
   const adminGuess = (await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: admin.token, body: { rank: 4 } })).body.clip;
@@ -92,6 +117,11 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal((await api('PUT', `/api/channels/${channel}/guess-settings`, { token: ben.token, body: { ranks: ['A', 'B'] } })).status, 403);
   const set = await api('PUT', `/api/channels/${channel}/guess-settings`, { token: admin.token, body: { ranks: ['Low', 'Mid', 'High', 'Top', 'Pro'], intro: 'Guess!' } });
   assert.deepEqual(set.body.settings.ranks, ['Low', 'Mid', 'High', 'Top', 'Pro']);
+  // With the Critical Ops check off, any of the ranks goes, without a name.
+  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: admin.token, body: { checkCops: false } });
+  const free = (await api('POST', `/api/channels/${channel}/guess`, { token: cy.token, body: { videoId: await uploadVideo(channel, cy.token), rank: 1 } })).body.clip;
+  assert.equal(free.checked, undefined);
+  assert.equal((await api('DELETE', `/api/guess-clips/${free.id}`, { token: cy.token })).status, 200);
 
   // Deleting: the poster or a moderator.
   assert.equal((await api('DELETE', `/api/guess-clips/${clip.id}`, { token: cy.token })).status, 403);
