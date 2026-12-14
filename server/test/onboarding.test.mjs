@@ -54,11 +54,17 @@ test('onboarding: set up, gated writing, answers give roles, changing answers', 
   assert.equal(refused.status, 400);
   assert.match(refused.body.error, /permissions/);
   assert.equal((await api('PUT', `/api/groups/${group.id}/onboarding`, { token: cy.token, body: config })).status, 403);
+  // "Start here" channels: only public ones, up to three.
+  const secret = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'secret' } })).body.channel.id;
+  await api('PATCH', `/api/channels/${secret}`, { token: ana.token, body: { viewRoles: [gamer] } });
+  assert.equal((await setup({ ...config, channels: [secret] })).status, 400);
+  config.channels = [general];
   const saved = await setup(config);
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.body.group.onboarding.rules, ['Be kind', 'No spam']);
   assert.equal(saved.body.group.onboarding.questions[0].options[0].emoji, '🎮');
   assert.equal(saved.body.group.onboardingPending, undefined);
+  assert.deepEqual(saved.body.group.onboarding.channels, [general]);
 
   const joined = await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
   assert.equal(joined.body.group.onboardingPending, true);
@@ -89,4 +95,23 @@ test('onboarding: set up, gated writing, answers give roles, changing answers', 
   assert.equal((await say(general, dan)).status, 200);
   assert.equal((await detail(group, dan)).onboarding, undefined);
   assert.equal((await detail(group, ana)).onboarding.enabled, false);
+});
+
+test('a welcome screen from before becomes onboarding', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const file = mkdtempSync(join(tmpdir(), 'ob-'));
+  let db = openDatabase(file);
+  db.exec("INSERT INTO users (id, username, email, password, created_at) VALUES ('u1', 'old', 'old@example.com', 'x', 0)");
+  db.exec("INSERT INTO groups (id, name, owner_id, invite_code, created_at) VALUES ('g1', 'Old', 'u1', 'OLDCODE1', 0)");
+  db.prepare('INSERT INTO server_settings (group_id, welcome_screen) VALUES (?, ?)')
+    .run('g1', JSON.stringify({ greeting: 'Hello!', rules: 'Be kind.\nNo spam.', channels: [] }));
+  db.close();
+  db = openDatabase(file);
+  const row = db.prepare('SELECT * FROM onboarding WHERE group_id = ?').get('g1');
+  assert.equal(row.enabled, 1);
+  assert.equal(row.text, 'Hello!');
+  assert.deepEqual(JSON.parse(row.rules), ['Be kind.', 'No spam.']);
+  db.close();
 });

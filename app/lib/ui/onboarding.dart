@@ -9,6 +9,7 @@ import '../api.dart';
 import '../main.dart';
 import '../state.dart';
 import 'emoji_picker.dart' show pickEmoji;
+import 'home_screen.dart' show openChannel;
 import 'role_name.dart';
 import 'server_settings.dart' show roleColors, roleColor;
 import 'settings_screen.dart';
@@ -65,8 +66,14 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
   Onboarding get o => widget.onboarding;
   bool get _hasRules => o.rules.isNotEmpty;
 
-  /// Welcome, then the rules (if any), then one page per question.
-  int get _pages => 1 + (_hasRules ? 1 : 0) + o.questions.length;
+  /// The "Start here" channels that are still there.
+  late final List<TextChannel> _start = [
+    for (final id in o.channels) ?widget.group.channels.where((c) => c.id == id).firstOrNull,
+  ];
+
+  /// Welcome, then the rules (if any), one page per question, and "Start here" (if it has channels).
+  int get _pages => 1 + (_hasRules ? 1 : 0) + o.questions.length + (_start.isEmpty ? 0 : 1);
+  bool get _onStart => _start.isNotEmpty && page == _pages - 1;
   bool get _onRules => _hasRules && page == 1;
   OnboardingQuestion? get _question {
     final i = page - 1 - (_hasRules ? 1 : 0);
@@ -87,7 +94,7 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
   bool get _allDone =>
       (!_hasRules || agreed) && o.questions.every((q) => !q.required || picks[q.id]?.isNotEmpty == true);
 
-  Future<void> _finish() async {
+  Future<void> _finish({TextChannel? open}) async {
     if (widget.preview) {
       Navigator.pop(context);
       return;
@@ -101,8 +108,12 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
       final fresh = await widget.state.api.finishOnboarding(widget.group.id, answers);
       widget.state.setGroup(fresh);
       if (!mounted) return;
-      Navigator.pop(context);
+      final state = widget.state, navigator = Navigator.of(context);
       showMessage(context, widget.group.onboardingPending ? 'Welcome to ${widget.group.name}!' : 'Your answers were saved');
+      navigator.pop();
+      if (open != null && state.group?.id == widget.group.id && navigator.mounted) {
+        openChannel(navigator.context, state, open);
+      }
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -212,6 +223,37 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
     );
   }
 
+  Widget _startHere() => Column(
+    key: const ValueKey('start'),
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Text('Start here', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+      const SizedBox(height: 4),
+      const Text('Pick a channel to begin in.', style: TextStyle(color: mutedText)),
+      const SizedBox(height: 14),
+      for (final channel in _start)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Material(
+            color: surfaceColor,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: lineColor),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: Icon(Icons.tag, color: _color),
+              title: Text(channel.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+              trailing: const Icon(Icons.chevron_right, color: mutedText),
+              enabled: !busy && _allDone,
+              onTap: () => _finish(open: channel),
+            ),
+          ),
+        ),
+    ],
+  );
+
   Widget _dots() => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -277,7 +319,9 @@ class _OnboardingFlowState extends State<_OnboardingFlow> {
                   padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 180),
-                    child: page == 0 ? _welcome() : (_onRules ? _rules() : _questionPage(q!)),
+                    child: page == 0
+                        ? _welcome()
+                        : (_onRules ? _rules() : (_onStart ? _startHere() : _questionPage(q!))),
                   ),
                 ),
               ),
@@ -476,6 +520,7 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
   int? color;
   final rules = <TextEditingController>[];
   final questions = <_QuestionDraft>[];
+  var channels = <String>[];
   bool dirty = false;
   bool busy = false;
 
@@ -498,6 +543,7 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
     _clear();
     rules.addAll([for (final r in o.rules) TextEditingController(text: r)]);
     questions.addAll([for (final q in o.questions) _QuestionDraft(q)]);
+    channels = [...o.channels];
     dirty = false;
   }
 
@@ -537,6 +583,7 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
         if (r.text.trim().isNotEmpty) r.text.trim(),
     ],
     questions: [for (final q in questions) q.value],
+    channels: channels,
   );
 
   Future<void> _save({bool? on}) async {
@@ -582,6 +629,43 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
       builder: (context) => _RolePicker(roles: roles, picked: option.roleIds, canChange: canRoles),
     );
     if (picked != null) _change(() => option.roleIds = picked);
+  }
+
+  /// Channels everyone can see (not private, not in a private category): only those can be a place to start.
+  static bool _public(Group group, TextChannel c) =>
+      c.kind != 'audit' &&
+      c.viewRoles == null &&
+      group.categories.where((k) => k.id == c.categoryId).firstOrNull?.viewRoles == null;
+
+  Widget _startChannels(Group group) {
+    final open = [for (final c in group.channels) if (_public(group, c)) c];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Up to three channels offered at the end, to open one. Only channels everyone can see.',
+            style: TextStyle(color: mutedText),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final c in open)
+                FilterChip(
+                  label: Text('# ${c.name}'),
+                  selected: channels.contains(c.id),
+                  onSelected: !channels.contains(c.id) && channels.length >= 3
+                      ? null
+                      : (on) => _change(() => on ? channels.add(c.id) : channels.remove(c.id)),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _field(TextEditingController c, String label, {String? hint, int max = 100, int lines = 1, String? helper}) =>
@@ -878,6 +962,7 @@ class _OnboardingSettingsState extends State<OnboardingSettings> {
                   ),
                 ),
               ]),
+            SettingsSection('Start here', [_startChannels(group)]),
           ];
         },
       ),

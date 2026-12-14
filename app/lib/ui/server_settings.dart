@@ -24,7 +24,6 @@ import 'role_name.dart';
 import 'server_banner.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
-import 'welcome_screen.dart';
 
 /// The colours a role can have.
 const roleColors = [
@@ -48,9 +47,6 @@ class ServerSettingsScreen extends StatelessWidget {
       title: 'Server settings',
       sections: (state, group) => [
         SettingsSection(group.name, [
-          if (group.can(ServerPermission.manageServer))
-            SettingsNavRow(icon: Icons.auto_awesome_outlined, title: 'Welcome screen',
-              onTap: () => open(WelcomeEditor(state, group))),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
           if (group.can(ServerPermission.manageServer))

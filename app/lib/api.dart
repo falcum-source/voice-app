@@ -574,8 +574,12 @@ class Onboarding {
     this.button = '',
     this.rules = const [],
     this.questions = const [],
+    this.channels = const [],
   });
   final bool enabled;
+
+  /// "Start here": up to three public channels offered at the end, to open one.
+  final List<String> channels;
   final String title;
   final String text;
 
@@ -597,6 +601,7 @@ class Onboarding {
     button: json['button'] as String? ?? '',
     rules: (json['rules'] as List?)?.cast<String>() ?? const [],
     questions: [for (final q in json['questions'] as List? ?? []) OnboardingQuestion.fromJson(q as Map<String, dynamic>)],
+    channels: (json['channels'] as List?)?.cast<String>() ?? const [],
   );
   Map<String, Object?> toJson() => {
     'enabled': enabled,
@@ -606,6 +611,7 @@ class Onboarding {
     'button': button,
     'rules': rules,
     'questions': [for (final q in questions) q.toJson()],
+    'channels': channels,
   };
 }
 
@@ -670,24 +676,9 @@ class OnboardingOption {
   };
 }
 
-/// A private greeting shown only on a new invite join.
-class WelcomeScreen {
-  const WelcomeScreen(this.greeting, this.rules, this.channels);
-  final String greeting;
-  final String rules;
-  final List<String> channels;
-
-  static WelcomeScreen? parse(Object? value) => value is Map<String, dynamic>
-      ? WelcomeScreen(value['greeting'] as String, value['rules'] as String, (value['channels'] as List).cast<String>())
-      : null;
-
-  Map<String, Object> toJson() => {'greeting': greeting, 'rules': rules, 'channels': channels};
-}
-
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
-  final WelcomeScreen? welcomeScreen;
   ServerSettings({
     this.welcomeChannelId,
     this.welcomeText = '',
@@ -704,7 +695,6 @@ class ServerSettings {
     this.everyoneMentions = false,
     this.inviteButton = const InviteButton(),
     this.inviteChannelId,
-    this.welcomeScreen,
   });
 
   /// How the button on this server's invite cards looks.
@@ -756,7 +746,6 @@ class ServerSettings {
     everyoneMentions: json['everyoneMentions'] == true,
     inviteButton: InviteButton.fromJson(json['inviteButton']),
     inviteChannelId: json['inviteChannelId'] as String?,
-    welcomeScreen: WelcomeScreen.parse(json['welcomeScreen']),
   );
 }
 
@@ -2870,9 +2859,9 @@ class Api {
   }
 
   /// Joins with an invite: the server, and the channel the invite opens in (null: the usual one).
-  Future<(Group, String?, WelcomeScreen?)> joinGroup(String code) async {
+  Future<(Group, String?)> joinGroup(String code) async {
     final json = await _send('POST', '/api/groups/join', {'code': code});
-    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?, WelcomeScreen.parse(json['welcomeScreen']));
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?);
   }
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
 

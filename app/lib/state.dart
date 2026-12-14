@@ -1931,20 +1931,18 @@ class AppState extends ChangeNotifier {
         '${count(n('roles'), 'role')}.${left.isEmpty ? '' : ' Left out (over the limit): ${left.join(', ')}.'}';
   }
 
-  Future<WelcomeScreen?> joinGroup(String code) async {
-    final (joined, channelId, screen) = await api.joinGroup(code);
+  Future<void> joinGroup(String code) async {
+    final (joined, channelId) = await api.joinGroup(code);
     await refreshGroups();
     // A server whose invite opens in a chosen channel: that one (it's public), on phones too. Else the usual one.
     await openGroup(joined.id);
-    if (group?.id != joined.id) return null;
-    if (channelId == null) return screen;
+    if (channelId == null || group?.id != joined.id) return;
     for (final c in group!.channels) {
       if (c.id == channelId) {
         openChannel(c);
         break;
       }
     }
-    return screen;
   }
 
   Future<void> leaveOrDeleteGroup(Group g) async {

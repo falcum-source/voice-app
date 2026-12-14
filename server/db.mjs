@@ -306,6 +306,7 @@ export function openDatabase(dataDir) {
     button TEXT NOT NULL DEFAULT '',
     rules TEXT NOT NULL DEFAULT '[]',
     questions TEXT NOT NULL DEFAULT '[]',
+    channels TEXT NOT NULL DEFAULT '[]',
     updated_at INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS onboarding_members (
@@ -966,6 +967,17 @@ export function openDatabase(dataDir) {
   // The channel people joining with the server's invite open in (NULL: the app's usual one). Only a public channel.
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'welcome_screen')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN welcome_screen TEXT');
+  }
+  // The welcome screen (a greeting, rules and up to three channels) became part of onboarding: a server that had one
+  // gets onboarding with the same words, once.
+  for (const row of db.prepare(`SELECT s.group_id, s.welcome_screen FROM server_settings s
+    WHERE s.welcome_screen IS NOT NULL AND NOT EXISTS (SELECT 1 FROM onboarding o WHERE o.group_id = s.group_id)`).all()) {
+    try {
+      const screen = JSON.parse(row.welcome_screen);
+      const rules = String(screen.rules ?? '').split('\n').map(r => r.trim()).filter(Boolean).slice(0, 20);
+      db.prepare(`INSERT INTO onboarding (group_id, enabled, text, rules, channels, updated_at) VALUES (?, 1, ?, ?, ?, ?)`)
+        .run(row.group_id, String(screen.greeting ?? ''), JSON.stringify(rules), JSON.stringify(screen.channels ?? []), Date.now());
+    } catch { /* a broken one is left out */ }
   }
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_channel_id')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN invite_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL');

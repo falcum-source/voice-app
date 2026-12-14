@@ -16,7 +16,6 @@ import '../web_address.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'server_banner.dart';
 import 'theme.dart';
-import 'welcome_screen.dart';
 import 'window_active.dart' show SlowClock, whileShown;
 
 /// An invite or friend link, taken apart.
@@ -185,10 +184,9 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
       if (go == true && context.mounted) {
         final navigator = Navigator.of(context);
         final phone = MediaQuery.sizeOf(context).width < 820;
-        final screen = await state.joinGroup(info.code);
+        await state.joinGroup(info.code);
         // On a phone a chat (or another page) covers the server list: go back to it, where the server now shows.
         if (phone) navigator.popUntil((r) => r.isFirst);
-        if (navigator.mounted && navigator.overlay != null) await showWelcomeScreen(navigator.overlay!.context, state, screen);
       }
     } else {
       final (user, friend) = known is (User, String?) ? known : await state.api.friendLinkInfo(link.code);

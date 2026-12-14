@@ -16,7 +16,7 @@
 - [ ] B5. With optional dependencies installed, check LiveKit occupancy, both invite cards and agreement between Rust and TensorFlow image checks.
 - [x] B6. Four simultaneous uploads received distinct IDs. Range reads worked before and after queued compression. The test now checks size without repeatedly downloading each video.
 - [x] B7. Failed and rejected voice removals return a retryable error. A successful retry returns success.
-- [x] F9. Server settings → Welcome screen. Managers can enable a greeting, add rules, recommend up to three public channels, preview and save. Joining by link or code shows the greeting on new membership. Reopening an invite as a member skips it.
+- [ ] F9. Server settings → Onboarding. Managers set the welcome (title, text, colour, last button), rules, questions whose answers give roles (no roles with permissions), and up to three public "Start here" channels, preview and save. Someone joining goes through it and can't write until they finish; members can change their answers from the server menu. Servers that had the old welcome screen get onboarding with its greeting and rules.
 
 ## Running the checks
 

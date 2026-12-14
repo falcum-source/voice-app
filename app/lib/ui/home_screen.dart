@@ -43,7 +43,6 @@ import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
 import 'resize_edge.dart';
 import 'theme.dart';
-import 'welcome_screen.dart';
 import 'tutorial.dart';
 import 'swipe_back.dart';
 import 'voice_view.dart';
@@ -3504,8 +3503,7 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
         if (link != null && context.mounted) {
           await openAppLink(context, state, link);
         } else {
-          final screen = await state.joinGroup(code);
-          if (context.mounted) await showWelcomeScreen(context, state, screen);
+          await state.joinGroup(code);
         }
       }
     } else if (choice == 'discord') {
