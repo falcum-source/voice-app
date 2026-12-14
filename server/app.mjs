@@ -3634,6 +3634,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const asked = Date.now();
     const groups = q.groupsOf.all(req.user.id).map(g => [g, q.rooms.all(g.id)]);
     const chats = q.chatsOf.all(req.user.id);
+    const outgoing = chats.map(g => [g.id, ringing.get(g.id)]).filter(([, ring]) => ring?.from.id === req.user.id);
     // Only the rooms that are running can have you in them (one question to LiveKit instead of one for each of your
     // rooms and conversations, every time an app opens).
     const running = await Promise.resolve(liveKit.rooms?.()).then(names => names && new Set(names), () => null);
@@ -3644,7 +3645,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // us of changes itself, it has said so already, and only the rooms just looked at are asked about again).
     await voiceMoved(groups, { fresh: !liveKit.pushing, unknown: false });
     // A call you started and left before anyone answered stops ringing.
-    for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
+    await Promise.all(outgoing.map(([id, ring]) => stopIfCallerLeft(id, ring)));
     if (chats.some(g => calls.has(g.id))) await checkCalls();
   }));
 
@@ -3742,6 +3743,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const name = event.room?.name;
     // Answered at once (LiveKit sends a room's next message only after this one), and looked into after.
     if (typeof name === 'string' && VOICE_EVENTS.has(event.event)) {
+      if (event.event === 'participant_joined' || event.event === 'participant_left' || event.event === 'room_finished') {
+        alone.reset(name);
+      }
       voicePushed(name).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
     }
   }));
@@ -3749,7 +3753,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
   // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
   const alone = aloneWatch({
-    liveKit, limitMs: aloneMs, now,
+    liveKit, ownsRoom: ourRoom, limitMs: aloneMs, now,
     onRemoved: name => {
       const room = q.room.get(name.slice(voiceRoom('').length));
       if (room) groupChanged(room.group_id);
@@ -3760,7 +3764,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Time in calls together, for profile cards (see together.mjs).
   const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
     ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
-  const together = togetherWatch({ liveKit, now, add: (a, b, ms) => {
+  const together = togetherWatch({ liveKit, ownsRoom: ourRoom, now, add: (a, b, ms) => {
     try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
   } });
   if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
@@ -4011,6 +4015,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
   }
     const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
+  // The caller can still be connected on a different device, or have started a new call during cleanup.
+  async function stopIfCallerLeft(chatId, ring) {
+    if (ringing.get(chatId) !== ring) return;
+    const room = callRoom(chatId);
+    liveKit.forget(room);
+    const remaining = (await liveKit.occupants([room])).get(room);
+    if (remaining && !remaining.includes(ring.from.id) && ringing.get(chatId) === ring) stopRinging(chatId);
+  }
   function stopRinging(chatId) {
     const ring = ringing.get(chatId);
     if (!ring) return;
@@ -4076,8 +4088,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = memberChat(req);
     const device = deviceId(req.body?.device);
     if (!device) fail(400, 'Missing device.');
-    await liveKit.removeDevice(callRoom(group.id), req.user.id, device, Date.now());
-    liveKit.forget(callRoom(group.id));
+    const room = callRoom(group.id);
+    const ring = ringing.get(group.id);
+    await liveKit.removeDevice(room, req.user.id, device, Date.now());
+    if (ring?.from.id === req.user.id) await stopIfCallerLeft(group.id, ring);
+    else liveKit.forget(room);
     dmsChanged(group.id, null);
     if (calls.has(group.id)) await checkCalls();
   }));
@@ -4116,11 +4131,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // Ends the calls that nobody is in anymore (not while it's still ringing someone).
   async function checkCalls() {
-    const ids = [...calls.keys()].filter(id => !ringing.has(id));
+    const pending = new Map([...calls].filter(([id]) => !ringing.has(id)));
+    const ids = [...pending.keys()];
     if (!ids.length) return;
     for (const id of ids) liveKit.forget(callRoom(id));
     const inCalls = await liveKit.occupants(ids.map(callRoom));
-    for (const id of ids) if (!inCalls.get(callRoom(id))?.length) callEnded(id);
+    for (const [id, call] of pending) {
+      // A slow answer about an earlier call must not close its replacement.
+      if (calls.get(id) === call && !ringing.has(id) && inCalls.get(callRoom(id))?.length === 0) callEnded(id);
+    }
   }
 
   app.post('/api/dms/:chatId/call/decline', auth, route(req => {

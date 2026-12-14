@@ -53,3 +53,20 @@ test('the profile card says your messages in the DM and time in calls together',
   assert.equal((await call('GET', `/api/users/${ana.user.id}`, ana.token)).callTimeTogether, undefined); // your own card
   server.closeAllConnections(); server.close();
 });
+
+test('call time ignores rooms and calls belonging to the other site', async () => {
+  let t = 0;
+  const queried = [];
+  const added = [];
+  const watch = togetherWatch({
+    now: () => t, ownsRoom: name => name.endsWith('_ours'),
+    liveKit: { ready: true, rooms: async () => ['room_other', 'call_other', 'call_ours'],
+      participants: async name => { queried.push(name); return ['a', 'b']; } },
+    add: (...args) => added.push(args),
+  });
+  await watch.check();
+  t = 60000;
+  await watch.check();
+  assert.deepEqual(queried, ['call_ours']);
+  assert.deepEqual(added, [['a', 'b', 60000]]);
+});
