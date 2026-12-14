@@ -9,6 +9,8 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'airplay_stats.dart';
+
 const receiverRelease = 'https://github.com/mbologna/uxplay-windows/releases/tag/v1.0.2%2Bup1.73.7';
 const _url = 'https://github.com/mbologna/uxplay-windows/releases/download/v1.0.2%2Bup1.73.7/uxplay-windows.zip';
 const _sha = 'b9baf27fca39fdf7ad8f1593b4011fbd765155f2b64ca16758e0523498ee3e02';
@@ -87,7 +89,7 @@ Future<bool> _hardwareHevc(Directory dir, Map<String, String> environment) async
   }
 }
 
-List<String> receiverArguments({required bool hevc}) => [
+List<String> receiverArguments({required bool hevc, bool limitFps = false}) => [
   '-n',
   'Destinova',
   '-nh',
@@ -102,7 +104,11 @@ List<String> receiverArguments({required bool hevc}) => [
   '-s',
   hevc ? '3840x2160@60' : '1920x1080@60',
   '-fps',
-  '60',
+  limitFps ? '30' : '60',
+  // UxPlay substitutes h265parse for HEVC. Count each compressed buffer
+  // before parsing or decoding. No handoff callbacks or payload dumps.
+  '-vp',
+  'identity name=destvideo silent=false signal-handoffs=false ! h264parse',
   '-vs',
   'd3d11videosink',
 ];
@@ -113,30 +119,33 @@ class AirPlaySession {
   final _ready = Completer<void>();
   Future<void> get ready => _ready.future.timeout(const Duration(seconds: 60));
 
-  static Future<AirPlaySession> start(Directory dir, {required bool bundled}) async {
+  static Future<AirPlaySession> start(Directory dir, {required bool bundled, required bool limitFps}) async {
     final exe = receiverBinary(dir);
     final adapter = File('${File(Platform.resolvedExecutable).parent.path}/destinova_discovery.dll');
     if (!bundled) await adapter.copy('${exe.parent.path}/dnssd.dll');
     final cache = await getApplicationSupportDirectory();
     final environment = {
+      // Stream format changes and buffer metadata over stderr only.
+      'GST_DEBUG': 'GST_EVENT:4,identity:7',
+      'GST_DEBUG_NO_COLOR': '1',
       'GST_REGISTRY': '${cache.path}/airplay-gst-1.73.7.bin',
       'GST_PLUGIN_FEATURE_RANK': 'd3d11h264dec:MAX,d3d11h265dec:MAX',
     };
     final hevc = await _hardwareHevc(dir, environment);
     await File('${cache.path}/destinova.uxplayrc').writeAsString('');
-    final process = await Process.start(
-      exe.path,
-      receiverArguments(hevc: hevc),
-      workingDirectory: cache.path,
-      environment: environment,
-    );
+    final args = receiverArguments(hevc: hevc, limitFps: limitFps);
+    final process = await Process.start(exe.path, args, workingDirectory: cache.path, environment: environment);
     final session = AirPlaySession._(process);
+    final stats = AirPlayStats('${args[args.indexOf('-s') + 1]} Hz, up to ${args[args.indexOf('-fps') + 1]} fps');
+    AirPlayStats.latest = stats;
+    unawaited(process.exitCode.then((_) => stats.stopped = true));
     unawaited(process.stdout.drain<void>());
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen(
           (line) {
+            stats.readEvent(line);
             if (line == 'DESTINOVA_AIRPLAY_READY' && !session._ready.isCompleted) session._ready.complete();
           },
           onDone: () {

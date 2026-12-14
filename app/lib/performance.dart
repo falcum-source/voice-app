@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:livekit_client/livekit_client.dart' as lk show LoggerLevel, logger, setLoggingLevel;
 
+import 'airplay_stats.dart';
 import 'api.dart';
 import 'app_usage.dart';
 import 'audio_mode.dart' show isIOS, readMicTiming;
@@ -1355,6 +1356,10 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
+    if (AirPlayStats.latest case final stats?) {
+      b.writeln('Last AirPlay session in this app run: ${stats.summary}');
+      b.writeln(stats.bitrate);
+    }
     b.writeln('In-call screen sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
       final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';

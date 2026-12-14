@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:destinova/airplay_io.dart';
+import 'package:destinova/airplay_stats.dart';
 import 'package:destinova/ui/airplay_section.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,10 @@ void main() {
   test('both codecs use a fresh window without PIN or password pairing', () {
     for (final hevc in [true, false]) {
       final args = receiverArguments(hevc: hevc);
+      expect(
+        args,
+        containsAllInOrder(['-vp', 'identity name=destvideo silent=false signal-handoffs=false ! h264parse']),
+      );
       expect(args.contains('-h265'), hevc);
       expect(args, contains(hevc ? '3840x2160@60' : '1920x1080@60'));
       expect(args.where((arg) => arg.startsWith('-pin') || arg == '-pw' || arg == '-reg' || arg == '-fs'), isEmpty);
@@ -39,6 +44,55 @@ void main() {
         ]),
       );
     }
+  });
+
+  test('30 fps keeps the same resolution and codec choices', () {
+    for (final hevc in [true, false]) {
+      final original = receiverArguments(hevc: hevc);
+      original[original.indexOf('-fps') + 1] = '30';
+      expect(receiverArguments(hevc: hevc, limitFps: true), original);
+    }
+  });
+
+  test('only encoded video caps contribute to AirPlay reports', () {
+    final stats = AirPlayStats('up to 30 fps');
+    stats.readEvent('creating caps event video/x-raw, width=(int)1920, height=(int)1080');
+    expect(stats.summary, contains('unknown'));
+    stats.readEvent('creating caps event video/x-h264, width=(int)1440, height=(int)1080, codec_data=(buffer)abc');
+    expect(stats.summary, endsWith('H.264 1440x1080.'));
+    stats.readEvent('creating caps event video/x-h265, height=(int)2048, width=(int)1536');
+    expect(stats.summary, endsWith('H.265 1536x2048.'));
+    expect(stats.summary, isNot(contains('codec_data')));
+    stats.stopped = true;
+    expect(stats.summary, startsWith('Stopped.'));
+    expect(stats.summary, endsWith('H.265 1536x2048.'));
+  });
+
+  test('compressed video counts use receiver timestamps and only complete seconds', () {
+    final stats = AirPlayStats('60 fps');
+    void buffer(String time, int bytes, {String name = 'destvideo'}) {
+      stats.readEvent(
+        '$time 25392 0x7f362c000b70 TRACE identity gstidentity.c:726:'
+        'gst_identity_update_last_message_for_buffer:<$name> chain   ******* ($name:sink) ($bytes bytes, dts: none)',
+      );
+    }
+
+    buffer('0:00:59.600000000', 500000);
+    buffer('0:01:00.000000000', 500000);
+    buffer('0:01:00.100000000', 1000000, name: 'audio');
+    expect(stats.bitrate, contains('unavailable'));
+    buffer('0:01:00.600000000', 250000);
+    expect(stats.bitrate, contains('8.000 last, 8.000 average, 8.000 peak'));
+    buffer('0:01:01.600000000', 125000);
+    stats.stopped = true;
+    expect(stats.bitrate, contains('2.000 last, 5.000 average, 8.000 peak over 2 s'));
+  });
+
+  test('whole seconds with no frames count as zero between received video buffers', () {
+    final stats = AirPlayStats('30 fps');
+    stats.readEvent('0:00:00.000000000 TRACE chain   ******* (destvideo:sink) (250000 bytes, dts: none)');
+    stats.readEvent('0:00:02.500000000 TRACE chain   ******* (destvideo:sink) (999999 bytes, dts: none)');
+    expect(stats.bitrate, contains('0.000 last, 1.000 average, 2.000 peak over 2 s'));
   });
 
   final archive = Platform.environment['AIRPLAY_TEST_ZIP'];

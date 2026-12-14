@@ -6,7 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../airplay_io.dart';
 import 'settings_screen.dart' show SettingsSection;
-import 'theme.dart' show danger, isTestApp;
+import 'theme.dart' show AppSwitchTile, danger, isTestApp;
 
 class AirPlaySection extends StatefulWidget {
   const AirPlaySection({super.key});
@@ -19,6 +19,7 @@ class _AirPlaySectionState extends State<AirPlaySection> {
   Directory? folder;
   AirPlaySession? session;
   bool installed = false;
+  bool limitFps = false;
   String? busy;
   String? error;
 
@@ -72,7 +73,7 @@ class _AirPlaySectionState extends State<AirPlaySection> {
   }
 
   Future<void> _start() async {
-    final current = await AirPlaySession.start(folder!, bundled: isTestApp);
+    final current = await AirPlaySession.start(folder!, bundled: isTestApp, limitFps: limitFps);
     if (!mounted) {
       current.ready.ignore();
       return current.stop();
@@ -121,6 +122,17 @@ class _AirPlaySectionState extends State<AirPlaySection> {
                     'Mirror in a separate window over Wi-Fi. Only runs when you start it.',
         ),
       ),
+      if (installed)
+        AppSwitchTile(
+          title: const Text('Limit mirroring to 30 fps'),
+          subtitle: Text(
+            active
+                ? 'Stop AirPlay to change the frame rate.'
+                : 'Try this for blocky images or blurry text. Leave it off for smoother motion up to 60 fps.',
+          ),
+          value: limitFps,
+          onChanged: busy != null || active ? null : (value) => setState(() => limitFps = value),
+        ),
       if (error != null)
         Padding(
           padding: const EdgeInsets.all(12),
