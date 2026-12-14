@@ -231,11 +231,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     insertBan: db.prepare('INSERT OR IGNORE INTO bans (group_id, user_id) VALUES (?, ?)'),
     rooms: db.prepare('SELECT id, name, category_id, position, user_limit, view_roles, join_roles FROM rooms WHERE group_id = ? ORDER BY position IS NULL, position, created_at, id'),
     // Keep the same per-server room order as q.rooms for the voice preview.
-    listRooms: db.prepare(`SELECT r.group_id, r.id, r.category_id, r.view_roles
+    listRooms: db.prepare(`SELECT r.group_id, r.id, r.category_id, r.view_roles, cat.view_roles AS category_roles
       FROM json_each(?) g CROSS JOIN rooms r ON r.group_id = g.value
+      LEFT JOIN categories cat ON cat.id = r.category_id
       ORDER BY r.group_id, r.position IS NULL, r.position, r.created_at, r.id`),
     voiceNames: db.prepare('SELECT id, username FROM users WHERE id IN (SELECT value FROM json_each(?))'),
-    listRoomRoles: db.prepare(`SELECT m.group_id, m.role_id, r.permissions FROM json_each(?) g
+    listRoles: db.prepare(`SELECT m.group_id, m.role_id, r.permissions FROM json_each(?) g
       CROSS JOIN member_roles m ON m.group_id = g.value AND m.user_id = ?
       LEFT JOIN roles r ON r.id = m.role_id`),
     categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
@@ -935,6 +936,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
+    listGrants,
     titleOf: (...a) => chatTitle(...a), onDmActivity: (...a) => dmsChanged(...a), onRead: (group, userId, session) => pushRead([group], userId, session), onPing: ids => pinged(ids), groupChanged: id => groupChanged(id),
     keyVersion: (groupId, version) => Boolean(kq.version.get(groupId, version)),
     checkPicture: (...a) => moderation.checkPicture(...a),
@@ -1013,6 +1015,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     mention_everyone: 'You aren’t allowed to use @everyone, @here or mention every role here.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
+  // Only for a single synchronous list. An await can change membership.
+  function listGrants(encodedIds, userId) {
+    const grants = new Map();
+    for (const row of q.listRoles.iterate(encodedIds, userId)) {
+      if (!grants.has(row.group_id)) grants.set(row.group_id, { roles: new Set(), perms: new Set() });
+      const { roles, perms } = grants.get(row.group_id);
+      roles.add(row.role_id);
+      for (const permission of permsOf(row)) perms.add(permission);
+    }
+    return grants;
+  }
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
   const powersOf = db.prepare(`SELECT r.position, r.permissions FROM roles r JOIN member_roles m ON m.role_id = r.id
     WHERE m.group_id = ? AND m.user_id = ?`);
@@ -2299,7 +2312,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const groups = new Map(rows.map(g => [g.id, { group: { ...g, kind: 'server' }, rooms: [], snapshot: {} }]));
     const ids = [...groups.keys()];
     const encodedIds = JSON.stringify(ids);
-    let loadedRoles = false;
+    let grants;
     for (const room of q.listRooms.iterate(encodedIds)) {
       const { group, rooms, snapshot } = groups.get(room.group_id);
       if (room.view_roles == null && !room.category_id) {
@@ -2308,17 +2321,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       }
       // Fetch the viewer's grants once, only if a room needs them. These
       // snapshots are never reused for channel checks after the voice wait.
-      if (!loadedRoles) {
-        loadedRoles = true;
-        for (const role of q.listRoomRoles.iterate(encodedIds, req.user.id)) {
-          const entry = groups.get(role.group_id).snapshot;
-          (entry.roles ??= new Set()).add(role.role_id);
-          const permissions = permsOf(role);
-          if (permissions.includes('admin') || permissions.includes('manage_channels')) entry.manager = true;
-        }
-      }
-      snapshot.roles ??= new Set();
-      snapshot.manager ??= group.owner_id === req.user.id;
+      grants ??= listGrants(encodedIds, req.user.id);
+      chat.prepareVisibility(snapshot, group, req.user.id, grants, room);
       if (seesRoom(room, group, req.user.id, snapshot)) rooms.push(voiceRoom(room.id));
     }
     const inRooms = await liveKit.occupants(rows.flatMap(g => groups.get(g.id).rooms), { wait: LIST_VOICE_WAIT_MS });
