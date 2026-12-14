@@ -12,7 +12,7 @@ swiftc -frontend -parse ../Broadcast/SampleHandler.swift ../Broadcast/ReplayBuff
   echo 'import Foundation'
   echo 'struct Stamp { var seconds: Double; var isValid = true }'
   echo 'public struct CMSampleBuffer { let presentationTimeStamp, decodeTimeStamp: Stamp }'
-  sed -n '/^final class VerticalDemand {/,/^}/p; /^enum VoiceRing {/,/^}/p; /^struct VerticalProfile {/,/^}/p; /^struct BroadcastCadence {/,/^}/p; /^struct BroadcastBacklog {/,/^}/p; /^struct ScreenMotion {/,/^}/p; /^func compactBroadcast(/,/^}/p' ../Broadcast/SampleHandler.swift
+  sed -n '/^func verticalRetryDeadline(/,/^}/p; /^final class VerticalDemand {/,/^}/p; /^enum VoiceRing {/,/^}/p; /^struct VerticalProfile {/,/^}/p; /^struct BroadcastCadence {/,/^}/p; /^struct BroadcastBacklog {/,/^}/p; /^struct ScreenMotion {/,/^}/p; /^func compactBroadcast(/,/^}/p' ../Broadcast/SampleHandler.swift
   sed -n '/^final class ReplayArchive {/,/^}/p; /^struct ReplayAudioQueue</,/^}/p; /^struct ReplayWindow {/,/^}/p' ../Broadcast/ReplayBuffer.swift
   # Use the actual placement and sharing logic with stand-ins for Apple GPU and WebRTC objects.
   echo 'struct CGAffineTransform { let translationX, y: CGFloat }'

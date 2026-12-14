@@ -975,6 +975,10 @@ final class VerticalDemand {
     }
 }
 
+func verticalRetryDeadline(attempt: Int, now: DispatchTime = .now()) -> DispatchTime {
+    now + .seconds(min(8, 1 << attempt))
+}
+
 // The second YouTube ingest has its own connection and audio muxer. A lost
 // vertical connection must never stop wide capture or either replay writer.
 private final class VerticalLive: NSObject {
@@ -1049,7 +1053,7 @@ private final class VerticalLive: NSObject {
         message = "Reconnecting vertical stream…"
         stream.close()
         connection.close()
-        queue.asyncAfter(deadline: .now() + min(8, 1 << retries)) { [weak self] in
+        queue.asyncAfter(deadline: verticalRetryDeadline(attempt: retries)) { [weak self] in
             guard let self, !self.stopped else { return }
             self.retrying = false
             self.connection.connect(self.url)

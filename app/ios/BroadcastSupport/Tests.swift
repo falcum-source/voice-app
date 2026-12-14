@@ -357,6 +357,13 @@ func testCameraSharing() {
 testCameraSharing()
 print("Shared camera resize, credentials, placement and offscreen culling passed")
 
+let retryStart = DispatchTime.now()
+for (index, seconds) in [2, 4, 8, 8, 8].enumerated() {
+    let deadline = verticalRetryDeadline(attempt: index + 1, now: retryStart)
+    precondition(deadline == retryStart + .seconds(seconds))
+}
+print("Vertical retry deadlines passed")
+
 let demand = VerticalDemand()
 for publishing in [false, true, false, true, false] {
     demand.setPublishing(publishing)
