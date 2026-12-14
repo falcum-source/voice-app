@@ -109,3 +109,84 @@ test('blocking the same person over and over tells nobody again, and is limited'
   assert.equal(statuses.filter(s => s === 200).length, 60);
   assert.equal(statuses.at(-1), 429);
 });
+
+// ---------- Roles, limits per route, uploads ----------
+const person = async (name, ip) => {
+  sent.length = 0;
+  await api('POST', '/api/signup', { ip, body: { email: name + '@example.com', username: name, password: 'password123' } });
+  return (await api('POST', '/api/signup/verify', { ip, body: { email: name + '@example.com', code: codeIn(sent.at(-1)) } })).body;
+};
+
+test('a role manager cannot hand out, to everyone who joins, a role with more than they have', async () => {
+  const owner = await person('roleowner', '10.5.0.1');
+  const manager = await person('rolemanager', '10.5.0.2');
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, ip: '10.5.0.1', body: { name: 'Roles' } })).body;
+  await api('POST', '/api/groups/join', { token: manager.token, ip: '10.5.0.2', body: { code: group.inviteCode } });
+  const role = async body => (await api('POST', `/api/groups/${group.id}/roles`, { token: owner.token, ip: '10.5.0.1', body })).body.group.roles
+    .find(r => r.name === body.name);
+  const mods = await role({ name: 'Managers', permissions: ['manage_roles'] });
+  const bots = await role({ name: 'Bots', permissions: ['admin'] });
+  const plain = await role({ name: 'Plain', permissions: [] });
+  await api('PUT', `/api/groups/${group.id}/members/${manager.user.id}/roles`, { token: owner.token, ip: '10.5.0.1', body: { roleIds: [mods.id] } });
+  const patch = (id, body) => api('PATCH', `/api/roles/${id}`, { token: manager.token, ip: '10.5.0.2', body });
+  assert.equal((await patch(bots.id, { auto: true })).status, 403);
+  assert.equal((await patch(plain.id, { auto: true })).status, 200);
+  assert.equal((await api('PATCH', `/api/roles/${bots.id}`, { token: owner.token, ip: '10.5.0.1', body: { auto: true } })).status, 200);
+});
+
+test('routes that write for others to see have a limit of their own', async () => {
+  const a = await person('limita', '10.6.0.1');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, ip: '10.6.0.1', body: { name: 'Limits' } })).body;
+  const channel = group.channels[0].id;
+  const { message } = (await api('POST', `/api/channels/${channel}/messages`, { token: a.token, ip: '10.6.0.1', body: { text: 'pin me' } })).body;
+  const pins = [];
+  for (let i = 0; i < 12; i++) {
+    pins.push((await api('POST', `/api/messages/${message.id}/pin`, { token: a.token, ip: '10.6.0.1', body: { pinned: i % 2 === 0 } })).status);
+  }
+  assert.deepEqual(pins, [...Array(10).fill(200), 429, 429]);
+  const searches = [];
+  for (let i = 0; i < 22; i++) searches.push((await api('GET', `/api/groups/${group.id}/search?q=pin`, { token: a.token, ip: '10.6.0.1' })).status);
+  assert.deepEqual(searches.slice(20), [429, 429]);
+  // Deleting a message twice writes one line in the audit log, not two.
+  await api('POST', `/api/groups/${group.id}/channels`, { token: a.token, ip: '10.6.0.1', body: { name: 'log', kind: 'audit' } });
+  const del = () => api('DELETE', `/api/messages/${message.id}`, { token: a.token, ip: '10.6.0.1' });
+  assert.equal((await del()).status, 200);
+  assert.equal((await del()).status, 200);
+  const detail = (await api('GET', `/api/groups/${group.id}`, { token: a.token, ip: '10.6.0.1' })).body.group;
+  const log = detail.channels.find(c => c.kind === 'audit');
+  const lines = (await api('GET', `/api/channels/${log.id}/messages`, { token: a.token, ip: '10.6.0.1' })).body.messages;
+  assert.equal(lines.filter(m => /deleted their own message/.test(m.text)).length, 1);
+});
+
+test('one account cannot hold more than a few dozen waiting requests open', async () => {
+  const a = await person('waiter', '10.7.0.1');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, ip: '10.7.0.1', body: { name: 'Waits' } })).body;
+  const channel = group.channels[0].id;
+  const { mark } = (await api('GET', `/api/channels/${channel}/messages`, { token: a.token, ip: '10.7.0.1' })).body;
+  const stop = new AbortController();
+  const held = Array.from({ length: 40 }, () => fetch(`${base}/api/channels/${channel}/messages?mark=${mark}`, {
+    headers: { authorization: 'Bearer ' + a.token, 'x-forwarded-for': '10.7.0.1' }, signal: stop.signal }).catch(() => null));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const extra = await api('GET', `/api/channels/${channel}/messages?mark=${mark}`, { token: a.token, ip: '10.7.0.1' });
+  assert.equal(extra.status, 429);
+  stop.abort();
+  await Promise.all(held);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  // Once they're closed there's room again (answered at once: the mark is old).
+  assert.equal((await api('GET', `/api/channels/${channel}/messages?mark=old`, { token: a.token, ip: '10.7.0.1' })).status, 200);
+});
+
+test('uploads that are never sent run into a limit', async () => {
+  const a = await person('uploader', '10.8.0.1');
+  const { group } = (await api('POST', '/api/groups', { token: a.token, ip: '10.8.0.1', body: { name: 'Uploads' } })).body;
+  const channel = group.channels[0].id;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const statuses = [];
+  for (let i = 0; i < 42; i++) {
+    const response = await fetch(`${base}/api/channels/${channel}/pictures?width=1&height=1`, { method: 'POST', body: png,
+      headers: { authorization: 'Bearer ' + a.token, 'x-forwarded-for': '10.8.0.1', 'content-type': 'image/png' } });
+    statuses.push(response.status);
+    await response.arrayBuffer();
+  }
+  assert.deepEqual(statuses, [...Array(40).fill(200), 429, 429]);
+});

@@ -209,6 +209,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
+    trimSessions: db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN
+      (SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY used_at DESC LIMIT 49)`),
     groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id, i.updated_at AS icon_at FROM groups g
       JOIN members m ON m.group_id = g.id LEFT JOIN group_icons i ON i.group_id = g.id WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
     // Presence fan-out only needs IDs. Include the viewer in their own DMs as before.
@@ -1832,6 +1834,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (suspended) fail(403, suspended);
     transaction(() => outbound.recover(user.id));
     q.deleteOldSessions.run(sessionCutoff());
+    // At most 50 sign-ins an account: the ones longest unused go (nobody has that many devices; a script might).
+    q.trimSessions.run(user.id, user.id);
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
@@ -3821,20 +3825,36 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
   // Drawn once per server and look: a moving card takes a few seconds, so the link's page starts it (drawCard) and
   // the picture, asked for right after, waits for the same drawing.
+  // Drawing one (a moving banner especially) is seconds of processor work, and anyone with the link can ask for it,
+  // so: one is drawn at a time, and a server's card is drawn at most CARD_REDRAWS times in CARD_REDRAW_MS. After
+  // that it keeps showing the last one for a while, even when its look or numbers have changed since (changing a
+  // colour over and over would otherwise redraw it every time).
+  const CARD_REDRAW_MS = 10 * 60e3;
+  const CARD_REDRAWS = 6;
+  let drawing = Promise.resolve();
   const drawCard = group => {
     const facts = inviteCardFacts(group);
-    const key = `${group.id}:${cardVersion(facts)}`;
-    let card = cards.get(key);
-    if (!card) {
-      card = inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
-        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null }).catch(error => { cards.delete(key); throw error; });
-      cards.set(key, card);
+    const version = cardVersion(facts);
+    let entry = cards.get(group.id);
+    const recent = (entry?.draws ?? []).filter(at => now() - at < CARD_REDRAW_MS);
+    if (!entry || (entry.version !== version && recent.length < CARD_REDRAWS)) {
+      const previous = entry;
+      const draw = () => inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null });
+      const card = drawing.then(draw, draw);
+      drawing = card.catch(() => {});
+      entry = { version, draws: [...recent, now()], card };
+      // One that fails leaves the card from before (or none, to try again).
+      card.catch(() => { if (cards.get(group.id) === entry) { if (previous) cards.set(group.id, previous); else cards.delete(group.id); } });
+      cards.delete(group.id);
+      cards.set(group.id, entry);
       if (cards.size > 100) cards.delete(cards.keys().next().value);
     }
-    return { card, version: cardVersion(facts) };
+    return { card: entry.card, version: entry.version };
   };
+  const cardLimit = limiter(60 * loose, 60e3);
   // /card.png: the first links shared (it may be a GIF all the same; apps go by the content type).
-  app.get(['/invite/:code/card', '/invite/:code/card.png'], async (req, res, next) => {
+  app.get(['/invite/:code/card', '/invite/:code/card.png'], cardLimit, async (req, res, next) => {
     try {
       const group = q.groupByCode.get(codeOf(req.params.code));
       if (!group) return next(new ApiError(404, 'No such invite.'));
@@ -4697,10 +4717,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
   // carries the play), so the app that played it hears it straight away too.
   const lastSound = new Map(); // user id → when they last played a sound
-  app.post('/api/rooms/:roomId/soundboard', auth, route(req => {
+  app.post('/api/rooms/:roomId/soundboard', auth, route(async req => {
     const room = soundRoom(req, { control: true });
     const sound = sq.one.get(String(req.body?.soundId ?? ''));
     if (!sound || sound.group_id !== room.group_id) fail(404, 'That sound was not found.');
+    // Only from inside the room: someone who merely sees it (or can't even join it) doesn't get to make noise in it.
+    if (liveKit.ready) {
+      const vr = voiceRoom(room.id);
+      if (!((await liveKit.occupants([vr])).get(vr) ?? []).includes(req.user.id)) fail(403, 'Join the room to play a sound in it.');
+    }
     const last = lastSound.get(req.user.id);
     if (last != null && now() - last < SOUND_COOLDOWN_MS) fail(429, 'Wait a moment before playing another sound.');
     lastSound.set(req.user.id, now());
@@ -4821,6 +4846,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     let mine = linkDevices.get(req.user.id);
     if (!mine) linkDevices.set(req.user.id, mine = new Map());
     for (const [id, d] of mine) if (at - d.seen > 60_000) mine.delete(id);
+    if (!mine.has(device) && mine.size >= 8) fail(429, 'Too many devices are linked at once.');
     const me = mine.get(device) ?? { inbox: [] };
     Object.assign(me, { kind, name, seen: at });
     mine.set(device, me);
@@ -5350,6 +5376,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
       platform = excluded.platform, app_version = excluded.app_version, done = excluded.done, size = excluded.size, data = excluded.data`),
     trim: db.prepare('DELETE FROM performance_reports WHERE id NOT IN (SELECT id FROM performance_reports ORDER BY updated_at DESC LIMIT ?)'),
+    trimMine: db.prepare(`DELETE FROM performance_reports WHERE user_id = ? AND id NOT IN
+      (SELECT id FROM performance_reports WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20)`),
     all: db.prepare(`SELECT p.id, p.created_at, p.updated_at, p.platform, p.app_version, p.done, p.size, u.username
       FROM performance_reports p JOIN users u ON u.id = p.user_id ORDER BY p.updated_at DESC LIMIT 100`),
     one: db.prepare('SELECT data FROM performance_reports WHERE id = ?'),
@@ -5378,6 +5406,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (q.session.get(req.tokenHash, sessionCutoff())?.user_id !== req.user.id) fail(401, 'Please sign in again.');
         px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
           req.query.done === '1' ? 1 : 0, size, sealed);
+        // One person's reports can't push everyone else's out: each keeps their newest few.
+        px.trimMine.run(req.user.id, req.user.id);
         if (!current) px.trim.run(MAX_PERF_REPORTS);
       });
     };
@@ -5445,7 +5475,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (!r || typeof r !== 'object') continue;
         // Older Android apps also sent Android clearing the app from memory while it was off screen: not a crash.
         if (/^(LOW_MEMORY|SIGNALED)$/.test(r.reason) && /in the background(?! with voice)/.test(r.description ?? '')) continue;
-        insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
+        // (A time that isn't one would break the admins' list of crashes.)
+        insert.run(now(), Number.isInteger(r.at) && r.at > 0 && r.at < now() + 864e5 ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
           crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
       }
@@ -5628,7 +5659,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Streamlabs sends the browser back here with a one-time code; the server swaps it for the account's socket token
   // with the Streamlabs app's secret (STREAMLABS_CLIENT_SECRET, never in the apps) and hands that to the app the same
   // way as Twitch's (destinova-streamlabs:). Nothing is kept.
-  app.get('/streamlabs-auth', async (req, res) => {
+  app.get('/streamlabs-auth', limiter(10 * loose, 60e3), async (req, res) => {
     const back = params => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
       .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         + '<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">'
@@ -5707,14 +5738,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`);
+      // (Functions, so a "$&" or "$'" in a server's name isn't read as part of the replacement.)
+      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, (_all, start) => start + safe(title));
       // No [description]: no line under the title at all (apps would show the site's own otherwise).
       out = description == null
         ? out.replace(/\s*<meta (property="og:description"|name="description") content="[^"]*">/g, '')
-        : out.replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+        : out.replace(/(<meta property="og:description" content=")[^"]*/, (_all, start) => start + safe(description));
       if (image) {
         out = out
-          .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
+          .replace(/(<meta property="og:image" content=")[^"]*/, (_all, start) => start + safe(image))
           .replace(/\s*<meta property="og:image:(width|height)" content="[^"]*">/g, '')
           .replace(/(<meta name="twitter:card" content=")[^"]*/, '$1summary_large_image');
       }
