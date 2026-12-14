@@ -227,6 +227,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // owner should see them light up too.
     badges: db.prepare(`SELECT c.group_id, ${unreadColumns}
       FROM json_each(@groups) g CROSS JOIN channels c ON c.group_id = g.value`),
+    badgeChannels: db.prepare(`SELECT c.group_id, c.id, c.kind, c.view_roles, c.category_id,
+        g.owner_id, g.kind AS group_kind FROM json_each(?) ids
+      CROSS JOIN groups g ON g.id = ids.value CROSS JOIN channels c ON c.group_id = g.id`),
     unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
     // Drive the range scan from each channel and its read cursor. Otherwise
@@ -648,6 +651,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return categories.get(id);
   }
   function hasRole(list, group, userId, snapshot) {
+    if (!list.length) return false;
     const mine = snapshot.roles ??= new Set(q.myRoles.all(group.id, userId).map(r => r.role_id));
     return list.some(id => mine.has(id));
   }
@@ -927,16 +931,30 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!byGroup.has(row.group_id)) byGroup.set(row.group_id, []);
       byGroup.get(row.group_id).push(row);
     }
-    // The viewer's name is shared within this synchronous request only.
+    // Load only servers with unread candidates. Include every channel there
+    // because mentions and followed updates use the complete visibility set.
+    const visible = new Map();
+    if (byGroup.size) {
+      const snapshots = new Map();
+      for (const c of q.badgeChannels.iterate(JSON.stringify([...byGroup.keys()]))) {
+        const id = c.group_id;
+        if (!snapshots.has(id)) {
+          snapshots.set(id, { group: { id, owner_id: c.owner_id, kind: c.group_kind } });
+          visible.set(id, []);
+        }
+        const snapshot = snapshots.get(id);
+        if (seesChannel(c, snapshot.group, userId, snapshot)) visible.get(id).push(c);
+      }
+    }
     const viewerInfo = {};
-    return new Map(groupIds.map(id => [id, unreadOf(id, userId, byGroup.get(id) ?? [], viewerInfo)]));
+    return new Map(groupIds.map(id => [id, unreadOf(id, userId, byGroup.get(id) ?? [], viewerInfo, visible.get(id))]));
   }
-  function unreadOf(groupId, userId, rows, viewerInfo) {
+  function unreadOf(groupId, userId, rows, viewerInfo, listedChannels) {
     // A server badge only needs one qualifying row per channel. If all
     // are read, no role or category lookup can change the answer.
     const candidates = unreadCounts(groupId, userId, 1, rows).filter(row => row.n > 0);
     if (!candidates.length) return { unread: false, mentions: 0, tags: 0 };
-    const channels = visibleChannels(groupId, userId);
+    const channels = listedChannels ?? visibleChannels(groupId, userId);
     const visible = new Set(channels.map(c => c.id));
     const unread = candidates.some(row => visible.has(row.id));
     let mentions = 0;
