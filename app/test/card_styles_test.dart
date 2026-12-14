@@ -43,6 +43,16 @@ void main() {
       });
       int alpha(int x, int y) => data!.getUint8((y * 304 + x) * 4 + 3);
       expect(alpha(152, 112), 255);
+      if (frame == 'neon' || frame == 'glowedge-purple') {
+        // Sample the median across the edge so moving lights and petals do not skew the fade.
+        final fade = <int>[];
+        for (var y = 31; y >= 16; y--) {
+          final row = [for (var x = 56; x < 248; x++) alpha(x, y)]..sort();
+          fade.add(row[row.length ~/ 2]);
+        }
+        expect(fade.toSet().length, greaterThan(10), reason: '$frame: $fade');
+        expect(fade.last, lessThan(5));
+      }
       if (frame == null) {
         expect(alpha(32, 32), 0);
         expect(alpha(152, 28), 0);

@@ -18,9 +18,12 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart' show isAndroid, isIOS;
+import 'device_heat.dart';
 import 'stream_alerts.dart';
 import 'stream_overlay.dart';
 import 'twitch_sign_in.dart';
+
+enum ReplayLayout { wide, vertical, both }
 
 /// Where to stream to.
 enum StreamSite {
@@ -52,7 +55,7 @@ enum StreamQuality {
   final int width, height, fps, bitrate;
 }
 
-/// How the screen fills the stream's 16:9 picture (iPhone).
+/// How the screen fills the output picture (iPhone).
 enum StreamFit {
   stretch('Stretch'),
   crop('Crop'),
@@ -122,7 +125,57 @@ class StreamOut extends ChangeNotifier {
   static const _serverKey = 'streamOut.server';
 
   StreamQuality quality = StreamQuality.p720;
-  StreamFit fit = StreamFit.stretch;
+  StreamFit _wideFit = StreamFit.stretch, _verticalFit = StreamFit.bars;
+  ReplayLayout _localLayout = ReplayLayout.wide, _streamLayout = ReplayLayout.wide;
+
+  // The 2019 iPad (A10), mini 5 and Air 3 (A12), Wi-Fi and cellular.
+  static const _ipads2019 = {'iPad7,11', 'iPad7,12', 'iPad11,1', 'iPad11,2', 'iPad11,3', 'iPad11,4'};
+  bool preferLightCapture = false;
+
+  StreamQuality localQuality = StreamQuality.p1440fps60;
+  StreamQuality portraitQuality = StreamQuality.p1080fps60;
+  StreamQuality get captureQuality => localOnly ? localQuality : quality;
+  bool get youtube => isIOS && !localOnly && site == StreamSite.youtube;
+  bool get canChooseLayout => isIOS && (replayEnabled || youtube);
+  String? verticalStatus;
+
+  Future<void> saveCaptureQuality(StreamQuality value, {bool secondary = false}) async {
+    if (on || !isIOS) return;
+    if (secondary) {
+      portraitQuality = value;
+    } else {
+      localQuality = value;
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(secondary ? 'streamOut.portraitQuality' : 'streamOut.localQuality', value.name);
+  }
+
+  // Switching from local capture to streaming shouldn't change the live scene.
+  ReplayLayout get layout {
+    if (!canChooseLayout) return ReplayLayout.wide;
+    return localOnly ? _localLayout : _streamLayout;
+  }
+
+  bool get vertical => layout == ReplayLayout.vertical;
+  bool get dual => layout == ReplayLayout.both;
+  StreamFit get fit => vertical ? _verticalFit : _wideFit;
+  StreamFit get verticalFit => _verticalFit;
+  StreamOverlay get scene => vertical ? StreamOverlay.portrait : StreamOverlay.instance;
+
+  Future<void> selectLayout(ReplayLayout value) async {
+    if (on || !canChooseLayout) return;
+    final local = localOnly;
+    if (local) {
+      _localLayout = value;
+    } else {
+      _streamLayout = value;
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(local ? 'streamOut.localLayout' : 'streamOut.streamLayout', value.name);
+  }
+
   bool mic = true;
   bool motionFilter = true;
   bool localOnly = false;
@@ -177,7 +230,17 @@ class StreamOut extends ChangeNotifier {
     site = StreamSite.values.asNameMap()[prefs.getString(_siteKey)] ?? StreamSite.twitch;
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
     mic = prefs.getBool(_micKey) ?? true;
-    fit = StreamFit.values.asNameMap()[prefs.getString(_fitKey)] ?? StreamFit.stretch;
+    final qualities = StreamQuality.values.asNameMap();
+    preferLightCapture = _ipads2019.contains(await DeviceHeat.model());
+    localQuality = qualities[prefs.getString('streamOut.localQuality')] ??
+        (preferLightCapture ? StreamQuality.p720 : StreamQuality.p1440fps60);
+    portraitQuality = qualities[prefs.getString('streamOut.portraitQuality')] ??
+        (preferLightCapture ? StreamQuality.p720 : StreamQuality.p1080fps60);
+    final layouts = ReplayLayout.values.asNameMap();
+    _localLayout = layouts[prefs.getString('streamOut.localLayout')] ?? ReplayLayout.wide;
+    _streamLayout = layouts[prefs.getString('streamOut.streamLayout')] ?? ReplayLayout.wide;
+    _verticalFit = StreamFit.values.asNameMap()[prefs.getString('$_fitKey.vertical')] ?? StreamFit.bars;
+    _wideFit = StreamFit.values.asNameMap()[prefs.getString(_fitKey)] ?? StreamFit.stretch;
     clean = prefs.getBool(_cleanKey) ?? true;
     voiceLevel = prefs.getDouble(_voiceLevelKey) ?? 1;
     soundLevel = prefs.getDouble(_soundLevelKey) ?? 1;
@@ -205,11 +268,15 @@ class StreamOut extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> save({StreamSite? site, StreamQuality? quality, StreamFit? fit, String? key, String? server}) async {
+  Future<void> save({StreamSite? site, StreamQuality? quality, StreamFit? fit, bool portrait = false, String? key, String? server}) async {
     final prefs = await SharedPreferences.getInstance();
     if (fit != null) {
-      this.fit = fit;
-      await prefs.setString(_fitKey, fit.name);
+      if (portrait) {
+        _verticalFit = fit;
+      } else {
+        _wideFit = fit;
+      }
+      await prefs.setString(portrait ? '$_fitKey.vertical' : _fitKey, fit.name);
     }
     if (site != null) {
       this.site = site;
@@ -273,6 +340,11 @@ class StreamOut extends ChangeNotifier {
   static ({int width, int height}) sizeFor(StreamSite site, StreamQuality q) =>
       site == StreamSite.twitch && q.height > 1080 ? (width: 1920, height: 1080) : (width: q.width, height: q.height);
 
+  ({int width, int height}) get captureSize {
+    final size = sizeFor(localOnly ? StreamSite.youtube : site, captureQuality);
+    return vertical ? (width: size.height, height: size.width) : size;
+  }
+
   /// The full address the stream goes to, or null when something is missing.
   String? get address {
     final key = keys[site]?.trim() ?? '';
@@ -283,17 +355,20 @@ class StreamOut extends ChangeNotifier {
   }
 
   Future<void> applyScene() async {
-    final size = sizeFor(site, quality);
-    final scene = await StreamOverlay.instance.output(size.width, size.height, refresh: false);
+    final size = captureSize;
+    final scene = await this.scene.output(size.width, size.height, refresh: false);
     if (state != 'live') throw StateError('Stream ended');
     await _channel.invokeMethod<void>('scene', scene);
   }
 
   /// Starts streaming: the phone asks first. Null when it started (or is waiting for the person's yes), else what to
   /// tell the person. [inVoice]: whether you're in a voice room (your voice then comes from the call).
-  Future<String?> start({bool inVoice = false}) async {
+  Future<String?> start({bool inVoice = false, String verticalKey = ''}) async {
     if (on) return null;
     if (localOnly && !replayEnabled && !fullRecording) return 'Enable replay or full recording first.';
+    final secondKey = youtube && dual ? verticalKey.trim() : '';
+    if (dual && !replayEnabled && secondKey.isEmpty) return 'Enter a vertical YouTube stream key or enable replays.';
+    if (secondKey.isNotEmpty && secondKey == keys[site]?.trim()) return 'Use a different key for the vertical stream.';
     final url = localOnly ? '' : address;
     if (url == null) {
       return site == StreamSite.other ? 'Type the server’s rtmp:// address first.' : 'Paste your stream key first.';
@@ -304,6 +379,7 @@ class StreamOut extends ChangeNotifier {
     }
     error = null;
     clipStatus = null;
+    verticalStatus = null;
     replayStatus = null;
     exportStatus = null;
     buffered = 0;
@@ -317,21 +393,43 @@ class StreamOut extends ChangeNotifier {
       await _sendLevels();
       // The layout's pictures and text, drawn at the stream's size (the extension lays it over the screen).
       final target = localOnly ? StreamSite.youtube : site;
-      final preset = localOnly ? StreamQuality.p1440fps60 : quality;
-      final size = sizeFor(target, preset);
-      final scene = await StreamOverlay.instance.output(size.width, size.height);
+      final preset = captureQuality;
+      final size = captureSize;
+      final layers = await scene.output(size.width, size.height);
       final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
-      final alerts = isIOS && !localOnly ? await StreamAlerts.instance.forStream() : null;
+      final portrait = StreamOverlay.portrait;
+      final secondWidth = portraitQuality.height;
+      final secondHeight = portraitQuality.width;
+      final second = dual ? await portrait.output(secondWidth, secondHeight) : null;
+      final secondBadge = dual ? await StreamOverlay.renderBadge(secondWidth, secondHeight) : null;
+      List<int>? bounds(String kind) {
+        final item = scene.source(kind);
+        return item != null && item.visible ? item.rect(size.width, size.height) : null;
+      }
+      final alerts = isIOS && !localOnly ? await StreamAlerts.instance.forStream(
+        bounds: bounds('alerts'), chat: site == StreamSite.twitch ? bounds('chat') : null,
+      ) : null;
       // Signed in with Twitch: its alerts come straight from Twitch.
       if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
         if (TwitchAccount.instance.forAlerts() case final twitch?) alerts['twitch'] = twitch;
       }
-      final alertImage = alerts != null ? await StreamAlerts.instance.pictureBytes() : null;
       final answer = await _channel.invokeMethod<String>('start', {
         if (!localOnly) 'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS && !localOnly) 'name': url.substring(cut + 1),
         if (isIOS) 'localOnly': localOnly,
         'replaySeconds': replayEnabled ? replaySeconds : 0,
+        if (dual) ...{
+          'dualReplay': replayEnabled,
+          if (preferLightCapture) 'limitCaptureBuffers': true,
+          'vertical1080': portraitQuality == StreamQuality.p1080fps60,
+          if (secondKey.isNotEmpty) 'verticalKey': secondKey,
+          'verticalFit': verticalFit.name,
+          'verticalCameras': second?['cameras'],
+          if (second?['overlay'] != null) 'verticalOverlay': second!['overlay'],
+          if (second?['overlayRect'] != null) 'verticalOverlayRect': second!['overlayRect'],
+          if (secondBadge != null) 'verticalBadge': secondBadge.png,
+          if (secondBadge != null) 'verticalBadgeRect': secondBadge.rect,
+        },
         'fullRecording': fullRecording,
         if (isIOS) 'savePhotos': savePhotos,
         // Out of voice your voice comes from the sheet's own microphone button.
@@ -348,11 +446,10 @@ class StreamOut extends ChangeNotifier {
         if (isIOS) 'clean': clean,
         // YouTube takes HEVC (the extension uses it when the phone encodes it in hardware); Twitch only H.264.
         if (isIOS) 'hevc': target == StreamSite.youtube,
-        ...scene,
+        ...layers,
         if (badge != null) 'badge': badge.png,
         if (badge != null) 'badgeRect': badge.rect,
         'alerts': ?alerts,
-        'alertImage': ?alertImage,
       });
       if (answer == 'armed') {
         recordClip = false;
@@ -388,9 +485,9 @@ class StreamOut extends ChangeNotifier {
   }
 
   /// A made-up alert on the stream (iPhone, while live), to see how they look.
-  Future<void> testAlert() async {
+  Future<void> testAlert([String? kind]) async {
     try {
-      await _channel.invokeMethod('testAlert');
+      await _channel.invokeMethod('testAlert', kind);
     } catch (_) {}
   }
 
@@ -415,9 +512,9 @@ class StreamOut extends ChangeNotifier {
 
   // Elapsed time has its own visible UI clock. An unchanged extension heartbeat
   // should not also rebuild every listener on the stream screen.
-  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool) get _display =>
+  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool, String?, String?) get _display =>
       (state, localOnly, since, bitrate, clipStatus, buffered, replayEnabled, replaySeconds,
-       fullRecording, savePhotos, replayStatus, replayFailed);
+       fullRecording, savePhotos, replayStatus, replayFailed, verticalStatus, exportStatus);
 
   Timer? _checking;
 
@@ -441,6 +538,8 @@ class StreamOut extends ChangeNotifier {
       return;
     }
     final before = _display;
+    if (status['exportStatus'] case final String message) exportStatus = message;
+    verticalStatus = status['verticalStatus'] as String?;
     clipStatus = status['clip'] as String?;
     if (status['replay'] case final Map<Object?, Object?> info) _replayInfo(info);
     final next = status['state'] as String? ?? 'off';

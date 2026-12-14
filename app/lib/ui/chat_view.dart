@@ -45,6 +45,7 @@ import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
+import 'chat_rows.dart' show sameChatDay;
 import 'cops_view.dart';
 import 'custom_status.dart';
 import 'levels_view.dart';
@@ -1080,7 +1081,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// "12 new messages since 14:05"; "50+ new messages" while the first of them isn't loaded yet.
   String _newText(int count, ChatMessage? first) {
     if (first == null) return '$count+ new messages';
-    final since = _sameDay(first.at, DateTime.now()) ? _clock(first.at) : _when(first.at);
+    final since = sameChatDay(first.at, DateTime.now()) ? _clock(first.at) : _when(first.at);
     return '$count new message${count == 1 ? '' : 's'} since $since';
   }
 
@@ -2977,7 +2978,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           b.kind == null &&
           a.userId == b.userId &&
           b.at.difference(a.at) <= chatTimeGap &&
-          _sameDay(a.at, b.at);
+          sameChatDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
@@ -3019,13 +3020,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               _lit.contains(prev.id) &&
               !identical(m, firstUnread) &&
               m.at.difference(prev.at) <= chatTimeGap &&
-              _sameDay(prev.at, m.at),
+              sameChatDay(prev.at, m.at),
           pickedBelow: next != null &&
               next.kind == null &&
               _lit.contains(next.id) &&
               !identical(next, firstUnread) &&
               next.at.difference(m.at) <= chatTimeGap &&
-              _sameDay(m.at, next.at),
+              sameChatDay(m.at, next.at),
           onPick: () => _pick(m),
           receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
           onHold: _hold,
@@ -3053,6 +3054,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
     }
+
     if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
       _scrolledTo = chat.focusTurn;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
@@ -3791,7 +3793,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 }
 
-bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
 String _two(int n) => n.toString().padLeft(2, '0');
 String _clock(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3799,8 +3800,8 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 
 String _when(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'Today ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'Today ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
@@ -3808,8 +3809,8 @@ String _when(DateTime t) {
 /// "today at 14:32", "yesterday at 9:05", "Tue 8 Dec at 14:32", "8 Dec 2025 at 14:32": when a held message was sent.
 String _sentWhen(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'today at ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'today at ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
   final day = '${t.day} ${_months[t.month - 1]}';
   if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
   return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
@@ -3818,8 +3819,8 @@ String _sentWhen(DateTime t) {
 /// "edited at 12:44" under an edited message (with the day when it wasn't today).
 String _edited(DateTime t) {
   final now = DateTime.now();
-  if (_sameDay(t, now)) return 'edited at ${_clock(t)}';
-  if (_sameDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  if (sameChatDay(t, now)) return 'edited at ${_clock(t)}';
+  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
   return 'edited ${_when(t)}';
 }
 
@@ -6555,6 +6556,21 @@ class _PictureView extends StatefulWidget {
 }
 
 class _PictureViewState extends State<_PictureView> {
+  bool _waiting = false;
+
+  void _resumePicture() {
+    if (chatScrolling.value) return;
+    chatScrolling.removeListener(_resumePicture);
+    _waiting = false;
+    if (loading == null) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (_waiting) chatScrolling.removeListener(_resumePicture);
+    super.dispose();
+  }
+
   Future<Uint8List?>? loading;
 
   Future<Uint8List?> get _bytes {
@@ -6584,6 +6600,16 @@ class _PictureViewState extends State<_PictureView> {
         final most = math.min(constraints.maxWidth, 400.0);
         final scale = math.min(1.0, math.min(most / width, 320 / height));
         final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        // Preserve the exact layout during a fling. Rows that leave the
+        // viewport before it settles never start a download.
+        if (_touchDevice && loading == null && m.outgoing == null && !Pictures.instance.has(m.picture!.id) &&
+            chatScrolling.value && Scrollable.recommendDeferredLoadingForContext(context)) {
+          if (!_waiting) {
+            _waiting = true;
+            chatScrolling.addListener(_resumePicture);
+          }
+          return SizedBox.fromSize(size: size, child: const ColoredBox(color: Colors.black26));
+        }
         return ClipRRect(
           borderRadius: BorderRadius.circular(widget.tile == null ? 9 : 6),
           child: SizedBox.fromSize(

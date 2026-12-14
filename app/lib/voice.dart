@@ -590,7 +590,7 @@ class VoiceController extends ChangeNotifier {
       });
     }
     watchIphoneHeadset(_headsetChanged);
-    // iPhone and iPad: while iOS says the device is hot, the call does less (device_heat.dart).
+    // Phones do less work during serious thermal throttling (device_heat.dart).
     _wasHot = DeviceHeat.hot;
     DeviceHeat.state.addListener(_heatChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
@@ -1970,6 +1970,15 @@ class VoiceController extends ChangeNotifier {
   bool get youSpeaking {
     final local = _room?.localParticipant;
     return local != null && sending && (local.isSpeaking || _talking.contains(local.identity));
+  }
+
+  /// Look up just one ring without constructing the room's camera and track list.
+  bool speakingNow(String id) {
+    final room = _room;
+    if (room == null) return false;
+    if (room.localParticipant?.identity == id) return youSpeaking;
+    final p = room.remoteParticipants[id];
+    return p != null && !p.isMuted && (p.isSpeaking || _talking.contains(id));
   }
 
   List<VoiceMember> get members {

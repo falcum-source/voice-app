@@ -74,8 +74,10 @@ class NotificationService: UNNotificationServiceExtension {
     let sender = INPerson(
       personHandle: INPersonHandle(value: username, type: .unknown), nameComponents: nil,
       displayName: content.title, image: image, contactIdentifier: nil, customIdentifier: username)
+    // iOS rebuilds the heading from the intent. Only one-to-one DMs have no conversation name.
+    let group = content.subtitle.isEmpty ? nil : INSpeakableString(spokenPhrase: content.subtitle)
     let intent = INSendMessageIntent(
-      recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: nil,
+      recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: group,
       conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil)
     let interaction = INInteraction(intent: intent, response: nil)
     interaction.direction = .incoming

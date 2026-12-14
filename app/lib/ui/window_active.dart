@@ -240,6 +240,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
+        chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -255,6 +256,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
+        chatScrolling.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);

@@ -8,6 +8,7 @@ import '../main.dart' show AppScope;
 import 'font_choices.dart' show nameStyleOf;
 import 'window_active.dart';
 import 'settled.dart';
+import 'small_picture.dart';
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
 
@@ -129,13 +130,12 @@ class RoleIcon extends StatelessWidget {
       // A moving role picture moves only while the app is the window you're using (it's next to names in the
       // member list, on screen the whole time).
       child: WhileActive(
-        child: Image.memory(
-          bytes,
+        child: Image(
+          image: smallPicture(context, bytes, size),
           width: size,
           height: size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          cacheWidth: (size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
         ),
       ),
     );

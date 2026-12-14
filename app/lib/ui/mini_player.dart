@@ -2,7 +2,7 @@
 // it anywhere; tap it to go back to the call; × stops watching. On a computer its top left corner resizes it (keeping
 // the stream's shape; double-click the corner for the usual size), and the size is remembered.
 import 'package:flutter/gestures.dart' show DragStartBehavior;
-import 'package:livekit_client/livekit_client.dart' show VideoTrackRenderer, VideoViewFit;
+import 'package:livekit_client/livekit_client.dart' show AdaptiveStreamPixelDensity, VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -123,7 +123,14 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             Positioned.fill(
                               child: SnowShield(
                                 child: IgnorePointer(
-                                  child: VideoTrackRenderer(screen.track, fit: VideoViewFit.contain),
+                                  child: VideoTrackRenderer(
+                                    screen.track,
+                                    fit: VideoViewFit.contain,
+                                    // The phone preview is just 200 logical pixels wide.
+                                    adaptiveStreamPixelDensity: isPhone
+                                        ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 1.5))
+                                        : AdaptiveStreamPixelDensity.auto,
+                                  ),
                                 ),
                               ),
                             ),

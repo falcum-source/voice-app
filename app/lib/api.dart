@@ -742,6 +742,7 @@ class GroupSummary {
     this.latestFrom,
     this.latestFromName,
     this.latestText,
+    this.latestChannel,
   });
   final String id;
   final String name;
@@ -751,6 +752,7 @@ class GroupSummary {
   final String? latestFrom;
   final String? latestFromName;
   final String? latestText;
+  final String? latestChannel;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -786,6 +788,7 @@ class GroupSummary {
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
     latestText: (json['latest'] as Map?)?['text'] as String?,
+    latestChannel: (json['latest'] as Map?)?['channel'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -3207,6 +3210,9 @@ class Api {
     if (police) 'police': true,
     if (allow) 'allow': true,
   });
+  Future<void> revertReport(String reportId, num resolvedAt) =>
+      _send('POST', '/api/admin/reports/$reportId/revert', {'resolvedAt': resolvedAt});
+
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
