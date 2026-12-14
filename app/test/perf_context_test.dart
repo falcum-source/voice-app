@@ -40,4 +40,21 @@ void main() {
     expect(c.slowestRequest!.path, '/api/channels/…/messages');
     expect(c.elements, greaterThan(10));
   });
+
+  test('a request the server holds until there is news is counted, but is not the slow one', () {
+    final collector = PerfContextCollector.instance..start();
+    addTearDown(collector.stop);
+    collector.take();
+    collector.request('/api/live?w=%7B%22calls%22%3A%221%22%7D', 25120, 40);
+    collector.request('/api/rooms/0123456789abcdef0123/music?mark=7', 25100, 20);
+    collector.request('/api/calls?mark=abc', 25050, 20);
+    collector.request('/api/groups/0123456789abcdef0123?mark=', 4200, 2048); // (an empty mark answers at once)
+    collector.request('/api/dms', 3100, 1024);
+    final c = collector.take();
+    expect(c.requests, 5);
+    expect(c.slowestRequest, (path: '/api/groups/…', ms: 4200, kb: 2));
+
+    collector.request('/api/live?w=%7B%7D', 25000, 40);
+    expect(collector.take().slowestRequest, isNull);
+  });
 }

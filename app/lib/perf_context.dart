@@ -168,16 +168,24 @@ class PerfContextCollector {
     }
   }
 
-  /// A request to the server ended: [path] (no query), how long it took and how much came back.
+  /// A request to the server ended: [path] (its query is left out of the report), how long it took and how much
+  /// came back. One the server holds on purpose ([waits]) is counted, but never as the slowest: it took its 25
+  /// seconds in every reading, and hid the request that really was slow.
   void request(String path, int ms, int bytes) {
     if (!_running) return;
     _requests++;
     _bytes += bytes;
     final kb = (bytes / 1024).round();
     final entry = (path: _tidy(path), ms: ms, kb: kb);
-    if (_slowest == null || ms > _slowest!.ms) _slowest = entry;
+    if (!waits(path) && (_slowest == null || ms > _slowest!.ms)) _slowest = entry;
     if (_biggest == null || bytes > _biggest!.kb * 1024) _biggest = entry;
   }
+
+  /// Whether the server holds the answer to [path] until there's news (up to 25 seconds; see api.dart): the wait for
+  /// anything new (/api/live), and the ones for a change since a mark (a server, calls ringing, a room's sounds).
+  /// With an empty mark those answer at once.
+  static bool waits(String path) => path.startsWith('/api/live?') || _marked.hasMatch(path);
+  static final _marked = RegExp(r'[?&]mark=[^&]');
 
   /// A path without its query (search words stay out of the report) and with long ids shortened.
   static String _tidy(String path) {
