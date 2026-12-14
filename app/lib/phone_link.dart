@@ -27,6 +27,19 @@ import 'ui/theme.dart' show isTestApp;
 
 export 'phone_link_stub.dart' if (dart.library.io) 'phone_link_io.dart' show linkSoundOutputs;
 
+enum PhoneLinkMode {
+  both('Screen and audio', screen: true, sound: true),
+  audioOnly('Audio only', screen: false, sound: true),
+  screenOnly('Screen only', screen: true, sound: false);
+
+  const PhoneLinkMode(this.label, {required this.screen, required this.sound});
+  final String label;
+  final bool screen;
+  final bool sound;
+
+  Map<String, bool> get flags => {'screen': screen, 'sound': sound};
+}
+
 /// One of your other devices with its page open: [kind] 'pc' or 'phone'.
 class LinkDevice {
   const LinkDevice(this.device, this.kind, this.name);
@@ -70,8 +83,7 @@ class PhoneLink extends ChangeNotifier {
   LinkDevice? other;
 
   /// What goes over: chosen on the phone.
-  bool screen = true;
-  bool sound = true;
+  PhoneLinkMode mode = PhoneLinkMode.both;
 
   /// PC: the newest picture from the phone (null with sound only, or before the first).
   final frame = ValueNotifier<ui.Image?>(null);
@@ -169,22 +181,24 @@ class PhoneLink extends ChangeNotifier {
 
   /// Sends this phone's screen and/or sound to [pc].
   Future<void> connect(LinkDevice pc) async {
-    if (!canSend || !(screen || sound)) return;
+    if (!canSend || state != 'off') return;
     final random = Random.secure();
     final key = [for (var i = 0; i < 32; i++) random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
     final ips = await linkAddresses();
+    if (state != 'off' || _pages == 0) return;
+    final config = {'key': key, ...mode.flags};
     other = pc;
     error = null;
     route = null;
     state = 'starting';
     _offer = {
       'to': pc.device,
-      'message': {'type': 'offer', 'key': key, 'ips': ips, 'port': port, 'screen': screen, 'sound': sound},
+      'message': {'type': 'offer', 'ips': ips, 'port': port, ...config},
     };
     notifyListeners();
     unawaited(_tick());
     try {
-      final answer = await _stream.invokeMethod<String>('linkStart', {'key': key, 'screen': screen, 'sound': sound});
+      final answer = await _stream.invokeMethod<String>('linkStart', config);
       if (answer != 'armed') {
         _ended(answer?.replaceFirst('error: ', '') ?? 'It didn’t start.');
         return;
