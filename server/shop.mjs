@@ -105,6 +105,7 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     const name = column.split(' ')[0];
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === name)) db.exec(`ALTER TABLE users ADD COLUMN ${column}`);
   }
+  db.exec('CREATE TABLE IF NOT EXISTS shop_refunds (source TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (source, ref)) WITHOUT ROWID');
   const q = {
     items: db.prepare('SELECT kind, item, until FROM shop_items WHERE user_id = ?'),
     add: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -116,6 +117,9 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     setUntil: db.prepare('UPDATE shop_items SET until = ? WHERE id = ?'),
     remove: db.prepare('DELETE FROM shop_items WHERE id = ?'),
     userExists: db.prepare('SELECT 1 FROM users WHERE id = ?'),
+    user: db.prepare('SELECT * FROM users WHERE id = ?'),
+    noteRefund: db.prepare('INSERT OR IGNORE INTO shop_refunds (source, ref, at) VALUES (?, ?, ?)'),
+    refunded: db.prepare('SELECT 1 FROM shop_refunds WHERE source = ? AND ref = ?'),
     preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
     setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
     gifts: db.prepare(`SELECT s.user_id AS id, u.username, max(s.until) AS until FROM shop_items s JOIN users u ON u.id = s.user_id
@@ -237,9 +241,20 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     if (userId && token && token !== userId) return false;
     const owner = before?.user_id ?? userId ?? (token && q.userExists.get(token) ? token : null);
     if (!owner) return false;
+    // A refunded purchase stays refunded: its receipt from before the refund (which says nothing of it) doesn't bring
+    // it back. A membership is noted by the payment refunded, as later payments share its original id.
+    const refundKey = what.kind === 'membership' ? `${ref}:${tx.transactionId ?? ''}` : ref;
     if (tx.revocationDate) {
+      q.noteRefund.run(source, refundKey, now());
       if (before) q.remove.run(before.id);
       return Boolean(before);
+    }
+    if (q.refunded.get(source, refundKey)) return false;
+    // Purchases made in Apple's test environment (TestFlight, App Review) cost nothing: on the live shop they count
+    // only for the admins and the app review accounts.
+    if (source === 'apple-sandbox' && !testMode) {
+      const buyer = q.user.get(owner);
+      if (!buyer || !(isAdmin(buyer) || isReviewer(buyer))) return false;
     }
     const until = what.kind === 'membership' ? Number(tx.expiresDate) || null : null;
     if (what.kind === 'membership' && !until) return false;

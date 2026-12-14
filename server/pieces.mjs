@@ -17,6 +17,9 @@ const MAX_PIECE_BYTES = 64 * 1024;
 const LARGE_PIECE_BYTES = 512 * 1024;
 const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
 const OPEN_PER_SIGN_IN = 8;
+// And for one account over all its sign-ins (signing in again and again doesn't give more room).
+const OPEN_PER_ACCOUNT = 16;
+const OPEN_BYTES_PER_ACCOUNT = 1024 * 1024 * 1024;
 
 export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = Date.now } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -129,11 +132,14 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
         open++;
       }
       if (open >= OPEN_PER_SIGN_IN) fail(429, 'Too many uploads at once. Wait for one to finish.');
+      let mine = 0, bytes = size;
+      for (const u of uploads.values()) if (u.user === req.user.id) { mine++; bytes += u.size; }
+      if (mine >= OPEN_PER_ACCOUNT || bytes > OPEN_BYTES_PER_ACCOUNT) fail(429, 'Too many uploads at once. Wait for one to finish.');
       const id = randomBytes(16).toString('base64url');
       const path = join(dir, `upload-${id}.part`);
       const fd = openSync(path, 'wx', 0o600);
       try { ftruncateSync(fd, size); } finally { closeSync(fd); }
-      uploads.set(id, { path, size, piece, resume, offset: 0, got: new Map(), authorization, at: now() });
+      uploads.set(id, { path, size, piece, resume, offset: 0, got: new Map(), authorization, user: req.user.id, at: now() });
       return resume ? { id, piece, offset: 0 } : { id, piece: MAX_PIECE_BYTES };
     }));
 

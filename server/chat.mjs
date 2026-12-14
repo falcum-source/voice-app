@@ -107,7 +107,7 @@ export function viewerPlatform(req) {
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
-  outbound, messagesPer10s, hiddenFrom = () => false }) {
+  outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   // Shared by channel badges and the inbox. Both must apply the same visibility rules and limit.
@@ -126,6 +126,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND g.feed IS NULL AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
       c.kind, c.ticket_settings`;
+  // Uploads not sent yet, by who made them: for the limit on them below (few rows: sent ones aren't in it).
+  db.exec('CREATE INDEX IF NOT EXISTS pictures_unsent ON pictures(user_id, created_at) WHERE attached = 0');
   const q = {
     channels: db.prepare(`SELECT id, name, kind, view_roles, send_roles, category_id, position, slow_mode, links_only FROM channels
       WHERE group_id = ?
@@ -195,6 +197,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setMorePictures: db.prepare('UPDATE messages SET more_pictures = ? WHERE id = ?'),
     // Pictures uploaded but never sent (the app was closed in between) are cleared out after a day.
     dropUnsent: db.prepare('DELETE FROM pictures WHERE attached = 0 AND created_at < ?'),
+    // What someone uploaded and hasn't sent (yet), since a time: how many, how many of them videos, and the bytes kept
+    // in the database (videos are files, see media.mjs).
+    unsentOf: db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(video), 0) AS videos, COALESCE(SUM(LENGTH(image)), 0) AS bytes
+      FROM pictures INDEXED BY pictures_unsent WHERE user_id = ? AND attached = 0 AND created_at > ?`),
     setNoEmbeds: db.prepare('UPDATE messages SET no_embeds = ? WHERE id = ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
     eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
@@ -373,6 +379,20 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         fail(403, 'This person didn’t accept your message request.');
       }
       q.acceptRequest.run(group.id, userId);
+    }
+  }
+
+  /// Before an upload is taken in: only from someone who could send it here, and not on top of a pile of uploads they
+  /// never sent (each is kept for a while, so without this one account could fill the disk without sending anything).
+  const MAX_UNSENT = 40, MAX_UNSENT_VIDEOS = 12, MAX_UNSENT_BYTES = 300 * 1024 * 1024;
+  function mayUpload(group, userId, { video = false } = {}) {
+    notMuted(group, userId);
+    if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
+      fail(403, 'You can’t message this person.');
+    }
+    const unsent = q.unsentOf.get(userId, now() - 3600e3);
+    if (unsent.n >= MAX_UNSENT || unsent.bytes >= MAX_UNSENT_BYTES || (video && unsent.videos >= MAX_UNSENT_VIDEOS)) {
+      fail(429, 'You’ve uploaded a lot without sending it. Send or wait a while, then try again.');
     }
   }
 
@@ -1363,7 +1383,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
     app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      notMuted(group, req.user.id);
+      mayUpload(group, req.user.id);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       // An encrypted picture can't be checked: it's only scrambled bytes until the people in the chat open it.
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
@@ -1389,7 +1409,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // is checked for sexual content from a few of its frames first (see moderation.mjs).
     app.post('/api/channels/:channelId/videos', auth, pictureLimit, route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      notMuted(group, req.user.id);
+      mayUpload(group, req.user.id, { video: true });
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
       const id = randomUUID();
       // An encrypted one may be a little over: the scrambling adds a few bytes.
@@ -1428,12 +1448,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         next(error?.type === 'entity.too.large' ? tooBig('Files can be up to 25 MB.') : error)),
     route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      notMuted(group, req.user.id);
+      mayUpload(group, req.user.id);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
       if (!bytes.length || (enc && bytes.length <= 28)) fail(400, 'That file is empty.');
       let name;
-      if (!enc) name = fileName(req.query.name);
+      if (!enc) {
+        name = fileName(req.query.name);
+        // The name shows in the chat like a message's words: the server's rules for words and links hold for it too.
+        allowedWords(group, name, null, req.user.id, channel.id);
+        allowedLinks(group, req.user.id, name, null);
+      }
       else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
       else fail(400, 'That encrypted file name isn’t valid.');
       const id = randomUUID();
@@ -1459,7 +1484,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         next(error?.type === 'entity.too.large' ? tooBig('Voice messages can be up to 15 minutes.') : error)),
     route(req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
-      notMuted(group, req.user.id);
+      mayUpload(group, req.user.id);
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
       const type = enc ? (bytes.length > 28 ? 'application/octet-stream' : undefined) : audioType(bytes);
@@ -1546,7 +1571,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (file === undefined) fail(403, 'That link has run out. Open the video again.');
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture || !picture.video) fail(404, 'That video is gone.');
-        // The signed user may have lost access since the link was issued.
+        // The signed user may have lost access since the link was issued (or been suspended, or deleted their account).
+        if (!activeUser(String(req.query.u))) fail(403, 'That link has run out. Open the video again.');
         checkPictureAccess({ user: { id: String(req.query.u) } }, picture);
         res.set('cache-control', 'private, max-age=21600');
         // The file the link was made for (a smaller copy may have replaced it since; it's kept while links to it last).
@@ -1572,7 +1598,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }));
 
     app.post('/api/channels/:channelId/typing', auth, route(req => {
-      const { channel } = channelFor(req);
+      const { channel, group } = channelFor(req);
+      // Only someone who could send here shows as typing (not someone muted, blocked, or reading a channel they can't
+      // write in). Nothing is said about it: the app only sends this along while you type.
+      try {
+        channelFor(req, req.params.channelId, { send: true });
+        notMuted(group, req.user.id);
+        if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => blockedBetween(req.user.id, o.user_id))) return;
+      } catch {
+        return;
+      }
       setTyping(channel.id, req.user, Boolean(req.body?.typing));
     }));
 
@@ -1655,6 +1690,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         // In a server, the owner and anyone allowed to manage messages can delete anyone's; in DMs and group chats only your own.
         const moderator = group.kind === 'server' && can(group, req.user.id, 'manage_messages');
         if (message.user_id !== req.user.id && !moderator) fail(403, 'You can only delete your own messages for everyone.');
+        // Lines the server wrote about you in a server ("you've been muted", "joined") aren't yours to take away.
+        if (group.kind === 'server' && !moderator && ['mute', 'join', 'leave', 'level', 'pin', 'call', 'update'].includes(message.kind)) {
+          fail(403, 'Only people who can manage messages can delete this.');
+        }
+        // Already deleted: nothing more to do (and no second line in the audit log).
+        if (message.deleted) return { deleted: true, forEveryone: true };
         // Every message deleted in a server shows in its audit log, with what it said (cut short) and its picture,
         // which only the audit log's readers (moderators) can still see.
         if (group.kind === 'server' && !message.kind) {
@@ -1699,6 +1740,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { message, group } = messageFor(req);
       if (message.deleted) fail(400, 'That message was deleted.');
       notMuted(group, req.user.id);
+      // Someone you can't write to (either of you blocked the other) doesn't get your reactions either.
+      if (group.kind === 'dm' && q.otherMembers.all(group.id, req.user.id).some(o => blockedBetween(req.user.id, o.user_id))) {
+        fail(403, 'You can’t message this person.');
+      }
       const emoji = String(req.body?.emoji ?? '');
       const multi = req.body?.multi === true;
       // A custom emoji: the server's own (:name:, in that server only), or one of yours or of a server you're in
@@ -2159,6 +2204,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const kind = ticketKind(settings, req.body?.kind);
       const title = text(req.body?.title, { min: 3, max: 120, name: 'The title' });
       const body = longText(req.body?.body, { min: 1, max: 5000, name: 'The description' });
+      // The server's rules for words and links hold in tickets as in its chats.
+      allowedWords(group, title + '\n' + body, null, req.user.id, channel.id);
+      allowedLinks(group, req.user.id, title + '\n' + body, null);
       const pictures = chosenPictures(req, channel);
       const id = randomUUID();
       const at = now();
@@ -2200,6 +2248,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // Words, pictures and videos, or some of them.
       const words = pictures.length && !String(req.body?.text ?? '').trim() ? ''
         : longText(req.body?.text, { min: 1, max: 3000, name: 'A reply' });
+      allowedWords(group, words, null, req.user.id, channel.id);
+      allowedLinks(group, req.user.id, words, null);
       const at = now();
       outbound.send(req, group, channel, words, () => {
         tq.reply.run(randomUUID(), ticket.id, req.user.id, null, words, at, pictures.length ? JSON.stringify(pictures) : null);
@@ -2221,6 +2271,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (!manager && !(mine && (status === 'closed' || (status === 'open' && ticket.status === 'closed')))) {
           fail(403, 'Only moderators can change a ticket’s status.');
         }
+        if (!manager) notMuted(group, req.user.id);
         if (status !== ticket.status) setTicketStatus(ticket.id, status, req.user.id);
       }
       if (req.body?.title !== undefined || req.body?.body !== undefined || req.body?.kind !== undefined
@@ -2230,6 +2281,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const kind = req.body.kind === undefined || req.body.kind === ticket.kind ? ticket.kind : ticketKind(settings, req.body.kind);
         const title = req.body.title === undefined ? ticket.title : text(req.body.title, { min: 3, max: 120, name: 'The title' });
         const body = req.body.body === undefined ? ticket.body : longText(req.body.body, { min: 1, max: 5000, name: 'The description' });
+        if (title !== ticket.title || body !== ticket.body) {
+          allowedWords(group, title + '\n' + body, null, req.user.id, channel.id);
+          allowedLinks(group, req.user.id, title + '\n' + body, null);
+        }
         // Its pictures and videos (when given): the ones it keeps, and new ones uploaded for it. The rest are deleted.
         const had = ticketPictureIds(ticket.pictures);
         const pictures = req.body.pictureIds === undefined && req.body.videoIds === undefined ? null
@@ -2457,6 +2512,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         fail(404, 'The clip didn’t upload. Try adding it again.');
       }
       const note = req.body?.note == null ? '' : longText(req.body.note, { min: 0, max: 300, name: 'The note' });
+      if (note) {
+        allowedWords(group, note, null, req.user.id, channel.id);
+        allowedLinks(group, req.user.id, note, null);
+      }
       let player = null;
       if (settings.checkCops) {
         player = await copsRanks(req.body?.ign, settings);

@@ -92,8 +92,22 @@ const text = (value, { min = 1, max, name }) => {
   return clean;
 };
 
+// Whose address a request comes from, for the limits per address: an IPv6 one counts by its network (the first half,
+// a /64), as one connection has that whole range of addresses to itself.
+export function addressKey(ip) {
+  const address = String(ip ?? '');
+  const v4 = /(?:^|:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(address);
+  if (v4) return v4[1];
+  if (!address.includes(':')) return address;
+  const [head, tail = ''] = address.split('%')[0].toLowerCase().split('::');
+  const first = head.split(':').filter(Boolean);
+  const last = tail.split(':').filter(Boolean);
+  const groups = address.includes('::') ? [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill('0'), ...last] : first;
+  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
 // A few attempts a minute per address for sign-in and sign-up, so passwords can't be guessed quickly.
-function limiter(limit, windowMs, keyOf = req => req.ip) {
+function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
   const hits = new Map();
   return (req, _res, next) => {
     const key = keyOf(req);
@@ -145,6 +159,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
     next();
   });
+  // How much room tests get in the limits below (they ask far more than a person does, all from one address).
+  const loose = Math.max(1, attemptsPerMinute / 10, (messagesPer10s ?? 0) / 6);
+  // Everything one address asks for, signed in or not: far above a house or school full of people using the app, far
+  // below what it takes to slow the server down for everyone else.
+  app.use(limiter(12000 * loose, 60e3));
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -190,6 +209,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
+    trimSessions: db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN
+      (SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY used_at DESC LIMIT 49)`),
     groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id, i.updated_at AS icon_at FROM groups g
       JOIN members m ON m.group_id = g.id LEFT JOIN group_icons i ON i.group_id = g.id WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
     // Presence fan-out only needs IDs. Include the viewer in their own DMs as before.
@@ -783,6 +804,98 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { res.json(await handler(req, res) ?? { ok: true }); } catch (error) { next(error); }
   };
 
+  // ---------- How much one account can ask ----------
+  // The apps stay far below all of these; a script calling the API as fast as it can runs into them. First everything
+  // an account asks (and everything that changes something), then a limit of its own for each route that writes for
+  // others to see or makes the server work: each call there wakes everyone looking at that server or chat, writes a
+  // line in the audit log, or asks LiveKit something. Routes with a limiter of their own (sending, uploads, sign-in)
+  // keep it as well. Checked right after the sign-in, before any upload is read.
+  const mine = req => req.user.id;
+  const each = (limit, windowMs) => limiter(Math.round(limit * loose), windowMs, mine);
+  const everything = each(3000, 60e3);
+  const changes = each(240, 60e3);
+  const pieceBudget = each(6000, 60e3);
+  const manage = each(120, 600e3); // setting a server up: channels, rooms, roles, settings (one budget for all of them)
+  const moderate = each(40, 60e3); // kick, ban, mute, move, disconnect
+  const voiceMoves = each(40, 60e3);
+  const callMoves = each(20, 60e3);
+  const membership = each(30, 3600e3);
+  const friendMoves = each(120, 3600e3);
+  const edits = each(40, 60e3);
+  const searches = each(20, 10e3);
+  const budgets = new Map(Object.entries({
+    'PATCH /api/groups/:groupId': manage, 'POST /api/groups/:groupId/invite': manage, 'PATCH /api/groups/:groupId/settings': manage,
+    'PUT /api/groups/:groupId/onboarding': manage, 'PUT /api/groups/:groupId/platform-roles': manage,
+    'POST /api/groups/:groupId/channels': manage, 'PUT /api/groups/:groupId/channels/order': manage,
+    'PATCH /api/channels/:channelId': manage, 'DELETE /api/channels/:channelId': manage,
+    'POST /api/groups/:groupId/rooms': manage, 'PUT /api/groups/:groupId/rooms/order': manage,
+    'PATCH /api/rooms/:roomId': manage, 'DELETE /api/rooms/:roomId': manage,
+    'POST /api/groups/:groupId/categories': manage, 'PATCH /api/categories/:categoryId': manage,
+    'DELETE /api/categories/:categoryId': manage, 'PUT /api/groups/:groupId/layout': manage,
+    'POST /api/groups/:groupId/roles': manage, 'PATCH /api/roles/:roleId': manage, 'DELETE /api/roles/:roleId': manage,
+    'DELETE /api/roles/:roleId/icon': manage, 'PUT /api/groups/:groupId/roles/order': manage,
+    'PUT /api/groups/:groupId/members/:userId/roles': manage, 'PUT /api/roles/:roleId/members': manage,
+    'PATCH /api/emojis/:emojiId': manage, 'DELETE /api/emojis/:emojiId': manage,
+    'DELETE /api/groups/:groupId/icon': manage, 'DELETE /api/groups/:groupId/banner': manage,
+    'DELETE /api/groups/:groupId/levels': manage, 'PATCH /api/sounds/:soundId': manage, 'DELETE /api/sounds/:soundId': manage,
+    'PUT /api/channels/:channelId/ticket-settings': manage, 'PUT /api/channels/:channelId/guess-settings': manage,
+    'DELETE /api/groups/:groupId/bans/:userId': manage, 'PATCH /api/dms/:chatId': manage,
+    'DELETE /api/groups/:groupId/members/:userId': moderate, 'POST /api/groups/:groupId/members/:userId/mute': moderate,
+    'DELETE /api/groups/:groupId/members/:userId/mute': moderate, 'POST /api/groups/:groupId/members/:userId/disconnect': moderate,
+    'POST /api/groups/:groupId/members/:userId/move': moderate, 'POST /api/dms/:chatId/members/:userId/disconnect': moderate,
+    'POST /api/dms/:chatId/members': moderate, 'DELETE /api/dms/:chatId/members/:userId': moderate,
+    'POST /api/channels/:channelId/clear': each(10, 60e3),
+    'POST /api/groups': each(10, 3600e3), 'DELETE /api/groups/:groupId': each(10, 3600e3),
+    'POST /api/groups/:groupId/members': membership, 'POST /api/groups/:groupId/leave': membership,
+    'POST /api/groups/:groupId/onboarding': membership,
+    'POST /api/friends/:userId/accept': friendMoves, 'DELETE /api/friends/:userId': friendMoves, 'POST /api/me/friend-link': each(20, 3600e3),
+    'POST /api/dms/:chatId/close': friendMoves, 'POST /api/dms/:chatId/reopen': friendMoves, 'POST /api/dms/:chatId/delete': friendMoves,
+    'POST /api/dms/:chatId/request': friendMoves,
+    'POST /api/rooms/:roomId/token': voiceMoves, 'POST /api/voice/leave': voiceMoves, 'POST /api/rooms/:roomId/left': voiceMoves,
+    'POST /api/rooms/:roomId/joined': voiceMoves, 'POST /api/rooms/:roomId/stay': each(120, 60e3),
+    'POST /api/rooms/:roomId/soundboard': each(30, 60e3),
+    'POST /api/dms/:chatId/call/token': callMoves, 'POST /api/dms/:chatId/call/joined': callMoves,
+    'POST /api/dms/:chatId/call/left': callMoves, 'POST /api/dms/:chatId/call/decline': callMoves,
+    'POST /api/phone-link': each(90, 60e3), 'POST /api/phone-link/left': each(30, 60e3),
+    'POST /api/messages/:messageId/pin': each(10, 60e3), 'POST /api/messages/:messageId/react': each(30, 10e3),
+    'POST /api/channels/:channelId/typing': each(20, 10e3), 'POST /api/channels/:channelId/read': each(120, 60e3),
+    'POST /api/read-all': each(12, 60e3), 'PUT /api/channels/:channelId/follow': each(30, 60e3),
+    'PATCH /api/messages/:messageId': edits, 'DELETE /api/messages/:messageId': each(60, 60e3),
+    'PUT /api/messages/:messageId/vote': edits, 'POST /api/messages/:messageId/poll/end': edits,
+    'POST /api/channels/:channelId/tickets': each(10, 600e3), 'POST /api/tickets/:ticketId/replies': each(30, 60e3),
+    'PATCH /api/tickets/:ticketId': edits, 'DELETE /api/tickets/:ticketId': edits, 'DELETE /api/guess-clips/:clipId': edits,
+    'GET /api/channels/:channelId/search': searches, 'GET /api/groups/:groupId/search': searches,
+    'POST /api/uploads': each(60, 60e3),
+    'POST /api/reports/:reportId/picture': each(10, 3600e3),
+    'DELETE /api/me/spotify': each(30, 600e3), 'DELETE /api/me/avatar': each(30, 600e3), 'DELETE /api/me/banner': each(30, 600e3),
+    'DELETE /api/me/profile-saves/:id': each(60, 600e3), 'POST /api/me/export': each(10, 3600e3),
+  }));
+  // Requests that wait for something to change (every one has a `mark`): how many one account holds open at once.
+  // An app holds a handful; without a cap, one account could hold thousands of connections open.
+  const MAX_WAITS = Math.round(40 * loose);
+  const waits = new Map(); // user id → how many are open
+  function overBudget(req, res) {
+    const check = limit => { let refused; limit(req, res, error => { refused = error; }); return refused; };
+    const path = typeof req.route?.path === 'string' ? req.route.path : null;
+    // Pictures and uploads in pieces of a few KB (see pieces.mjs) are many small requests: a budget of their own.
+    const piece = Boolean(req.headers.range) || path === '/api/uploads/:id';
+    let refused = check(piece ? pieceBudget : everything);
+    if (!refused && !piece && req.method !== 'GET' && req.method !== 'HEAD') refused = check(changes);
+    const own = !refused && path && budgets.get(`${req.method} ${path}`);
+    if (own) refused = check(own);
+    if (!refused && req.method === 'GET' && req.query?.mark != null) {
+      const id = req.user.id;
+      const open = waits.get(id) ?? 0;
+      if (open >= MAX_WAITS) return new ApiError(429, 'Too many attempts. Wait a minute and try again.');
+      waits.set(id, open + 1);
+      res.once('close', () => {
+        const left = (waits.get(id) ?? 1) - 1;
+        if (left > 0) waits.set(id, left); else waits.delete(id);
+      });
+    }
+    return refused;
+  }
+
   function auth(req, res, next) {
     // Keep private media cache hits within one sign-in on shared browsers.
     res.vary('Authorization');
@@ -797,6 +910,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
     req.user = user;
     req.tokenHash = tokenHash;
+    const over = overBudget(req, res);
+    if (over) return next(over);
     seen(user.id);
     notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
@@ -942,6 +1057,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     report: data => moderation.addReport(data),
   });
   const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
+    activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     listGrants,
@@ -962,7 +1078,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
-    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
+    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
 
   // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
   if (sizeAlerts && machine?.snapshot) {
@@ -1440,6 +1556,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         id: onboardingId(qn.id), title: words(qn.title, 100, 'A question', 1), description: words(qn.description, 200, 'A question’s description'),
         multiple: qn.multiple === true, required: qn.required === true,
         options: options.map(opt => {
+          if (!opt || typeof opt !== 'object') fail(400, 'Each answer needs words.');
           const roleIds = [...new Set((Array.isArray(opt?.roleIds) ? opt.roleIds : []).map(String))];
           if (roleIds.length > ONBOARDING.optionRoles) fail(400, `An answer can give up to ${ONBOARDING.optionRoles} roles.`);
           for (const id of roleIds) {
@@ -1717,6 +1834,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (suspended) fail(403, suspended);
     transaction(() => outbound.recover(user.id));
     q.deleteOldSessions.run(sessionCutoff());
+    // At most 50 sign-ins an account: the ones longest unused go (nobody has that many devices; a script might).
+    q.trimSessions.run(user.id, user.id);
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
@@ -2703,6 +2822,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return `You’ve been muted for ${forHowLong(minutes)}.${removeNext ? ` Next time you’ll be ${p.removal === 'ban' ? 'banned' : 'removed'}.` : ''}`;
   }
 
+  const muteNotices = new Map(); // `group:user` → when the channel last told them
   app.post('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
     const group = allowedGroup(req, 'mute');
     const target = req.params.userId;
@@ -2718,7 +2838,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     void setVoiceMuted(group.id, target, true);
     // The channel /mute was typed in (apps from before this send none) tells them, so they know why they can't write.
     const channelId = typeof req.body.channelId === 'string' ? req.body.channelId : null;
-    if (chat.canView(channelId, group.id, req.user.id)) chat.postNotice(channelId, target, 'mute', `${nameOf(target)}, you’ve been muted for ${forHowLong(minutes)}.`);
+    // (Once a minute for each person: muting someone over and over would fill the channel with these.)
+    const noticeKey = `${group.id}:${target}`;
+    const told = (muteNotices.get(noticeKey) ?? 0) > now() - 60e3;
+    if (!told && chat.canView(channelId, group.id, req.user.id)) {
+      if (muteNotices.size > 5000) muteNotices.clear();
+      muteNotices.set(noticeKey, now());
+    }
+    if (!told && chat.canView(channelId, group.id, req.user.id)) chat.postNotice(channelId, target, 'mute', `${nameOf(target)}, you’ve been muted for ${forHowLong(minutes)}.`);
     groupChanged(group.id);
     return { mutedUntil: until };
   }));
@@ -2726,7 +2853,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/groups/:groupId/members/:userId/mute', auth, route(async req => {
     const group = allowedGroup(req, 'mute');
     const target = req.params.userId;
-    if (target !== req.user.id) mustOutrank(group, req, target, 'unmute');
+    // Not your own mute either (someone above you muted you), unless the server is yours.
+    if (target !== req.user.id || group.owner_id !== req.user.id) mustOutrank(group, req, target, 'unmute');
     if (mq.drop.run(group.id, target).changes) {
       audit(group, req, `unmuted ${nameOf(target)}`);
       void setVoiceMuted(group.id, target, false);
@@ -3313,6 +3441,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
       perms = wanted;
     }
+    // A role everyone gets by joining: turning that on is giving it out, so its permissions have to be your own (as when
+    // giving it to someone). Otherwise a role manager could hand a role with more than they have to an account that joins.
+    if (req.body.auto != null && Boolean(req.body.auto) && !role.auto) mustHavePerms(group, req, perms);
     rq.updateRole.run(
       req.body.name == null ? role.name : text(req.body.name, { max: 32, name: 'Role name' }),
       req.body.color == null ? role.color : roleColor(req.body.color),
@@ -3694,20 +3825,36 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const cardVersion = facts => createHash('sha1').update(JSON.stringify(facts)).digest('base64url').slice(0, 12);
   // Drawn once per server and look: a moving card takes a few seconds, so the link's page starts it (drawCard) and
   // the picture, asked for right after, waits for the same drawing.
+  // Drawing one (a moving banner especially) is seconds of processor work, and anyone with the link can ask for it,
+  // so: one is drawn at a time, and a server's card is drawn at most CARD_REDRAWS times in CARD_REDRAW_MS. After
+  // that it keeps showing the last one for a while, even when its look or numbers have changed since (changing a
+  // colour over and over would otherwise redraw it every time).
+  const CARD_REDRAW_MS = 10 * 60e3;
+  const CARD_REDRAWS = 6;
+  let drawing = Promise.resolve();
   const drawCard = group => {
     const facts = inviteCardFacts(group);
-    const key = `${group.id}:${cardVersion(facts)}`;
-    let card = cards.get(key);
-    if (!card) {
-      card = inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
-        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null }).catch(error => { cards.delete(key); throw error; });
-      cards.set(key, card);
+    const version = cardVersion(facts);
+    let entry = cards.get(group.id);
+    const recent = (entry?.draws ?? []).filter(at => now() - at < CARD_REDRAW_MS);
+    if (!entry || (entry.version !== version && recent.length < CARD_REDRAWS)) {
+      const previous = entry;
+      const draw = () => inviteCard({ ...facts, banner: facts.bannerAt ? eq.banner.get(group.id)?.image : null,
+        icon: facts.iconAt ? eq.icon.get(group.id)?.image : null });
+      const card = drawing.then(draw, draw);
+      drawing = card.catch(() => {});
+      entry = { version, draws: [...recent, now()], card };
+      // One that fails leaves the card from before (or none, to try again).
+      card.catch(() => { if (cards.get(group.id) === entry) { if (previous) cards.set(group.id, previous); else cards.delete(group.id); } });
+      cards.delete(group.id);
+      cards.set(group.id, entry);
       if (cards.size > 100) cards.delete(cards.keys().next().value);
     }
-    return { card, version: cardVersion(facts) };
+    return { card: entry.card, version: entry.version };
   };
+  const cardLimit = limiter(60 * loose, 60e3);
   // /card.png: the first links shared (it may be a GIF all the same; apps go by the content type).
-  app.get(['/invite/:code/card', '/invite/:code/card.png'], async (req, res, next) => {
+  app.get(['/invite/:code/card', '/invite/:code/card.png'], cardLimit, async (req, res, next) => {
     try {
       const group = q.groupByCode.get(codeOf(req.params.code));
       if (!group) return next(new ApiError(404, 'No such invite.'));
@@ -4570,10 +4717,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
   // carries the play), so the app that played it hears it straight away too.
   const lastSound = new Map(); // user id → when they last played a sound
-  app.post('/api/rooms/:roomId/soundboard', auth, route(req => {
+  app.post('/api/rooms/:roomId/soundboard', auth, route(async req => {
     const room = soundRoom(req, { control: true });
     const sound = sq.one.get(String(req.body?.soundId ?? ''));
     if (!sound || sound.group_id !== room.group_id) fail(404, 'That sound was not found.');
+    // Only from inside the room: someone who merely sees it (or can't even join it) doesn't get to make noise in it.
+    if (liveKit.ready) {
+      const vr = voiceRoom(room.id);
+      if (!((await liveKit.occupants([vr])).get(vr) ?? []).includes(req.user.id)) fail(403, 'Join the room to play a sound in it.');
+    }
     const last = lastSound.get(req.user.id);
     if (last != null && now() - last < SOUND_COOLDOWN_MS) fail(429, 'Wait a moment before playing another sound.');
     lastSound.set(req.user.id, now());
@@ -4694,6 +4846,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     let mine = linkDevices.get(req.user.id);
     if (!mine) linkDevices.set(req.user.id, mine = new Map());
     for (const [id, d] of mine) if (at - d.seen > 60_000) mine.delete(id);
+    if (!mine.has(device) && mine.size >= 8) fail(429, 'Too many devices are linked at once.');
     const me = mine.get(device) ?? { inbox: [] };
     Object.assign(me, { kind, name, seen: at });
     mine.set(device, me);
@@ -5223,6 +5376,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
       platform = excluded.platform, app_version = excluded.app_version, done = excluded.done, size = excluded.size, data = excluded.data`),
     trim: db.prepare('DELETE FROM performance_reports WHERE id NOT IN (SELECT id FROM performance_reports ORDER BY updated_at DESC LIMIT ?)'),
+    trimMine: db.prepare(`DELETE FROM performance_reports WHERE user_id = ? AND id NOT IN
+      (SELECT id FROM performance_reports WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20)`),
     all: db.prepare(`SELECT p.id, p.created_at, p.updated_at, p.platform, p.app_version, p.done, p.size, u.username
       FROM performance_reports p JOIN users u ON u.id = p.user_id ORDER BY p.updated_at DESC LIMIT 100`),
     one: db.prepare('SELECT data FROM performance_reports WHERE id = ?'),
@@ -5251,6 +5406,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (q.session.get(req.tokenHash, sessionCutoff())?.user_id !== req.user.id) fail(401, 'Please sign in again.');
         px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
           req.query.done === '1' ? 1 : 0, size, sealed);
+        // One person's reports can't push everyone else's out: each keeps their newest few.
+        px.trimMine.run(req.user.id, req.user.id);
         if (!current) px.trim.run(MAX_PERF_REPORTS);
       });
     };
@@ -5318,7 +5475,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         if (!r || typeof r !== 'object') continue;
         // Older Android apps also sent Android clearing the app from memory while it was off screen: not a crash.
         if (/^(LOW_MEMORY|SIGNALED)$/.test(r.reason) && /in the background(?! with voice)/.test(r.description ?? '')) continue;
-        insert.run(now(), Number.isFinite(r.at) ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
+        // (A time that isn't one would break the admins' list of crashes.)
+        insert.run(now(), Number.isInteger(r.at) && r.at > 0 && r.at < now() + 864e5 ? r.at : null, userId, crashText(body.platform, 20) ?? 'unknown',
           crashText(body.appVersion, 40), crashText(body.device, 120), crashText(body.os, 80),
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
       }
@@ -5501,7 +5659,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Streamlabs sends the browser back here with a one-time code; the server swaps it for the account's socket token
   // with the Streamlabs app's secret (STREAMLABS_CLIENT_SECRET, never in the apps) and hands that to the app the same
   // way as Twitch's (destinova-streamlabs:). Nothing is kept.
-  app.get('/streamlabs-auth', async (req, res) => {
+  app.get('/streamlabs-auth', limiter(10 * loose, 60e3), async (req, res) => {
     const back = params => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
       .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         + '<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">'
@@ -5580,14 +5738,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const page = (title, description, image = null) => {
       const html = readFileSync(`${webDir}/index.html`, 'utf8');
       const safe = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, `$1${safe(title)}`);
+      // (Functions, so a "$&" or "$'" in a server's name isn't read as part of the replacement.)
+      let out = html.replace(/(<meta property="og:title" content=")[^"]*/, (_all, start) => start + safe(title));
       // No [description]: no line under the title at all (apps would show the site's own otherwise).
       out = description == null
         ? out.replace(/\s*<meta (property="og:description"|name="description") content="[^"]*">/g, '')
-        : out.replace(/(<meta property="og:description" content=")[^"]*/, `$1${safe(description)}`);
+        : out.replace(/(<meta property="og:description" content=")[^"]*/, (_all, start) => start + safe(description));
       if (image) {
         out = out
-          .replace(/(<meta property="og:image" content=")[^"]*/, `$1${safe(image)}`)
+          .replace(/(<meta property="og:image" content=")[^"]*/, (_all, start) => start + safe(image))
           .replace(/\s*<meta property="og:image:(width|height)" content="[^"]*">/g, '')
           .replace(/(<meta name="twitter:card" content=")[^"]*/, '$1summary_large_image');
       }
