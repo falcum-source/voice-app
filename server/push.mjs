@@ -79,7 +79,8 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
   };
 }
 
-const KINDS = ['dm', 'groupChat', 'mention', 'reply'];
+// alert: the owners' own warnings about the server (size-alerts.mjs).
+const KINDS = ['dm', 'groupChat', 'mention', 'reply', 'alert'];
 
 /// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
 export function createPush({ db, now, sessionCutoff, sender, fail }) {

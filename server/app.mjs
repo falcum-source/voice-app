@@ -33,6 +33,7 @@ import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
 import { dayKey, dmTalked, shown as shownStreak } from './streaks.mjs';
 import { createPush } from './push.mjs';
+import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
@@ -117,7 +118,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3 }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -932,6 +933,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence` });
+
+  // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
+  if (sizeAlerts && machine?.snapshot) {
+    createSizeAlerts({
+      db, machine,
+      ownerIds: () => adminEmails.map(email => db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email)?.id).filter(Boolean),
+      push: (userIds, alert) => push.tell(userIds.map(userId => ({ userId, kind: 'alert', title: alert.title, body: alert.body, target: 'admin:size' }))),
+      email: alert => {
+        if (!mail.ready || !adminEmails.length) return;
+        mail.send({ to: adminEmails.join(', '), subject: `Destinova: ${alert.title}`, text: `${alert.body}\n\nThe numbers are in Destinova → Statistics.` })
+          .catch(error => console.error('Size alert email failed:', error.message));
+      },
+    });
+  }
+
   // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
     isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });

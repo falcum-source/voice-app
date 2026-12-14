@@ -101,6 +101,9 @@ const app = createApp({
   // How the machine is doing, for Statistics: traffic this month against the host's allowance (TRAFFIC_LIMIT_TB,
   // 20 TB on Hetzner's CCX13), speed, CPU, memory, disk (see machine.mjs).
   machine: machineStats({ dataDir, trafficLimitTB: Number(env.TRAFFIC_LIMIT_TB) || 20 }),
+  // The owners get a push and an email when the disk or the month's traffic gets full (see size-alerts.mjs): on the live
+  // site only (the test site shares its machine), unless SIZE_ALERTS=1 or 0.
+  sizeAlerts: env.SIZE_ALERTS?.trim() ? env.SIZE_ALERTS.trim() === '1' : !env.ACCOUNTS_FROM?.trim(),
   // iPhone push notifications through Apple (see push.mjs): the key made on Apple's developer site (Keys → APNs).
   apns: apns = apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
     topic: env.APNS_TOPIC?.trim() || undefined }),
