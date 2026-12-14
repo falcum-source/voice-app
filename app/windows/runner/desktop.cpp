@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1381,14 +1382,19 @@ void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
   const std::wstring exe_path = exe;
   const std::wstring app_folder = exe_path.substr(0, exe_path.find_last_of(L'\\'));
   std::wstring icon = app_folder + L"\\destinova.ico";
-  std::wstring icons_folder;
+  std::wstring icons_root, icons_folder;
+  const std::wstring exe_lower = Lower(exe_path);
   wchar_t local[MAX_PATH] = {};
-  if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
-    icons_folder = std::wstring(local) + L"\\Destinova\\app-icons";
+  const DWORD local_length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (local_length > 0 && local_length < MAX_PATH) {
+    icons_root = std::wstring(local) + L"\\Destinova\\app-icons";
+    // Stable and Test can run side by side. Keep each installation's icons out of the other's cleanup scan.
+    icons_folder = icons_root + L"\\" + std::to_wstring(std::hash<std::wstring>{}(exe_lower));
   }
   if (!ico.empty()) {
     if (icons_folder.empty()) return;
     CreateDirectoryW((std::wstring(local) + L"\\Destinova").c_str(), nullptr);
+    CreateDirectoryW(icons_root.c_str(), nullptr);
     CreateDirectoryW(icons_folder.c_str(), nullptr);
     // A new file for each colour: Windows keeps icons it has seen by their file's name. ("v2": the first ones could
     // be read by Explorer while being rewritten at sign-in, when the app starts with Windows, and it then kept a blank
@@ -1421,7 +1427,7 @@ void PutShortcutIcon(std::vector<uint8_t> ico, std::wstring name, int turn) {
     Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar", 0, &links);
     Shortcuts(roaming + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\StartMenu", 0, &links);
   }
-  const std::wstring exe_lower = Lower(exe_path), icon_lower = Lower(icon);
+  const std::wstring icon_lower = Lower(icon);
   bool changed = false;
   for (const auto& link : links) {
     IShellLinkW* shortcut = nullptr;
