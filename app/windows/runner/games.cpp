@@ -229,6 +229,33 @@ extern "C" __declspec(dllexport) BOOL destinova_hide_game_cursor_v1(HWND shared_
   return hide ? TRUE : FALSE;
 }
 
+namespace {
+
+// For SpotifyTitle: the first title of the Spotify app's that names a song.
+BOOL CALLBACK EachWindowForSpotify(HWND window, LPARAM param) {
+  if (GetWindow(window, GW_OWNER) != nullptr) return TRUE;
+  wchar_t title[512] = L"";
+  if (GetWindowTextW(window, title, static_cast<int>(std::size(title))) <= 0) return TRUE;
+  const std::wstring text = title;
+  if (text.find(L" - ") == std::wstring::npos) return TRUE;  // "Spotify", "Spotify Free": nothing playing
+  DWORD process_id = 0;
+  GetWindowThreadProcessId(window, &process_id);
+  if (process_id == 0) return TRUE;
+  const std::wstring path = Lower(ExePath(process_id));
+  const std::wstring exe = L"\\spotify.exe";
+  if (path.size() < exe.size() || path.compare(path.size() - exe.size(), exe.size(), exe) != 0) return TRUE;
+  *reinterpret_cast<std::wstring*>(param) = text;
+  return FALSE;
+}
+
+}  // namespace
+
+std::wstring SpotifyTitle() {
+  std::wstring found;
+  EnumWindows(EachWindowForSpotify, reinterpret_cast<LPARAM>(&found));
+  return found;
+}
+
 std::vector<RunningApp> RunningApps() {
   Found found{GetForegroundWindow(), GetCurrentProcessId(), {}};
   EnumWindows(EachWindow, reinterpret_cast<LPARAM>(&found));

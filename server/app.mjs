@@ -575,14 +575,32 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const refresh = spotify.open(u.spotify_token);
     if (refresh) spotifyLinked.set(u.id, { refresh, name: u.spotify_name, show: u.show_spotify !== 0, at: 0, fails: 0, notBefore: 0, playing: null });
   }
-  // What [userId] is listening to, for others: { title, artist, album, image, url, started, duration, kind }. A
-  // title, artist or album with swearing or slurs in it is left out (the rest still shows).
+  // What the Spotify app on someone's computer is playing, as their Windows app read it from its window ("Artist -
+  // Song"; PUT /api/me/listening): no keys or Premium needed, but no cover or progress. By user id: { title, artist,
+  // started, at }; kept only in memory, and over when the app stops saying it (LISTEN_MS).
+  const desktopListening = new Map();
+  const LISTEN_MS = 3 * 60e3;
+  // Whether [userId] shows what they listen to (their choice, on unless turned off).
+  const showsSpotifyFor = userId => spotifyLinked.get(userId)?.show ?? q.showsSpotify.get(userId)?.on_ !== 0;
+  // What [userId] is listening to, for others: { title, artist, album, image, url, started, duration, kind }: their
+  // linked account's (see below) when it says, else their Spotify app's. A title, artist or album with swearing or
+  // slurs in it is left out (the rest still shows).
   const listeningOf = (userId, chosen) => {
     const linkedSpotify = spotifyLinked.get(userId);
-    const playing = linkedSpotify?.show && linkedSpotify.playing;
+    let playing = linkedSpotify?.show && linkedSpotify.playing;
+    const fromApp = desktopListening.get(userId);
+    if (!playing && fromApp && now() - fromApp.at <= LISTEN_MS) {
+      playing = { kind: 'track', title: fromApp.title, ...(fromApp.artist && { artist: fromApp.artist }), started: fromApp.started,
+        url: `https://open.spotify.com/search/${encodeURIComponent([fromApp.title, fromApp.artist].filter(Boolean).join(' '))}` };
+    }
     if (!playing || statusOf(userId, chosen) === 'offline') return null;
     const { id: _id, ...shown } = playing;
-    for (const field of ['title', 'artist', 'album']) if (shown[field] && hasProfanity(shown[field])) delete shown[field];
+    for (const field of ['title', 'artist', 'album']) {
+      if (shown[field] && hasProfanity(shown[field])) {
+        delete shown[field];
+        if (shown.url?.startsWith('https://open.spotify.com/search/')) delete shown.url; // it has the words in it
+      }
+    }
     return { on: 'spotify', ...shown };
   };
   // Unlinks [userId]'s Spotify (they asked, or Spotify no longer lets us in: they took the permission back).
@@ -651,7 +669,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // can get into, `live` while a channel they linked is live, `listening` while their Spotify plays; apps from
   // before ignore them. [chosen]: their chosen status, when the caller has it (otherwise read).
   const withActivity = (userId, chosen, viewerId) => {
-    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId) && !spotifyLinked.get(userId)?.playing) return {};
+    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId) && !spotifyLinked.get(userId)?.playing
+      && !desktopListening.has(userId)) return {};
     const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
     const listening = listeningOf(userId, status);
@@ -696,12 +715,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
-        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId);
+        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId); desktopListening.delete(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
         presenceChanged(userId);
       }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
+    }
+    // Songs their app stopped saying: over too.
+    for (const [userId, music] of desktopListening) {
+      if (now() - music.at > LISTEN_MS) { desktopListening.delete(userId); presenceChanged(userId); }
     }
     // Streams their app stopped saying: over, and the people who see them told.
     for (const [userId, live] of streams) {
@@ -1688,6 +1711,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
       spotifyLinked.delete(req.user.id);
+      desktopListening.delete(req.user.id);
     });
     forgetName(currentName);
     growth.removed(req.user.id);
@@ -1862,7 +1886,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const linkedSpotify = spotifyLinked.get(userId);
     const listening = linkedSpotify && listeningOf(userId, status);
     return { ready: spotify.ready, linked: Boolean(linkedSpotify), ...(linkedSpotify?.name && { name: linkedSpotify.name }),
-      show: linkedSpotify?.show ?? q.showsSpotify.get(userId)?.on_ !== 0, ...(listening && { listening }) };
+      show: showsSpotifyFor(userId), ...(listening && { listening }) };
   };
   app.get('/api/me/spotify', auth, route(req => mySpotify(req.user.id, req.user.status)));
   // Linking: the app opens { url } in the browser; Spotify sends it back to /spotify-auth with [state], which says
@@ -1909,6 +1933,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       return page('Spotify wasn’t linked', 'Spotify didn’t answer as expected. Go back to Destinova and try again.');
     }
   });
+  // What the Spotify app on your computer is playing: { window: its window's title, "Artist - Song" }, or {} when
+  // nothing is (the Windows app reads it every few seconds, and says it again every minute while it lasts). Kept only
+  // while you show what you listen to (`show` below).
+  app.put('/api/me/listening', auth, limiter(240, 600e3, req => req.user.id), route(req => {
+    const text = String(req.body?.window ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const at = text.indexOf(' - ');
+    const before = desktopListening.get(req.user.id);
+    if (at <= 0 || [...text].length > 300 || !showsSpotifyFor(req.user.id)) {
+      if (desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+      return { listening: null };
+    }
+    const cut = (t, max) => { const c = [...t.trim()]; return c.length > max ? c.slice(0, max - 1).join('') + '…' : c.join(''); };
+    const artist = cut(text.slice(0, at), 120), title = cut(text.slice(at + 3), 120);
+    if (!title) {
+      if (desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+      return { listening: null };
+    }
+    const same = before?.title === title && before?.artist === artist && now() - before.at <= LISTEN_MS;
+    desktopListening.set(req.user.id, { title, artist, started: same ? before.started : now(), at: now() });
+    if (!same) presenceChanged(req.user.id);
+    return { listening: listeningOf(req.user.id, req.user.status) };
+  }));
   // { show }: whether what you play on Spotify shows to others.
   app.put('/api/me/spotify', auth, limiter(30, 600e3, req => req.user.id), route(req => {
     if (typeof req.body?.show !== 'boolean') fail(400, 'Say whether to show it.');
@@ -1920,7 +1966,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!req.body.show) linkedSpotify.playing = null;
       else linkedSpotify.at = 0; // looked at in the next few seconds
     }
-    if (was && !req.body.show) presenceChanged(req.user.id);
+    if (!req.body.show && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+    else if (was && !req.body.show) presenceChanged(req.user.id);
     return mySpotify(req.user.id, req.user.status);
   }));
   app.delete('/api/me/spotify', auth, route(req => {

@@ -154,6 +154,59 @@ test('a linked Spotify account shows what’s playing, until it’s paused, hidd
   assert.equal(db.prepare('SELECT spotify_token FROM users WHERE id = ?').get(cool.id).spotify_token, null);
 });
 
+test('the Spotify app on a computer says what’s playing, without a linked account', async () => {
+  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  after(() => { server.closeAllConnections(); server.close(); });
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const api = async (method, path, { token, body } = {}) => {
+    const response = await fetch(at + path, {
+      method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const person = async username => {
+    const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
+    return { token: body.token, id: body.user.id, username: body.user.username };
+  };
+  const [dj, fan] = [await person('djdjdj'), await person('fanfan')];
+  await api('POST', '/api/friends', { token: dj.token, body: { username: fan.username } });
+  await api('POST', `/api/friends/${dj.id}/accept`, { token: fan.token });
+  const card = async () => (await api('GET', `/api/users/${dj.id}`, { token: fan.token })).body.user.listening;
+
+  // "Artist - Song": split at the first " - " (a song's own " - Remastered" stays in its title).
+  const said = await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'The Band - Hello - Remastered 2011' } });
+  assert.equal(said.body.listening.title, 'Hello - Remastered 2011');
+  const shown = await card();
+  assert.deepEqual({ ...shown, started: 0 }, { on: 'spotify', kind: 'track', title: 'Hello - Remastered 2011', artist: 'The Band', started: 0,
+    url: 'https://open.spotify.com/search/Hello%20-%20Remastered%202011%20The%20Band' });
+  assert.equal((await api('GET', '/api/friends', { token: fan.token })).body.friends.find(f => f.id === dj.id).listening.artist, 'The Band');
+  // The same song again keeps its start; a title that isn't a song ("Spotify Free", paused) ends it.
+  await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'The Band - Hello - Remastered 2011' } });
+  assert.equal((await card()).started, shown.started);
+  await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'Spotify Free' } });
+  assert.equal(await card(), undefined);
+  // Swearing: that part is left out, and so is the search link (it has the words in it).
+  await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'The Band - Fuck this' } });
+  assert.deepEqual(Object.keys(await card()).sort(), ['artist', 'kind', 'on', 'started']);
+  // Turned off: not shown, and not kept while it's off.
+  await api('PUT', '/api/me/spotify', { token: dj.token, body: { show: false } });
+  assert.equal(await card(), undefined);
+  assert.equal((await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'The Band - Hello' } })).body.listening, null);
+  assert.equal(await card(), undefined);
+  await api('PUT', '/api/me/spotify', { token: dj.token, body: { show: true } });
+  await api('PUT', '/api/me/listening', { token: dj.token, body: { window: 'The Band - Hello' } });
+  assert.equal((await card()).title, 'Hello');
+  // Showing as offline: hidden. {}: over.
+  await api('PUT', '/api/me/status', { token: dj.token, body: { status: 'offline' } });
+  assert.equal(await card(), undefined);
+  await api('PUT', '/api/me/status', { token: dj.token, body: { status: 'online' } });
+  assert.equal((await card()).title, 'Hello');
+  await api('PUT', '/api/me/listening', { token: dj.token, body: {} });
+  assert.equal(await card(), undefined);
+});
+
 test('without Spotify’s keys, linking says it isn’t set up', async () => {
   const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
