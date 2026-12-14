@@ -1,0 +1,46 @@
+# Started by hand: checks that GitHub's App Store Connect key (APPSTORE_* secrets) still signs in at Apple, and prints
+# short fingerprints of the three values (never the values) to compare with what Codemagic prints in its
+# "Check the App Store Connect key" step. Same fingerprint = same value. Runs on Linux in about 20 seconds.
+name: App Store Connect key check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fingerprints and Apple sign-in
+        env:
+          ISSUER: ${{ secrets.APPSTORE_ISSUER_ID }}
+          KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          pip install --quiet pyjwt cryptography
+          python3 - <<'PY'
+          import base64, hashlib, os, re, time, urllib.request, urllib.error, jwt
+          from cryptography.hazmat.primitives import serialization
+          issuer = os.environ["ISSUER"].strip().strip('"').strip("'").strip()
+          key_id = os.environ["KEY_ID"].strip().strip('"').strip("'").strip()
+          body = os.environ["KEY"].replace("\\n", "\n")
+          body = re.sub(r"\s+", "", re.sub(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----", "", body))
+          pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----\n"
+          priv = serialization.load_pem_private_key(pem.encode(), None)
+          pub = priv.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+          fp = lambda b: hashlib.sha256(b).hexdigest()[:12]
+          print(f"Issuer ID fingerprint: {fp(issuer.lower().encode())}")
+          print(f"Key ID fingerprint:    {fp(key_id.encode())}")
+          print(f".p8 key fingerprint:   {fp(pub)}")
+          now = int(time.time())
+          token = jwt.encode({"iss": issuer, "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}, pem,
+                             algorithm="ES256", headers={"kid": key_id, "typ": "JWT"})
+          req = urllib.request.Request("https://api.appstoreconnect.apple.com/v1/apps?limit=1",
+                                       headers={"Authorization": f"Bearer {token}"})
+          try:
+              urllib.request.urlopen(req)
+              print("Apple accepts GitHub's key")
+          except urllib.error.HTTPError as e:
+              print(f"Apple refuses GitHub's key too: {e.code} {e.read().decode()[:300]}")
+              raise SystemExit(1)
+          PY

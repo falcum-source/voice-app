@@ -92,6 +92,14 @@ workflows:
               print("App Store Connect key problems:\n- " + "\n- ".join(bad), file=sys.stderr)
               sys.exit(1)
           print(f"Key values look right (key ID ending ...{key_id[-3:]})")
+          # Short fingerprints (never the values), to compare with GitHub's "App Store Connect key check" workflow.
+          import hashlib, subprocess
+          fp = lambda b: hashlib.sha256(b).hexdigest()[:12]
+          print(f"Issuer ID fingerprint: {fp(issuer.lower().encode())}")
+          print(f"Key ID fingerprint:    {fp(key_id.encode())}")
+          if key and len(der) >= 100:
+              pub = subprocess.run(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"], capture_output=True).stdout
+              print(f".p8 key fingerprint:   {fp(pub) if pub else 'openssl could not read the key'}")
           PY
           . "$HOME/asc_now.sh"
           # Sign in once, so a wrong key stops here with a clear message rather than later.
