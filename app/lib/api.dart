@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'guess.dart';
 import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'pictures.dart';
@@ -3482,6 +3483,24 @@ class Api {
     (await _send('PUT', '/api/tickets/$ticketId/vote', {'vote': vote}))['ticket'] as Map<String, dynamic>,
   );
   Future<void> deleteTicket(String ticketId) => _send('DELETE', '/api/tickets/$ticketId');
+
+  // ---------- Guess-the-rank channels (gameplay clips with a hidden rank; guess.dart) ----------
+  Future<GuessList> guessClips(String channelId) async =>
+      GuessList.fromJson(await _send('GET', '/api/channels/$channelId/guess'));
+  Future<GuessClip> postGuessClip(String channelId, {required String videoId, required int rank, String note = ''}) async =>
+      GuessClip.fromJson(
+        (await _send('POST', '/api/channels/$channelId/guess', {'videoId': videoId, 'rank': rank, 'note': note}))['clip']
+            as Map<String, dynamic>,
+      );
+  Future<GuessClip> guessRank(String clipId, int rank) async => GuessClip.fromJson(
+    (await _send('PUT', '/api/guess-clips/$clipId/guess', {'rank': rank}))['clip'] as Map<String, dynamic>,
+  );
+  Future<void> deleteGuessClip(String clipId) => _send('DELETE', '/api/guess-clips/$clipId');
+  Future<GuessSettings> setGuessSettings(String channelId, {List<String>? ranks, String? intro}) async =>
+      GuessSettings.fromJson(
+        (await _send('PUT', '/api/channels/$channelId/guess-settings', {'ranks': ?ranks, 'intro': ?intro}))['settings']
+            as Map<String, dynamic>?,
+      );
 
   /// Whether you get a notification for each update posted in an updates channel.
   Future<void> followUpdates(String channelId, bool follow) =>

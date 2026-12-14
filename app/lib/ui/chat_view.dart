@@ -62,6 +62,7 @@ import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
 import 'theme.dart';
+import 'guess_view.dart';
 import 'tickets_view.dart';
 import 'media_download.dart';
 import 'picture_full.dart';
@@ -2864,8 +2865,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           // An updates channel, the first time: whether to get a notification for each update.
           if (_updatesChannel?.follow == null && _updatesChannel != null)
             _FollowUpdatesBar(widget.state, _updatesChannel!),
+          // A guess-the-rank channel shows its clips as a game (guess_view.dart).
+          if (_isGuess)
+            Expanded(child: GuessView(widget.state, chat, key: ValueKey('guess:${chat.channelId}')))
           // A tickets channel shows its tickets instead of messages (tickets_view.dart).
-          if (_isTickets)
+          else if (_isTickets)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
           else ...[
             Expanded(
@@ -2973,8 +2977,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
       : null;
 
+  /// A channel that holds something else than messages: tickets, or guess-the-rank clips.
   bool get _isTickets =>
-      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'tickets') == true;
+      chat.isServer &&
+      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess')) ==
+          true;
+
+  bool get _isGuess =>
+      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'guess') == true;
 
   Widget _history(ChatMessage? firstUnread) {
     final timeline = _messageList(firstUnread);
