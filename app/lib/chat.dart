@@ -59,6 +59,10 @@ class ChannelChat extends ChangeNotifier {
   final String myId;
   final String myName;
 
+  /// Messages translated with "Translate" while this chat is open, by message id: the text that was translated (an edit
+  /// makes it stale) and its translation, null while it's on its way.
+  final translations = ValueNotifier<Map<String, (String, MessageTranslation?)>>(const {});
+
   List<ChatMessage> messages = [];
   List<ReadMark> reads = [];
   // Typing alone should never rebuild media players, messages or the composer.

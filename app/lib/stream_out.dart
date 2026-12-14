@@ -200,6 +200,30 @@ class StreamOut extends ChangeNotifier {
 
   Future<bool> saveReplay() async => await _channel.invokeMethod<bool>('saveReplay') ?? false;
 
+  /// Android: the floating clip button over your game while the replay buffer runs (ClipBubble.kt). It needs
+  /// "Display over other apps"; [bubbleAllowed] is whether Android gave it.
+  bool clipBubble = false;
+  bool bubbleAllowed = false;
+
+  /// Whether Android lets the button show; with [ask], opens Android's page to allow it when it doesn't.
+  Future<bool> checkBubble({bool ask = false}) async {
+    if (!isAndroid) return false;
+    final allowed = await _channel.invokeMethod<bool>('bubbleAllowed', ask) ?? false;
+    if (allowed != bubbleAllowed) {
+      bubbleAllowed = allowed;
+      notifyListeners();
+    }
+    return allowed;
+  }
+
+  Future<void> setClipBubble(bool value) async {
+    clipBubble = value;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool('streamOut.clipBubble', value);
+    if (value) await checkBubble(ask: true);
+    if (isAndroid && on && replayEnabled) await _channel.invokeMethod<bool>('bubble', value);
+  }
+
   Future<void> refreshExport() async {
     if (!isIOS) return;
     final value = await _channel.invokeMethod<String>('replayExport');
@@ -227,6 +251,8 @@ class StreamOut extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final seconds = prefs.getInt('streamOut.replaySeconds');
     if (seconds != null && lengths.contains(seconds)) replaySeconds = seconds;
+    clipBubble = prefs.getBool('streamOut.clipBubble') ?? false;
+    if (clipBubble) unawaited(checkBubble());
     site = StreamSite.values.asNameMap()[prefs.getString(_siteKey)] ?? StreamSite.twitch;
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
     mic = prefs.getBool(_micKey) ?? true;
@@ -437,6 +463,7 @@ class StreamOut extends ChangeNotifier {
           if (secondBadge != null) 'verticalBadgeRect': secondBadge.rect,
         },
         'fullRecording': fullRecording,
+        if (isAndroid) 'clipBubble': clipBubble && replayEnabled,
         if (isIOS) 'savePhotos': savePhotos,
         // Out of voice your voice comes from the sheet's own microphone button.
         if (isIOS) 'micButton': mic && !inVoice,
