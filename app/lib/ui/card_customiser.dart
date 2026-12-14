@@ -46,9 +46,12 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
+    // On a phone the four buttons don't fit side by side in the dialog's own action bar, which then stacks them and
+    // pushes the choices off the bottom: they're one row of their own here, more compact on a narrow screen.
+    final narrow = width < 520;
     return AlertDialog(
       title: const Text('Customise your card'),
-      contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
       content: SizedBox(
         width: (width - 96).clamp(240, 520).toDouble(),
         child: Column(
@@ -70,7 +73,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 for (final (i, name) in _steps.indexed)
                   ButtonSegment(
                     value: i,
-                    label: Text('${i + 1}. $name', overflow: TextOverflow.ellipsis),
+                    label: Text(narrow ? name : '${i + 1}. $name', overflow: TextOverflow.ellipsis),
                   ),
               ],
               selected: {step},
@@ -91,25 +94,65 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 ),
               ),
             ),
+            const SizedBox(height: 8),
+            _buttons(narrow),
           ],
         ),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        if (step > 0) TextButton(onPressed: () => setState(() => step--), child: const Text('Back')),
-        if (step < 2) OutlinedButton(onPressed: () => setState(() => step++), child: const Text('Next')),
-        // A locked part (see the shop) can be tried here, but not saved.
-        if (shopAllows(_shop, parts.id))
-          FilledButton(onPressed: () => Navigator.pop(context, (parts.id,)), child: const Text('Save'))
-        else
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.pop(context);
-              openShop(widget.shopContext);
-            },
-            icon: const Icon(Icons.lock_outline_rounded, size: 18),
-            label: const Text('Get it in the shop'),
+    );
+  }
+
+  /// Cancel on the left; Back, Next and Save (or the shop, for a locked part) on the right, always in one row.
+  Widget _buttons(bool narrow) {
+    final compact = narrow
+        ? const ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+          )
+        : null;
+    final right = [
+      if (step > 0)
+        narrow
+            ? IconButton(
+                tooltip: 'Back',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => step--),
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            : TextButton(onPressed: () => setState(() => step--), child: const Text('Back')),
+      if (step < 2) ...[
+        const SizedBox(width: 6),
+        OutlinedButton(style: compact, onPressed: () => setState(() => step++), child: const Text('Next')),
+      ],
+      const SizedBox(width: 6),
+      // A locked part (see the shop) can be tried here, but not saved.
+      if (shopAllows(_shop, parts.id))
+        FilledButton(style: compact, onPressed: () => Navigator.pop(context, (parts.id,)), child: const Text('Save'))
+      else
+        FilledButton.icon(
+          style: compact,
+          onPressed: () {
+            Navigator.pop(context);
+            openShop(widget.shopContext);
+          },
+          icon: const Icon(Icons.lock_outline_rounded, size: 18),
+          label: Text(narrow ? 'Shop' : 'Get it in the shop'),
+        ),
+    ];
+    return Row(
+      children: [
+        TextButton(style: compact, onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        const SizedBox(width: 4),
+        // Shrinks rather than overflowing on the narrowest phones (or with large text).
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(mainAxisSize: MainAxisSize.min, children: right),
+            ),
           ),
+        ),
       ],
     );
   }
