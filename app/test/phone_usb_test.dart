@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/phone_usb.dart';
+import 'package:destinova/phone_usb.dart';
 
 void main() {
   test('opening settings never installs and existing support skips setup', () async {
