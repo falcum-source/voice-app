@@ -18,7 +18,7 @@ env:
 
 jobs:
   ios:
-    runs-on: macos-latest # as build.yml's iPhone build
+    runs-on: macos-15-intel # compile check while arm64 runners are unavailable
     timeout-minutes: 90
     defaults: { run: { working-directory: app } }
     steps:
