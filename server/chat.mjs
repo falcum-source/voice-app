@@ -296,6 +296,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     recentSends: db.prepare(`SELECT created_at FROM messages
       WHERE channel_id = ? AND user_id = ? AND created_at > ? AND kind IS NULL
       ORDER BY created_at DESC LIMIT ?`),
+    // Someone's newest messages anywhere, newest first (messages_by_user; no time filter, so the scan stops at the limit).
+    recentSendsAnywhere: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND kind IS NULL
+      ORDER BY seq DESC LIMIT ?`),
     lastSent: db.prepare(`SELECT created_at FROM messages WHERE user_id = ? AND channel_id = ? AND kind IS NULL
       ORDER BY seq DESC LIMIT 1`),
     blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
@@ -406,6 +409,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // High-volume test fixtures can override the existing messagesPer10s option.
   const burst = messagesPer10s ?? 6;
   const minute = messagesPer10s == null ? 20 : messagesPer10s * 6;
+  const everyBurst = burst * 2;
+  const everyMinute = minute * 2;
   function checkSendRate(channelId, userId) {
     const time = now();
     const sends = q.recentSends.all(channelId, userId, time - 60000, minute);
@@ -414,6 +419,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       sends.length >= minute ? sends[minute - 1].created_at + 60000 - time : 0,
     );
     if (wait > 0) fail(429, `Too many messages. Try again in ${waitWords(wait)}.`, { retryAfter: Math.ceil(wait / 1000) });
+    // And one budget for the account over every conversation, so a script can't get around the limit above by
+    // spreading its messages over many channels: more than anyone types, even chatting in several places at once.
+    const all = q.recentSendsAnywhere.all(userId, everyMinute).map(m => m.created_at).filter(at => at > time - 60000);
+    const waitAll = Math.max(
+      all.length >= everyBurst && all[everyBurst - 1] > time - 10000 ? all[everyBurst - 1] + 10000 - time : 0,
+      all.length >= everyMinute ? all[everyMinute - 1] + 60000 - time : 0,
+    );
+    if (waitAll > 0) fail(429, `Too many messages. Try again in ${waitWords(waitAll)}.`, { retryAfter: Math.ceil(waitAll / 1000) });
   }
   /// Refuses a message sent too soon in a slow-mode channel. The words say how long is left, so apps from before slow
   /// mode (which only show the error) still make sense of it.
