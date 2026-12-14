@@ -61,7 +61,7 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     LEFT JOIN users handler ON handler.id = r.resolved_by`;
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
-  mediaDir = null, evidenceDir = null }) {
+  mediaDir = null, evidenceDir = null, canSee = () => true }) {
   const q = {
     insert: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at, message_id,
       channel_id, content, evidence, evidence_type, source, category, target_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -383,6 +383,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     // what the reporter's app showed }), saying why: { category (one of REPORT_CATEGORIES), details (needed for
     // "other") }, or from older apps just { reason }. A picture in an encrypted message goes up after, to
     // /api/reports/:id/picture, and the reporter's screenshots to /api/reports/:id/screenshots.
+    const childHides = new Map(); // reporter → { day, n }: messages their reports hid at once today
     app.post('/api/reports', auth, limiter(20, 3600e3, req => req.user.id), route(async req => {
       let category = null;
       let reason;
@@ -401,7 +402,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       let target;
       if (req.body.messageId) {
         message = q.message.get(String(req.body.messageId));
-        if (!message || !q.member.get(message.group_id, req.user.id)) fail(404, 'That message is gone.');
+        // Only a message you can see: being in its server isn't enough for one in a channel that's closed to you.
+        if (!message || !q.member.get(message.group_id, req.user.id) || !canSee(message.channel_id, message.group_id, req.user.id)) {
+          fail(404, 'That message is gone.');
+        }
         target = q.user.get(message.user_id);
         groupId = message.group_id;
       } else {
@@ -425,8 +429,15 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         channelId: message?.channel_id ?? null, content, evidence, evidenceType, category, notify: false });
       // A child at risk, in a message with pictures or videos: they're kept as evidence, and the message is hidden for
       // everyone now, without waiting for an admin.
+      // (A few a day from one person: more are still reported, and wait for an admin like any report, so nobody can
+      // take down a server's pictures one after another by reporting them.)
       let hidden = false;
-      if (category === 'child' && message && !message.deleted && message.picture_id) {
+      const day = Math.floor(now() / 864e5);
+      const hides = childHides.get(req.user.id);
+      const hidesToday = hides?.day === day ? hides.n : 0;
+      if (category === 'child' && message && !message.deleted && message.picture_id && hidesToday < 3) {
+        if (childHides.size > 5000) childHides.clear();
+        childHides.set(req.user.id, { day, n: hidesToday + 1 });
         await keepMedia(id, message);
         const still = q.message.get(message.id);
         if (still && !still.deleted) removeMessage(still);
