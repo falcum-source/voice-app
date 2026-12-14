@@ -271,6 +271,13 @@ class StreamOut extends ChangeNotifier {
     return '${base.replaceAll(RegExp(r'/+$'), '')}/$key';
   }
 
+  Future<void> applyScene() async {
+    final size = sizeFor(site, quality);
+    final scene = await StreamOverlay.instance.output(size.width, size.height, refresh: false);
+    if (state != 'live') throw StateError('Stream ended');
+    await _channel.invokeMethod<void>('scene', scene);
+  }
+
   /// Starts streaming: the phone asks first. Null when it started (or is waiting for the person's yes), else what to
   /// tell the person. [inVoice]: whether you're in a voice room (your voice then comes from the call).
   Future<String?> start({bool inVoice = false}) async {
@@ -301,9 +308,8 @@ class StreamOut extends ChangeNotifier {
       final target = localOnly ? StreamSite.youtube : site;
       final preset = localOnly ? StreamQuality.p1440fps60 : quality;
       final size = sizeFor(target, preset);
-      final layer = isIOS ? await StreamOverlay.instance.render(size.width, size.height) : null;
+      final scene = await StreamOverlay.instance.output(size.width, size.height);
       final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
-      final cameras = isIOS ? await StreamOverlay.instance.cameras(size.width, size.height) : const <Object>[];
       final alerts = isIOS && !localOnly ? await StreamAlerts.instance.forStream() : null;
       // Signed in with Twitch: its alerts come straight from Twitch.
       if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
@@ -331,9 +337,7 @@ class StreamOut extends ChangeNotifier {
         if (isIOS) 'clean': clean,
         // YouTube takes HEVC (the extension uses it when the phone encodes it in hardware); Twitch only H.264.
         if (isIOS) 'hevc': target == StreamSite.youtube,
-        if (layer != null) 'overlay': layer.png,
-        if (layer != null) 'overlayRect': layer.rect,
-        if (cameras.isNotEmpty) 'cameras': cameras,
+        ...scene,
         if (badge != null) 'badge': badge.png,
         if (badge != null) 'badgeRect': badge.rect,
         'alerts': ?alerts,

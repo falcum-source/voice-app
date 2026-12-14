@@ -231,15 +231,9 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       title: isIOS ? 'Streaming & replays' : 'Stream to Twitch or YouTube',
       builder: () => [
         if (isIOS) _replays(busy),
-        if (isIOS)
-          SettingsSection('Layout', [
-            const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
-            if (busy)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Text('Changes show from your next stream.', style: TextStyle(color: mutedText, fontSize: 12)),
-              ),
-          ]),
+        SettingsSection('Scenes', [
+          const Padding(padding: EdgeInsets.all(12), child: StreamLayoutPanel()),
+        ]),
         SettingsSection(out.localOnly ? 'Local capture' : 'Go live', [
           Padding(
             padding: const EdgeInsets.all(16),

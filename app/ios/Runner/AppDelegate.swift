@@ -626,6 +626,7 @@ enum StreamOutBridge {
           result("error: the shared folder is missing")
           return
         }
+        if let scene = file("stream_scene.plist") { try? FileManager.default.removeItem(at: scene) }
         map["armedAt"] = Date().timeIntervalSince1970
         map["session"] = UUID().uuidString
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
@@ -650,6 +651,19 @@ enum StreamOutBridge {
         ReplayExport.arm(map)
         showPicker(microphone: map["micButton"] as? Bool ?? false)
         result("armed")
+      case "scene":
+        // Publish camera settings and PNG together so a frame never mixes two scenes.
+        guard var map = call.arguments as? [String: Any], let target = file("stream_scene.plist") else {
+          return result(FlutterError(code: "scene", message: "Missing scene or shared folder", details: nil))
+        }
+        if let png = map["overlay"] as? FlutterStandardTypedData { map["overlay"] = png.data }
+        do {
+          try PropertyListSerialization.data(fromPropertyList: map, format: .binary, options: 0)
+            .write(to: target, options: .atomic)
+          result(nil)
+        } catch {
+          result(FlutterError(code: "scene", message: error.localizedDescription, details: nil))
+        }
       case "webAuth":
         // Signing in with Twitch (lib/twitch_sign_in.dart): iOS's sign-in sheet, closed when the page goes to an
         // address with [scheme]. Answers that address, or nil when cancelled.

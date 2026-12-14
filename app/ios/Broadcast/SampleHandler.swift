@@ -526,6 +526,9 @@ final class StreamOut: NSObject {
     private let voiceClean: Bool
     private let bitrate: Int
     private let statusFile: URL
+    private let sceneFile: URL
+    private var sceneChanged: Date?
+    private var sceneTimer: DispatchSourceTimer?
     private let levelsFile: URL
     private let statsFile: URL
     private var statsLines = 0
@@ -611,6 +614,7 @@ final class StreamOut: NSObject {
         voiceClean = clean && mic
         self.bitrate = bitrate
         statusFile = container.appendingPathComponent("stream_out_status.json")
+        sceneFile = container.appendingPathComponent("stream_scene.plist")
         levelsFile = container.appendingPathComponent("stream_levels.json")
         statsFile = container.appendingPathComponent("stream_stats.txt")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
@@ -693,6 +697,22 @@ final class StreamOut: NSObject {
         }
         timer.resume()
         self.timer = timer
+        let scenes = DispatchSource.makeTimerSource(queue: queue)
+        scenes.schedule(deadline: .now(), repeating: .milliseconds(300))
+        scenes.setEventHandler { [weak self] in self?.readScene() }
+        scenes.resume()
+        sceneTimer = scenes
+    }
+
+    private func readScene() {
+        guard !stopped,
+              let changed = (try? FileManager.default.attributesOfItem(atPath: sceneFile.path))?[.modificationDate] as? Date,
+              changed != sceneChanged,
+              let data = try? Data(contentsOf: sceneFile),
+              let map = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+        else { return }
+        sceneChanged = changed
+        picture.applyScene(map)
     }
 
     /// Stopped by the person (the app's button, or iOS's own).
@@ -726,6 +746,9 @@ final class StreamOut: NSObject {
     }
 
     private func close() {
+        sceneTimer?.cancel()
+        sceneTimer = nil
+        try? FileManager.default.removeItem(at: sceneFile)
         picture.alerts?.stop()
         picture.cameras.forEach { $0.stop() }
         timer?.cancel()
@@ -913,11 +936,12 @@ final class StreamPicture {
     private var lightUntil = 0.0
     private var filtered = 0
     private var fallbackFrames = 0
-    private let overlay: CIImage?
+    private let sceneLock = NSLock()
+    private var overlay: CIImage?
     private let badge: CIImage?
     let alerts: StreamAlerts?
     /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
-    let cameras: [StreamCamera]
+    private(set) var cameras: [StreamCamera]
     private var firstFrame: Double?
     private let black: CIImage
     // Convert tagged inputs (including P3 screens) to SDR Rec. 709 before the NV12 conversion.
@@ -972,12 +996,43 @@ final class StreamPicture {
         pressure.resume()
     }
 
+    // Called on the stream queue, like camera stats and shutdown. ReplayKit draws on another thread.
+    func applyScene(_ map: [String: Any]) {
+        var next: CIImage?
+        if let png = map["overlay"] as? Data {
+            guard let r = map["overlayRect"] as? [NSNumber], r.count == 4,
+                  let image = CIImage(data: png) else { return }
+            next = Self.place(image, rect: CGRect(x: r[0].doubleValue, y: r[1].doubleValue,
+                                                  width: r[2].doubleValue, height: r[3].doubleValue), height: size.height)
+        }
+        var previous = cameras
+        var added = [StreamCamera]()
+        let updated = (map["cameras"] as? [[String: Any]] ?? []).compactMap { config -> StreamCamera? in
+            if let index = previous.firstIndex(where: { $0.config.isEqual(to: config) }) {
+                return previous.remove(at: index)
+            }
+            guard let camera = StreamCamera(config: config, streamHeight: size.height) else { return nil }
+            added.append(camera)
+            return camera
+        }
+        sceneLock.lock()
+        overlay = next
+        cameras = updated
+        sceneLock.unlock()
+        previous.forEach { $0.stop() }
+        added.forEach { $0.start() }
+    }
+
     /// A picture the app drew, put in its place ([layer]: the file, and where it goes in pixels from the top left).
     private static func load(_ layer: (URL, CGRect)?, height: CGFloat) -> CIImage? {
         guard let layer = layer, layer.1.width > 0, layer.1.height > 0,
               let image = CIImage(contentsOf: layer.0),
               image.extent.width > 0, image.extent.height > 0 else { return nil }
-        let e = image.extent, rect = layer.1
+        return place(image, rect: layer.1, height: height)
+    }
+
+    private static func place(_ image: CIImage, rect: CGRect, height: CGFloat) -> CIImage {
+        let e = image.extent
         // Core Image counts from the bottom left.
         return image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
             .concatenating(CGAffineTransform(scaleX: rect.width / e.width, y: rect.height / e.height))
@@ -1192,10 +1247,13 @@ final class StreamPicture {
         let scaled = image.extent
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = covers ? image.cropped(to: CGRect(origin: .zero, size: size)) : image.composited(over: black)
-        for camera in cameras {
+        sceneLock.lock()
+        let currentCameras = cameras, currentOverlay = overlay
+        sceneLock.unlock()
+        for camera in currentCameras {
             if let live = camera.layer(context: context) { picture = live.composited(over: picture) }
         }
-        if let overlay = overlay { picture = overlay.composited(over: picture) }
+        if let overlay = currentOverlay { picture = overlay.composited(over: picture) }
         let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
@@ -1240,6 +1298,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
     }()
 
+    let config: NSDictionary
     private let streamID: String
     private let phrase: String? // password + salt, for the encrypted messages
     private let rect: CGRect // in Core Image's coordinates (from the bottom left)
@@ -1280,6 +1339,7 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     init?(config: [String: Any], streamHeight: CGFloat) {
         guard let view = config["view"] as? String, !view.isEmpty,
               let r = config["rect"] as? [NSNumber], r.count == 4, r[2].doubleValue > 0, r[3].doubleValue > 0 else { return nil }
+        self.config = config as NSDictionary
         let password = config["password"] as? String ?? ""
         let salt = "vdo.ninja"
         if password.isEmpty {

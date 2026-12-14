@@ -37,6 +37,7 @@ import io.flutter.plugin.common.MethodChannel
 /// projection at a time; the Dart side keeps them apart).
 class StreamService : Service(), ConnectChecker {
     private var stream: RtmpStream? = null
+    private var scene: StreamScene? = null
     private var projection: MediaProjection? = null
     private var adapter: BitrateAdapter? = null
     private var connected = false
@@ -95,12 +96,16 @@ class StreamService : Service(), ConnectChecker {
         connected = false
         send(mapOf("state" to "connecting"))
         s.startStream(settings.url)
+        scene = StreamScene(this, s.getGlInterface(), settings.width, settings.height)
+        scene?.applyScene(settings.layers)
     }
 
     /// Stops streaming. [error]: why, for the app to show (null when you stopped it).
     private fun finish(error: String?, quiet: Boolean = false) {
         if (stopping) return
         stopping = true
+        scene?.close()
+        scene = null
         val s = stream
         stream = null
         try {
@@ -215,7 +220,7 @@ class StreamService : Service(), ConnectChecker {
     }
 
     private class Settings(
-        val url: String, val where: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int,
+        val url: String, val where: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int, val layers: StreamScene.Layers,
     )
 
     companion object {
@@ -250,6 +255,7 @@ class StreamService : Service(), ConnectChecker {
                             "start" -> {
                                 if (service != null || waiting != null) return@setMethodCallHandler result.success("busy")
                                 pending = Settings(
+                                    layers = StreamScene.Layers(call),
                                     url = call.argument<String>("url")!!,
                                     where = call.argument<String>("where") ?: "the stream",
                                     width = call.argument<Int>("width") ?: 1280,
@@ -261,6 +267,11 @@ class StreamService : Service(), ConnectChecker {
                                 waiting = result
                                 val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                                 activity.startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CODE)
+                            }
+                            "scene" -> {
+                                val scene = checkNotNull(service?.scene) { "Stream ended" }
+                                scene.applyScene(StreamScene.Layers(call))
+                                result.success(null)
                             }
                             "stop" -> {
                                 service?.finish(null)
