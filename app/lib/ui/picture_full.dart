@@ -1,7 +1,7 @@
 // A picture (or GIF) shown big, over everything: from a chat, a GIF or picture link in a chat, or a ticket. Right-click
 // it (or press and hold on a phone) for a menu to save or copy it, and the link's address when it came from one.
 // Several pictures sent together go one to the next there (arrows, arrow keys, or a sideways swipe).
-// Left-click it to zoom in there, and again to zoom out.
+// Left-click it (double-tap it on a phone) to zoom in there, and again to zoom out.
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -27,8 +27,8 @@ class PictureFullItem {
   final String? pictureId;
 }
 
-/// The picture over everything, as big as fits; pinch or scroll to zoom, or (with a mouse) click it to zoom in there
-/// and click again to zoom out. Tap outside it, or ✕, to close; on a touch
+/// The picture over everything, as big as fits; pinch or scroll to zoom, or click it with a mouse (double-tap it with
+/// a finger) to zoom in there, and again to zoom out. Tap outside it, or ✕, to close; on a touch
 /// screen, swiping it away in any direction (while not zoomed in) closes it too. The buttons
 /// (and the right-click menu) save it (on a phone, into its photos) and copy it. A GIF sent in a chat ([api] and
 /// [pictureId] given) or a GIF's [link] also has a star, to favourite it (phones have no hover star); a [link] also
@@ -470,7 +470,8 @@ class _SwipeToCloseState extends State<_SwipeToClose> with SingleTickerProviderS
 }
 
 /// The picture, zoomable. A mouse click on it zooms in to 2.5x at that spot; a click while zoomed (anywhere) zooms
-/// back out. A tap with a finger, or a click beside the picture when not zoomed, closes it ([onClose]).
+/// back out. A finger's double tap on it does the same (so it doesn't close and reopen it). A single tap with a
+/// finger, or a click beside the picture when not zoomed, closes it ([onClose]).
 class _ZoomablePicture extends StatefulWidget {
   const _ZoomablePicture({required this.bytes, required this.controller, required this.onClose});
   final Uint8List bytes;
@@ -490,6 +491,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
   Matrix4Tween _tween = Matrix4Tween();
 
   final _image = GlobalKey();
+  Offset? _doubleTapAt;
 
   bool get _zoomed => widget.controller.value.getMaxScaleOnAxis() > 1.01;
 
@@ -563,15 +565,37 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
         minScale: 1,
         maxScale: 5,
         child: Center(
-          child: GestureDetector(
-            onTapUp: (d) {
-              if (d.kind != PointerDeviceKind.mouse) {
-                _zoomed ? _zoomOut() : widget.onClose();
-              } else if (_zoomed) {
-                _zoomOut();
-              } else {
-                _zoomIn(d.globalPosition);
-              }
+          child: RawGestureDetector(
+            gestures: {
+              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                TapGestureRecognizer.new,
+                (r) => r.onTapUp = (d) {
+                  if (d.kind != PointerDeviceKind.mouse) {
+                    _zoomed ? _zoomOut() : widget.onClose();
+                  } else if (_zoomed) {
+                    _zoomOut();
+                  } else {
+                    _zoomIn(d.globalPosition);
+                  }
+                },
+              ),
+              // A finger's double tap zooms in there (and out again), like a photo viewer. Touch only, so a mouse
+              // click still zooms at once instead of waiting to see if a second click follows.
+              DoubleTapGestureRecognizer: GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+                () => DoubleTapGestureRecognizer(
+                  supportedDevices: {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus},
+                ),
+                (r) => r
+                  ..onDoubleTapDown = ((d) => _doubleTapAt = d.globalPosition)
+                  ..onDoubleTap = () {
+                    final at = _doubleTapAt;
+                    if (_zoomed || at == null) {
+                      _zoomOut();
+                    } else {
+                      _zoomIn(at);
+                    }
+                  },
+              ),
             },
             child: ListenableBuilder(
               listenable: widget.controller,

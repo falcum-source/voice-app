@@ -128,10 +128,33 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     _pausedInForeground = false;
   }
 
+  // An encrypted video can't stream: it's downloaded whole before it plays. So one that stays in sight a moment is
+  // downloaded ahead (up to [_aheadBytes]; bigger ones wait for a tap), and plays at once when it's tapped.
+  static const _aheadBytes = 60 << 20;
+
+  void _downloadAhead() {
+    final sent = widget.sent, api = widget.api;
+    if (sent == null || sent.enc == null) return;
+    Timer(const Duration(milliseconds: 800), () async {
+      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && player == null;
+      if (!same() || await hasKeptVideo(sent.id)) return;
+      final bytes = await api.videoBytes(sent.id);
+      if (bytes == null || bytes > _aheadBytes || !same()) return;
+      prefetchVideo(sent.id, () => api.picture(sent));
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _downloadAhead();
+  }
+
   @override
   void didUpdateWidget(ChatVideo old) {
     super.didUpdateWidget(old);
     if (old.sent?.id != widget.sent?.id || old.api != widget.api) {
+      _downloadAhead();
       _release();
       _resumeAt = Duration.zero;
       loading = false;
@@ -239,9 +262,16 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   Widget build(BuildContext context) {
     super.build(context);
     final outgoing = widget.message?.outgoing, sent = widget.sent;
-    final width = (outgoing?.width ?? sent?.width ?? 16).toDouble();
-    final height = (outgoing?.height ?? sent?.height ?? 9).toDouble();
     final player = this.player;
+    // Once it plays, the player's own size (turned the way it's shown) wins: the size from the header can be missing
+    // (then it's taken as wide), which put tall videos such as iPhone screen recordings in a wide box.
+    final played = player != null && player.value.isInitialized ? player.value.size : Size.zero;
+    final width = played.width > 0 && played.height > 0
+        ? played.width
+        : (outgoing?.width ?? sent?.width ?? 16).toDouble();
+    final height = played.width > 0 && played.height > 0
+        ? played.height
+        : (outgoing?.height ?? sent?.height ?? 9).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
         final most = math.min(constraints.maxWidth, 400.0);

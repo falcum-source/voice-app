@@ -3604,6 +3604,23 @@ class Api {
     }
   }
 
+  /// How many bytes a sent video is, from a one-byte request (null when the server doesn't say, or on a network that
+  /// cuts connections, where nothing is downloaded ahead).
+  Future<int?> videoBytes(String id) async {
+    if (kIsWeb || await _inPieces) return null;
+    try {
+      final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
+        ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
+      final response = await http.Response.fromStream(
+        await _pictureClient.send(request).timeout(const Duration(seconds: 15)),
+      );
+      final total = RegExp(r'/(\d+)$').firstMatch(response.headers['content-range'] ?? '')?.group(1);
+      return response.statusCode == 206 && total != null ? int.parse(total) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// A file's or voice message's bytes, opened when they're encrypted (null when it's gone or can't be opened).
   Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async {
     final bytes = await _bytes('GET', '/api/pictures/$id', timeout: const Duration(minutes: 10));
