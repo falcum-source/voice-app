@@ -614,7 +614,7 @@ class VoiceSettings extends StatelessWidget {
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
               ),
-              if (Desktop.available)
+              if (Desktop.available && isTestApp)
                 AppSwitchTile(
                   secondary: const Icon(Icons.tune_rounded),
                   title: const Text('Sharpen shared screens'),

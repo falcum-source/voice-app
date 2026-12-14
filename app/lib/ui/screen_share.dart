@@ -492,7 +492,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
                       ),
                     ),
                   ),
-                  if (Desktop.available)
+                  if (Desktop.available && isTestApp)
                     Expanded(
                       child: CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
