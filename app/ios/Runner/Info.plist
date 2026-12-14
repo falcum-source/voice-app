@@ -8,12 +8,10 @@
 	<string>Destinova lets you choose a picture from your photos for your profile.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Destinova saves the pictures and videos you choose to save from chats into your photos.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Destinova uses the camera only if you choose to take a picture or turn on video.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Destinova uses the microphone so your friends can hear you in voice rooms and voice messages.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Destinova uses the camera when you turn it on in a call, so your friends can see you.</string>
+	<string>Destinova uses the camera when you take a picture to send, or turn it on in a call so your friends can see you.</string>
 	<key>RTCAppGroupIdentifier</key>
 	<string>group.com.destinovacall.app</string>
 	<key>RTCScreenSharingExtension</key>

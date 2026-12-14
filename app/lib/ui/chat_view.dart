@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pasteboard/pasteboard.dart';
+import 'package:permission_handler/permission_handler.dart' show Permission, PermissionActions, PermissionStatusGetters;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../desktop.dart';
@@ -1308,6 +1309,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             value: 'pictures',
             child: ListTile(leading: Icon(Icons.photo_library_outlined), title: Text('Pictures and videos')),
           ),
+          // Phones (the apps and phone browsers) can take one with the camera; computers have no camera picker.
+          if (_touchDevice)
+            const PopupMenuItem(
+              value: 'camera',
+              child: ListTile(leading: Icon(Icons.photo_camera_outlined), title: Text('Take a picture')),
+            ),
           const PopupMenuItem(
             value: 'file',
             child: ListTile(leading: Icon(Icons.attach_file), title: Text('File')),
@@ -1340,6 +1347,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (choice == 'gif') return _sendGif();
     if (choice == 'pictures') await _pickPictures();
+    if (choice == 'camera') await _takePicture();
     if (choice == 'file') await _pickFiles();
     if (choice == 'poll' && mounted) await showPollDialog(context, chat);
   }
@@ -1450,6 +1458,27 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (files.isEmpty || !mounted) return;
     await _addPictures([for (final file in files) () => _read(file)], 0);
+  }
+
+  /// The camera: one picture, added to the message like a picked one.
+  Future<void> _takePicture() async {
+    if (attached.length >= _maxAttached) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
+    // Android refuses the camera to an app that lists the camera permission (for calls) but hasn't been given it.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && !(await Permission.camera.request()).isGranted) {
+      if (mounted) showError(context, 'Couldn’t open the camera. Check that $appName is allowed to use it.');
+      return;
+    }
+    if (!mounted) return;
+    XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
+    } catch (e) {
+      if (mounted) showError(context, 'Couldn’t open the camera. Check that $appName is allowed to use it.');
+      return;
+    }
+    if (file == null || !mounted) return;
+    final taken = file;
+    await _addPictures([() => _read(taken)], 0);
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
