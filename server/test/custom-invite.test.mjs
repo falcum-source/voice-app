@@ -38,6 +38,17 @@ test('only admins set a custom invite link, and it works like any other', async 
   assert.equal((await api('POST', `/api/groups/${hers.id}/invite`, { token: ana.token, body: { code: 'hers' } })).status, 403);
   assert.equal((await api('POST', `/api/groups/${hers.id}/invite`, { token: ana.token })).status, 200);
 
+  // A site admin can help another owner after joining, without gaining other management rights.
+  const path = `/api/groups/${hers.id}/invite`;
+  const custom = { token: boss.token, body: { code: 'her-server' } };
+  assert.equal((await api('POST', path, custom)).status, 404);
+  const original = (await api('POST', path, { token: ana.token })).body.inviteCode;
+  assert.equal((await api('POST', '/api/groups/join', { token: boss.token, body: { code: original } })).status, 200);
+  assert.equal((await api('POST', path, { token: boss.token })).status, 403);
+  assert.equal((await api('POST', path, custom)).body.inviteCode, 'HERSERVER');
+  assert.equal((await api('GET', '/api/invites/herserver', { token: ben.token })).body.invite.groupId, hers.id);
+  assert.equal((await api('GET', `/api/invites/${original}`, { token: ben.token })).status, 404);
+
   // Too short, then a good one (any case, dashes dropped).
   assert.equal((await api('POST', `/api/groups/${mine.id}/invite`, { token: boss.token, body: { code: 'ab' } })).status, 400);
   const set = await api('POST', `/api/groups/${mine.id}/invite`, { token: boss.token, body: { code: 'my-server' } });

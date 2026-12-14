@@ -3492,7 +3492,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               },
               child: const Text('New link (old one stops working)'),
             ),
-          if (state.admin && group.can(ServerPermission.manageServer))
+          if (state.admin)
             TextButton(
               onPressed: () async {
                 final typed = await askText(

@@ -2470,9 +2470,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.post('/api/groups/:groupId/invite', auth, route(req => {
-    const group = allowedGroup(req, 'manage_server');
-    // { code }: a custom link (destinovacall.com/invite/MYSERVER) instead of a random one. Site admins only for now.
+    // Site admins can set custom links in servers they've joined without a management role.
     if (req.body?.code != null) {
+      const group = memberGroup(req);
       if (!moderation.isAdmin(req.user)) fail(403, 'Custom invite links are for admins only for now.');
       const code = codeOf(req.body.code);
       if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
@@ -2484,6 +2484,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       groupChanged(group.id);
       return { inviteCode: code };
     }
+    const group = allowedGroup(req, 'manage_server');
     const code = inviteCode();
     q.setInvite.run(code, group.id);
     return { inviteCode: code };
