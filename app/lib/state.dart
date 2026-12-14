@@ -413,10 +413,15 @@ class AppState extends ChangeNotifier {
   /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
   ShopInfo? shop;
 
+  /// A member (bought or given by an admin): no "Powered by Destinova" on what they stream and record (stream_out.dart).
+  bool noWatermark = false;
+
   /// Loads the shop again (after signing in, and when it's opened).
   Future<void> loadShop() async {
     try {
-      shop = await api.shop();
+      final json = await api.shopJson();
+      shop = ShopInfo.maybe(json);
+      noWatermark = json['noWatermark'] == true;
       notifyListeners();
     } catch (_) {}
     // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
@@ -426,6 +431,7 @@ class AppState extends ChangeNotifier {
   /// Puts in what the shop says now (after a claim, a purchase...).
   void setShop(ShopInfo? info) {
     shop = info;
+    if (info != null) noWatermark = info.noWatermark;
     notifyListeners();
   }
   List<GroupSummary> groups = [];
@@ -1048,6 +1054,7 @@ class AppState extends ChangeNotifier {
     admin = false;
     voice.setScreenAdmin(admin);
     shop = null;
+    noWatermark = false;
     _stopPolls();
     dms = [];
     closeChannel(notify: false);
