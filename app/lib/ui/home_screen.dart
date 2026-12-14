@@ -17,7 +17,7 @@ import '../main.dart';
 import '../perf_context.dart';
 import '../server_folders.dart';
 import '../state.dart';
-import '../voice.dart' show VoiceController;
+import '../voice.dart' show VoiceController, VoiceMember;
 import '../web_address.dart';
 import 'app_links.dart';
 import 'chat_view.dart';
@@ -42,6 +42,7 @@ import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
 import 'resize_edge.dart';
 import 'theme.dart';
+import 'welcome_screen.dart';
 import 'tutorial.dart';
 import 'swipe_back.dart';
 import 'voice_view.dart';
@@ -423,13 +424,7 @@ class GroupRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final rail = state.rail;
     final hold = _holdToDrag;
-    return Container(
-      width: 72,
-      color: railColor,
-      child: ListView(
-        // On a phone the rail's colour runs up under the status bar, and its icons start below it.
-        padding: EdgeInsets.only(top: 12 + MediaQuery.paddingOf(context).top, bottom: 12),
-        children: [
+    final header = <Widget>[
           // Home: Friends and DMs. Its number: friend requests only (unread DMs show as their own pictures below).
           _RailItem(
             selected: state.showFriends,
@@ -453,11 +448,20 @@ class GroupRail extends StatelessWidget {
           _UnreadDms(state),
           const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 8), child: Divider(height: 1)),
           if (state.starting && state.groups.isEmpty) const LoadingServers(),
-          for (final e in rail)
-            if (e.folder case final f?)
-              _RailFolder(state, f, e.servers, hold: hold)
-            else
-              _ServerDropTarget(
+    ];
+    return Container(
+      width: 72,
+      color: railColor,
+      child: ListView.builder(
+        padding: EdgeInsets.only(top: 12 + MediaQuery.paddingOf(context).top, bottom: 12),
+        itemCount: header.length + rail.length + 1,
+        itemBuilder: (_, index) {
+          if (index < header.length) return header[index];
+          final slot = index - header.length;
+          if (slot < rail.length) {
+            final e = rail[slot];
+            if (e.folder case final f?) return _RailFolder(state, f, e.servers, hold: hold);
+            return _ServerDropTarget(
                 state: state,
                 anchor: e.server.id,
                 canHold: true,
@@ -467,8 +471,9 @@ class GroupRail extends StatelessWidget {
                   feedback: ServerAvatar(e.server.id, e.server.name, icon: e.server.icon, size: 48),
                   child: _RailServer(state, e.server),
                 ),
-              ),
-          _ServerDropTarget(
+              );
+          }
+          return _ServerDropTarget(
             state: state,
             // Dropped here: after everything else.
             anchor: rail.isEmpty ? '' : _entryKey(rail.last),
@@ -487,8 +492,8 @@ class GroupRail extends StatelessWidget {
                 ),
               ),
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -2809,24 +2814,20 @@ class _RoomTile extends StatelessWidget {
   /// Wraps the room's own row, which picks the room up to put the rooms in order.
   final Widget Function(Widget) grip;
 
-  // Your own room is redrawn on its own as people start and stop talking (see VoiceController.speakers).
   @override
-  Widget build(BuildContext context) => current
-      ? ListenableBuilder(listenable: state.voice.speakers, builder: (context, _) => _build(context))
-      : _build(context);
-
-  Widget _build(BuildContext context) {
+  Widget build(BuildContext context) {
     final voice = state.voice;
     // Your own room shows live (who's talking right now); others come from the server every few seconds.
+    final members = current && voice.connected ? voice.members : const <VoiceMember>[];
     final people = current && voice.connected
         ? [
-            for (final m in voice.members)
+            for (final m in members)
               // Someone you just moved out of it is shown in their new room already.
               if (m.id == state.user?.id || (state.movedTo(m.id) ?? room.id) == room.id)
                 (id: m.id, name: m.name, speaking: m.speaking, muted: m.muted, deafened: m.deafened, sharing: m.sharing),
             // Someone you just moved into it, before their app has joined.
             for (final u in room.inVoice)
-              if (state.movedTo(u.id) == room.id && !voice.members.any((m) => m.id == u.id))
+              if (state.movedTo(u.id) == room.id && !members.any((m) => m.id == u.id))
                 (id: u.id, name: u.username, speaking: false, muted: false, deafened: false, sharing: false),
           ]
         : [
@@ -3012,7 +3013,10 @@ class _RoomTile extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(36, 2, 8, 2),
               child: Row(
                 children: [
-                  Avatar(p.name, size: 26, speaking: p.speaking),
+                  if (mineHere)
+                    SpeakerBuilder(voice, p.id, (speaking) => Avatar(p.name, size: 26, speaking: speaking))
+                  else
+                    Avatar(p.name, size: 26),
                   const SizedBox(width: 8),
                   Expanded(
                     child: state.isBlocked(p.id)
@@ -3486,7 +3490,8 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
         if (link != null && context.mounted) {
           await openAppLink(context, state, link);
         } else {
-          await state.joinGroup(code);
+          final screen = await state.joinGroup(code);
+          if (context.mounted) await showWelcomeScreen(context, state, screen);
         }
       }
     } else if (choice == 'discord') {

@@ -215,7 +215,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // ORDER BY seq can make SQLite walk history across unrelated servers.
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
     // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.channel_id, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
+    mentionsOf: db.prepare(`SELECT m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
       CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
@@ -729,7 +729,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const tagged = named.test(row.text) || row.role_ping === 1;
       if (row.reply_user === userId || tagged) {
         counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
-        if (tags && !tags.latest && row.username) tags.latest = { username: row.username, text: (row.text ?? '').slice(0, 200) };
+        if (tags && !tags.latest && row.username) {
+          tags.latest = { username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
+        }
       }
       if (tagged && tags) tags.n++;
     }

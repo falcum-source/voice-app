@@ -18,14 +18,15 @@ export function aloneWatch({ liveKit, limitMs, now = Date.now, prefix = 'room_',
         const names = (await liveKit.rooms()).filter(name => name.startsWith(prefix) && ownsRoom(name));
         const running = new Set(names);
         for (const name of alone.keys()) if (!running.has(name)) alone.delete(name);
-        await Promise.all(names.map(async name => {
+        await Promise.allSettled(names.map(async name => {
           const ids = [...new Set(await liveKit.participants(name))];
           if (ids.length !== 1) { alone.delete(name); return; }
           const was = alone.get(name);
           if (!was || was.id !== ids[0]) { alone.set(name, { id: ids[0], since: now() }); return; }
           if (now() - was.since < limitMs) return;
+          // Keep the original deadline on failure so the next check retries.
+          if (await liveKit.removeParticipant(name, ids[0]) === false) return;
           alone.delete(name);
-          await liveKit.removeParticipant(name, ids[0]);
           onRemoved(name, ids[0]);
         }));
       } catch {

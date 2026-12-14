@@ -529,23 +529,25 @@ class Alerts extends ChangeNotifier {
       final summary = tagged == 0
           ? (replies == 1 ? 'Someone replied to you in ${g.name}' : '$replies new replies to you in ${g.name}')
           : (added == 1 ? 'You were mentioned in ${g.name}' : '$added new mentions in ${g.name}');
-      // "Ann tagged you in Server", with the message under it (older servers only send the counts).
+      // Older servers may omit the channel or send only the counts.
+      final channel = g.latestChannel;
+      final place = channel == null ? g.name : '${g.name} · #$channel';
       final from = g.latestFrom;
       final latest = g.latestText?.trim() ?? '';
       final words = latest.isEmpty ? '' : sentText(latest);
       final who = from == null ? null : g.latestFromName ?? shownName(from);
+      final hasPreview = who != null && words.isNotEmpty;
       unawaited(
         _tell(
           ping: true,
           sound: sound,
           notify: notify,
-          title: who == null || words.isEmpty
-              ? g.name
-              : '$who ${tagged > 0 ? 'tagged you' : 'replied to you'} in ${g.name}',
-          body: who == null || words.isEmpty ? summary : words,
+          title: hasPreview ? '$who ${tagged > 0 ? 'tagged you' : 'replied to you'}' : place,
+          conversation: hasPreview ? place : null,
+          body: hasPreview ? words : summary,
           target: 'group:${g.id}',
           about: 'mention:${g.id}',
-          from: from,
+          from: hasPreview ? from : null,
           serverId: g.id,
         ),
       );
@@ -722,7 +724,8 @@ class Alerts extends ChangeNotifier {
     try {
       await _plugin.show(
         id: id,
-        title: title,
+        // Native Windows toasts have no separate conversation line.
+        title: !phone && conversation != null ? '$title · $conversation' : title,
         body: text,
         payload: target,
         notificationDetails: NotificationDetails(

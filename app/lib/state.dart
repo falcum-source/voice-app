@@ -317,9 +317,12 @@ class AppState extends ChangeNotifier {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
       // in), unlocked before the DMs are opened.
       final unlocking = api.e2ee.start().catchError((Object _) {});
+      final session = api.token;
       final (me, isAdmin) = await api.meAndAdmin();
+      if (api.token != session) return;
       user = me;
       admin = isAdmin;
+      voice.setScreenAdmin(admin);
       unawaited(settingsSync.start()); // your look and notification choices, from your account
       unawaited(loadShop());
       if (starting) notifyListeners();
@@ -796,7 +799,10 @@ class AppState extends ChangeNotifier {
     await _prefs.setString('token', token);
     unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
-    admin = await api.isAdmin().catchError((Object _) => false);
+    final confirmed = await api.isAdmin().catchError((Object _) => false);
+    if (api.token != token) return;
+    admin = confirmed;
+    voice.setScreenAdmin(admin);
     unawaited(loadShop());
     notifyListeners();
     final clearing = clearLeftoverVoice();
@@ -1040,6 +1046,7 @@ class AppState extends ChangeNotifier {
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
+    voice.setScreenAdmin(admin);
     shop = null;
     _stopPolls();
     dms = [];
@@ -1538,6 +1545,10 @@ class AppState extends ChangeNotifier {
   int _dmsAsked = 0;
   int _dmsShown = 0;
 
+  /// A DM or group chat you just left after reading it, with the last DM list asked for by then: a list asked for
+  /// earlier (still on its way) may still count what you read there, so that count isn't shown.
+  final Map<String, int> _dmReadTicket = {};
+
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
   Future<void> loadDms({bool poll = false}) async {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
@@ -1560,7 +1571,11 @@ class AppState extends ChangeNotifier {
       alerts.dmsLoaded(loaded);
       return;
     }
-    dms = loaded;
+    _dmReadTicket.removeWhere((_, asked) => asked < ticket);
+    // (A new list: api.dms keeps the one it gave for the next same answer.)
+    dms = _dmReadTicket.isEmpty
+        ? loaded
+        : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : d];
     dmRequests = requests;
     dmRestricted = restrictedDms;
     alerts.dmsLoaded(dms);
@@ -1774,13 +1789,35 @@ class AppState extends ChangeNotifier {
     await loadDms();
   }
 
+  /// Closes a DM or group chat (it leaves the list until a new message comes) or, with [delete], also deletes its
+  /// messages for you (and what this device kept of them).
+  Future<void> closeDm(DmChat dm, {bool delete = false}) async {
+    await (delete ? api.deleteDm(dm.id) : api.closeDm(dm.id));
+    dms = dms.where((d) => d.id != dm.id).toList();
+    if (chat?.channelId == dm.channelId) closeChannel(notify: false);
+    if (delete) ChatCache.forget(dm.channelId);
+    if (_lastDmId == dm.id) _lastDmId = null;
+    notifyListeners();
+    await loadDms();
+  }
+
   /// Closes the open chat. A server channel you were reading has nothing new for you anymore, so its dot and count
   /// go at once, without waiting for the server's list to refresh.
   void _leaveChat() {
     final open = chat;
     if (open == null) return;
+    // What arrived while you were looking is read: the server hears it now (not only at the chat's next page)...
+    open.markRead();
+    final seen = open.visible;
     open.dispose();
-    if (!open.isServer) return;
+    if (!open.isServer) {
+      // ...and the DM's count in the list goes at once instead of flashing until the list's next check.
+      if (seen) {
+        _dmReadTicket[open.channelId] = _dmsAsked;
+        dms = [for (final d in dms) d.channelId == open.channelId && d.unread > 0 ? d.read() : d];
+      }
+      return;
+    }
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
       if (i >= 0) g.channels[i] = g.channels[i].read();
@@ -1894,18 +1931,20 @@ class AppState extends ChangeNotifier {
         '${count(n('roles'), 'role')}.${left.isEmpty ? '' : ' Left out (over the limit): ${left.join(', ')}.'}';
   }
 
-  Future<void> joinGroup(String code) async {
-    final (joined, channelId) = await api.joinGroup(code);
+  Future<WelcomeScreen?> joinGroup(String code) async {
+    final (joined, channelId, screen) = await api.joinGroup(code);
     await refreshGroups();
     // A server whose invite opens in a chosen channel: that one (it's public), on phones too. Else the usual one.
     await openGroup(joined.id);
-    if (channelId == null || group?.id != joined.id) return;
+    if (group?.id != joined.id) return null;
+    if (channelId == null) return screen;
     for (final c in group!.channels) {
       if (c.id == channelId) {
         openChannel(c);
         break;
       }
     }
+    return screen;
   }
 
   Future<void> leaveOrDeleteGroup(Group g) async {

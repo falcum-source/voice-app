@@ -11,6 +11,7 @@ import 'chat.dart';
 import 'device_heat.dart';
 import 'pictures.dart';
 import 'voice_messages.dart';
+import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/link_card.dart';
 import 'ui/window_active.dart' show windowShown;
 
@@ -92,9 +93,14 @@ class MemoryTrim with WidgetsBindingObserver {
     PaintingBinding.instance.imageCache.clear();
     ChatCache.trimMemory();
     Avatars.instance.forgetUnused();
+    _releaseDownloads();
+  }
+
+  void _releaseDownloads() {
     Banners.instance.forgetPictures();
     VoicePlayer.instance.forgetDownloads();
     Pictures.instance.forget();
+    iconPictures.clear();
     LinkCards.instance.forgetPictures();
   }
 }

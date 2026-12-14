@@ -1,8 +1,8 @@
-// iPhone and iPad: how hot iOS says the device is (ProcessInfo.thermalState, from AppDelegate.swift's
-// "destinova/device" channel), and the app's own processor and memory use for the performance report there.
+// Phone heat from iOS ProcessInfo or Android PowerManager, via the
+// "destinova/device" channel, and the app's own processor and memory use for the performance report there.
 //
 // While the device is hot (iOS says "serious" or "critical", when it starts slowing everything down), the app does
-// less until it cools down again: the lighter noise removal instead of DeepFilterNet, the smallest copy of any stream
+// less until it cools down again: lighter noise removal on iOS, the smallest copy of any stream
 // you watch, who's talking checked less often, and no animations (the snow included). Nothing is saved: everything
 // goes back by itself.
 import 'dart:async';
@@ -20,7 +20,7 @@ class DeviceHeat {
 
   static const _channel = MethodChannel('destinova/device');
 
-  /// iOS's thermal state: 0 normal, 1 warm (fair), 2 hot (serious), 3 very hot (critical).
+  /// Normalized thermal state: 0 normal, 1 warm (fair), 2 hot (serious), 3 very hot (critical).
   static final state = ValueNotifier<int>(0);
 
   /// Hot enough that the app does less (see above).

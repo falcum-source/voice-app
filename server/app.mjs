@@ -291,6 +291,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
     setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    closedAt: db.prepare('SELECT closed_at FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    closedOf: db.prepare('SELECT group_id, closed_at FROM dm_closed WHERE user_id = ?'),
+    closeChat: db.prepare(`INSERT INTO dm_closed (group_id, user_id, closed_at) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET closed_at = excluded.closed_at`),
+    reopenChat: db.prepare('DELETE FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    // Deleting a conversation for yourself: every message in it is deleted for you only (as one message can be).
+    hideAllIn: db.prepare(`INSERT OR IGNORE INTO hidden_messages (user_id, message_id)
+      SELECT ?, m.id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.group_id = ?`),
     // Switching to message requests keeps the DMs you already have as they are (accepted).
     acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
       SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
@@ -1038,6 +1046,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveWelcomeScreen: db.prepare(`INSERT INTO server_settings (group_id, welcome_screen) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET welcome_screen = excluded.welcome_screen`),
     saveInviteChannel: db.prepare(`INSERT INTO server_settings (group_id, invite_channel_id) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET invite_channel_id = excluded.invite_channel_id`),
     saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
@@ -1124,6 +1134,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   const defaultLevelUp = '{user} reached level {level}!';
+  function welcomeScreen(groupId, settings) {
+    if (!settings?.welcome_screen) return null;
+    const screen = JSON.parse(settings.welcome_screen);
+    screen.channels = screen.channels.filter(id => chat.isPublic(id, groupId));
+    return screen;
+  }
   function settingsJson(groupId) {
     const s = rq.settings.get(groupId);
     return {
@@ -1143,6 +1159,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
       inviteButton: inviteButtonOf(s),
       // The channel people joining with the invite open in (null: the usual one); only while it's public.
+      welcomeScreen: welcomeScreen(groupId, s),
       inviteChannelId: inviteChannelOf(groupId, s),
     };
   }
@@ -1983,14 +2000,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
-    if (q.insertMember.run(group.id, req.user.id, now()).changes) {
+    const joined = q.insertMember.run(group.id, req.user.id, now()).changes;
+    if (joined) {
       memberJoined(group, req.user);
       audit(group, req, `joined with the invite code ${code}`);
     }
     groupChanged(group.id);
     // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
     const channelId = inviteChannelOf(group.id);
-    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
+    const screen = joined && welcomeScreen(group.id, rq.settings.get(group.id));
+    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }),
+      ...(screen && { welcomeScreen: screen }) };
   }));
 
   // What an invite link leads to, to ask "Join … ?" before joining.
@@ -2215,9 +2235,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = allowedGroup(req, 'disconnect');
     const target = req.params.userId;
     if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
-    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
-    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    const removals = await Promise.allSettled(q.rooms.all(group.id).map(async room =>
+      liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
+    if (removals.some(r => r.status === 'rejected' || r.value === false)) {
+      fail(503, 'Couldn’t confirm the voice disconnect. Check the room and try again.');
+    }
+    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
   }));
 
   // Move someone in one of the server's voice rooms to another (Move members). Their app hears it through /api/calls
@@ -2515,9 +2539,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = all.filter(c => !c.request && !c.restricted).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
+    // Closed ones stay out until something newer is in them (a message, or a call's line) or a call is going.
+    const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
+    const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
-        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
       requests: all.filter(c => c.request === 'pending' && !c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
         .filter(d => d.members.length === 2 && d.last)
@@ -2541,7 +2568,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
       if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      if (found) {
+        // Opening a DM you closed puts it back in your list.
+        if (q.reopenChat.run(found.id, me).changes) dmsChanged(found.id, me);
+        return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      }
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -2564,6 +2595,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Close a DM or group chat: it leaves your list (only yours) until a new message comes or you open it again
+  // (POST /api/dms with them, or /reopen). Nothing in it changes.
+  app.post('/api/dms/:chatId/close', auth, route(req => {
+    const group = memberChat(req);
+    q.closeChat.run(group.id, req.user.id, now());
+    dmsChanged(group.id, req.user.id);
+  }));
+  app.post('/api/dms/:chatId/reopen', auth, route(req => {
+    const group = memberChat(req);
+    if (q.reopenChat.run(group.id, req.user.id).changes) dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+  // Delete a conversation for yourself: all its messages so far are gone for you (the others keep theirs), it's read,
+  // and it's closed. Writing again, or their next message, starts it afresh in your list.
+  app.post('/api/dms/:chatId/delete', auth, route(req => {
+    const group = memberChat(req);
+    transaction(() => {
+      q.hideAllIn.run(req.user.id, group.id);
+      chat.readAllIn(group.id, req.user.id);
+      q.closeChat.run(group.id, req.user.id, now());
+    });
+    pushRead([group], req.user.id, req.tokenHash);
+    dmsChanged(group.id, req.user.id);
+  }));
 
   // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
   // message or call you there unless you become friends or let everyone message you).
@@ -3336,6 +3392,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/groups/:groupId/settings', auth, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const current = settingsJson(group.id);
+    let screen = req.body.welcomeScreen;
+    if (screen !== undefined && screen !== null) {
+      const { greeting, rules = '', channels = [] } = screen;
+      if (typeof greeting !== 'string' || !greeting.trim() || greeting.length > 300 ||
+          typeof rules !== 'string' || rules.length > 1500) fail(400, 'Enter a greeting up to 300 characters and rules up to 1500.');
+      if (!Array.isArray(channels) || channels.length > 3 || new Set(channels).size !== channels.length ||
+          channels.some(id => typeof id !== 'string' || !chat.isPublic(id, group.id))) {
+        fail(400, 'Choose up to three different public channels in this server.');
+      }
+      screen = { greeting: greeting.trim(), rules: rules.trim(), channels };
+    }
     const channel = (key, current) => {
       if (!(key in req.body)) return current;
       const id = req.body[key];
@@ -3436,6 +3503,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         rq.saveInviteChannel.run(group.id, id);
         audit(group, req, id ? `made the invite open #${picked.name}` : 'made the invite open the first channel');
       }
+    }
+    if (screen !== undefined && JSON.stringify(screen) !== JSON.stringify(current.welcomeScreen)) {
+      rq.saveWelcomeScreen.run(group.id, screen ? JSON.stringify(screen) : null);
+      audit(group, req, screen ? 'updated the welcome screen' : 'disabled the welcome screen');
     }
     // The profanity filter: on or off ({ profanityFilter }).
     if ('profanityFilter' in req.body) {

@@ -32,9 +32,11 @@ class TwitchAccount extends ChangeNotifier {
     'moderator:read:followers',
     'channel:read:subscriptions',
     'bits:read',
+    'user:read:chat',
   ];
 
   String? token, userId, login, name;
+  bool chatAccess = false;
   bool _loaded = false;
 
   bool get signedIn => token != null && userId != null;
@@ -46,6 +48,7 @@ class TwitchAccount extends ChangeNotifier {
     userId = prefs.getString('${_prefix}id');
     login = prefs.getString('${_prefix}login');
     name = prefs.getString('${_prefix}name');
+    chatAccess = prefs.getBool('${_prefix}chat') ?? false;
     _loaded = true;
     notifyListeners();
   }
@@ -97,6 +100,8 @@ class TwitchAccount extends ChangeNotifier {
       return 'Twitch didn’t answer: $e';
     }
     final prefs = await SharedPreferences.getInstance();
+    chatAccess = true;
+    await prefs.setBool('${_prefix}chat', true);
     await prefs.setString('${_prefix}token', token!);
     await prefs.setString('${_prefix}id', userId!);
     await prefs.setString('${_prefix}login', login!);
@@ -134,7 +139,7 @@ class TwitchAccount extends ChangeNotifier {
   Future<void> _forget() async {
     token = userId = login = name = null;
     final prefs = await SharedPreferences.getInstance();
-    for (final k in ['token', 'id', 'login', 'name']) {
+    for (final k in ['token', 'id', 'login', 'name', 'chat']) {
       await prefs.remove('$_prefix$k');
     }
     notifyListeners();

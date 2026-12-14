@@ -94,10 +94,14 @@ enum ReplayRequest {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.destinovacall.app")
   }
 
-  static func current() -> [String: Any]? {
+  static func readStatus() -> [String: Any]? {
     guard let file = container?.appendingPathComponent("stream_out_status.json"),
-          let data = try? Data(contentsOf: file),
-          let map = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let data = try? Data(contentsOf: file) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+  }
+
+  static func current(in status: [String: Any]?) -> [String: Any]? {
+    guard let map = status,
           let state = map["state"] as? String, ["live", "local", "reconnecting"].contains(state),
           let at = map["at"] as? Double, abs(Date().timeIntervalSince1970 - at) < 10,
           let info = map["replay"] as? [String: Any], info["failed"] as? Bool != true else { return nil }
@@ -105,11 +109,16 @@ enum ReplayRequest {
   }
 
   static func save() -> Bool {
-    guard let info = current(), (info["seconds"] as? Int ?? 0) > 0,
+    guard let info = current(in: readStatus()), (info["seconds"] as? Int ?? 0) > 0,
           let id = info["session"] as? String, UUID(uuidString: id) != nil,
           let url = container?.appendingPathComponent("save-" + id) else { return false }
-    do { try Data().write(to: url, options: .atomic); return true }
-    catch { return false }
+    do {
+      try Data().write(to: url, options: .atomic)
+      // Only a wake-up. The app-group marker authorizes the save for this session.
+      CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFNotificationName(rawValue: "com.destinovacall.app.saveReplay" as CFString), nil, nil, true)
+      return true
+    } catch { return false }
   }
 }
 

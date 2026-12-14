@@ -14,6 +14,7 @@ void main() {
     var reads = 0;
     var buffered = 2;
     var ended = false;
+    var exportMessage = '';
     final slow = Completer<void>();
     var delayRead = false;
     messenger.setMockMethodCallHandler(mic, (_) async => null);
@@ -24,9 +25,11 @@ void main() {
       return {
         'state': ended ? 'off' : 'live',
         'at': DateTime.now().millisecondsSinceEpoch / 1000,
+        'exportStatus': exportMessage,
         'replay': {'seconds': 60, 'buffered': buffered},
       };
     });
+    messenger.setMockMethodCallHandler(const MethodChannel('destinova/device'), (_) async => 'iPad13,8');
     final out = StreamOut.instance;
     await out.load();
     expect(out.state, 'live');
@@ -45,10 +48,15 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(out.buffered, 5);
     expect(changed, 1);
+    exportMessage = 'Saving video…';
+    await tester.pump(const Duration(seconds: 1));
+    expect(out.exportStatus, exportMessage);
+    await tester.pump(const Duration(seconds: 1));
+    expect(changed, 2);
     ended = true;
     await tester.pump(const Duration(seconds: 1));
     expect(out.on, isFalse);
-    expect(changed, 2);
+    expect(changed, 3);
     out.removeListener(count);
     messenger.setMockMethodCallHandler(stream, null);
     messenger.setMockMethodCallHandler(mic, null);

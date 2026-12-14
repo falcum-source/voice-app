@@ -411,6 +411,7 @@ export function openDatabase(dataDir) {
   // it from the admins), whether a person or the picture check made it, and what the admins decided.
   const reportColumns = { message_id: 'TEXT', channel_id: 'TEXT', content: 'TEXT', evidence: 'BLOB', evidence_type: 'TEXT',
     source: "TEXT NOT NULL DEFAULT 'user'", action: 'TEXT', note: 'TEXT', resolved_by: 'TEXT', category: 'TEXT',
+    decision_history: 'TEXT', allowed_hash: 'TEXT',
     // Child-safety reports (see moderation.mjs): the reported person's email, kept even if they delete their account,
     // and held (1) when the message was hidden for everyone as soon as it was reported.
     target_email: 'TEXT', held: 'INTEGER',
@@ -432,7 +433,30 @@ export function openDatabase(dataDir) {
     for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS reports_by_target ON reports(target_id)');
-  // Pictures and videos an admin let through on appeal (by fingerprint, for that person): the check skips them after.
+  db.exec('CREATE INDEX IF NOT EXISTS reports_allowed ON reports(target_id, allowed_hash) WHERE allowed_hash IS NOT NULL');
+  // Older accounts only recorded the suspension's end and reason. Link an existing restriction
+  // only when one decision matches both, allowing for the time between suspension and resolution.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'suspension_report_id')) {
+    db.exec('BEGIN');
+    try {
+      db.exec('ALTER TABLE users ADD COLUMN suspension_report_id TEXT');
+      const decisions = db.prepare(`SELECT id, action, resolved_at FROM reports WHERE target_id = ?
+        AND resolved_by IS NOT NULL AND coalesce(note, 'breaking the community rules') = ?`);
+      const link = db.prepare('UPDATE users SET suspension_report_id = ? WHERE id = ?');
+      for (const user of db.prepare('SELECT id, suspended_until, suspended_reason FROM users WHERE suspended_until > ?').all(Date.now())) {
+        const matches = decisions.all(user.id, user.suspended_reason).filter(r => {
+          if (user.suspended_until === 8.64e15) return r.action?.includes('banned the account');
+          const days = r.action?.match(/suspended the account for ([0-9.]+) days?/)?.[1];
+          if (!days) return false;
+          const elapsed = r.resolved_at - (user.suspended_until - Math.min(Number(days), 3650) * 864e5);
+          return elapsed >= 0 && elapsed < 60000;
+        });
+        if (matches.length === 1) link.run(matches[0].id, user.id);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  // Legacy pictures and videos an admin let through on appeal (by fingerprint, for that person): the check skips them after.
   db.exec(`CREATE TABLE IF NOT EXISTS allowed_pictures (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     hash TEXT NOT NULL,
@@ -462,12 +486,25 @@ export function openDatabase(dataDir) {
   )`);
   // Pictures an admin blocked from a report (see moderation.mjs), by the SHA-256 of their bytes: the same picture is
   // refused wherever someone puts it up again (profile picture, banner, chat, emoji, icons).
-  db.exec(`CREATE TABLE IF NOT EXISTS blocked_pictures (
-    hash TEXT PRIMARY KEY,
+  // Two reports can independently block the same bytes.
+  const createBlocks = `CREATE TABLE IF NOT EXISTS blocked_pictures (
+    hash TEXT NOT NULL,
     blocked_at INTEGER NOT NULL,
     blocked_by TEXT,
-    report_id TEXT
-  )`);
+    report_id TEXT,
+    PRIMARY KEY (hash, report_id)
+  )`;
+  db.exec(createBlocks);
+  if (db.prepare('PRAGMA table_info(blocked_pictures)').all().some(c => c.name === 'report_id' && !c.pk)) {
+    db.exec('BEGIN');
+    try {
+      db.exec('ALTER TABLE blocked_pictures RENAME TO old_picture_blocks');
+      db.exec(createBlocks);
+      db.exec(`INSERT INTO blocked_pictures SELECT hash, blocked_at, blocked_by, report_id FROM old_picture_blocks;
+        DROP TABLE old_picture_blocks; COMMIT`);
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS blocked_by_report ON blocked_pictures(report_id)');
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
@@ -608,6 +645,14 @@ export function openDatabase(dataDir) {
     restricted_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, restricted_id)
+  )`);
+  // DMs and group chats someone closed: gone from their list until something newer than closed_at is in it (or they
+  // open it again). Only for them; the others still see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_closed (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    closed_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
   )`);
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
   db.exec(`CREATE TABLE IF NOT EXISTS banners (
@@ -897,6 +942,9 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE server_settings ADD COLUMN invite_button_effect TEXT NOT NULL DEFAULT ''");
   }
   // The channel people joining with the server's invite open in (NULL: the app's usual one). Only a public channel.
+  if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'welcome_screen')) {
+    db.exec('ALTER TABLE server_settings ADD COLUMN welcome_screen TEXT');
+  }
   if (!db.prepare('PRAGMA table_info(server_settings)').all().some(c => c.name === 'invite_channel_id')) {
     db.exec('ALTER TABLE server_settings ADD COLUMN invite_channel_id TEXT REFERENCES channels(id) ON DELETE SET NULL');
   }

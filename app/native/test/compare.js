@@ -16,9 +16,11 @@ if (process.argv[3]) {
   for (let i = 0; i < input.length; i += 128) chain.process(input.subarray(i, i + 128), out.subarray(i, i + 128));
   other = Array.from(out);
 }
+if (other.length !== rows.length) throw new Error(`Expected ${rows.length} samples, got ${other.length}`);
 let worst = 0, at = 0;
 for (let i = 0; i < rows.length; i++) {
   const d = Math.abs(rows[i][1] - other[i]);
+  if (!Number.isFinite(d)) throw new Error(`Invalid audio at sample ${i}`);
   if (d > worst) { worst = d; at = i; }
 }
 console.log(`largest difference ${(20 * Math.log10(worst + 1e-12)).toFixed(1)} dBFS at sample ${at}`);
