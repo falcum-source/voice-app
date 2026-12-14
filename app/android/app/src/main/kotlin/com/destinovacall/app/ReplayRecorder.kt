@@ -39,12 +39,15 @@ class ReplayRecorder(
     private val bitrate: Int,
     private val onNote: (String, Boolean) -> Unit,
 ) : AsyncBaseRecordController() {
-    private class Part(val file: File, val start: Long, val end: Long)
+    private class Part(val file: File, val start: Long, val end: Long) {
+        // Accessed under lock. Several overlapping saves can read the same piece.
+        var readers = 0
+        var expired = false
+    }
 
     private val ring = File(context.filesDir, "ReplayCache")
     private val lock = Object()
     private val parts = ArrayList<Part>()
-    private val busy = HashSet<File>()
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
     private var keyRequest: RecordController.RequestKeyFrame? = null
@@ -229,14 +232,15 @@ class ReplayRecorder(
         val end = latest
         while (parts.size > 1 && parts.first().end <= end - seconds * 1_000_000L) {
             val old = parts.removeAt(0)
-            if (old.file !in busy) old.file.delete()
+            old.expired = true
+            if (old.readers == 0) old.file.delete()
         }
     }
 
     private fun startSave() {
         val chosen = parts.toList()
         if (chosen.isEmpty()) return
-        busy.addAll(chosen.map { it.file })
+        for (part in chosen) part.readers++
         saving++
         onNote("Saving replay…", false)
         val video = videoFormat!!
@@ -249,10 +253,11 @@ class ReplayRecorder(
                 null
             }
             synchronized(lock) {
-                busy.removeAll(chosen.map { it.file }.toSet())
                 saving--
-                // Pieces that expired while being read.
-                for (p in chosen) if (parts.none { it.file == p.file }) p.file.delete()
+                for (part in chosen) {
+                    part.readers--
+                    if (part.expired && part.readers == 0) part.file.delete()
+                }
                 if (stopped && saving == 0) ring.deleteRecursively()
             }
             if (result != null) onNote("Replay saved to $result", false)
@@ -265,51 +270,69 @@ class ReplayRecorder(
         val out = VideoFile.create(context, "Destinova replay")
         try {
             val m = out.muxer()
-            val v = m.addTrack(videoFormat)
-            val a = m.addTrack(audioFormat)
-            m.start()
-            val buffer = ByteBuffer.allocateDirect(8 * 1024 * 1024)
-            val info = MediaCodec.BufferInfo()
-            val base = chosen.first().start
-            var lastVideo = -1L
-            var lastAudio = -1L
-            for (part in chosen) {
-                val ex = MediaExtractor()
-                try {
-                    ex.setDataSource(part.file.path)
-                    val map = HashMap<Int, Int>()
-                    for (i in 0 until ex.trackCount) {
-                        val mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
-                        map[i] = if (mime.startsWith("video/")) v else if (mime.startsWith("audio/")) a else continue
-                        ex.selectTrack(i)
-                    }
-                    while (true) {
-                        val size = ex.readSampleData(buffer, 0)
-                        if (size < 0) break
-                        val track = map[ex.sampleTrackIndex]
-                        val time = part.start - base + ex.sampleTime
-                        if (track != null) {
-                            val last = if (track == v) lastVideo else lastAudio
-                            if (time > last) {
-                                val flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                                info.set(0, size, time, flags)
-                                m.writeSampleData(track, buffer, info)
-                                if (track == v) lastVideo = time else lastAudio = time
-                            }
-                        }
-                        ex.advance()
-                    }
-                } finally {
-                    ex.release()
-                }
+            try {
+                writeReplay(m, chosen, videoFormat, audioFormat)
+            } finally {
+                m.release()
             }
-            m.stop()
-            m.release()
             return out.publish()
         } catch (e: Exception) {
             out.discard()
             throw e
         }
+    }
+
+    private fun writeReplay(m: MediaMuxer, chosen: List<Part>, videoFormat: MediaFormat, audioFormat: MediaFormat) {
+        val v = m.addTrack(videoFormat)
+        val a = m.addTrack(audioFormat)
+        m.start()
+        // Before Android 9 the extractor cannot tell us how big the next
+        // sample is. Keep the original reservation on those devices.
+        val limit = 8 * 1024 * 1024
+        var buffer = ByteBuffer.allocateDirect(if (Build.VERSION.SDK_INT >= 28) 256 * 1024 else limit)
+        val info = MediaCodec.BufferInfo()
+        val base = chosen.first().start
+        var lastVideo = -1L
+        var lastAudio = -1L
+        for (part in chosen) {
+            val ex = MediaExtractor()
+            try {
+                ex.setDataSource(part.file.path)
+                val map = HashMap<Int, Int>()
+                for (i in 0 until ex.trackCount) {
+                    val mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                    map[i] = if (mime.startsWith("video/")) v else if (mime.startsWith("audio/")) a else continue
+                    ex.selectTrack(i)
+                }
+                while (true) {
+                    if (Build.VERSION.SDK_INT >= 28 && buffer.capacity() < limit) {
+                        val needed = ex.sampleSize
+                        if (needed > buffer.capacity()) {
+                            var capacity = buffer.capacity()
+                            while (capacity < needed && capacity < limit) capacity *= 2
+                            buffer = ByteBuffer.allocateDirect(capacity)
+                        }
+                    }
+                    val size = ex.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    val track = map[ex.sampleTrackIndex]
+                    val time = part.start - base + ex.sampleTime
+                    if (track != null) {
+                        val last = if (track == v) lastVideo else lastAudio
+                        if (time > last) {
+                            val flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                            info.set(0, size, time, flags)
+                            m.writeSampleData(track, buffer, info)
+                            if (track == v) lastVideo = time else lastAudio = time
+                        }
+                    }
+                    ex.advance()
+                }
+            } finally {
+                ex.release()
+            }
+        }
+        m.stop()
     }
 
     private fun fail(text: String) {

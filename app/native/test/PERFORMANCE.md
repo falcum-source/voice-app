@@ -103,3 +103,14 @@ cmp web/app-core.wasm build/web/app-core.wasm
     a large video. Check peak memory and responsiveness, including on an
     Android device without hardware AES. iOS keeps CryptoKit, web keeps
     Web Crypto, and Android ARMv7 keeps the Dart worker.
+11. On Android, save overlapping replays during full-session recording,
+    including one while the oldest piece expires. Stop recording before
+    the last save completes. Check both exports for continuous sound,
+    keyframes, timestamps and duration. Compare API 27 with API 28 or
+    newer. Include a large keyframe and a storage failure. Check direct
+    memory, file descriptors and removal of expired pieces after saving.
+12. With phone audio active on Windows, switch output devices, reconnect
+    with a different sample rate and toggle sound-only mode. Check for
+    underruns, drift and allocations after all 24 waveOut slots have been
+    used. Compare the allocated payload capacity with the largest packet
+    sent through each slot, rounded up to the next power of two.
