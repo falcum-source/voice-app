@@ -413,6 +413,16 @@ jobs:
               # Windows left out: its entry (the top-level version, name and build are the Windows app's) stays.
               jq --argjson android "$android" '.android = $android' latest.json > latest.json.new
             fi
+            if [ "$BUILT_WINDOWS" = "true" ]; then
+              rm -f DestinovaSetup.exe.part[0-9][0-9][0-9]
+              # GitHub rejects files over 100 MiB. Verify the joined bytes before publishing.
+              if [ "$(stat -c %s DestinovaSetup.exe)" -gt 100000000 ]; then
+                test -f ../../installer.mjs
+                split -b 80M -d -a 3 DestinovaSetup.exe DestinovaSetup.exe.part
+                cat DestinovaSetup.exe.part??? | cmp - DestinovaSetup.exe
+                rm DestinovaSetup.exe
+              fi
+            fi
             mv latest.json.new latest.json
             cat latest.json
             cd ../..

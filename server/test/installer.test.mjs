@@ -1,0 +1,34 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import express from 'express';
+import { installerRoute } from '../installer.mjs';
+
+test('Windows installer remains one resumable file across deployment parts', async t => {
+  const web = await mkdtemp(join(tmpdir(), 'installer-'));
+  t.after(() => rm(web, { recursive: true, force: true }));
+  await mkdir(join(web, 'downloads'));
+  const app = express();
+  installerRoute(app, web);
+  app.use(express.static(web));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => server.close());
+  const path = '/downloads/DestinovaSetup.exe';
+  const url = 'http://127.0.0.1:' + server.address().port + path;
+  await writeFile(web + path, 'old');
+  assert.equal(await (await fetch(url)).text(), 'old');
+  await writeFile(web + path + '.part001', 'defg');
+  await writeFile(web + path + '.part000', 'abc');
+  assert.equal(await (await fetch(url)).text(), 'abcdefg');
+  assert.equal((await fetch(url, { method: 'HEAD' })).headers.get('content-length'), '7');
+  const range = value => fetch(url, { headers: { Range: 'bytes=' + value } });
+  const part = await range('2-4');
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), 'bytes 2-4/7');
+  assert.equal(await part.text(), 'cde');
+  assert.equal(await (await range('-2')).text(), 'fg');
+  assert.equal((await range('8-')).status, 416);
+});
