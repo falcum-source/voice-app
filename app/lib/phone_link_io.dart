@@ -7,6 +7,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'phone_link_packets.dart';
+
 /// This device's name, shown on your other devices (the PC's computer name).
 String linkHostName() {
   try {
@@ -49,39 +51,17 @@ class LinkConnection {
   // The phone's first message came (what it sends, type 3), or the connection ended first.
   final _opened = Completer<bool>();
 
-  // What has come in and isn't a whole message yet.
-  Uint8List _held = Uint8List(0);
-  int _heldLength = 0;
+  late LinkPackets? _packets = LinkPackets((type, body) {
+    if (!_opened.isCompleted) _opened.complete(type == 3);
+    _messages.add((type, body));
+  });
 
   void _read(Uint8List data) {
-    if (_heldLength + data.length > _held.length) {
-      final bigger = Uint8List((_heldLength + data.length) * 2);
-      bigger.setRange(0, _heldLength, _held);
-      _held = bigger;
-    }
-    _held.setRange(_heldLength, _heldLength + data.length, data);
-    _heldLength += data.length;
-    var start = 0;
-    while (_heldLength - start >= 5) {
-      final view = ByteData.sublistView(_held, start);
-      final type = view.getUint8(0);
-      final length = view.getUint32(1);
-      if (length > 16 * 1024 * 1024) {
-        close();
-        return;
-      }
-      if (_heldLength - start < 5 + length) break;
-      if (!_opened.isCompleted) _opened.complete(type == 3);
-      _messages.add((type, Uint8List.fromList(Uint8List.sublistView(_held, start + 5, start + 5 + length))));
-      start += 5 + length;
-    }
-    if (start > 0) {
-      _held.setRange(0, _heldLength - start, _held, start);
-      _heldLength -= start;
-    }
+    if (_packets?.add(data) == false) close();
   }
 
   void _done() {
+    _packets = null;
     if (!_opened.isCompleted) _opened.complete(false);
     if (!_messages.isClosed) unawaited(_messages.close());
   }
@@ -366,7 +346,8 @@ class LinkSound {
   int _rate = 0;
   int _channels = 0;
   Pointer<Uint8> _headers = nullptr;
-  final _data = <Pointer<Uint8>>[];
+  final _data = List<Pointer<Uint8>>.filled(_buffers, nullptr);
+  final _capacity = List<int>.filled(_buffers, 0);
   final _prepared = List<bool>.filled(_buffers, false);
   int _next = 0;
 
@@ -387,8 +368,22 @@ class LinkSound {
     final i = _next;
     if (_prepared[i]) {
       if ((_flags(i) & 1) == 0) return; // still playing
-      w.unprepare(_handle, _header(i), _headerSize);
+      if (w.unprepare(_handle, _header(i), _headerSize) != 0) return;
       _prepared[i] = false;
+    }
+    // waveOut owns a prepared slot. Only grow it once the driver has
+    // released it, and keep the high-water mark until the format changes.
+    if (_capacity[i] < samples.length) {
+      final size = 1 << (samples.length - 1).bitLength;
+      final Pointer<Uint8> next;
+      try {
+        next = _alloc(size);
+      } on StateError {
+        return;
+      }
+      if (_data[i] != nullptr) _free(_data[i]);
+      _data[i] = next;
+      _capacity[i] = size;
     }
     _data[i].asTypedList(samples.length).setAll(0, samples);
     final h = _header(i);
@@ -407,9 +402,10 @@ class LinkSound {
   int _flags(int i) => (_headers + i * _headerSize + 24).cast<Uint32>().value; // dwFlags
 
   bool _open(int rate, int channels) {
+    Pointer<Uint8> format = nullptr, handle = nullptr;
     try {
       final w = _WaveOut.instance;
-      final format = _alloc(18);
+      format = _alloc(18);
       ByteData.sublistView(format.asTypedList(18))
         ..setUint16(0, 1, Endian.little) // PCM
         ..setUint16(2, channels, Endian.little)
@@ -418,25 +414,23 @@ class LinkSound {
         ..setUint16(12, channels * 2, Endian.little)
         ..setUint16(14, 16, Endian.little)
         ..setUint16(16, 0, Endian.little);
-      final handle = _alloc(8);
+      handle = _alloc(8);
       final result = w.open(handle.cast<IntPtr>(), output ?? 0xFFFFFFFF, format.cast<Void>(), 0, 0, 0);
       _handle = handle.cast<IntPtr>().value;
-      _free(handle);
-      _free(format);
       if (result != 0) {
         _handle = 0;
         return false;
       }
       _headers = _alloc(_headerSize * _buffers);
-      for (var i = 0; i < _buffers; i++) {
-        _data.add(_alloc(_bufferBytes));
-      }
       _rate = rate;
       _channels = channels;
       return true;
     } catch (_) {
-      _handle = 0;
+      _close();
       return false;
+    } finally {
+      if (handle != nullptr) _free(handle);
+      if (format != nullptr) _free(format);
     }
   }
 
@@ -453,10 +447,11 @@ class LinkSound {
     }
     if (_headers != nullptr) _free(_headers);
     _headers = nullptr;
-    for (final d in _data) {
-      _free(d);
+    for (var i = 0; i < _buffers; i++) {
+      if (_data[i] != nullptr) _free(_data[i]);
+      _data[i] = nullptr;
+      _capacity[i] = 0;
     }
-    _data.clear();
     _rate = _channels = 0;
     _next = 0;
   }

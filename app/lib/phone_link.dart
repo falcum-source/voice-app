@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'api.dart';
 import 'audio_mode.dart' show isIOS;
 import 'desktop.dart';
+import 'image_resources.dart';
 import 'phone_link_stub.dart' if (dart.library.io) 'phone_link_io.dart';
 import 'ui/theme.dart' show isTestApp;
 
@@ -303,6 +304,7 @@ class PhoneLink extends ChangeNotifier {
     });
     link.messages.listen(
       (m) {
+        if (attempt != _attempt) return;
         lastHeard = DateTime.now();
         final (type, body) = m;
         switch (type) {
@@ -345,13 +347,16 @@ class PhoneLink extends ChangeNotifier {
     unawaited(() async {
       var bytes = jpeg;
       while (true) {
+        final attempt = _attempt;
         try {
-          final codec = await ui.instantiateImageCodec(bytes);
-          final picture = (await codec.getNextFrame()).image;
-          codec.dispose();
-          final old = frame.value;
-          frame.value = picture;
-          old?.dispose();
+          final picture = await takeFirstFrame(await ui.instantiateImageCodec(bytes));
+          if (attempt != _attempt || state != 'connected') {
+            picture.dispose();
+          } else {
+            final old = frame.value;
+            frame.value = picture;
+            old?.dispose();
+          }
         } catch (_) {}
         final next = _nextPicture;
         _nextPicture = null;
