@@ -78,10 +78,10 @@ class _BoxState extends State<_Box> {
   Future<void> _read() async {
     final generation = _generation;
     final track = widget.track;
-    bool stale() => !mounted || generation != _generation || widget.track != track;
     final receiver = track.receiver;
     if (receiver == null || _reading) return;
     _reading = true;
+    bool stale() => !mounted || generation != _generation || widget.track != track || track.receiver != receiver;
     try {
       final reports = await receiver.getStats();
       if (stale()) return;

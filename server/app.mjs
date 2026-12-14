@@ -4059,6 +4059,54 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
   }));
 
+  // "Connect your phone to your PC" (lib/phone_link.dart): your own devices find each other here and pass the few
+  // messages that set up the connection (the phone's addresses on the Wi-Fi, its port and a one-time key). The
+  // picture and sound then go straight from the phone to the PC (same Wi-Fi, or a USB cable), never through us.
+  // Each device with the page open calls this every couple of seconds with its id, kind ('pc' or 'phone') and
+  // name; it gets back your other devices seen in the last few seconds and the messages sent to it (each once).
+  // Kept in memory only: nothing about it is stored.
+  const linkDevices = new Map(); // user id -> Map(device id -> { kind, name, seen, inbox: [] })
+  const LINK_SEEN_MS = 8000;
+  app.post('/api/phone-link', auth, route(req => {
+    const device = deviceId(req.body?.device);
+    if (!device) fail(400, 'Missing device.');
+    const kind = req.body?.kind === 'pc' ? 'pc' : req.body?.kind === 'phone' ? 'phone' : null;
+    if (!kind) fail(400, 'Unknown device kind.');
+    const name = (typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 60) : '') || (kind === 'pc' ? 'PC' : 'Phone');
+    const at = now();
+    let mine = linkDevices.get(req.user.id);
+    if (!mine) linkDevices.set(req.user.id, mine = new Map());
+    for (const [id, d] of mine) if (at - d.seen > 60_000) mine.delete(id);
+    const me = mine.get(device) ?? { inbox: [] };
+    Object.assign(me, { kind, name, seen: at });
+    mine.set(device, me);
+    // Messages to your other devices (to one that isn't here, nothing happens). Small JSON objects, a few at a time.
+    const send = Array.isArray(req.body?.send) ? req.body.send.slice(0, 4) : [];
+    for (const m of send) {
+      const to = mine.get(deviceId(m?.to));
+      if (!to || to === me || !m.message || typeof m.message !== 'object') continue;
+      if (JSON.stringify(m.message).length > 4000) fail(400, 'Message too long.');
+      to.inbox.push({ from: device, message: m.message, at });
+      if (to.inbox.length > 8) to.inbox.shift();
+    }
+    const inbox = me.inbox.filter(m => at - m.at < 60_000).map(({ from, message }) => ({ from, message }));
+    me.inbox = [];
+    const devices = [...mine].filter(([id, d]) => id !== device && at - d.seen < LINK_SEEN_MS)
+      .map(([id, d]) => ({ device: id, kind: d.kind, name: d.name }));
+    return { devices, inbox };
+  }));
+  // Leaving the page: the other devices stop listing this one at once.
+  app.post('/api/phone-link/left', auth, route(req => {
+    linkDevices.get(req.user.id)?.delete(deviceId(req.body?.device));
+  }));
+  setInterval(() => {
+    const at = now();
+    for (const [user, mine] of linkDevices) {
+      for (const [id, d] of mine) if (at - d.seen > 60_000) mine.delete(id);
+      if (!mine.size) linkDevices.delete(user);
+    }
+  }, 60_000).unref();
+
   // You're now in the call: if nobody else was ringing, the others' phones ring; if they were ringing you, it stops.
   app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
     const group = callChat(req);

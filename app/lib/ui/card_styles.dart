@@ -3349,10 +3349,10 @@ class _Frame extends CustomPainter {
 
   /// A flame shape standing on the edge at [base], reaching [length] towards [dir] (a unit vector), [width] wide at
   /// its foot, its tip swung sideways by [sway] (-1 to 1) and hooked like an anime flame.
-  static Path _tongue(Offset base, Offset dir, double length, double width, double sway) {
+  static void _addFlame(Path path, Offset base, Offset dir, double length, double width, double sway) {
     final side = Offset(-dir.dy, dir.dx);
     final tip = base + dir * length + side * sway * length * .35;
-    return Path()
+    path
       ..moveTo(base.dx - side.dx * width, base.dy - side.dy * width)
       ..cubicTo(
         base.dx - side.dx * width * .9 + dir.dx * length * .45,
@@ -3463,9 +3463,9 @@ class _Frame extends CustomPainter {
       final width = (7 + r.nextDouble() * 4) * scale + 1.5;
       final sway = sin((t * 4 + phase) * 2 * pi);
       if (i % 3 == 0) {
-        flames.addPath(_tongue(p, _flameWay(-inward, .5), (7 + 10 * flicker) * scale, width * .7, sway), Offset.zero);
+        _addFlame(flames, p, _flameWay(-inward, .5), (7 + 10 * flicker) * scale, width * .7, sway);
       }
-      flames.addPath(_tongue(p, _flameWay(inward, .9), length, width, sway), Offset.zero);
+      _addFlame(flames, p, _flameWay(inward, .9), length, width, sway);
     }
     canvas.drawPath(
       flames,
@@ -3585,9 +3585,9 @@ class _Frame extends CustomPainter {
       for (final (k, f) in bands.indexed) {
         if (i.isEven) {
           final reach = (8 + 9 * boil + 4 * sway) * scale;
-          layers[k].addPath(_tongue(p, _flameWay(-inward, .5), reach * f, width * .7 * f, sway), Offset.zero);
+          _addFlame(layers[k], p, _flameWay(-inward, .5), reach * f, width * .7 * f, sway);
         }
-        layers[k].addPath(_tongue(p, way, length * f, width * (.35 + .65 * f), sway), Offset.zero);
+        _addFlame(layers[k], p, way, length * f, width * (.35 + .65 * f), sway);
       }
     }
     for (final (k, layer) in layers.indexed) {

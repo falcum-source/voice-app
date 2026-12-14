@@ -1,6 +1,6 @@
 //! One 10 ms microphone block at a time. The platform owns model loading
 //! and hands us a borrowed 48 kHz DeepFilterNet model for this block only.
-use crate::{declick::Declick, dfn_process, dfn_set_quiet, Dfn};
+use crate::{declick::Declick, dfn_process_mic, dfn_set_quiet, Dfn};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -127,18 +127,18 @@ impl Gate {
         let target = if self.hold > 0 { 1.0 } else { 0.0 };
         // Read two blocks behind, so the start of the word gets through.
         let n = x.len();
-        let read = (self.write + 1) % 3;
+        // Each slot holds the delayed block until its replacement arrives.
         for (i, s) in x.iter_mut().enumerate() {
-            ring[self.write * n + i] = *s;
+            let delayed = std::mem::replace(&mut ring[self.write * n + i], *s);
             self.gain += (target - self.gain)
                 * if target > self.gain {
                     self.attack
                 } else {
                     self.release
                 };
-            *s = ring[read * n + i] * self.gain;
+            *s = delayed * self.gain;
         }
-        self.write = read;
+        self.write ^= 1;
     }
 
     fn touch(&mut self, x: &mut [f32], touch: bool) {
@@ -167,7 +167,7 @@ pub struct Cleanup {
     block: usize,
     strength: usize,
     gate: Gate,
-    ring: [f32; 3 * MAX],
+    ring: [f32; 2 * MAX],
     declick: Declick,
     noise: *mut c_void,
     last: f32,
@@ -210,21 +210,20 @@ impl Cleanup {
     }
 
     fn denoise(&mut self, x: &mut [f32], model: *mut Dfn, then_clean: bool, quiet: bool) -> f32 {
-        let mut frame = [0.0; FRAME];
-        let n = x.len();
-        if n == FRAME {
-            frame.copy_from_slice(x);
-        } else {
-            // Interpolate across the block boundary at the original rate.
-            for (i, s) in frame.iter_mut().enumerate() {
-                let at = (i + 1) as f32 * n as f32 / FRAME as f32 - 1.0;
-                let k = at.floor() as isize;
-                let a = if k < 0 { self.last } else { x[k as usize] };
-                let b = x[((k + 1) as usize).min(n - 1)];
-                *s = a + (b - a) * (at - k as f32);
-            }
-            self.last = x[n - 1];
+        // A 48 kHz block is already the model's frame. Only other rates
+        // need a separate buffer and interpolation across block boundaries.
+        if let Ok(frame) = <&mut [f32; FRAME]>::try_from(&mut *x) {
+            return self.denoise_frame(frame, model, then_clean, quiet);
         }
+        let mut frame = [0.0; FRAME];
+        crate::mic_resample::to_48(x, self.last, &mut frame);
+        self.last = x[x.len() - 1];
+        let vad = self.denoise_frame(&mut frame, model, then_clean, quiet);
+        crate::mic_resample::from_48(&frame, x);
+        vad
+    }
+
+    fn denoise_frame(&mut self, frame: &mut [f32; FRAME], model: *mut Dfn, then_clean: bool, quiet: bool) -> f32 {
         let mut filtered = false;
         if !model.is_null() {
             // During quiet blocks keep the encoder current, but let RNNoise
@@ -232,42 +231,18 @@ impl Cleanup {
             if !self.ios {
                 dfn_set_quiet(model, quiet as i32);
             }
-            let mut scaled = frame;
-            for v in &mut scaled {
-                *v *= 1.0 / 32768.0;
-            }
-            let ptr = scaled.as_mut_ptr();
-            let snr = dfn_process(model, ptr, ptr);
-            if !quiet && !snr.is_nan() {
-                for (s, y) in frame.iter_mut().zip(scaled) {
-                    *s = y * 32768.0;
-                }
-                filtered = true;
-            }
+            filtered = dfn_process_mic(model, frame.as_mut_ptr(), quiet as i32) != 0;
         }
         let mut vad = 0.0;
         if !self.noise.is_null() {
             let mut listen;
             let ptr = if filtered && !then_clean {
-                listen = frame;
+                listen = *frame;
                 listen.as_mut_ptr()
             } else {
                 frame.as_mut_ptr()
             };
             vad = unsafe { rnnoise_process_frame(self.noise, ptr, ptr) };
-        }
-        if n == FRAME {
-            x.copy_from_slice(&frame);
-        } else {
-            for (k, s) in x.iter_mut().enumerate() {
-                let a = k * FRAME / n;
-                let b = (k + 1) * FRAME / n;
-                *s = if b > a {
-                    frame[a..b].iter().sum::<f32>() / (b - a) as f32
-                } else {
-                    frame[a]
-                };
-            }
         }
         vad
     }
@@ -317,7 +292,7 @@ pub extern "C" fn mic_cleanup_new(ios: i32) -> *mut Cleanup {
         block: 0,
         strength: 0,
         gate: Gate::default(),
-        ring: [0.0; 3 * MAX],
+        ring: [0.0; 2 * MAX],
         declick: Declick::new(48000),
         noise: null_mut(),
         last: 0.0,
@@ -366,7 +341,7 @@ pub unsafe extern "C" fn mic_cleanup_free(c: *mut Cleanup) {
 pub struct PhoneFixes {
     block: usize,
     filters: [[Filter; 2]; 2],
-    ring: [[f32; MAX * 6]; 2],
+    ring: [[f32; MAX * 5]; 2],
     write: usize,
     gain: f32,
     step: f32,
@@ -378,7 +353,7 @@ impl PhoneFixes {
         Self {
             block: 0,
             filters: Default::default(),
-            ring: [[0.0; MAX * 6]; 2],
+            ring: [[0.0; MAX * 5]; 2],
             write: 0,
             gain: 1.0,
             step: 0.0,
@@ -414,9 +389,9 @@ impl PhoneFixes {
                 *s = second.run(first.run(*s));
             }
             if self.delaying {
-                self.ring[c][self.write * self.block + i] = *s;
+                let delayed = std::mem::replace(&mut self.ring[c][self.write * self.block + i], *s);
                 gain += (target - gain) * self.step;
-                *s = self.ring[c][(self.write + 1) % 6 * self.block + i] * gain;
+                *s = delayed * gain;
             }
         }
         gain
@@ -469,7 +444,7 @@ pub unsafe extern "C" fn phone_fixes_process(
     }
     if f.delaying {
         f.gain = gain;
-        f.write = (f.write + 1) % 6;
+        f.write = (f.write + 1) % 5;
     } else {
         f.gain = 1.0;
     }

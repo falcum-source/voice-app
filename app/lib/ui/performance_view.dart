@@ -45,28 +45,45 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
 
   void _say(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
+  bool get _share {
+    final state = AppScope.of(context);
+    final id = state.user?.id;
+    return id != null && (state.prefs.getBool(PerformanceRecorder.sharingKey(id)) ?? PerformanceRecorder.sendsByDefault);
+  }
+
   void _start() {
     final state = AppScope.of(context);
-    recorder.start(state.voice, api: state.api);
+    recorder.start(state.voice, api: state.api, share: _share);
     // On Windows the graph opens in its own window, to keep an eye on next to a game.
     if (PerfGraphWindow.available) unawaited(PerfGraphWindow.instance.open(state.voice));
   }
 
-  Future<void> _copy() async {
+  Future<String?> _export() async {
+    final state = AppScope.of(context);
+    final session = state.api.token;
+    final started = recorder.recordingStarted;
+    bool current() => mounted && session == state.api.token && started == recorder.recordingStarted;
     await StreamOut.instance.loadStats();
-    if (!mounted) return;
-    await Clipboard.setData(ClipboardData(text: recorder.report(AppScope.of(context).voice)));
-    _say('Report copied. Paste it in a ticket or a message to us.');
+    if (!current()) return null;
+    final text = await recorder.report(state.voice, userGesture: true);
+    return current() ? text : null;
+  }
+
+  Future<void> _copy() async {
+    final text = await _export();
+    if (text == null || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _say('Report copied. Paste it in a ticket or a message to us.');
   }
 
   Future<void> _save() async {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    await StreamOut.instance.loadStats();
-    if (!mounted) return;
     final name = 'destinova-performance-${now.year}-${two(now.month)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}.txt';
-    final saved = await saveFile(name, 'text/plain', utf8.encode(recorder.report(AppScope.of(context).voice)));
-    if (saved.message != null) _say(saved.message!);
+    final text = await _export();
+    if (text == null || !mounted) return;
+    final saved = await saveFile(name, 'text/plain', utf8.encode(text));
+    if (mounted && saved.message != null) _say(saved.message!);
   }
 
   @override
@@ -128,6 +145,9 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
   }
 
   List<Widget> _items() {
+    final state = AppScope.of(context);
+    final id = state.user?.id;
+    final share = _share;
     final s = recorder.latest;
     final u = s?.usage;
     final recording = recorder.recording;
@@ -138,18 +158,26 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
         child: Text(
-          PerformanceRecorder.sends
-              ? 'How much Destinova uses, updated every 2 seconds. To send us a report: start recording, share your '
-                    'screen or watch a stream for a minute or two, then stop. The report is sent to us by itself '
-                    '(encrypted) every minute while recording and when you stop; you can also copy or save it. '
-                    'Recording goes on when you leave this page.'
-              : 'How much Destinova uses, updated every 2 seconds. Start recording, share your screen or watch a '
-                    'stream for a minute or two, then stop, and copy or save the report. It stays on your device. '
-                    'Recording goes on when you leave this page.',
+          'Readings update every two seconds. Recording continues when you leave this page. '
+          'You can copy or save the report after stopping.',
           style: const TextStyle(color: mutedText),
         ),
       ),
       SettingsSection('Recording', [
+        if (id != null)
+          AppSwitchTile(
+            title: const Text('Send performance reports automatically'),
+            subtitle: Text(share
+                ? 'Destinova receives account-linked diagnostics every minute while recording and when you stop. Reports are encrypted.'
+                : 'Recordings stay on this device. Enable to share device, call and stream diagnostics with Destinova.'),
+            value: share,
+            onChanged: recording ? null : (value) async {
+              final saved = await state.prefs.setBool(PerformanceRecorder.sharingKey(id), value);
+              if (!mounted) return;
+              setState(() {});
+              if (!saved) _say('Couldn’t save the setting on this device.');
+            },
+          ),
         ListTile(
           leading: Icon(
             recording ? Icons.fiber_manual_record_rounded : Icons.radio_button_unchecked,

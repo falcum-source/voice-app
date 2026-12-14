@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'api.dart';
 
 /// Share an in-flight warm-up with a join. Removing the entry before awaiting
@@ -22,25 +24,34 @@ class VoicePassCache {
     _scope(api);
     final session = _session;
     final ids = rooms.toSet();
-    final ready = await Future.wait(
-      ids.map((id) async {
-        final entry = _entries.putIfAbsent(id, () => (api.voicePass(id), DateTime.now()));
-        try {
-          final pass = await entry.$1;
-          return _entries[id] == entry ? pass : null;
-        } catch (_) {
-          if (_entries[id] == entry) drop(id);
-          return null;
-        }
-      }),
-    );
+    if (ids.isEmpty) return null;
+    // All rooms share the voice endpoint. Prepare it as soon as one pass
+    // arrives, leaving the other requests available for their own joins.
+    final first = Completer<VoicePass?>();
+    var remaining = ids.length;
+    for (final id in ids) {
+      final entry = _entries.putIfAbsent(id, () => (Future.sync(() => api.voicePass(id)), DateTime.now()));
+      entry.$1
+          .then(
+            (pass) {
+              if (!first.isCompleted && _entries[id] == entry) first.complete(pass);
+            },
+            onError: (Object _) {
+              if (_entries[id] == entry) drop(id);
+            },
+          )
+          .whenComplete(() {
+            if (--remaining == 0 && !first.isCompleted) first.complete(null);
+          });
+    }
+    final ready = await first.future;
     if (_session != session || session != (api.baseUrl, api.token, api.device)) {
       return null;
     }
-    return ready.nonNulls.firstOrNull;
+    return ready;
   }
 
-  Future<VoicePass> take(Api api, String id) async {
+  Future<VoicePass> take(Api api, String id, {bool Function()? canRetry}) async {
     _scope(api);
     final entry = _entries.remove(id);
     if (entry == null) return api.voicePass(id);
@@ -50,7 +61,7 @@ class VoicePassCache {
     } catch (_) {
       // A speculative request may have started while offline. Retain the
       // normal join attempt, but never retry under a different account.
-      if (_session != session || session != (api.baseUrl, api.token, api.device)) {
+      if (_session != session || session != (api.baseUrl, api.token, api.device) || canRetry?.call() == false) {
         rethrow;
       }
       return api.voicePass(id);

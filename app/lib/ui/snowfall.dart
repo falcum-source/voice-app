@@ -486,6 +486,15 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
   // Where each layer's flakes are drawn this frame (x, y pairs).
   late final _points = [for (final c in _room) Float32List(c * 2)];
 
+  // Reuse the views until the amount or quality changes. They share the
+  // layer's storage, so each tick updates the points the painter sees.
+  late final _visiblePoints = [..._points];
+  Float32List _pointsFor(int layer, int count) {
+    final current = _visiblePoints[layer];
+    if (current.length == count * 2) return current;
+    return _visiblePoints[layer] = Float32List.sublistView(_points[layer], 0, count * 2);
+  }
+
   // The pile: its height per column, the most each column holds, and its outline (rebuilt when it changes).
   Float64List _pile = Float64List(0), _cap = Float64List(0);
   ui.Path? _pilePath;
@@ -851,11 +860,10 @@ class _SnowPainter extends CustomPainter {
     state._resize(size);
     if (state._paused) return;
     if (state._shields.isNotEmpty) {
-      var keep = ui.Path()..addRect(Offset.zero & size);
+      canvas.clipRect(Offset.zero & size, doAntiAlias: false);
       for (final r in state._shields) {
-        keep = ui.Path.combine(ui.PathOperation.difference, keep, ui.Path()..addRect(r));
+        canvas.clipRect(r, clipOp: ui.ClipOp.difference, doAntiAlias: false);
       }
-      canvas.clipPath(keep, doAntiAlias: false);
     }
     if (state.widget.pile && state._piled) canvas.drawPath(state._pilePath ??= state._outline(size), _snow);
     if (state.widget.pile && _SnowfallState._ledgesOn) {
@@ -876,7 +884,7 @@ class _SnowPainter extends CustomPainter {
       final shown = _SnowfallState._shownIn(l);
       if (shown == 0) continue;
       final layer = _layers[l];
-      final points = Float32List.sublistView(state._points[l], 0, shown * 2);
+      final points = state._pointsFor(l, shown);
       if (high) {
         _glow
           ..strokeWidth = layer.radius * 4.4 * scale

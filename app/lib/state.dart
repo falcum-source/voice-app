@@ -1032,6 +1032,8 @@ class AppState extends ChangeNotifier {
     groups = [];
     group = null;
     _seen.clear();
+    _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
+    _groupRaw = null;
     _opening = null;
     _watchedGroup = null;
     live.stop();
@@ -1250,7 +1252,7 @@ class AppState extends ChangeNotifier {
   int _groupsAsked = 0;
   int _groupsShown = 0;
   // The last answers to the regular checks, with the sign-in they were for (see refreshGroups).
-  String? _groupsAnswer, _dmsAnswer, _friendsAnswer;
+  (String?, String)? _groupsAnswer, _dmsAnswer, _friendsAnswer;
 
   Future<void> refreshGroups({bool openFirst = false, bool poll = false}) async {
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
@@ -1260,7 +1262,7 @@ class AppState extends ChangeNotifier {
     final (loaded, raw) = await api.groups();
     if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
-    final answer = '$session\n$raw';
+    final answer = (session, raw);
     final same = answer == _groupsAnswer;
     _groupsAnswer = answer;
     // The regular check, finding nothing new, leaves the app as it is: redrawing all of it every few seconds for
@@ -1455,6 +1457,7 @@ class AppState extends ChangeNotifier {
   void _unwatchGroup() {
     final id = _watchedGroup;
     _watchedGroup = null;
+    _groupRaw = null;
     if (id != null) live.unfollow('group:$id');
   }
 
@@ -1530,7 +1533,7 @@ class AppState extends ChangeNotifier {
     final (loaded, requests, raw) = await api.dms();
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
-    final answer = '$session\n$raw';
+    final answer = (session, raw);
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
     if (poll && same) {
@@ -1940,7 +1943,7 @@ class AppState extends ChangeNotifier {
     final session = api.token;
     final (loaded, raw) = await api.friends();
     if (api.token != session) return;
-    final answer = '$session\n$raw';
+    final answer = (session, raw);
     final same = answer == _friendsAnswer;
     _friendsAnswer = answer;
     if (poll && same) return; // nothing new (as in refreshGroups)

@@ -548,24 +548,25 @@
         <div>
           <h2>Voice the way you like it</h2>
           <p>Settings to make you sound clear and keep calls comfortable.</p>
+          <p class="how-hint">Tap one to see how to use it and where to find it.</p>
         </div>
         <div class="visual tiles">
-          <div class="tile">
+          <div class="tile how-open" data-how="ns" role="button" tabindex="0" aria-label="How to use Noise suppression">
             <div class="tags"><span class="tag on">All platforms</span></div>
             <b>Noise suppression</b><span>Takes out keyboards, fans and background noise. Pick how strong.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><div class="wave" id="tv-ns"></div><span class="tv-sw"><span class="sw" id="tv-ns-sw"></span></span></div></div>
           </div>
-          <div class="tile">
+          <div class="tile how-open" data-how="vol" role="button" tabindex="0" aria-label="How to use Volume for each friend">
             <div class="tags"><span class="tag on">All platforms</span></div>
             <b>Volume for each friend</b><span>Turn someone up or down just for you.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><span class="pfp small jade"></span><span class="tv-vol"><span class="mark"></span><i id="tv-vol-f"></i><b id="tv-vol-k"></b></span><span class="tv-num" id="tv-vol-n">100%</span></div></div>
           </div>
-          <div class="tile">
+          <div class="tile how-open" data-how="ptt" role="button" tabindex="0" aria-label="How to use Push to talk">
             <div class="tags"><span class="tag on">Windows</span><span class="tag on">Browser</span></div>
             <b>Push to talk</b><span>Hold a key to talk. In the Windows app it works while you’re in a game.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><span class="tv-key" id="tv-key">V</span><span class="tv-mic" id="tv-mic"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span><div class="wave" id="tv-ptt"></div></div></div>
           </div>
-          <div class="tile">
+          <div class="tile how-open" data-how="bg" role="button" tabindex="0" aria-label="How to use Runs in the background">
             <div class="tags"><span class="tag on">Android</span><span class="tag on">iPhone</span></div>
             <b>Runs in the background</b><span>Switch to your game and the call keeps going.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box" style="padding:0"><div class="tv-ph" id="tv-ph">
@@ -584,14 +585,15 @@
           <div class="tags"><span class="tag on">Windows</span><span class="tag on">Android</span><span class="tag on">iPhone</span><span class="tag on">Browser</span></div>
           <h2>Servers, chats and the fun stuff</h2>
           <p>Everything your group needs in one place, the same on every device.</p>
+          <p class="how-hint">Tap one to see how to use it and where to find it.</p>
         </div>
         <div class="visual tiles">
-          <div class="tile"><b>Servers</b><span>Voice rooms and text channels. Invite friends with a link.</span></div>
-          <div class="tile"><b>DMs and group chats</b><span>End-to-end encrypted. Only the people in them can read them.</span></div>
-          <div class="tile"><b>Soundboard</b><span>Play sounds in your server’s voice rooms.</span></div>
-          <div class="tile"><b>Custom emojis</b><span>Your server’s own emojis, and save ones you like from messages.</span></div>
-          <div class="tile"><b>Polls</b><span>Let your server vote, right in a channel.</span></div>
-          <div class="tile"><b>GIFs, pictures and reactions</b><span>Hold a message on a phone, or right-click it, to react or reply.</span></div>
+          <div class="tile how-open" data-how="servers" role="button" tabindex="0" aria-label="How to use Servers"><b>Servers</b><span>Voice rooms and text channels. Invite friends with a link.</span></div>
+          <div class="tile how-open" data-how="dms" role="button" tabindex="0" aria-label="How to use DMs and group chats"><b>DMs and group chats</b><span>End-to-end encrypted. Only the people in them can read them.</span></div>
+          <div class="tile how-open" data-how="sb" role="button" tabindex="0" aria-label="How to use Soundboard"><b>Soundboard</b><span>Play sounds in your server’s voice rooms.</span></div>
+          <div class="tile how-open" data-how="emoji" role="button" tabindex="0" aria-label="How to use Custom emojis"><b>Custom emojis</b><span>Your server’s own emojis, and save ones you like from messages.</span></div>
+          <div class="tile how-open" data-how="polls" role="button" tabindex="0" aria-label="How to use Polls"><b>Polls</b><span>Let your server vote, right in a channel.</span></div>
+          <div class="tile how-open" data-how="react" role="button" tabindex="0" aria-label="How to use GIFs, pictures and reactions"><b>GIFs, pictures and reactions</b><span>Hold a message on a phone, or right-click it, to react or reply.</span></div>
         </div>
       </div>
     </section>
@@ -599,26 +601,26 @@
     <section id="platforms">
       <div class="wrap">
         <h2>What works where</h2>
-        <p class="sub">Your account, servers and chats are the same everywhere. A few features depend on the device.</p>
+        <p class="sub">Your account, servers and chats are the same everywhere. A few features depend on the device. Tap a feature to see how it works.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Feature</th><th>Windows</th><th>Android</th><th>iPhone</th><th>Browser</th></tr></thead>
             <tbody>
-              <tr><td>Voice, servers, DMs and group chats</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
-              <tr><td>Game sound stays loud</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>In-game overlay</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Notifications over games</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="y">✓<small>Call in the Dynamic Island</small></td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Chat over your game</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Search</td><td data-platform="Windows" class="y">✓<small>Ctrl+F</small></td><td data-platform="Android" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="iPhone" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="Browser" class="y">✓</td></tr>
-              <tr><td>Share your screen</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓<small>On a computer</small></td></tr>
-              <tr><td>Stream to Twitch or YouTube</td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓<small>Layout, alerts, camera</small></td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Replays and full recordings</td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Watch streams</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
-              <tr><td>Profile cards and appearance</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
-              <tr><td>See-through window</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
-              <tr><td>Push to talk</td><td data-platform="Windows" class="y">✓<small>Also in game</small></td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="y">✓<small>Tab in front</small></td></tr>
-              <tr><td>Noise suppression</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
-              <tr><td>Voice in the background</td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓<small>On a computer</small></td></tr>
+              <tr><td><a class="feat-link" href="#how-servers">Voice, servers, DMs and group chats</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
+              <tr><td><a class="feat-link" href="#game-sound">Game sound stays loud</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#overlay">In-game overlay</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#notifications">Notifications over games</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="y">✓<small>Call in the Dynamic Island</small></td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#chat-box">Chat over your game</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#search">Search</a></td><td data-platform="Windows" class="y">✓<small>Ctrl+F</small></td><td data-platform="Android" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="iPhone" class="y">✓<small>Two-thumb swipe</small></td><td data-platform="Browser" class="y">✓</td></tr>
+              <tr><td><a class="feat-link" href="#screen-sharing">Share your screen</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓<small>On a computer</small></td></tr>
+              <tr><td><a class="feat-link" href="#stream-out">Stream to Twitch or YouTube</a></td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓<small>Layout, alerts, camera</small></td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#replays">Replays and full recordings</a></td><td data-platform="Windows" class="n">—</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#screen-sharing">Watch streams</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
+              <tr><td><a class="feat-link" href="#cards">Profile cards and appearance</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
+              <tr><td><a class="feat-link" href="#appearance">See-through window</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="n">—</td></tr>
+              <tr><td><a class="feat-link" href="#how-ptt">Push to talk</a></td><td data-platform="Windows" class="y">✓<small>Also in game</small></td><td data-platform="Android" class="n">—</td><td data-platform="iPhone" class="n">—</td><td data-platform="Browser" class="y">✓<small>Tab in front</small></td></tr>
+              <tr><td><a class="feat-link" href="#how-ns">Noise suppression</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓</td></tr>
+              <tr><td><a class="feat-link" href="#how-bg">Voice in the background</a></td><td data-platform="Windows" class="y">✓</td><td data-platform="Android" class="y">✓</td><td data-platform="iPhone" class="y">✓</td><td data-platform="Browser" class="y">✓<small>On a computer</small></td></tr>
             </tbody>
           </table>
         </div>
@@ -964,22 +966,30 @@
     (() => {
       const gl = document.getElementById('gl'), cur = document.getElementById('gl-cursor');
       const step = n => document.querySelectorAll('#gl-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
-      const move = (x, y) => { cur.style.transform = 'translate(' + x + 'cqw,' + y + 'cqh)'; };
+      // The cursor goes to the real spot of what it clicks (the dialog keeps its size while the window grows or
+      // shrinks, so fixed percentages missed its buttons on some screens). Its tip is ~3px in from its corner.
+      const rest = () => { const r = gl.getBoundingClientRect(); return [r.width * .3, r.height * .3]; };
+      const place = ([x, y]) => { cur.style.transform = 'translate(' + x + 'px,' + y + 'px)'; };
+      const to = sel => { const g = gl.getBoundingClientRect(), r = gl.querySelector(sel).getBoundingClientRect();
+        return [r.left - g.left + r.width / 2 - 3, r.top - g.top + r.height / 2 - 2]; };
+      const move = target => place(typeof target === 'string' ? to(target) : target());
+      const jump = target => { cur.style.transition = 'none'; move(target); cur.getBoundingClientRect(); cur.style.transition = ''; };
       const click = () => { cur.classList.add('click'); setTimeout(() => cur.classList.remove('click'), 150); };
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) { gl.classList.add('live'); step(3); return; }
       const run = at => {
-        gl.className = 'pcwin gl'; move(30, 30); step(0);
-        at(700, () => move(50.5, 88));
+        gl.className = 'pcwin gl'; jump(rest); step(0);
+        at(700, () => move('.gl-share'));
         at(1500, () => { click(); gl.classList.add('open'); step(1); });
-        at(2300, () => move(36, 50));
+        // After the dialog has slid into place (.3s), so its buttons are where they stay.
+        at(2300, () => move('.gl-src.gl-game'));
         at(3000, () => { click(); gl.classList.add('picked'); });
-        at(3600, () => { move(64, 64); step(2); });
+        at(3600, () => { move('.gl-q .q1080'); step(2); });
         at(4300, () => { click(); gl.classList.add('hq'); });
-        at(4900, () => move(70, 72));
+        at(4900, () => move('.gl-sound .sw'));
         at(5500, () => { click(); gl.classList.add('sound'); });
-        at(6100, () => move(66, 83));
+        at(6100, () => move('.gl-go i'));
         at(6800, () => { click(); gl.classList.remove('open'); gl.classList.add('live'); step(3); });
-        at(7500, () => move(30, 30));
+        at(7500, () => move(rest));
       };
       walkthrough(gl, 10500, run);
     })();
@@ -990,6 +1000,46 @@
       const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: .3 });
       document.querySelectorAll('video.howto').forEach(v => { v.preload = 'auto'; io.observe(v); });
     }
+  </script>
+  <dialog id="how-dialog" aria-labelledby="how-title"><button class="how-x" aria-label="Close">×</button><div id="how-body"></div></dialog>
+  <template id="how-ns"><h3>Noise suppression</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Takes keyboards, fans, hiss and hum out of your microphone, so friends only hear your voice.</p>
+    <b class="hl">How to use it</b><ul><li>Pick how strong it is: Light takes out steady noise like fans and hiss, Normal and Strong take out more.</li><li>Echo cancellation is right below it, for when you use speakers instead of headphones.</li></ul><b class="hl">Where to find it</b><p>Settings → Voice &amp; audio → Microphone → Noise suppression.</p></template>
+  <template id="how-vol"><h3>Volume for each friend</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Make one person louder or quieter, only for you. Nobody else hears the change.</p>
+    <b class="hl">How to use it</b><ul><li>In a voice room, right-click someone (on a computer) or hold them (on a phone).</li><li>Move the Volume slider. Reset volume puts it back to 100%.</li><li>You can also mute someone just for you from the same menu.</li></ul><b class="hl">Where to find it</b><p>In any voice room, on the person you want to change.</p></template>
+  <template id="how-ptt"><h3>Push to talk</h3><div class="tags"><span class="tag on">Windows · Browser</span></div><p>Your microphone is only on while you hold a key. In the Windows app it works while you’re in a game.</p>
+    <b class="hl">How to use it</b><ul><li>Set Input mode to Push to talk.</li><li>Tap Shortcut and press the key you want to use.</li><li>Release delay keeps the mic on a moment after you let go, so your last word isn’t cut off.</li><li>In the browser, the Destinova tab has to be in front.</li></ul><b class="hl">Where to find it</b><p>Settings → Voice &amp; audio → Input mode.</p></template>
+  <template id="how-bg"><h3>Runs in the background</h3><div class="tags"><span class="tag on">Android · iPhone</span></div><p>Switch to your game or any other app and the call keeps going. On iPhone the call shows in the Dynamic Island.</p>
+    <b class="hl">How to use it</b><ul><li>Join a voice room, then open your game.</li><li>Turn on Game audio mode so your game’s sound stays at full volume while you’re in voice (use headphones, or friends may hear your game).</li></ul><b class="hl">Where to find it</b><p>Settings → Voice &amp; audio → Your game → Game audio mode.</p></template>
+  <template id="how-servers"><h3>Servers</h3><div class="tags"><span class="tag on">All platforms</span></div><p>A place for your group with voice rooms and text channels.</p>
+    <b class="hl">How to use it</b><ul><li>Make one: the + button → Create a server.</li><li>Invite friends: open the server’s menu → Invite people, and share the link or code.</li><li>Join one: the + button → Add a server, then paste the invite link or code.</li><li>Owners set up channels, roles, emojis and the soundboard in Server settings.</li></ul><b class="hl">Where to find it</b><p>The + button at the bottom of your server list.</p></template>
+  <template id="how-dms"><h3>DMs and group chats</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Message friends one to one or in a group. They’re end-to-end encrypted: only the people in them can read them.</p>
+    <b class="hl">How to use it</b><ul><li>On Home, tap New message and pick a friend.</li><li>Pick more than one friend for a group chat, give it a name if you like, and tap Create group chat.</li><li>Group chats have their own calls, and the owner can disconnect people from them.</li></ul><b class="hl">Where to find it</b><p>Home, the top button of your server list: your friends and direct messages.</p></template>
+  <template id="how-sb"><h3>Soundboard</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Play short sounds in your server’s voice rooms, for everyone in the room.</p>
+    <b class="hl">How to use it</b><ul><li>Join a voice room and tap Open on the Soundboard bar.</li><li>Tap a sound to play it.</li><li>Server owners add sounds in Server settings → Soundboard.</li></ul><b class="hl">Where to find it</b><p>In a server’s voice room, above the call buttons.</p></template>
+  <template id="how-emoji"><h3>Custom emojis</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Your server’s own emojis, plus your personal collection you can use anywhere.</p>
+    <b class="hl">How to use it</b><ul><li>Server owners upload them in Server settings → Emojis (PNG, JPEG, WebP or animated GIF).</li><li>Use them as :name: in messages and reactions.</li><li>Saw one you like? Tap or right-click it in a message → Save to my emojis.</li></ul><b class="hl">Where to find it</b><p>Your own: Settings → Your account → Your emojis. A server’s: Server settings → Emojis.</p></template>
+  <template id="how-polls"><h3>Polls</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Let your server vote on something, right in a channel.</p>
+    <b class="hl">How to use it</b><ul><li>In a channel, tap the + next to the message box → Poll.</li><li>Write the question and the answers, and choose whether people can pick more than one.</li><li>Tap Send poll. The person who made it can end it early with End poll.</li></ul><b class="hl">Where to find it</b><p>The + next to the message box, in any channel or chat.</p></template>
+  <template id="how-react"><h3>GIFs, pictures and reactions</h3><div class="tags"><span class="tag on">All platforms</span></div><p>Send GIFs, pictures, videos and files, and react to or reply to any message.</p>
+    <b class="hl">How to use it</b><ul><li>GIFs: tap the GIF button in the message box and search.</li><li>Pictures, videos and files: the + next to the message box, or paste or drag them in.</li><li>React or reply: hold a message on a phone, or right-click it on a computer.</li></ul><b class="hl">Where to find it</b><p>The message box at the bottom of every chat.</p></template>
+  <script>
+    // Tiles and table rows open a how-to: what it does, how to use it, where to find it (#how-<name> links to one).
+    (() => {
+      const dlg = document.getElementById('how-dialog'), body = document.getElementById('how-body');
+      const open = key => { const t = document.getElementById('how-' + key); if (!t) return false;
+        body.replaceChildren(t.content.cloneNode(true)); body.querySelector('h3').id = 'how-title';
+        if (!dlg.open) dlg.showModal(); return true; };
+      const fromHash = () => { if (location.hash.startsWith('#how-')) open(location.hash.slice(5)); };
+      document.querySelectorAll('.how-open').forEach(el => {
+        const go = () => { history.pushState(null, '', '#how-' + el.dataset.how); open(el.dataset.how); };
+        el.addEventListener('click', go);
+        el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      });
+      dlg.querySelector('.how-x').addEventListener('click', () => dlg.close());
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      dlg.addEventListener('close', () => { if (location.hash.startsWith('#how-')) history.replaceState(null, '', location.pathname); });
+      addEventListener('hashchange', fromHash); fromHash();
+    })();
   </script>
 </body>
 </html>

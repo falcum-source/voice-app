@@ -26,3 +26,9 @@ lto = true
 codegen-units = 1
 debug = false
 strip = "debuginfo"
+
+# Use RustCrypto for large attachments where the app otherwise uses Dart.
+# Enable AES key schedule zeroization as well as GCM's temporary key cleanup.
+[target.'cfg(any(target_os = "android", target_os = "windows", target_os = "linux"))'.dependencies]
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "zeroize"] }
+aes = { version = "0.8.4", features = ["zeroize"] }

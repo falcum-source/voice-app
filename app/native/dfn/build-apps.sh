@@ -31,6 +31,8 @@ case "${1:-}" in
     rustup target add "$target"
     cargo build --release --locked --no-default-features --target "$target"
     mkdir -p out/windows
+    rustc --edition 2021 -O -C panic=abort --target "$target" --crate-type lib --emit=obj \
+      ../../../native/flutter_webrtc/loopback_mix.rs -o out/windows/loopback_mix.obj
     cp "target/$target/release/destinova_dfn.lib" out/windows/
     ls -l out/windows/destinova_dfn.lib
     ;;
@@ -52,11 +54,19 @@ case "${1:-}" in
       export "AR_$var=$bin/llvm-ar"
       # DeepFilterNet's own library is also built as a shared library, which needs the NDK's linker.
       export "CARGO_TARGET_$(echo "$var" | tr a-z A-Z)_LINKER=$bin/$cc$api-clang"
-      cargo build --release --locked --no-default-features --target "$target"
+      # Runtime detection selects ARM AES/PMULL on supported phones. Keep
+      # the portable implementation for CPUs without the crypto extensions.
+      RUSTFLAGS="${RUSTFLAGS:-} --cfg aes_armv8 --cfg polyval_armv8" \
+        cargo build --release --locked --no-default-features --target "$target"
       mkdir -p "out/android/$abi"
       cp "target/$target/release/libdestinova_dfn.a" "out/android/$abi/"
       ls -l "out/android/$abi/libdestinova_dfn.a"
     done
+    # The 32-bit app uses RNNoise, but the sound chain needs no models or third-party crates.
+    rustup target add armv7-linux-androideabi
+    mkdir -p out/android/armeabi-v7a
+    rustc --edition 2021 -O --crate-type staticlib --target armv7-linux-androideabi \
+      src/mic_chain.rs -o out/android/armeabi-v7a/libmic_chain.a
     ;;
   *)
     echo "Usage: build-apps.sh windows|android" >&2
