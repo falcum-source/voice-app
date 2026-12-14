@@ -47,12 +47,25 @@ class _SceneCanvasState extends State<SceneCanvas> {
     return box.localToGlobal(Offset.zero) & box.size;
   }
 
+  // A layer over the whole preview (the screen at first) is picked from the sources list, so touches on the preview
+  // still scroll the page and reach the background.
+  bool _covers(OverlayItem item) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return false;
+    final canvas = box.localToGlobal(Offset.zero) & box.size;
+    final r = _bounds(item);
+    return r.left <= canvas.left + 1 &&
+        r.top <= canvas.top + 1 &&
+        r.right >= canvas.right - 1 &&
+        r.bottom >= canvas.bottom - 1;
+  }
+
   OverlayItem? _hit(Offset point) {
     if (_active != null) return _active;
     final order = <OverlayItem>[
       if (widget.items.contains(widget.selected)) widget.selected!,
       ...widget.items.reversed.where((item) => item != widget.selected),
-    ]..removeWhere((item) => _keys[item]?.currentContext == null);
+    ]..removeWhere((item) => _keys[item]?.currentContext == null || (item != widget.selected && _covers(item)));
     // A small item's extra touch margin must never steal a direct hit on another layer.
     for (final item in order) {
       if (_bounds(item).contains(point)) return item;

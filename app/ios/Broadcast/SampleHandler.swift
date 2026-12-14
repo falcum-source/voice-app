@@ -1315,7 +1315,7 @@ final class StreamOut: NSObject {
                                    },
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
                                        CameraInset(config: $0, canvas: CGSize(width: width, height: height), registry: &cameras)
-                                   }, bufferLimit: map["limitCaptureBuffers"] as? Bool == true ? 4 : 8),
+                                   }, screen: StreamPicture.rect(map["screenRect"]), bufferLimit: map["limitCaptureBuffers"] as? Bool == true ? 4 : 8),
             vertical: {
                 let key = !local && url == "rtmps://a.rtmps.youtube.com:443/live2" ? map["verticalKey"] as? String : nil
                 guard replay?.portrait != nil || key != nil else { return nil }
@@ -1325,7 +1325,7 @@ final class StreamOut: NSObject {
                     overlay: layer("verticalOverlay"), badge: layer("verticalBadge"), alerts: nil,
                     cameras: (map["verticalCameras"] as? [[String: Any]] ?? []).compactMap {
                         CameraInset(config: $0, canvas: CGSize(width: profile.width, height: profile.height), registry: &cameras)
-                    }, bufferLimit: 3)
+                    }, screen: StreamPicture.rect(map["verticalScreenRect"]), bufferLimit: 3)
                 return VerticalReplay(picture: scene, buffer: replay?.portrait, url: url, key: key, profile: profile)
             }(),
             replay: replay, local: local, recordClip: map["recordClip"] as? Bool == true, container: container)
@@ -1741,6 +1741,9 @@ final class StreamPicture {
     let alerts: StreamAlerts?
     /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
     private(set) var cameras: [CameraInset]
+    /// Where the screen goes (a source in the app's scene), in pixels from the top left: nil fills the picture, an
+    /// empty rect hides the screen (black).
+    private var screen: CGRect?
     private var firstFrame: Double?
     private let black: CIImage
     // Convert tagged inputs (including P3 screens) to SDR Rec. 709 before the NV12 conversion.
@@ -1766,7 +1769,8 @@ final class StreamPicture {
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
     init(width: Int, height: Int, motionFilter: Bool, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
-         cameras: [CameraInset] = [], bufferLimit: Int = 8) {
+         cameras: [CameraInset] = [], screen: CGRect? = nil, bufferLimit: Int = 8) {
+        self.screen = screen
         poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: bufferLimit] as CFDictionary
         size = CGSize(width: width, height: height)
         self.alerts = alerts
@@ -1818,10 +1822,18 @@ final class StreamPicture {
         let updated = (map["cameras"] as? [[String: Any]] ?? []).compactMap {
             CameraInset(config: $0, canvas: size, registry: &registry)
         }
+        let place = Self.rect(map["screenRect"])
         sceneLock.lock()
         overlay = next
         cameras = updated
+        screen = place
         sceneLock.unlock()
+    }
+
+    /// [x, y, width, height] from the app.
+    static func rect(_ value: Any?) -> CGRect? {
+        guard let r = value as? [NSNumber], r.count == 4 else { return nil }
+        return CGRect(x: r[0].doubleValue, y: r[1].doubleValue, width: r[2].doubleValue, height: r[3].doubleValue)
     }
 
     /// A picture the app drew, put in its place ([layer]: the file, and where it goes in pixels from the top left).
@@ -2055,8 +2067,21 @@ final class StreamPicture {
         image = image.transformed(by: CGAffineTransform(translationX: (size.width - w) / 2 - scaled.minX, y: (size.height - h) / 2 - scaled.minY))
         var picture = covers ? image.cropped(to: CGRect(origin: .zero, size: size)) : image.composited(over: black)
         sceneLock.lock()
-        let currentCameras = cameras, currentOverlay = overlay
+        let currentCameras = cameras, currentOverlay = overlay, currentScreen = screen
         sceneLock.unlock()
+        if let r = currentScreen, r != CGRect(origin: .zero, size: size) {
+            if r.width < 1 || r.height < 1 {
+                picture = black
+            } else {
+                // The whole fitted screen, shrunk or moved into its place. The app counts from the top left, Core
+                // Image from the bottom left.
+                picture = picture
+                    .transformed(by: CGAffineTransform(scaleX: r.width / size.width, y: r.height / size.height)
+                        .concatenating(CGAffineTransform(translationX: r.minX, y: size.height - r.maxY)))
+                    .cropped(to: CGRect(origin: .zero, size: size))
+                    .composited(over: black)
+            }
+        }
         for camera in currentCameras {
             if let live = camera.layer(context: context) { picture = live.composited(over: picture) }
         }
