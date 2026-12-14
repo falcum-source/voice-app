@@ -326,8 +326,28 @@ test('each server sets up its own tickets channel: types, private tickets, votes
   // Votes are off.
   assert.equal((await api('PUT', `/api/tickets/${mine.id}/vote`, { token: ben.token, body: { vote: true } })).status, 400);
 
+  // Private ticket files follow the ticket's permissions, even for replies from helpers.
+  const photo = await upload(channel, cy.token);
+  const clip = await uploadVideo(channel, cy.token);
+  const reply = await upload(channel, dee.token);
+  assert.equal((await api('PATCH', `/api/tickets/${old.id}`, { token: cy.token,
+    body: { pictureIds: [photo], videoIds: [clip] } })).status, 200);
+  assert.equal((await api('POST', `/api/tickets/${old.id}/replies`, {
+    token: dee.token, body: { pictureIds: [reply] } })).status, 200);
+  const media = (who, id) => fetch(`${base}/api/pictures/${id}`, { headers: { authorization: 'Bearer ' + who.token } });
+  for (const id of [photo, clip, reply, clip + '/stream']) {
+    assert.equal((await media(ben, id)).status, 404);
+    assert.equal((await media(cy, id)).status, 200);
+    assert.equal((await media(dee, id)).status, 200);
+  }
+
   // Back to the defaults.
   const reset = await setUp(ana, { types: null, private: false, votes: true });
+  const { url } = await (await media(ben, clip + '/stream')).json();
+  assert.equal((await fetch(base + url)).status, 200);
+  await setUp(ana, { private: true });
+  assert.equal((await fetch(base + url)).status, 404);
+  await setUp(ana, { private: false });
   assert.deepEqual(reset.body.settings.types.map(t => t.id), ['bug', 'feature', 'question', 'other']);
   assert.equal((await list(ben)).body.tickets.length, 3);
   // A ticket of a type that was taken out shows as "Other".

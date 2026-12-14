@@ -43,6 +43,11 @@ test('send a picture, see it, and delete it', async () => {
   const { picture } = await uploaded.json();
   assert.deepEqual([picture.width, picture.height], [640, 480]);
 
+  // Draft uploads stay with the uploader until sent.
+  const draft = who => fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + who.token } });
+  assert.equal((await draft(ben)).status, 404);
+  assert.equal((await draft(ana)).status, 200);
+
   // Someone else can't send your upload; you can, with or without words.
   assert.equal((await api('POST', `/api/channels/${channelId}/messages`, { token: ben.token, body: { pictureId: picture.id } })).status, 404);
   const sent = await api('POST', `/api/channels/${channelId}/messages`, { token: ana.token, body: { pictureId: picture.id } });
@@ -60,6 +65,8 @@ test('send a picture, see it, and delete it', async () => {
   // Members can download it; others can't.
   const seen = await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + ben.token } });
   assert.equal(seen.status, 200);
+  assert.match(seen.headers.get('vary'), /Authorization/i);
+  assert.match(seen.headers.get('cache-control'), /private, max-age=/);
   assert.equal(seen.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await seen.arrayBuffer()), png);
   assert.equal((await fetch(`${base}/api/pictures/${picture.id}`, { headers: { authorization: 'Bearer ' + cy.token } })).status, 404);

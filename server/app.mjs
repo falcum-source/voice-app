@@ -39,7 +39,7 @@ import { createGrowth } from './growth.mjs';
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
-const SESSION_DAYS = 90;
+const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
@@ -121,6 +121,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Apply these before body parsing and upload replay, including on early errors.
+  app.use((req, res, next) => {
+    res.set({
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'SAMEORIGIN',
+      'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+    });
+    if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
+    next();
+  });
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -150,14 +161,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     next();
   });
 
-  // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
-  // aren't browsers, so they aren't affected by CORS either.
-  app.use((req, res, next) => {
-    res.set({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
-    if (req.path.startsWith('/api/')) res.set('cache-control', 'no-store');
-    next();
-  });
-
   const q = {
     userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
@@ -170,7 +173,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
-    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ?'),
+    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ? AND used_at >= ?'),
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
@@ -644,11 +647,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { res.json(await handler(req, res) ?? { ok: true }); } catch (error) { next(error); }
   };
 
-  function auth(req, _res, next) {
+  function auth(req, res, next) {
+    // Keep private media cache hits within one sign-in on shared browsers.
+    res.vary('Authorization');
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
     const tokenHash = token && hashToken(token);
-    const session = tokenHash && q.session.get(tokenHash);
-    if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
+    const session = tokenHash && q.session.get(tokenHash, sessionCutoff());
+    if (!session) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
     if (!user) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
@@ -663,7 +668,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   pieces.routes(app, { auth, route, fail });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
-  const push = createPush({ db, now, sender: apns, fail });
+  const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
   push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
@@ -1235,6 +1240,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (!mail.ready) {
+      // Owners are identified by email. Only verified addresses can claim those accounts.
+      if (adminEmails.includes(email) && !(mail.trustTestOwners === true &&
+          db.prepare('PRAGMA database_list').get().file === '')) fail(403, 'Email verification is required for this address.');
       const hashed = await hashPassword(password);
       // Checked again: the same email may have signed up while the password was being hashed (a double tap).
       if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
@@ -1286,7 +1294,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (user) {
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
-      await mail.send(codeEmail({
+      // SMTP latency should not reveal whether the address has an account.
+      void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
       })).catch(error => console.error('Reset email failed:', error.message));
@@ -1306,6 +1315,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const password = validPassword(req.body.password);
     const hashed = await hashPassword(password);
     transaction(() => {
+      // Hashing yielded to other requests. Only consume the original, still-valid code once.
+      const current = q.reset.get(user.id);
+      if (!current || current.code_hash !== reset.code_hash || current.expires_at !== reset.expires_at ||
+          current.expires_at < now() || current.attempts >= CODE_ATTEMPTS) {
+        fail(400, 'That code has expired. Ask for a new one.');
+      }
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
       // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
@@ -1323,8 +1338,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   async function accountFromLive(login, password) {
     let answer;
     try {
+      const source = new URL(accountsFrom);
+      if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
+          ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
         signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) return null;
@@ -1334,7 +1352,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     // The sign-in the live site just made isn't needed.
     if (typeof answer?.token === 'string') {
-      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + answer.token } })
         .catch(() => {});
     }
     const { username, email } = answer?.user ?? {};
@@ -1365,10 +1383,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
     const ok = user && await checkPassword(password, user.password);
-    if (!ok) fail(401, 'Wrong email/username or password.');
+    // A reset or suspension can finish while scrypt is running.
+    const current = ok && q.userById.get(user.id);
+    if (!current || q.passwordOf.get(user.id).password !== user.password) fail(401, 'Wrong email/username or password.');
+    user = current;
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
-    q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
+    q.deleteOldSessions.run(sessionCutoff());
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
@@ -1432,6 +1453,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
+    if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     // The username can change while the password is being checked.
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
@@ -4718,7 +4740,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       transaction(() => {
         const current = px.get.get(id)?.user_id;
         if (current && current !== req.user.id) fail(404, 'That report was not found.');
-        if (q.session.get(req.tokenHash)?.user_id !== req.user.id) fail(401, 'Please sign in again.');
+        if (q.session.get(req.tokenHash, sessionCutoff())?.user_id !== req.user.id) fail(401, 'Please sign in again.');
         px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
           req.query.done === '1' ? 1 : 0, size, sealed);
         if (!current) px.trim.run(MAX_PERF_REPORTS);
@@ -4778,7 +4800,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const crashText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
   app.post('/api/crash-reports', limiter(20, 3600e3), route(req => {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
-    const userId = token ? q.session.get(hashToken(token))?.user_id ?? null : null;
+    const userId = token ? q.session.get(hashToken(token), sessionCutoff())?.user_id ?? null : null;
     const body = req.body ?? {};
     const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
     const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,

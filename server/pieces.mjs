@@ -19,7 +19,7 @@ const UPLOAD_MS = 3600e3; // an upload not finished within an hour is dropped
 const OPEN_PER_SIGN_IN = 8;
 
 export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = Date.now } = {}) {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The sessions live in memory. After a server restart, clean up only
   // expired temporary files from this uploader, never other directory entries.
   const leftovers = new Set(readdirSync(dir).filter(name => /^upload-[A-Za-z0-9_-]{22}\.part$/.test(name)));

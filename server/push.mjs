@@ -82,7 +82,7 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
 const KINDS = ['dm', 'groupChat', 'mention', 'reply'];
 
 /// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
-export function createPush({ db, now, sender, fail }) {
+export function createPush({ db, now, sessionCutoff, sender, fail }) {
   db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -105,14 +105,14 @@ export function createPush({ db, now, sender, fail }) {
     forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
     devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
-      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ?`),
+      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
     show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
     shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
     unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
     // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
     all: db.prepare(`SELECT d.token, d.sandbox, d.created_at, u.username, u.status,
-        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session) AS signed_in
+        EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash = d.session AND s.user_id = d.user_id AND s.used_at >= ?) AS signed_in
       FROM push_devices d JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC LIMIT 500`),
   };
 
@@ -170,7 +170,7 @@ export function createPush({ db, now, sender, fail }) {
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
       let devices;
-      try { devices = q.devices.all(r.userId); } catch (error) {
+      try { devices = q.devices.all(r.userId, sessionCutoff()); } catch (error) {
         note({ event: 'error', kind: r.kind, reason: error.message });
         continue;
       }
@@ -228,7 +228,7 @@ export function createPush({ db, now, sender, fail }) {
     const read = targets.filter(target => q.unshow.run(userId, target).changes > 0);
     if (!read.length) return;
     let devices;
-    try { devices = q.devices.all(userId); } catch (error) {
+    try { devices = q.devices.all(userId, sessionCutoff()); } catch (error) {
       note({ event: 'error', kind: 'read', reason: error.message });
       return;
     }
@@ -247,7 +247,7 @@ export function createPush({ db, now, sender, fail }) {
     const iso = ms => new Date(ms).toISOString();
     return {
       on: Boolean(sender),
-      devices: q.all.all().map(d => ({
+      devices: q.all.all(sessionCutoff()).map(d => ({
         user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, signedIn: d.signed_in === 1,
         doNotDisturb: d.status === 'dnd', savedAt: iso(d.created_at),
       })),
@@ -260,7 +260,7 @@ export function createPush({ db, now, sender, fail }) {
     const user = db.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(String(username ?? ''));
     if (!user) fail(404, 'No such person.');
     if (!sender) return { sent: 0, on: false };
-    const devices = q.devices.all(user.id);
+    const devices = q.devices.all(user.id, sessionCutoff());
     for (const d of devices) {
       sender.send(d.token, d.sandbox === 1, { aps: { alert: { title: 'Destinova', body: 'Test notification' }, sound: 'default' } })
         .then(({ status, reason }) => note({ event: 'test', user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null }),
