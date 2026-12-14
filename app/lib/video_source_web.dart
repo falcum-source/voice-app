@@ -8,8 +8,17 @@ import 'api.dart' show videoTypeOf;
 
 // The page's blobs of the videos played lately, by id.
 final _urls = <String, String>{};
+final _pending = <String, Future<String?>>{};
+
+String? _cached(String id) {
+  final url = _urls.remove(id);
+  if (url != null) _urls[id] = url;
+  return url;
+}
 
 String _blobUrl(String id, Uint8List bytes) {
+  final kept = _cached(id);
+  if (kept != null) return kept;
   final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: videoTypeOf(bytes) ?? 'video/mp4'));
   final url = web.URL.createObjectURL(blob);
   _urls[id] = url;
@@ -24,14 +33,28 @@ Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
-  var url = _urls[id];
-  if (url == null) {
-    final bytes = await load();
-    if (bytes == null) return null;
-    url = _blobUrl(id, bytes);
-  }
+  final url =
+      _cached(id) ??
+      await (_pending[id] ??= () async {
+        try {
+          final bytes = await load();
+          return bytes == null ? null : _blobUrl(id, bytes);
+        } finally {
+          _pending.remove(id);
+        }
+      }());
+  if (url == null) return null;
   return VideoPlayerController.networkUrl(Uri.parse(url));
 }
 
 /// Keeps a video you just sent, so it plays without downloading it again.
-Future<void> keepVideo(String id, Uint8List bytes) async => _blobUrl(id, bytes);
+Future<void> keepVideo(String id, Uint8List bytes) async {
+  try {
+    _blobUrl(id, bytes);
+  } catch (_) {
+    // A browser can refuse a large blob. Playback can still use the server.
+  }
+}
+
+/// The website doesn't download videos ahead (each would be held in the page's memory).
+void prefetchVideo(String id, Future<Uint8List?> Function() load) {}

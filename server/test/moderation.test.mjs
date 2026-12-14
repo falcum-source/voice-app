@@ -477,3 +477,23 @@ test('a flagged profile picture can be kept, and a blocked one unblocked', async
   assert.equal((await put(kai, picture(7))).status, 200);
   assert.equal(await open(kai), undefined);
 });
+
+test('open safety reports precede newer routine reports and leave priority when handled', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const reporter = await person('safetyqueue');
+  const target = await person('queuetarget');
+  const ids = [];
+  for (const category of ['child', 'threats', 'selfharm', 'spam']) {
+    const result = await api('POST', '/api/reports', { token: reporter.token, body: { userId: target.id, category } });
+    ids.push(result.body.report.id);
+  }
+  const queue = async () => (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports
+    .filter(r => ids.includes(r.id)).map(r => r.category);
+  const open = await queue();
+  assert.deepEqual(open.slice(0, 3).sort(), ['child', 'selfharm', 'threats']);
+  assert.equal(open[3], 'spam');
+  await api('POST', `/api/admin/reports/${ids[1]}/resolve`, { token: mod, body: {} });
+  const updated = await queue();
+  assert.deepEqual(updated.slice(0, 2).sort(), ['child', 'selfharm']);
+  assert.deepEqual(updated.slice(2), ['spam', 'threats']);
+});

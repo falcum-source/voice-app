@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 import 'api.dart';
+import 'image_resources.dart';
+import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -46,16 +48,19 @@ class Avatars {
   _Picture _used(String key) {
     final picture = _pictures.remove(key) ?? _Picture();
     _pictures[key] = picture;
-    if (_pictures.length <= _keep && _bytes <= _keepBytes) return picture;
-    for (final old in _pictures.keys.toList()) {
-      if (_pictures.length <= _keep && _bytes <= _keepBytes) break;
+    _trim(key);
+    return picture;
+  }
+
+  void _trim(String key) {
+    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes,
+        (id, p) => id == key || p.shown ? -1 : (p.value?.length ?? 0));
+    for (final old in remove) {
       final p = _pictures[old]!;
-      if (old == key || p.shown) continue;
       _pictures.remove(old);
       p.value = null; // counted out of [_bytes]
       _forget(old);
     }
-    return picture;
   }
 
   void _forget(String key) {
@@ -75,6 +80,7 @@ class Avatars {
         if (had != null && current() && picture.value == null) {
           picture.value = had.$1;
           _versions[key] = had.$2;
+          _trim(key);
         }
       }
       final answer = await asked.avatar(key, version: picture.value == null ? null : _versions[key]);
@@ -82,6 +88,7 @@ class Avatars {
       if (answer != null && current()) {
         picture.value = answer.$1;
         _versions[key] = answer.$2;
+        _trim(key);
         final bytes = answer.$1;
         unawaited(bytes == null ? uncachePicture(server, kept) : cachePicture(server, kept, bytes, version: answer.$2));
       }
@@ -117,6 +124,7 @@ class Avatars {
     final key = username.toLowerCase();
     _versions.remove(key);
     _used(key).value = bytes;
+    _trim(key);
     _fetchedAt[key] = DateTime.now();
   }
 
@@ -159,21 +167,31 @@ final _stilling = Expando<Future<Uint8List>>();
 
 Uint8List? stillReady(Uint8List gif) => _stills[gif];
 
-Future<Uint8List> stillOf(Uint8List gif) => _stilling[gif] ??= () async {
+Future<Uint8List> stillOf(Uint8List gif) {
+  final ready = stillReady(gif);
+  if (ready != null) return SynchronousFuture(ready);
+  return _stilling[gif] ??= _firstFrame(gif).whenComplete(() => _stilling[gif] = null);
+}
+
+Future<Uint8List> _firstFrame(Uint8List gif) async {
   final codec = await ui.instantiateImageCodec(gif);
-  final image = (await codec.getNextFrame()).image;
-  codec.dispose();
-  final png = await image.toByteData(format: ui.ImageByteFormat.png);
-  image.dispose();
-  if (png == null) return gif;
-  return _stills[gif] = png.buffer.asUint8List();
-}();
+  final image = await takeFirstFrame(codec);
+  try {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) return gif;
+    return _stills[gif] = Uint8List.sublistView(png);
+  } finally {
+    image.dispose();
+  }
+}
 
 /// GIFs up to this size are uploaded as they are, so they stay animated.
 const maxGifBytes = 5 * 1024 * 1024;
 
 bool isGif(Uint8List bytes) =>
-    bytes.length > 6 && const {'GIF87a', 'GIF89a'}.contains(String.fromCharCodes(bytes.sublist(0, 6)));
+    bytes.length > 6 &&
+    bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && // GIF
+    bytes[3] == 0x38 && (bytes[4] == 0x37 || bytes[4] == 0x39) && bytes[5] == 0x61; // 87a or 89a
 
 /// Gets a chosen picture ready to upload: (bytes, type). A GIF stays a GIF, so it keeps moving: cropped to [area]
 /// (every frame), or as it is without one; anything else becomes a small square PNG of [area] (see [squarePicture]).
@@ -209,30 +227,30 @@ Future<Uint8List> squarePicture(Uint8List bytes, {int size = 256, Rect? area}) a
       return ui.TargetImageSize(width: max(1, (width * scale).round()), height: max(1, (height * scale).round()));
     },
   );
-  final image = (await codec.getNextFrame()).image;
-  codec.dispose();
-  final side = min(image.width, image.height).toDouble();
-  final from = area == null
-      ? Rect.fromLTWH((image.width - side) / 2, (image.height - side) / 2, side, side)
-      : Rect.fromLTWH(
-          area.left * image.width,
-          area.top * image.height,
-          area.width * image.width,
-          area.height * image.height,
-        );
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawImageRect(
-    image,
-    from,
-    Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()),
-    ui.Paint()..filterQuality = ui.FilterQuality.high,
-  );
-  final square = await recorder.endRecording().toImage(size, size);
-  image.dispose();
-  final png = await square.toByteData(format: ui.ImageByteFormat.png);
-  square.dispose();
-  if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
-  return png.buffer.asUint8List();
+  final image = await takeFirstFrame(codec);
+  try {
+    final side = min(image.width, image.height).toDouble();
+    final from = area == null
+        ? Rect.fromLTWH((image.width - side) / 2, (image.height - side) / 2, side, side)
+        : Rect.fromLTWH(
+            area.left * image.width,
+            area.top * image.height,
+            area.width * image.width,
+            area.height * image.height,
+          );
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      from,
+      Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
+    );
+    final png = await drawingBytes(recorder, size, size);
+    if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
+    return png.buffer.asUint8List();
+  } finally {
+    image.dispose();
+  }
 }
 
 /// Gets a picture ready to frame as an emoji: the see-through edges around what's drawn are cut off (they make an
@@ -248,27 +266,12 @@ Future<Uint8List> emojiPicture(Uint8List bytes) async {
       return ui.TargetImageSize(width: max(1, (width * scale).round()), height: max(1, (height * scale).round()));
     },
   );
-  final image = (await codec.getNextFrame()).image;
-  codec.dispose();
+  final image = await takeFirstFrame(codec);
   try {
     final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
     if (pixels == null) throw ApiException(0, 'That picture couldn’t be read.');
     final (w, h) = (image.width, image.height);
-    var (left, top, right, bottom) = (w, h, -1, -1);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        if (pixels.getUint8((y * w + x) * 4 + 3) > 8) {
-          if (x < left) left = x;
-          if (x > right) right = x;
-          if (y < top) top = y;
-          if (y > bottom) bottom = y;
-        }
-      }
-    }
-    // All see-through: keep it as it is.
-    final drawn = right < 0
-        ? Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble())
-        : Rect.fromLTRB(left.toDouble(), top.toDouble(), right + 1.0, bottom + 1.0);
+    final drawn = _emojiBounds(pixels, w, h);
     final side = max(drawn.width, drawn.height);
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawImageRect(
@@ -277,12 +280,37 @@ Future<Uint8List> emojiPicture(Uint8List bytes) async {
       Rect.fromLTWH((side - drawn.width) / 2, (side - drawn.height) / 2, drawn.width, drawn.height),
       ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
-    final square = await recorder.endRecording().toImage(side.round(), side.round());
-    final png = await square.toByteData(format: ui.ImageByteFormat.png);
-    square.dispose();
+    final png = await drawingBytes(recorder, side.round(), side.round());
     if (png == null) throw ApiException(0, 'That picture couldn’t be read.');
     return png.buffer.asUint8List();
   } finally {
     image.dispose();
   }
+}
+
+Rect _emojiBounds(ByteData pixels, int w, int h) {
+  if (coreAvailable) {
+    final input = Uint8List(pixels.lengthInBytes + 4);
+    ByteData.sublistView(input).setUint32(0, w, Endian.little);
+    input.setRange(4, input.length, Uint8List.sublistView(pixels));
+    final box = CoreOp.bounds.bytes(input);
+    if (box != null) {
+      return Rect.fromLTRB(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+    }
+  }
+  var (left, top, right, bottom) = (w, h, -1, -1);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      if (pixels.getUint8((y * w + x) * 4 + 3) > 8) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  // All see-through: keep it as it is.
+  return right < 0
+      ? Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble())
+      : Rect.fromLTRB(left.toDouble(), top.toDouble(), right + 1.0, bottom + 1.0);
 }

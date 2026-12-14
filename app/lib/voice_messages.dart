@@ -6,9 +6,80 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:record/record.dart';
 
+import 'core/core.dart';
 import 'api.dart';
 import 'sounds.dart';
+import 'ui/window_active.dart' show windowShown;
 import 'voice_files.dart';
+
+const defaultVoiceBars = 40;
+
+/// A waveform changes only at the midpoint of each bar. Use the same
+/// comparison as the painter, including ties at exact millisecond offsets.
+int playedVoiceBars(int bars, int elapsed, int total) {
+  if (total <= 0 || elapsed <= 0) return 0;
+  if (elapsed >= total) return bars;
+  final fraction = elapsed / total;
+  final index = (fraction * bars).floor();
+  return index + ((index + .5) / bars <= fraction ? 1 : 0);
+}
+
+/// Ask the audio plugin for position when the clock or a bar can change.
+/// The plugin still requests immediate updates on seeks, pauses and stops.
+class VoicePositionUpdater extends PositionUpdater {
+  VoicePositionUpdater({required super.getPosition, required this.visible});
+
+  final ValueListenable<bool> visible;
+  Timer? _timer;
+  bool _running = false;
+  bool _reading = false;
+
+  @override
+  void start() {
+    if (_running) return;
+    _running = true;
+    visible.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void stop() {
+    if (!_running) return;
+    _running = false;
+    visible.removeListener(_sync);
+    _timer?.cancel();
+  }
+
+  void _sync() {
+    _timer?.cancel();
+    if (visible.value) _poll();
+  }
+
+  void _poll() {
+    // Retry if the platform has no position yet. A successful read replaces
+    // this timer with the next visible transition.
+    _timer = Timer(const Duration(milliseconds: 250), _poll);
+    if (_reading) return;
+    _reading = true;
+    unawaited(update().whenComplete(() => _reading = false));
+  }
+
+  void schedule(Duration position, Duration duration, int bars) {
+    if (!_running || !visible.value) return;
+    final ms = position.inMilliseconds;
+    final total = duration.inMilliseconds;
+    final played = playedVoiceBars(bars, ms, total);
+    var delay = 1000 - ms % 1000;
+    if (played < bars && total > 0) {
+      final next = ((played + .5) * total / bars).ceil();
+      delay = math.min(delay, next - ms);
+    }
+    // At zero the bubble shows the full duration until playback starts.
+    if (ms <= 0 || total <= 0) delay = 32;
+    _timer?.cancel();
+    _timer = Timer(Duration(milliseconds: delay.clamp(16, 1000)), _poll);
+  }
+}
 
 /// Plays voice messages, one at a time (starting another stops the one playing), as messaging apps do.
 class VoicePlayer extends ChangeNotifier {
@@ -16,6 +87,8 @@ class VoicePlayer extends ChangeNotifier {
   static final instance = VoicePlayer._();
 
   AudioPlayer? _player;
+  int _bars = defaultVoiceBars;
+  Duration _estimated = Duration.zero;
   final _subscriptions = <StreamSubscription<Object?>>[];
 
   // Voice messages heard or sent lately, so playing one again doesn't download it again.
@@ -46,8 +119,8 @@ class VoicePlayer extends ChangeNotifier {
     _keptBytes -= _kept.remove(id)?.length ?? 0;
     _kept[id] = bytes;
     _keptBytes += bytes.length;
-    while (_kept.length > 20 || _keptBytes > (32 << 20)) {
-      _keptBytes -= _kept.remove(_kept.keys.first)!.length;
+    for (final oldest in evictionKeys(_kept, _keptBytes, 20, 32 << 20, (_, data) => data.length)) {
+      _keptBytes -= _kept.remove(oldest)!.length;
     }
   }
 
@@ -57,13 +130,19 @@ class VoicePlayer extends ChangeNotifier {
     final existing = _player;
     if (existing != null) return existing;
     final player = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
+    final updater = VoicePositionUpdater(getPosition: player.getCurrentPosition, visible: windowShown);
+    player.positionUpdater = updater;
     _subscriptions.addAll([
       player.onPositionChanged.listen((at) {
         position = at;
+        updater.schedule(at, length ?? _estimated, _bars);
         notifyListeners();
       }),
       player.onDurationChanged.listen((value) {
-        if (value > Duration.zero) length = value;
+        if (value > Duration.zero) {
+          length = value;
+          updater.schedule(position, value, _bars);
+        }
         notifyListeners();
       }),
       player.onPlayerComplete.listen((_) {
@@ -92,6 +171,8 @@ class VoicePlayer extends ChangeNotifier {
     }
     await player.stop();
     current = voice.id;
+    _bars = voice.wave.isEmpty ? defaultVoiceBars : voice.wave.length;
+    _estimated = voice.duration;
     playing = false;
     loading = true;
     position = Duration.zero;
@@ -205,7 +286,7 @@ class VoiceRecorder extends ChangeNotifier {
     final recorder = _recorder;
     if (recorder == null || !recording) return null;
     final length = elapsed > maxVoiceLength ? maxVoiceLength : elapsed;
-    final loudness = [..._loudness];
+    final waveform = bars(_loudness);
     _finish();
     final path = await recorder.stop();
     if (length < const Duration(milliseconds: 700)) {
@@ -221,7 +302,7 @@ class VoiceRecorder extends ChangeNotifier {
       type: aac ? 'audio/mp4' : 'audio/wav',
       voice: true,
       duration: length,
-      wave: bars(loudness),
+      wave: waveform,
     );
   }
 
@@ -254,13 +335,25 @@ class VoiceRecorder extends ChangeNotifier {
 }
 
 /// A recording's loudness as [count] bars from 0 to 9 (each the loudest moment in its stretch), for its waveform.
-List<int> bars(List<double> loudness, {int count = 40}) {
+List<int> bars(List<double> loudness, {int count = defaultVoiceBars}) {
   if (loudness.isEmpty) return const [];
+  if (count <= 0) return [];
+  if (coreAvailable) {
+    final input = Float64List(loudness.length + 1)
+      ..[0] = count.toDouble()
+      ..setRange(1, loudness.length + 1, loudness);
+    final peaks = CoreOp.waveform.numbers(input);
+    if (peaks != null) return peaks.toList();
+  }
   final n = math.min(count, loudness.length);
   int bar(int i) {
     final from = i * loudness.length ~/ n;
     final to = math.max(from + 1, (i + 1) * loudness.length ~/ n);
-    return (loudness.sublist(from, to).reduce(math.max) * 9).round();
+    var peak = loudness[from];
+    for (var j = from + 1; j < to; j++) {
+      peak = math.max(peak, loudness[j]);
+    }
+    return (peak * 9).round();
   }
 
   return [for (var i = 0; i < n; i++) bar(i)];

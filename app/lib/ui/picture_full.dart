@@ -1,7 +1,7 @@
 // A picture (or GIF) shown big, over everything: from a chat, a GIF or picture link in a chat, or a ticket. Right-click
 // it (or press and hold on a phone) for a menu to save or copy it, and the link's address when it came from one.
 // Several pictures sent together go one to the next there (arrows, arrow keys, or a sideways swipe).
-// Left-click it to zoom in there, and again to zoom out.
+// Left-click it (double-tap it on a phone) to zoom in there, and again to zoom out.
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../device_heat.dart';
+import 'window_active.dart' show windowShown;
 import '../picture_clipboard.dart';
 import '../pictures.dart';
 import 'gif_picker.dart' show favouriteGifFrom, favouriteGifPicture, isLoneGifLink;
@@ -25,8 +27,8 @@ class PictureFullItem {
   final String? pictureId;
 }
 
-/// The picture over everything, as big as fits; pinch or scroll to zoom, or (with a mouse) click it to zoom in there
-/// and click again to zoom out. Tap outside it, or ✕, to close; on a touch
+/// The picture over everything, as big as fits; pinch or scroll to zoom, or click it with a mouse (double-tap it with
+/// a finger) to zoom in there, and again to zoom out. Tap outside it, or ✕, to close; on a touch
 /// screen, swiping it away in any direction (while not zoomed in) closes it too. The buttons
 /// (and the right-click menu) save it (on a phone, into its photos) and copy it. A GIF sent in a chat ([api] and
 /// [pictureId] given) or a GIF's [link] also has a star, to favourite it (phones have no hover star); a [link] also
@@ -79,34 +81,62 @@ class _PictureFullState extends State<_PictureFull> {
 
   bool get _many => widget.items.length > 1;
 
-  Future<Uint8List?> _load(int i) => _loads[i] ??= widget.items[i]
-      .load()
-      .then<Uint8List?>((b) {
-        if (b != null) _ready[i] = b;
-        return b;
-      })
-      .catchError((Object _) => null);
+  Timer? _preload;
+
+  Future<Uint8List?> _load(int i) {
+    if (i == widget.start) return _loads[i]!;
+    return _loads[i] ??= Future.sync(widget.items[i].load)
+        .catchError((Object _) => null)
+        .then((bytes) {
+          if (bytes != null && (_index - i).abs() <= 1) {
+            _ready[i] = bytes;
+          } else {
+            // Let the shared cache own older images and allow a failed
+            // speculative request to retry when the user opens that image.
+            _loads.remove(i);
+          }
+          return bytes;
+        });
+  }
+
+  /// Keep navigation responsive when holding an arrow key. Give the
+  /// displayed photo priority and skip speculative requests while hidden.
+  void _schedulePreload(int step) {
+    _preload?.cancel();
+    final index = _index;
+    bool wanted() => mounted && index == _index && windowShown.value && !DeviceHeat.hot;
+    _preload = Timer(const Duration(milliseconds: 150), () async {
+      if (!wanted()) return;
+      await _load(index);
+      for (final next in step == 0 ? [index + 1, index - 1] : [index + step]) {
+        if (!wanted()) return;
+        if (next >= 0 && next < widget.items.length) await _load(next);
+      }
+    });
+  }
 
   void _go(int step) {
     if (!_many) return;
     final next = _index + step;
     if (next < 0 || next >= widget.items.length) return;
     setState(() => _index = next);
-    // The one after it starts loading too, so going on doesn't wait.
-    if (next + step >= 0 && next + step < widget.items.length) unawaited(_load(next + step));
+    _ready.removeWhere((i, _) {
+      if (i == widget.start || (_index - i).abs() <= 1) return false;
+      _loads.remove(i);
+      return true;
+    });
+    _schedulePreload(step);
   }
 
   @override
   void initState() {
     super.initState();
-    if (_many) {
-      if (_index + 1 < widget.items.length) unawaited(_load(_index + 1));
-      if (_index > 0) unawaited(_load(_index - 1));
-    }
+    if (_many) _schedulePreload(0);
   }
 
   @override
   void dispose() {
+    _preload?.cancel();
     _focus.dispose();
     super.dispose();
   }
@@ -252,6 +282,7 @@ class _OnePicture extends StatelessWidget {
         child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
       );
       final picked = await showMenu<String>(
+        popUpAnimationStyle: popupMotion(context),
         context: context,
         position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
         items: [
@@ -439,7 +470,8 @@ class _SwipeToCloseState extends State<_SwipeToClose> with SingleTickerProviderS
 }
 
 /// The picture, zoomable. A mouse click on it zooms in to 2.5x at that spot; a click while zoomed (anywhere) zooms
-/// back out. A tap with a finger, or a click beside the picture when not zoomed, closes it ([onClose]).
+/// back out. A finger's double tap on it does the same (so it doesn't close and reopen it). A single tap with a
+/// finger, or a click beside the picture when not zoomed, closes it ([onClose]).
 class _ZoomablePicture extends StatefulWidget {
   const _ZoomablePicture({required this.bytes, required this.controller, required this.onClose});
   final Uint8List bytes;
@@ -459,6 +491,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
   Matrix4Tween _tween = Matrix4Tween();
 
   final _image = GlobalKey();
+  Offset? _doubleTapAt;
 
   bool get _zoomed => widget.controller.value.getMaxScaleOnAxis() > 1.01;
 
@@ -532,15 +565,37 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
         minScale: 1,
         maxScale: 5,
         child: Center(
-          child: GestureDetector(
-            onTapUp: (d) {
-              if (d.kind != PointerDeviceKind.mouse) {
-                _zoomed ? _zoomOut() : widget.onClose();
-              } else if (_zoomed) {
-                _zoomOut();
-              } else {
-                _zoomIn(d.globalPosition);
-              }
+          child: RawGestureDetector(
+            gestures: {
+              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                TapGestureRecognizer.new,
+                (r) => r.onTapUp = (d) {
+                  if (d.kind != PointerDeviceKind.mouse) {
+                    _zoomed ? _zoomOut() : widget.onClose();
+                  } else if (_zoomed) {
+                    _zoomOut();
+                  } else {
+                    _zoomIn(d.globalPosition);
+                  }
+                },
+              ),
+              // A finger's double tap zooms in there (and out again), like a photo viewer. Touch only, so a mouse
+              // click still zooms at once instead of waiting to see if a second click follows.
+              DoubleTapGestureRecognizer: GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+                () => DoubleTapGestureRecognizer(
+                  supportedDevices: {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus},
+                ),
+                (r) => r
+                  ..onDoubleTapDown = ((d) => _doubleTapAt = d.globalPosition)
+                  ..onDoubleTap = () {
+                    final at = _doubleTapAt;
+                    if (_zoomed || at == null) {
+                      _zoomOut();
+                    } else {
+                      _zoomIn(at);
+                    }
+                  },
+              ),
             },
             child: ListenableBuilder(
               listenable: widget.controller,

@@ -15,6 +15,13 @@
     .then(r => { if (!r.ok) throw new Error('RNNoise ' + r.status); return r.arrayBuffer(); })
     .catch(e => { wasm = undefined; throw e; });
 
+  // Older caches may only have the JS processors. Keep calls working
+  // if the optional Rust module is missing or fails to compile.
+  let audio;
+  const loadAudio = () => audio ??= fetch(new URL('audio.wasm', here), { signal: AbortSignal.timeout?.(3000) })
+    .then(r => { if (!r.ok) throw new Error('Audio ' + r.status); return r.arrayBuffer(); })
+    .catch(() => { audio = undefined; return null; });
+
   // The gate for each strength, in dB of the cleaned-up sound: it opens when you speak (for at least minBlocks × 2.7 ms,
   // so key presses don't open it) and closes holdMs after you stop.
   const GATES = {
@@ -47,7 +54,7 @@
   window.destinovaNoise = {
     /** Cleans up [track] (a microphone MediaStreamTrack); resolves to the track to send instead. */
     async start(track, settings) {
-      const binary = await loadWasm();
+      const [binary, audioWasm] = await Promise.all([loadWasm(), loadAudio()]);
       const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); // RNNoise works at 48 kHz
       try {
         await context.audioWorklet.addModule(new URL('rnnoise-worklet.js', here));
@@ -55,10 +62,10 @@
         await context.audioWorklet.addModule(new URL('voice-worklet.js', here));
         const source = context.createMediaStreamSource(new MediaStream([track]));
         const voice = new AudioWorkletNode(context, 'destinova-voice',
-          { processorOptions: settings?.chain ?? {}, channelCount: 1, channelCountMode: 'explicit' });
+          { processorOptions: { ...settings?.chain, audioWasm }, channelCount: 1, channelCountMode: 'explicit' });
         const strength = strengthOf(settings);
         const gate = new AudioWorkletNode(context, 'destinova-gate',
-          { processorOptions: { ...GATES[strength || 2], ...WARM }, channelCount: 1, channelCountMode: 'explicit' });
+          { processorOptions: { ...GATES[strength || 2], ...WARM, audioWasm }, channelCount: 1, channelCountMode: 'explicit' });
         const out = context.createMediaStreamDestination();
         out.channelCount = 1;
         const graph = { context, binary, source, rnnoise: [], gate, voice, out, strength };

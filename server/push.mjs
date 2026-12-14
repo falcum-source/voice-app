@@ -151,12 +151,13 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
   }
 
   // What the person chose for [kind] (on by default), and whether they muted the server.
-  function wants(device, kind, groupId) {
-    if (device.status === 'dnd') return false;
+  function pushChoice(device, kind, groupId) {
+    if (device.status === 'dnd') return null;
     let n = null;
     try { n = JSON.parse(device.settings ?? '{}')?.notifications; } catch {}
-    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return false;
-    return n?.choices?.[kind]?.notify !== false;
+    if (groupId && Array.isArray(n?.muted) && n.muted.includes(groupId)) return null;
+    const choice = n?.choices?.[kind];
+    return choice?.notify === false ? null : { sound: choice?.sound !== false };
   }
 
   /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed, from }) on their iPhones.
@@ -173,26 +174,32 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
         note({ event: 'error', kind: r.kind, reason: error.message });
         continue;
       }
-      if (!devices.length) note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
-      for (const d of devices) {
-        if (!wants(d, r.kind, r.groupId)) {
+      if (!devices.length) {
+        note({ event: 'no iPhone', kind: r.kind, user: q.name.get(r.userId)?.username ?? null });
+        continue;
+      }
+      // The settings and status come from the same user row on every device.
+      const choice = pushChoice(devices[0], r.kind, r.groupId);
+      if (!choice) {
+        for (const d of devices) {
           note({ event: 'skipped (their choice, muted or Do not disturb)', kind: r.kind, user: d.username, token: d.token.slice(-6) });
-          continue;
         }
-        let sound = !((quietUntil.get(r.userId) ?? 0) > now());
-        if (sound) try { sound = JSON.parse(d.settings ?? '{}')?.notifications?.choices?.[r.kind]?.sound !== false; } catch {}
-        const payload = {
-          aps: {
-            alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
-            ...(sound && { sound: 'default' }),
-            'thread-id': r.target,
-            ...((r.sealed || r.from) && { 'mutable-content': 1 }),
-          },
-          target: r.target,
-          ...(r.sealed && { e: r.sealed }),
-          ...(r.from && { f: r.from }),
-        };
-        q.show.run(r.userId, r.target);
+        continue;
+      }
+      const sound = choice.sound && (quietUntil.get(r.userId) ?? 0) <= now();
+      const payload = {
+        aps: {
+          alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
+          ...(sound && { sound: 'default' }),
+          'thread-id': r.target,
+          ...((r.sealed || r.from) && { 'mutable-content': 1 }),
+        },
+        target: r.target,
+        ...(r.sealed && { e: r.sealed }),
+        ...(r.from && { f: r.from }),
+      };
+      q.show.run(r.userId, r.target);
+      for (const d of devices) {
         sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
       }
     }

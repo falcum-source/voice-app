@@ -32,10 +32,6 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
   cupertino_ui: ^1.1.7 # the iPhone switch and page slide, used everywhere (theme.dart)
-
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
   livekit_client: ^2.15.0
   dart_webrtc: ^1.9.0 # the browser side of the voice connection (for the microphone clean-up)
   flutter_webrtc: ^1.7.0 # the voice engine under LiveKit (for each person's volume in the apps)
@@ -57,6 +53,7 @@ dependencies:
   flutter_local_notifications: ^23.0.4
   file_selector: ^1.1.0
   image: ^4.3.0 # cropping moving pictures (GIF profile pictures, banners, emojis) to their frame
+  ffi: ^2.2.0 # temporary buffers for native GIF palette matching
   video_player: ^2.10.0 # videos sent in chats
   video_player_win: ^3.2.0 # video_player on Windows (draws into a texture; doesn't touch the see-through window)
   record: ^7.2.0 # voice messages (its Windows side records with Media Foundation; it doesn't touch the see-through window)

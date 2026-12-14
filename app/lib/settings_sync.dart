@@ -42,6 +42,8 @@ class SettingsSync {
     required this.applyNotifications,
   }) : _resetLocal = (() {});
 
+  void Function(ProfileLook)? onProfile;
+
   static const _look = 'appearance';
   static const _notifications = 'notifications';
   static const _emojis = 'emojis';
@@ -138,7 +140,10 @@ class SettingsSync {
     _retry?.cancel();
     final Map<String, dynamic> fresh;
     try {
-      fresh = (await api.myProfileAndSettings()).$2;
+      final (profile, settings) = await api.myProfileAndSettings();
+      if (session != _session) return;
+      onProfile?.call(profile);
+      fresh = settings;
     } catch (_) {
       _later(session); // offline: this device keeps its own for now
       return;

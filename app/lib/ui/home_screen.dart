@@ -186,7 +186,7 @@ class _WideLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = state.group;
-    final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
+    final inThisGroup = (state.voice.connected || state.voice.connecting) && state.voice.groupId == group?.id;
     final width = MediaQuery.sizeOf(context).width;
     final membersWidth = _membersWidth(width);
     final over = membersOverChat(width, state);
@@ -219,7 +219,7 @@ class _WideLayout extends StatelessWidget {
                                 ? HomeSidebar(state)
                                 : _belowStatusBar(
                                     group == null
-                                        ? (state.starting ? const LoadingChannels() : const SizedBox())
+                                        ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const SizedBox())
                                         : RoomsPanel(state, group),
                                   ),
                           ),
@@ -251,12 +251,15 @@ class _WideLayout extends StatelessWidget {
         : _belowStatusBar(MembersView(state, group));
     // The member list on the right, opened and closed with the members button in the channel's header.
     final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
+    final reserveMembers = group == null && !over && membersOpen && (state.savedSidebar?.$1 ?? 0) > 0;
     final members = !withMembers
-        ? null
+        ? reserveMembers
+            ? SizedBox(width: membersWidth, child: ColoredBox(color: panelColor))
+            : null
         : ClipRect(
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
+              curve: surfaceCurve,
               width: membersOpen ? membersWidth : 0,
               decoration: BoxDecoration(
                 color: panelColor,
@@ -347,7 +350,7 @@ class _PhoneLayout extends StatelessWidget {
                               child: state.showFriends
                                   ? HomeSidebar(state)
                                   : group == null
-                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
+                                  ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const NoGroupView())
                                   : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                             ),
                             if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
@@ -507,6 +510,7 @@ Future<void> showMarkReadMenu(BuildContext context, AppState state, Offset at) a
     ),
   );
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -2089,6 +2093,7 @@ class _CategoryHeader extends StatelessWidget {
 
   Future<void> _menu(BuildContext context) async {
     final choice = await showModalBottomSheet<String>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       builder: (context) => SafeArea(
         child: Column(
@@ -2226,6 +2231,7 @@ class _CategoryHeader extends StatelessWidget {
   /// + on the header: a text channel or a voice room, in this category.
   Future<void> _add(BuildContext context) async {
     final choice = await showModalBottomSheet<String>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       builder: (context) => SafeArea(
         child: Column(
@@ -2389,6 +2395,7 @@ Future<void> _settingsMenu(
     child: Row(children: [Icon(icon, size: 18), const SizedBox(width: 10), Text(label)]),
   );
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -2553,6 +2560,7 @@ Future<void> addChannel(BuildContext context, AppState state, Group group, {Stri
 
 Future<void> channelMenu(BuildContext context, AppState state, Group group, TextChannel channel) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -3092,6 +3100,7 @@ class GroupMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<String>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'Server options',
       icon: const Icon(Icons.expand_more),
       onSelected: (choice) async {
@@ -3240,6 +3249,7 @@ Future<void> addRoom(BuildContext context, AppState state, Group group, {String?
 
 Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRoom room) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -3699,74 +3709,81 @@ class MembersView extends StatelessWidget {
   Widget build(BuildContext context) {
     // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
     final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
-    return ListView(
-      padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
-      children: [
-        if (showHeader) ...[
-          Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 4),
-          const Text(
-            'Pick a text channel to chat, or a voice room to join. Your game audio keeps playing.',
-            style: TextStyle(color: mutedText),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: () => showInvite(context, state, group),
-                icon: const Icon(Icons.person_add_alt),
-                label: const Text('Invite people'),
-              ),
-              if (group.canManage)
-                FilledButton.tonalIcon(
-                  onPressed: () => openServerSettings(context),
-                  icon: const Icon(Icons.settings_outlined),
-                  label: const Text('Server settings'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 24),
-        ],
-        Text(
-          memberCount(group),
-          style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
+    // Keep references to people, building their avatar, activity and menu only near the viewport.
+    final rows = <Object>[
+      if (showHeader) ...[
+        Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        const Text(
+          'Pick a text channel to chat, or a voice room to join. Your game audio keeps playing.',
+          style: TextStyle(color: mutedText),
         ),
-        // The owner first, then online people under their highest role (in the roles' order, highest first), then
-        // those without one, then everyone offline; each in name order, as the server lists them.
-        for (final (title, color, people, role) in _sections())
-          if (people.isNotEmpty) ...[
-            SizedBox(height: compact ? 12 : 16),
-            // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
-            // many are in it.
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Row(
-                children: [
-                  if (role != null && role.hasIcon)
-                    RoleIcon(role, size: 14)
-                  else if (title == 'Owner' && role == null)
-                    Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
-                  else if (color != null)
-                    Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-                  if (role?.hasIcon == true || color != null || (title == 'Owner' && role == null)) const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '$title — ${people.length}',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () => showInvite(context, state, group),
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('Invite people'),
             ),
-            const SizedBox(height: 4),
-            // Offline people are greyed out, whatever their roles.
-            for (final m in people)
-              m.status == 'offline' ? Opacity(opacity: .45, child: _member(context, m)) : _member(context, m),
+            if (group.canManage)
+              FilledButton.tonalIcon(
+                onPressed: () => openServerSettings(context),
+                icon: const Icon(Icons.settings_outlined),
+                label: const Text('Server settings'),
+              ),
           ],
+        ),
+        const SizedBox(height: 24),
       ],
+      Text(
+        memberCount(group),
+        style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
+      ),
+      // The owner first, then online people under their highest role (in the roles' order, highest first), then
+      // those without one, then everyone offline; each in name order, as the server lists them.
+      for (final (title, color, people, role) in _sections())
+        if (people.isNotEmpty) ...[
+          SizedBox(height: compact ? 12 : 16),
+          // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
+          // many are in it.
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Row(
+              children: [
+                if (role != null && role.hasIcon)
+                  RoleIcon(role, size: 14)
+                else if (title == 'Owner' && role == null)
+                  Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
+                else if (color != null)
+                  Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                if (role?.hasIcon == true || color != null || (title == 'Owner' && role == null)) const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '$title — ${people.length}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          ...people,
+        ],
+    ];
+    return ListView.builder(
+      padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
+      itemCount: rows.length,
+      itemBuilder: (_, index) {
+        final row = rows[index];
+        if (row is Widget) return row;
+        final person = row as User;
+        final tile = _member(context, person);
+        return person.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+      },
     );
   }
 
@@ -3779,32 +3796,35 @@ class MembersView extends StatelessWidget {
     // roles kept off profiles (hidden).
     final roles = group.roles.where((r) => r.platform == null && !r.hidden).toList();
     Color? colorOf(Role role) => role.plain || role.color == 0 ? null : Color(0xFF000000 | role.color);
-    final online = group.members.where((m) => m.status != 'offline').toList();
-    final placed = <String>{};
-    final sections = <(String, Color?, List<User>, Role?)>[];
-    final owner = online.where((m) => m.id == group.ownerId).firstOrNull;
-    if (owner != null) {
-      placed.add(owner.id);
-      final top = roles.firstOrNull;
-      if (top != null && owner.roleIds.contains(top.id)) {
-        // Their role is the highest: the owner heads its section, with anyone else who has it.
-        sections.add((top.name, colorOf(top), [owner, for (final m in online) if (m != owner && m.roleIds.contains(top.id)) m], top));
-        placed.addAll(sections.last.$3.map((m) => m.id));
+    final ranks = {for (final (i, role) in roles.indexed) role.id: i};
+    final buckets = [for (final _ in roles) <User>[]];
+    final online = <User>[], offline = <User>[];
+    User? owner;
+    for (final member in group.members) {
+      if (member.status == 'offline') {
+        offline.add(member);
+      } else if (member.id == group.ownerId) {
+        owner = member;
       } else {
-        sections.add(('Owner', null, [owner], null));
+        var best = roles.length;
+        for (final id in member.roleIds) {
+          final rank = ranks[id];
+          if (rank != null && rank < best) best = rank;
+        }
+        (best == roles.length ? online : buckets[best]).add(member);
       }
     }
-    for (final role in roles) {
-      final people = [
-        for (final m in online)
-          if (!placed.contains(m.id) && m.roleIds.contains(role.id)) m,
-      ];
-      placed.addAll(people.map((m) => m.id));
-      sections.add((role.name, colorOf(role), people, role));
+    if (owner != null && roles.isNotEmpty && owner.roleIds.contains(roles.first.id)) {
+      buckets.first.insert(0, owner);
+      owner = null;
     }
-    sections.add(('Online', null, [for (final m in online) if (!placed.contains(m.id)) m], null));
-    sections.add(('Offline', null, group.members.where((m) => m.status == 'offline').toList(), null));
-    return sections;
+    return [
+      if (owner != null) ('Owner', null, [owner], null),
+      for (final (i, role) in roles.indexed)
+        if (buckets[i].isNotEmpty) (role.name, colorOf(role), buckets[i], role),
+      ('Online', null, online, null),
+      ('Offline', null, offline, null),
+    ];
   }
 
   // A member's custom status (yours as you just set it), if they have one now.
@@ -3998,6 +4018,12 @@ class UserBar extends StatelessWidget {
                   message: 'Your profile and status',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
+                    onTapDown: state.user == null
+                        ? null
+                        : (_) {
+                            final id = state.user?.id;
+                            if (id != null) state.profileCards.prepare(id, state.showFriends ? null : state.group?.id);
+                          },
                     // Your roles only while you're in a server (Home keeps the last server open behind it).
                     onTap: state.user == null
                         ? null

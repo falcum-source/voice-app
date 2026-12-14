@@ -78,4 +78,33 @@ void main() {
     expect(find.ancestor(of: find.byIcon(Icons.alternate_email), matching: find.byType(Badge)), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('the bar grows with the column', (tester) async {
+    await _home(tester, 300);
+    final narrow = tester.getSize(find.ancestor(of: find.text('Search'), matching: find.byType(InkWell))).width;
+    await _home(tester, 600);
+    await tester.pump();
+    final wide = tester.getSize(find.ancestor(of: find.text('Search'), matching: find.byType(InkWell))).width;
+    expect(wide, greaterThan(narrow + 250));
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('pressed, the bar widens over the whole header and shrinks back when closed', (tester) async {
+    await _home(tester, 400);
+    final bar = find.ancestor(of: find.text('Search'), matching: find.byType(InkWell)).first;
+    final before = tester.getSize(bar).width;
+    await tester.tap(find.text('Search'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    // Across the header, over the title and the @ button (8 each side).
+    expect(tester.getSize(bar).width, closeTo(400 - 16, 1));
+    await _frames(tester);
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _frames(tester, 12);
+    expect(find.byType(TextField), findsNothing);
+    expect(tester.getSize(bar).width, closeTo(before, 1));
+    expect(find.text('Home'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

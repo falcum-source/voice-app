@@ -152,7 +152,12 @@ export function openDatabase(dataDir) {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
+    -- Role pings start with @, but survive edits that remove the role name.
+    CREATE INDEX IF NOT EXISTS messages_by_mention ON messages(channel_id, seq)
+      WHERE deleted = 0 AND (instr(text, '@') > 0 OR reply_to IS NOT NULL OR edited_at IS NOT NULL);
     CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel_id, seq);
+    -- Profile cards count visible DM messages without reading their bodies.
+    CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(channel_id, user_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id);
     CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id);
     CREATE INDEX IF NOT EXISTS rooms_by_group ON rooms(group_id);
@@ -567,6 +572,16 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['streak_days', 'INTEGER NOT NULL DEFAULT 0'], ['streak_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // DM streaks (see streaks.mjs): days in a row both people in the DM talked there, up to `last` ('YYYY-MM-DD',
+  // Belgian time); `waiting` already did on `waiting_day` while the other hadn't yet. (The users' streak_ columns
+  // above are from before, when streaks were each person's own; no longer used.)
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_streaks (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    days INTEGER NOT NULL DEFAULT 0,
+    last TEXT,
+    waiting TEXT,
+    waiting_day TEXT
+  )`);
   // How long two people have been in a call together (see together.mjs), user_a < user_b; in milliseconds.
   db.exec(`CREATE TABLE IF NOT EXISTS call_time (
     user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -854,6 +869,13 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_embeds')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_embeds INTEGER NOT NULL DEFAULT 0');
   }
+  // Keep the author's retry key atomically with the message. Deleted accounts
+  // share a sentinel ID and can legitimately have used the same key.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'send_tag')) {
+    db.exec('ALTER TABLE messages ADD COLUMN send_tag TEXT');
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS messages_by_send_tag ON messages(user_id, channel_id, send_tag)
+    WHERE send_tag IS NOT NULL AND user_id != 'deleted'`);
   // A voice room's people limit (user_limit): how many can be in it at once; 0 is no limit (see the token in app.mjs).
   if (!db.prepare('PRAGMA table_info(rooms)').all().some(c => c.name === 'user_limit')) {
     db.exec('ALTER TABLE rooms ADD COLUMN user_limit INTEGER NOT NULL DEFAULT 0');

@@ -1,4 +1,4 @@
-// The stream's layout (iPhone, Settings → Stream to Twitch or YouTube → Layout): pictures and text placed on top of
+// The stream's layout (mobile, Settings → Stream to Twitch or YouTube → Layout): pictures and text placed on top of
 // the screen, like an overlay in OBS. Edited in ui/stream_overlay_editor.dart. When the stream starts, the app draws
 // them into one picture (render) that the screen extension lays over every frame (StreamPicture in
 // ios/Broadcast/SampleHandler.swift). Kept on the phone only: the layout in the app's settings, the pictures in the
@@ -15,12 +15,16 @@ import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'image_resources.dart';
+
 /// One picture or text on the stream. Places and sizes are parts of the stream's picture (0 to 1), so a layout looks
 /// the same at 720p and 1080p.
 class OverlayItem {
   OverlayItem({
     required this.id,
     required this.kind,
+    this.visible = true,
+    this.name = '',
     this.file = '',
     this.text = '',
     this.url = '',
@@ -36,9 +40,20 @@ class OverlayItem {
   /// 'image', 'text', 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]) or 'camera' (a live
   /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]).
   final String kind;
+  bool visible;
+  String name;
+
+  String get label => name.isNotEmpty
+      ? name
+      : switch (kind) {
+          'camera' => 'Webcam',
+          'web' => 'Web page',
+          'image' => 'Picture',
+          _ => text,
+        };
 
   /// A web page's address.
-  final String url;
+  String url;
 
   /// A picture's file name in the layout's folder.
   final String file;
@@ -65,6 +80,8 @@ class OverlayItem {
   Map<String, Object> toJson() => {
     'id': id,
     'kind': kind,
+    'visible': visible,
+    'name': name,
     'file': file,
     'text': text,
     'url': url,
@@ -80,6 +97,8 @@ class OverlayItem {
     num n(String k, num d) => json[k] is num ? json[k] as num : d;
     return OverlayItem(
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
+      visible: json['visible'] != false,
+      name: '${json['name'] ?? ''}',
       kind: const ['image', 'web', 'camera'].contains(json['kind']) ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
@@ -102,13 +121,33 @@ class OverlayItem {
   );
 }
 
+class StreamScene {
+  StreamScene(this.name, this.items);
+  String name;
+  final List<OverlayItem> items;
+
+  Map<String, Object> toJson() => {'name': name, 'items': items.map((i) => i.toJson()).toList()};
+
+  static StreamScene decode(String name, List data) {
+    final items = data.map(OverlayItem.fromJson).whereType<OverlayItem>().toList();
+    // The broadcast draws webcams below the single rendered overlay.
+    return StreamScene(name, [...items.where((i) => i.isCamera), ...items.where((i) => !i.isCamera)]);
+  }
+}
+
 class StreamOverlay extends ChangeNotifier {
   StreamOverlay._();
   static final instance = StreamOverlay._();
 
   static const _key = 'streamOut.overlay';
-  final items = <OverlayItem>[];
-  bool _loaded = false;
+  @visibleForTesting
+  StreamOverlay.forTest();
+
+  final scenes = [StreamScene('Scene 1', [])];
+  int _index = 0;
+  StreamScene get active => scenes[_index];
+  List<OverlayItem> get items => active.items;
+  Future<void>? _loading;
   Directory? _dir;
 
   /// Where the layout's pictures are kept.
@@ -118,28 +157,78 @@ class StreamOverlay extends ChangeNotifier {
     return dir;
   }
 
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
     final raw = (await SharedPreferences.getInstance()).getString(_key);
-    items.clear();
     if (raw != null) {
       try {
-        for (final j in jsonDecode(raw) as List) {
-          if (OverlayItem.fromJson(j) case final item?) items.add(item);
+        final data = jsonDecode(raw);
+        if (data is List) {
+          scenes[0] = StreamScene.decode('Scene 1', data);
+        } else if (data is Map && data['scenes'] is List) {
+          final restored = [
+            for (final scene in data['scenes'] as List)
+              if (scene is Map && scene['items'] is List)
+                StreamScene.decode('${scene['name'] ?? 'Scene'}', scene['items'] as List),
+          ];
+          if (restored.isNotEmpty) {
+            scenes
+              ..clear()
+              ..addAll(restored);
+            if (data['active'] is int) _index = (data['active'] as int).clamp(0, scenes.length - 1);
+          }
         }
-      } catch (_) {}
+      } on FormatException {
+        // Keep the empty scene if the saved JSON was truncated.
+      }
     }
-    _loaded = true;
     notifyListeners();
   }
 
   Future<void> save() async {
     notifyListeners();
-    await (await SharedPreferences.getInstance()).setString(_key, jsonEncode([for (final i in items) i.toJson()]));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_key, jsonEncode({'active': _index, 'scenes': scenes}));
+  }
+
+  Future<void> select(StreamScene scene) async {
+    _index = scenes.indexOf(scene);
+    await save();
+  }
+
+  Future<void> create(String name, {bool duplicate = false}) {
+    final scene = duplicate ? StreamScene.decode(name, items.map((i) => i.toJson()).toList()) : StreamScene(name, []);
+    scenes.add(scene);
+    return select(scene);
+  }
+
+  Future<void> deleteActive() async {
+    if (scenes.length == 1) return;
+    final removed = scenes.removeAt(_index);
+    _index = math.min(_index, scenes.length - 1);
+    await save();
+    for (final item in removed.items) {
+      await _deleteUnused(item);
+    }
+  }
+
+  bool canMove(OverlayItem item, int delta) {
+    final index = items.indexOf(item) + delta;
+    return index >= 0 && index < items.length && items[index].isCamera == item.isCamera;
+  }
+
+  void move(OverlayItem item, int delta) {
+    if (!canMove(item, delta)) return;
+    final index = items.indexOf(item);
+    items.removeAt(index);
+    items.insert(index + delta, item);
+    unawaited(save());
   }
 
   /// Adds a picture from the phone (a copy is kept, so it stays when the original is deleted).
   Future<OverlayItem?> addImage(String path) async {
+    final target = active;
     final bytes = await File(path).readAsBytes();
     final ui.Image image;
     try {
@@ -156,7 +245,11 @@ class StreamOverlay extends ChangeNotifier {
     await File('${(await folder()).path}/$file').writeAsBytes(bytes);
     // A wide picture (a banner) starts lower than a square one (a logo).
     final item = OverlayItem(id: id, kind: 'image', file: file, aspect: aspect, size: aspect > 2.5 ? 0.12 : 0.25);
-    items.add(item);
+    if (!scenes.contains(target)) {
+      await _deleteUnused(item);
+      return null;
+    }
+    target.items.add(item);
     await save();
     return item;
   }
@@ -181,6 +274,7 @@ class StreamOverlay extends ChangeNotifier {
   /// stream at first. It's drawn now and again each time you go live, and shows as that picture: what the page draws
   /// later (moving things, alerts) doesn't reach the stream. Null when it couldn't be loaded.
   Future<OverlayItem?> addWeb(String url) async {
+    final target = active;
     var address = url.trim();
     if (!address.contains('://')) address = 'https://$address';
     final png = await _snapshot(address);
@@ -197,15 +291,21 @@ class StreamOverlay extends ChangeNotifier {
       y: 0,
       size: 1,
     );
-    items.add(item);
+    if (!scenes.contains(target)) {
+      await _deleteUnused(item);
+      return null;
+    }
+    target.items.add(item);
     await save();
     return item;
   }
 
   /// Draws the web pages again (before going live), keeping the old drawing of one that doesn't load.
-  Future<void> refreshWeb() async {
+  Future<void> refreshWeb([List<OverlayItem>? sources]) async {
+    final pages = (sources ?? items).where((i) => i.isWeb && i.url.isNotEmpty).toList();
+    if (pages.isEmpty) return;
     final dir = await folder();
-    for (final i in items.where((i) => i.isWeb && i.url.isNotEmpty)) {
+    for (final i in pages) {
       final png = await _snapshot(i.url);
       if (png != null) await File('${dir.path}/${i.file}').writeAsBytes(png);
     }
@@ -213,24 +313,25 @@ class StreamOverlay extends ChangeNotifier {
 
   /// Adds a live webcam from a VDO.Ninja link (16:9, a quarter of the stream's height, at the bottom left).
   OverlayItem addCamera(VdoNinjaLink link) {
+    final count = items.takeWhile((i) => i.isCamera).length;
     final item = OverlayItem(
       id: '${DateTime.now().microsecondsSinceEpoch}',
       kind: 'camera',
+      name: 'Webcam ${count + 1}',
       url: link.url,
       aspect: 16 / 9,
-      x: 0.02,
-      y: 0.71,
+      x: 0.02 + (count % 3) * 0.34,
+      y: 0.71 - (count ~/ 3 % 3) * 0.34,
       size: 0.27,
     );
-    items.add(item);
+    items.insert(count, item);
     unawaited(save());
     return item;
   }
 
   /// The live cameras for the stream, in pixels from the top left at the stream's size; the stream draws them under
   /// the rest of the layout.
-  Future<List<Map<String, Object>>> cameras(int width, int height) async {
-    await load();
+  List<Map<String, Object>> _cameras(List<OverlayItem> items, int width, int height) {
     return [
       for (final i in items.where((i) => i.isCamera))
         if (VdoNinjaLink.parse(i.url) case final link?)
@@ -256,20 +357,38 @@ class StreamOverlay extends ChangeNotifier {
 
   Future<void> remove(OverlayItem item) async {
     items.remove(item);
-    if (item.isImage && item.file.isNotEmpty) {
+    await save();
+    await _deleteUnused(item);
+  }
+
+  Future<void> _deleteUnused(OverlayItem item) async {
+    if (item.isImage && item.file.isNotEmpty && !scenes.any((s) => s.items.any((i) => i.file == item.file))) {
       try {
         await File('${(await folder()).path}/${item.file}').delete();
       } catch (_) {}
     }
-    await save();
+  }
+
+  // Freeze both layers before waiting for web snapshots or image decoding.
+  Future<Map<String, Object>> output(int width, int height, {bool refresh = true}) async {
+    await load();
+    final sources = [
+      for (final i in items)
+        if (i.visible) OverlayItem.fromJson(i.toJson())!,
+    ];
+    if (refresh) await refreshWeb(sources);
+    final layer = await _render(sources, width, height);
+    return {
+      if (layer != null) 'overlay': layer.png,
+      if (layer != null) 'overlayRect': layer.rect,
+      'cameras': _cameras(sources, width, height),
+    };
   }
 
   /// The layout drawn at the stream's size, cut to the part that has something in it: a PNG and where it goes
   /// ([x, y, width, height] in pixels from the top left). Null when the layout is empty.
-  Future<({Uint8List png, List<int> rect})?> render(int width, int height) async {
-    await load();
+  Future<({Uint8List png, List<int> rect})?> _render(List<OverlayItem> items, int width, int height) async {
     if (items.every((i) => i.isCamera)) return null;
-    await refreshWeb();
     final dir = await folder();
     final images = <String, ui.Image>{};
     for (final i in items.where((i) => i.isImage)) {
@@ -404,10 +523,12 @@ class StreamOverlay extends ChangeNotifier {
       canvas.drawRRect(
         shape,
         Paint()
-          ..shader = ui.Gradient.linear(card.centerLeft, card.centerRight, [
-            accent.withValues(alpha: 0.16),
-            accent.withValues(alpha: 0),
-          ], [0, 0.55]),
+          ..shader = ui.Gradient.linear(
+            card.centerLeft,
+            card.centerRight,
+            [accent.withValues(alpha: 0.16), accent.withValues(alpha: 0)],
+            [0, 0.55],
+          ),
       );
       canvas.drawRRect(
         shape.deflate(0.5),
@@ -458,9 +579,7 @@ class StreamOverlay extends ChangeNotifier {
 
   static Future<ui.Image> _decode(Uint8List bytes) async {
     final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    codec.dispose();
-    return frame.image;
+    return takeFirstFrame(codec);
   }
 }
 
@@ -483,7 +602,11 @@ class VdoNinjaLink {
     var address = text.trim();
     if (!address.contains('://')) address = 'https://$address';
     final uri = Uri.tryParse(address);
-    if (uri == null || !(uri.host == 'vdo.ninja' || uri.host.endsWith('.vdo.ninja'))) return null;
+    if (uri == null ||
+        !const ['http', 'https'].contains(uri.scheme) ||
+        !(uri.host == 'vdo.ninja' || uri.host.endsWith('.vdo.ninja'))) {
+      return null;
+    }
     final q = uri.queryParameters;
     final view = q['view'] ?? q['v'] ?? q['push'] ?? q['streamid'] ?? q['permaid'] ?? '';
     // A view link may name several cameras (view=a,b): the first.

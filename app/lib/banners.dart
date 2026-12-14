@@ -11,6 +11,8 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'avatars.dart';
+import 'image_resources.dart';
+import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -26,7 +28,12 @@ class Banners {
   final _loading = <String, Future<Uint8List?>>{};
   Api? _api;
 
-  void forgetPictures() => _pictures.clear();
+  int _bytes = 0;
+
+  void forgetPictures() {
+    _pictures.clear();
+    _bytes = 0;
+  }
 
   static String _key(String userId, String version) => '$userId@$version';
 
@@ -36,7 +43,7 @@ class Banners {
     final api = Avatars.instance.api;
     if (!identical(api, _api)) {
       _api = api;
-      _pictures.clear();
+      forgetPictures();
       _loading.clear();
     }
     return api;
@@ -102,11 +109,11 @@ class Banners {
   }
 
   void _put(String key, Uint8List bytes) {
-    _pictures.remove(key);
+    _bytes += bytes.length - (_pictures.remove(key)?.length ?? 0);
     _pictures[key] = bytes;
-    var total = _pictures.values.fold(0, (a, b) => a + b.length);
-    while (_pictures.length > 1 && (_pictures.length > _keep || total > _keepBytes)) {
-      total -= _pictures.remove(_pictures.keys.first)!.length;
+    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes, (id, data) => id == key ? -1 : data.length);
+    for (final oldest in remove) {
+      _bytes -= _pictures.remove(oldest)!.length;
     }
   }
 }
@@ -166,32 +173,33 @@ Future<Uint8List> widePicture(Uint8List bytes, {int width = 1920, int height = 1
       return ui.TargetImageSize(width: max(1, (w * scale).round()), height: max(1, (h * scale).round()));
     },
   );
-  final image = (await codec.getNextFrame()).image;
-  codec.dispose();
-  final Rect from;
-  if (area == null) {
-    final w = min(image.width.toDouble(), image.height * width / height);
-    final h = w * height / width;
-    from = Rect.fromLTWH((image.width - w) / 2, (image.height - h) / 2, w, h);
-  } else {
-    from = Rect.fromLTWH(
-      area.left * image.width,
-      area.top * image.height,
-      area.width * image.width,
-      area.height * image.height,
+  final image = await takeFirstFrame(codec);
+  final ByteData? rgba;
+  try {
+    final Rect from;
+    if (area == null) {
+      final w = min(image.width.toDouble(), image.height * width / height);
+      final h = w * height / width;
+      from = Rect.fromLTWH((image.width - w) / 2, (image.height - h) / 2, w, h);
+    } else {
+      from = Rect.fromLTWH(
+        area.left * image.width,
+        area.top * image.height,
+        area.width * image.width,
+        area.height * image.height,
+      );
+    }
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      from,
+      Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
+    rgba = await drawingBytes(recorder, width, height, format: ui.ImageByteFormat.rawRgba);
+  } finally {
+    image.dispose();
   }
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawImageRect(
-    image,
-    from,
-    Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-    ui.Paint()..filterQuality = ui.FilterQuality.high,
-  );
-  final picture = await recorder.endRecording().toImage(width, height);
-  image.dispose();
-  final rgba = await picture.toByteData(format: ui.ImageByteFormat.rawRgba);
-  picture.dispose();
   if (rgba == null) throw ApiException(0, 'That picture couldn’t be read.');
   return jpegOf(rgba.buffer.asUint8List(rgba.offsetInBytes, rgba.lengthInBytes), width, height);
 }

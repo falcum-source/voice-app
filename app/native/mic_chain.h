@@ -8,9 +8,9 @@
 //   4. Compressor (when on): evens out loud and quiet words.
 //   5. Limiter (always): nothing goes over -1 dB, so a boost or a shout never clips.
 //
-// One copy of this file is used by the Windows app (windows/runner/mic_chain_windows.cpp) and the iPhone app
-// (ios/Runner/MicCleanup.m). The Android app has the same chain in Java (android/.../MicChain.java) and the website in
-// JavaScript (web/noise/voice-worklet.js): keep all four the same (native/test checks they agree).
+// These settings are shared with the Rust processor (mic_chain_rs.h). The C implementation is
+// the reference and the Windows fallback. Android and web have Java and JavaScript fallbacks.
+// Keep changes in sync across all implementations (native/test checks their output).
 //
 // Plain C (C99) and C++. Not thread safe: the caller keeps settings changes and processing apart.
 #ifndef DESTINOVA_MIC_CHAIN_H

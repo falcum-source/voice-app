@@ -127,6 +127,7 @@ Future<AppUsage?> _fromProc() async {
       cpu: (ticks - before.ticks) / 100 / seconds / cores * 100,
       cores: cores,
       memoryMb: memoryMb,
+      heat: DeviceHeat.androidReading,
     );
   } catch (_) {
     return null;

@@ -370,3 +370,18 @@ test('reading a chat on another device takes its pushes off the iPhone', async (
   await settle();
   assert.deepEqual(sent.map(s => s.token), [tokenFor(5)]);
 });
+
+test('one mention reaches both devices, excludes similar handles and current nonmembers', async () => {
+  const [owner, target, similar, outsider] = [
+    await person('pushowner'), await person('push_one'), await person('push_one.more'), await person('pushout'),
+  ];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Push' } })).body.group;
+  for (const p of [target, similar]) await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+  for (const [user, n] of [[target, 41], [target, 42], [similar, 43], [outsider, 44]]) {
+    await api('POST', '/api/me/push', { token: user.token, body: { token: tokenFor(n) } });
+  }
+  sent.length = 0;
+  await say(owner, group.channels[0].id, '@PUSH_one. @push_one @pushout');
+  await settle();
+  assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(41), tokenFor(42)]);
+});

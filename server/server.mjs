@@ -14,7 +14,7 @@ import { machineStats } from './machine.mjs';
 import { mailer } from './mail.mjs';
 import { apnsSender } from './push.mjs';
 import { pictureScanner } from './scanner.mjs';
-import { MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
+import { GOOGLE_REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
 
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
@@ -75,9 +75,9 @@ const app = createApp({
   updateNotes: readUpdateNotes,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
-  // The accounts app reviewers sign in with (Apple's, Microsoft's), the only ones made without an email (see
+  // The accounts app reviewers sign in with (Apple's, Microsoft's, Google's), the only ones made without an email (see
   // review-account.mjs).
-  reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT],
+  reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, GOOGLE_REVIEW_ACCOUNT],
   // The GIF picker searches GIPHY with this key (see gifs.mjs); without it the picker says GIFs aren't set up.
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // /search looks up Critical Ops players with this token (see cops.mjs); without it the old token-free API is tried.

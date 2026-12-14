@@ -33,7 +33,8 @@ async function person(username) {
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  // Generate the fixture before opening HTTP connections. Synchronous ffmpeg can outlast keep-alive.
+  // Generate the fixture before opening HTTP connections. On slow builders
+  // synchronous encoding can outlast the keep-alive timeout.
   // A big, wasteful video: 1440p, nearly lossless, its index at the end.
   const source = join(dir, 'source.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30',
@@ -61,6 +62,12 @@ test('videos are kept as files, play in parts, through links, and get smaller', 
   assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
   assert.ok(jpeg.length < 200_000);
   assert.equal((await fetch(`${base}/api/pictures/${video.id}/poster`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
+
+  // Its size from a one-byte request (the app asks before downloading an encrypted video ahead).
+  const one = await fetch(`${base}/api/pictures/${video.id}`, { headers: { authorization: 'Bearer ' + ana.token, range: 'bytes=0-0' } });
+  assert.equal(one.status, 206);
+  assert.equal((await one.arrayBuffer()).byteLength, 1);
+  assert.match(one.headers.get('content-range'), /^bytes 0-0\/\d+$/);
 
   // A link only for someone who can see it.
   assert.equal((await api('GET', `/api/pictures/${video.id}/stream`, { token: ben.token })).status, 404);

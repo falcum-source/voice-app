@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'mic_level_stub.dart' if (dart.library.ffi) 'mic_level_io.dart';
 import 'voice.dart' show MicProcessing;
 
 const _mic = MethodChannel('destinova/mic');
@@ -46,6 +47,9 @@ Future<bool> settleMic() async {
 Future<int?> micLoudAgo() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return null;
   try {
+    // -2 means no fresh audio. A missing symbol alone needs the legacy channel.
+    final direct = readMicLevel?.call();
+    if (direct != null) return direct == -2 ? null : direct;
     final map = await _mic.invokeMapMethod<String, Object?>('loudness');
     final heard = (map?['heardAgo'] as num?)?.toInt();
     final loud = (map?['loudAgo'] as num?)?.toInt();
@@ -68,6 +72,16 @@ Future<bool> setScreenSound(bool on) async {
   } catch (error) {
     debugPrint('Screen sound: $error');
     return false;
+  }
+}
+
+/// Protect the screen mix if WebRTC stops delivering the playback reference.
+Future<void> setScreenSpeaker(bool active) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+  try {
+    await _mic.invokeMethod<void>('screenSpeaker', active);
+  } catch (error) {
+    debugPrint('Screen speaker: $error');
   }
 }
 
