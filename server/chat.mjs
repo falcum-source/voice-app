@@ -106,7 +106,8 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media }) {
+  rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  hiddenFrom = () => false }) {
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
   const q = {
@@ -1091,9 +1092,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
       const more = rows.length > PAGE;
       const page = rows.slice(0, PAGE).reverse();
-      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other).
+      // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other). In a DM
+      // or group chat, not someone who restricted you either (hiddenFrom): you don't see them typing or reading.
+      const hidden = id => group.kind !== 'server' && hiddenFrom(id, req.user.id);
       const typing = [...(live.get(channel.id)?.typing ?? new Map())]
-        .filter(([id, t]) => id !== req.user.id && t.until > now() && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
+        .filter(([id, t]) => id !== req.user.id && t.until > now() && !hidden(id) && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
         .map(([, t]) => t.name);
       const waitLeft = slowModeLeft(channel, group, req.user.id);
       return {
@@ -1105,7 +1108,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
           ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
         retrySafe: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
-        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id)
+        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id && !hidden(r.user_id))
           .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
         members: q.memberCount.get(group.id).n,
         // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.

@@ -638,6 +638,14 @@ export function openDatabase(dataDir) {
     state TEXT NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
+  // People someone restricted: their DMs to them go to a hidden Restricted list (no unread, sound or notification),
+  // and they can't see when that person is online, what they're doing, when they're typing or that they read a message.
+  db.exec(`CREATE TABLE IF NOT EXISTS restricts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    restricted_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, restricted_id)
+  )`);
   // DMs and group chats someone closed: gone from their list until something newer than closed_at is in it (or they
   // open it again). Only for them; the others still see it.
   db.exec(`CREATE TABLE IF NOT EXISTS dm_closed (

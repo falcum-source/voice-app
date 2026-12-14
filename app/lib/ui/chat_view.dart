@@ -378,7 +378,7 @@ class _ChatActions extends StatelessWidget {
         onPressed: () => showMessageSearch(context, state, chat),
       );
       if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, MembersButton(state)]);
-      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      final dm = state.listedDm(chat.channelId);
       if (dm == null) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       final other = dm.other(state.user?.id ?? '');
       final inCall = state.inCallOf(dm);
@@ -1562,7 +1562,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final state = widget.state;
     final everyone = chat.isServer
         ? state.group?.members ?? const <User>[]
-        : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+        : state.listedDm(chat.channelId)?.members ?? const <User>[];
     return everyone; // yourself included: you can @mention yourself
   }
 
@@ -2647,7 +2647,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       widget.state,
       User(m.userId, m.username),
       server: chat.isServer ? widget.state.group : null,
-      groupChat: chat.kind == 'group' ? widget.state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? widget.state.listedDm(chat.channelId) : null,
     );
   }
 
@@ -2927,6 +2927,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           widget.state,
                           request,
                           onAnswered: () => setState(() {}),
+                        ),
+                        // A DM with someone you restricted: a line above the composer says so.
+                        _ when chat.kind == 'dm' && widget.state.openRestricted?.channelId == chat.channelId => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            RestrictedBar(widget.state, widget.state.openRestricted!),
+                            ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
+                          ],
                         ),
                         // Cursor moves and typing only affect the composer and its suggestions.
                         _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
@@ -4334,7 +4342,7 @@ class _CallNotice extends StatelessWidget {
     builder: (context, _) {
       final going = message.text == 'started a call';
       final missed = message.text.contains('nobody answered');
-      final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+      final dm = state.listedDm(chat.channelId);
       // Only the newest call line can be the one still going.
       final newest = identical(chat.messages.lastWhere((m) => m.kind == 'call', orElse: () => message), message);
       final canJoin = going && newest && dm != null && dm.inCall.isNotEmpty && !state.inCallOf(dm);
@@ -4418,7 +4426,7 @@ class _ChannelStart extends StatelessWidget {
     // A DM's title is the other person's shown name; their picture (and its colour) goes by their username, as
     // everywhere else.
     final state = AppScope.of(context);
-    final dm = state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+    final dm = state.listedDm(chat.channelId);
     final pictureName = dm?.other(chat.myId)?.username ?? name;
     final (Widget picture, String title, String line) = switch (chat.kind) {
       'dm' => (Avatar(pictureName, size: 64), name, 'This is the beginning of your direct messages with $name.'),
@@ -4987,7 +4995,7 @@ class _MessageRowState extends State<_MessageRow> {
       state,
       person,
       server: chat.isServer ? state.group : null,
-      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? state.listedDm(chat.channelId) : null,
     );
   }
 
@@ -5857,7 +5865,7 @@ class _LinkTextState extends State<_LinkText> {
 User? _mentioned(AppState state, ChannelChat chat, String handle) {
   final h = handle.toLowerCase();
   bool named(User u) => u.handle.toLowerCase() == h;
-  final dm = chat.isServer ? null : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull;
+  final dm = chat.isServer ? null : state.listedDm(chat.channelId);
   final me = state.user;
   return [
     if (chat.isServer) ...?state.group?.members,
@@ -5876,7 +5884,7 @@ void _openMentioned(BuildContext context, ChannelChat chat, User person) {
       state,
       person,
       server: chat.isServer ? state.group : null,
-      groupChat: chat.kind == 'group' ? state.dms.where((d) => d.channelId == chat.channelId).firstOrNull : null,
+      groupChat: chat.kind == 'group' ? state.listedDm(chat.channelId) : null,
     ),
   );
 }
@@ -6510,7 +6518,7 @@ class _QuickEmojisState extends State<_QuickEmojis> {
 Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
   final members = chat.isServer
       ? state.group?.members ?? const <User>[]
-      : state.dms.where((d) => d.channelId == chat.channelId).firstOrNull?.members ?? const <User>[];
+      : state.listedDm(chat.channelId)?.members ?? const <User>[];
   final roles = group?.roles ?? const <Role>[];
   final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
   final cached = _tagCache;

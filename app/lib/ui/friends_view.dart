@@ -293,6 +293,12 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
             onTap: () => Navigator.pop(context, 'remove'),
           ),
           ListTile(
+            leading: Icon(state.isRestricted(friend.id) ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+            title: Text(state.isRestricted(friend.id) ? 'Unrestrict' : 'Restrict'),
+            subtitle: state.isRestricted(friend.id) ? null : const Text('They won’t know, and stay your friend'),
+            onTap: () => Navigator.pop(context, state.isRestricted(friend.id) ? 'unrestrict' : 'restrict'),
+          ),
+          ListTile(
             leading: const Icon(Icons.block, color: danger),
             title: const Text('Block', style: TextStyle(color: danger)),
             subtitle: const Text('Also removes them as a friend'),
@@ -325,6 +331,10 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
         )) {
           await state.setBlocked(friend.id, true);
         }
+      case 'restrict':
+        if (await confirmRestrict(context, friend.name)) await state.setRestricted(friend.id, true);
+      case 'unrestrict':
+        await state.setRestricted(friend.id, false);
     }
   } catch (e) {
     if (context.mounted) showError(context, e);

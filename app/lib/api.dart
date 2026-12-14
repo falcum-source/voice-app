@@ -3124,6 +3124,15 @@ class Api {
   Future<void> block(String userId) => _send('POST', '/api/blocks/$userId');
   Future<void> unblock(String userId) => _send('DELETE', '/api/blocks/$userId');
 
+  /// People you restricted: they can still message you, but their DMs go to Restricted, without a notification, and
+  /// they can't see when you're online, typing or have read their messages.
+  Future<List<User>> restricted() async => [
+    for (final u in (await _send('GET', '/api/restricts'))['restricted'] as List? ?? [])
+      User.fromJson(u as Map<String, dynamic>),
+  ];
+  Future<void> restrict(String userId) => _send('POST', '/api/restricts/$userId');
+  Future<void> unrestrict(String userId) => _send('DELETE', '/api/restricts/$userId');
+
   /// Reports someone's message: (the report's id, whether its picture should follow with [reportPicture], as the server
   /// can't see an encrypted one, and whether it was hidden for everyone at once, as for a child at risk). [category]: why, one of [reportReasons]; [details]: the reporter's own words.
   /// [content]: what an encrypted message said, as this app shows it.
@@ -3850,8 +3859,8 @@ class Api {
 
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
-  /// them), and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, List<DmChat>, String)> dms() async {
+  /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
     final session = token;
     final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
@@ -3862,17 +3871,19 @@ class Api {
       [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
       [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
       raw,
+      [for (final d in json['restricted'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
     );
     // One that couldn't be opened yet (its key comes later) is opened again next time.
     if (session == token) {
       final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
-          made.$2.any((d) => d.lastText == unreadableText);
+          made.$2.any((d) => d.lastText == unreadableText) ||
+          made.$4.any((d) => d.lastText == unreadableText);
       _lastDms = unreadable ? null : made;
     }
     return made;
   }
 
-  (List<DmChat>, List<DmChat>, String)? _lastDms;
+  (List<DmChat>, List<DmChat>, String, List<DmChat>)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>
@@ -4117,6 +4128,7 @@ class Profile {
     required this.mutualFriends,
     required this.friend,
     required this.blocked,
+    this.restricted = false,
     this.badges = const [],
     this.channels = const [],
     this.apps,
@@ -4153,6 +4165,9 @@ class Profile {
   /// 'friends', 'incoming' (they asked you), 'outgoing' (you asked them) or null.
   final String? friend;
   final bool blocked;
+
+  /// You restricted them: their DM goes to Restricted (Privacy & safety), and they can't see your status.
+  final bool restricted;
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
@@ -4169,6 +4184,7 @@ class Profile {
       mutualFriends: [for (final u in json['mutualFriends'] as List) User.fromJson(u as Map<String, dynamic>)],
       friend: json['friend'] as String?,
       blocked: json['blocked'] == true,
+      restricted: json['restricted'] == true,
       badges: [for (final b in (user['badges'] as List?) ?? const []) b as String],
       channels: LinkedChannel.listFrom(user['channels']),
       apps: switch (json['apps']) {
