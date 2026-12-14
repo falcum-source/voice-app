@@ -141,6 +141,7 @@ class PerfSample {
     this.captured,
     this.sent = const [],
     this.watched = const [],
+    this.textureRates = const [],
     this.frames,
     this.inFront,
     this.context,
@@ -174,6 +175,7 @@ class PerfSample {
   final ({int? width, int? height, double? fps})? captured;
   final List<SentCopy> sent;
   final List<WatchedStream> watched;
+  final List<String> textureRates;
 }
 
 /// Where an encoder or decoder named [implementation] runs: one entry per encoder it's made of (a shared screen's
@@ -314,6 +316,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _lastPath = null;
     _pathReadings.clear();
     _pings.clear();
+    _textureCounts = {};
     _lastScreenSound = null;
     _lastSoundSessions = null;
     _windowsDuckingNoted = null;
@@ -508,6 +511,8 @@ class PerformanceRecorder extends ChangeNotifier {
   String? _lastPath;
   final _pathReadings = <String, int>{};
   final _pings = <int>[];
+  Map<String, (int, int)> _textureCounts = {};
+  final _textureClock = Stopwatch();
   String? _lastScreenSound;
   int _screenEchoReadings = 0;
   String? _lastSoundSessions;
@@ -527,6 +532,31 @@ class PerformanceRecorder extends ChangeNotifier {
     final a = _num(_before[id]?[key]);
     final b = _num(now[key]);
     return a == null || b == null ? null : b - a;
+  }
+
+  // Texture reads are per renderer. A tile and a full-screen view can show the same track.
+  Future<List<String>> _textureRates(bool watching) async {
+    if (!watching || !recording || !Desktop.available) {
+      _textureCounts = {};
+      return const [];
+    }
+    final counts = await Desktop.textureCounts();
+    final elapsed = _textureClock.elapsedMilliseconds;
+    _textureClock
+      ..reset()
+      ..start();
+    final rates = <String>[];
+    for (final entry in counts.entries) {
+      final before = _textureCounts[entry.key];
+      if (before == null || elapsed <= 0) continue;
+      final received = entry.value.$1 - before.$1;
+      final copied = entry.value.$2 - before.$2;
+      if (received == 0 && copied == 0) continue;
+      rates.add('Video texture ${entry.key}: ${(received * 1000 / elapsed).round()} fps received, '
+          '${(copied * 1000 / elapsed).round()} fps picked up by Flutter');
+    }
+    _textureCounts = counts;
+    return rates;
   }
 
   Future<void> _sample() async {
@@ -662,6 +692,7 @@ class PerformanceRecorder extends ChangeNotifier {
         captured: mine == null ? null : captured,
         sent: mine == null ? const [] : sent,
         watched: watched,
+        textureRates: await _textureRates(watched.isNotEmpty),
         frames: _framesPerSecond(),
         inFront: windowActive.value,
         context: PerfContextCollector.instance.take(),
@@ -1477,6 +1508,9 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       for (final w in s.watched) {
         line.write(' | ${streamLine(w)}');
+      }
+      for (final rate in s.textureRates) {
+        line.write(' | $rate');
       }
       b.writeln(line);
     }

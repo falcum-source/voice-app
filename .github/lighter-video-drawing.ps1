@@ -17,6 +17,10 @@ if (-not (Test-Path $source) -or -not (Test-Path $header)) {
 
 $code = Get-Content $source -Raw
 $h = Get-Content $header -Raw
+if ($h.Contains('EncodableMap TextureCounts() const')) {
+  Write-Host 'Video drawing already patched.'
+  exit 0
+}
 $start = $code.IndexOf('const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(')
 $end = $code.IndexOf('void FlutterVideoRenderer::OnFrame(')
 $member = 'mutable std::shared_ptr<uint8_t[]> rgb_buffer_;'
@@ -87,6 +91,40 @@ if ($lf.Contains($first)) {
   Write-Host "::warning::flutter_webrtc's first-frame code has changed: its buffer is made as before."
 }
 $h = $h.Replace($member, $member + "`n  mutable scoped_refptr<RTCVideoFrame> converted_;  // Destinova: the frame in rgb_buffer_")
+# Measure distinct frames supplied to Flutter, excluding repeat texture reads.
+# OnFrame and CopyPixelBuffer run on different threads. Read both counters
+# from the plugin's platform thread, which owns the renderer map.
+$plugin = Join-Path $root 'common\cpp\src\flutter_webrtc.cc'
+$methods = Get-Content $plugin -Raw
+$dispatch = '  } else if (method_call.method_name().compare("createVideoRenderer") == 0) {'
+if (-not $methods.Contains('destinovaTextureCounts') -and $methods.Contains($dispatch) -and
+    $code.Contains('  frame_ = frame;') -and $h.Contains('  int64_t texture_id()') -and
+    $h.Contains('  void CreateVideoRendererTexture(')) {
+  $fields = @'
+  mutable std::atomic<int64_t> copied_{0};
+  std::atomic<int64_t> received_{0};
+  int64_t texture_id()
+'@
+  $counts = @'
+  EncodableMap TextureCounts() const {
+    EncodableMap counts;
+    for (const auto& entry : renderers_) {
+      const auto* renderer = entry.second.get();
+      counts[EncodableValue(std::to_string(entry.first))] = EncodableValue(EncodableList{
+          EncodableValue(renderer->received_.load()), EncodableValue(renderer->copied_.load())});
+    }
+    return counts;
+  }
+  void CreateVideoRendererTexture(
+'@
+  $handler = @'
+  } else if (method_call.method_name().compare("destinovaTextureCounts") == 0) {
+    result->Success(EncodableValue(TextureCounts()));
+'@
+  $h = "#include <atomic>`n" + $h.Replace('  int64_t texture_id()', $fields).Replace('  void CreateVideoRendererTexture(', $counts)
+  $code = $code.Replace('  frame_ = frame;', "  frame_ = frame;`n  ++received_;").Replace('  converted_ = frame;', "  converted_ = frame;`n  ++copied_;")
+  Set-Content $plugin ($methods.Replace($dispatch, $handler + "`n" + $dispatch)) -NoNewline
+}
 Set-Content $source $code -NoNewline
 Set-Content $header $h -NoNewline
 Write-Host "Video drawing: frames converted outside the decoder's lock, once each."
