@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -34,6 +34,7 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
+             '      "src/win/screen_fit.h",\n'
              '      "src/win/game_cursor_composer.h",\n'
              '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
@@ -77,6 +78,7 @@ h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
 replace_once(h265_encoder, '#include <wmcodecdsp.h>\n',
              '#include <wmcodecdsp.h>\n#include "src/win/wmf_screen_gop.h"\n')
 replace_once(h265_encoder, '  codec_settings_ = *codec_settings;\n',
+             '  blocked_since_ms_ = -1;\n  key_frame_owed_ = false;\n'
              '  gop_note_.clear();\n  codec_settings_ = *codec_settings;\n')
 # Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
 replace_once(h265_encoder,
@@ -99,6 +101,42 @@ replace_once(h265_encoder,
              '    var.ulVal = bps;\n'
              '    if (SUCCEEDED(codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var)))\n'
              '      target_bitrate_bps_ = bps;\n')
+# A busy HEVC transform must not block WebRTC's encoder queue. Service
+# ready events and retry on the next fresh capture, retaining IDR requests.
+replace_once(h265_encoder, '#include <algorithm>\n', '#include <algorithm>\n#include "rtc_base/time_utils.h"\n')
+replace_once(h265_encoder, '''  // Wait for the MFT to ask for input, servicing output it produces meanwhile.
+  while (pending_input_requests_ == 0) {
+    if (++serviced > kMaxEventsPerEncode) {
+      RTC_LOG(LS_ERROR) << "HEVC MFT never requested input; dropping frame.";
+      return MF_E_NOTACCEPTING;
+    }
+    HRESULT hr = PumpEvent(/*wait=*/true);
+    if (FAILED(hr)) {
+      RTC_LOG(LS_ERROR) << "Waiting for HEVC MFT input request failed: "
+                        << HrStr(hr);
+      return hr;
+    }
+  }
+''', '''  while (!pending_input_requests_ && ++serviced <= kMaxEventsPerEncode) {
+    HRESULT event = PumpEvent(/*wait=*/false);
+    if (event == MF_E_NO_EVENTS_AVAILABLE) break;
+    if (FAILED(event)) return event;
+  }
+  if (!pending_input_requests_) {
+    const int64_t now = webrtc::TimeMillis();
+    if (blocked_since_ms_ < 0) blocked_since_ms_ = now;
+    return now - blocked_since_ms_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
+  }
+  blocked_since_ms_ = -1;
+''')
+replace_once(h265_encoder, '  bool force_key_frame = false;\n',
+             '  bool force_key_frame = key_frame_owed_;\n  key_frame_owed_ = false;\n')
+replace_once(h265_encoder, '    HRESULT async_hr = EncodeAsync(input_image);\n',
+             '    HRESULT async_hr = EncodeAsync(input_image);\n'
+             '    if (async_hr == MF_E_NOTACCEPTING) {\n'
+             '      key_frame_owed_ = force_key_frame;\n'
+             '      return WEBRTC_VIDEO_CODEC_OK;\n'
+             '    }\n')
 # The level the encoder writes is set by the picture's size and rate further down. What the receiver is offered:
 # Main tier level 5.1 covers 1440p60 and up to 40 Mbps.
 replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
@@ -126,6 +164,9 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
+             '      // Avoid spending the CBR budget on nearly lossless still frames before a scene change.\n'
+             '      var.ulVal = 14;\n'
+             '      api->SetValue(&CODECAPI_AVEncVideoMinQP, &var);\n'
              '      SetScreenGop(api.Get());\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
@@ -290,6 +331,8 @@ replace_once(h265_encoder,
              '    } else if (picture <= 8912896 && rate <= 1069547520) {\n'
              '      level = 156;  // 5.2\n'
              '    }\n'
+             '    // Main tier 4.1 and 5.0 stop at 20 and 25 Mbps respectively.\n'
+             '    if (max_bitrate_bps_ > 20000000) level = std::max<UINT32>(level, 153);\n'
              '    output_type_->SetUINT32(MF_MT_MPEG2_LEVEL, level);\n'
              '  }\n')
 replace_once(h265_encoder,
@@ -335,6 +378,8 @@ replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h'),
              '  void Trouble(const char* step, HRESULT hr);\n'
              '  UINT32 mft_index_ = 0;\n'
              '  UINT32 mft_count_ = 0;\n'
+             '  int64_t blocked_since_ms_ = -1;\n'
+             '  bool key_frame_owed_ = false;\n'
              '  std::string gop_note_;\n'
              '  std::string mft_name_;\n'
              '  std::string trouble_;\n'
@@ -575,21 +620,44 @@ replace_once(capturer, '#include "rtc_desktop_capturer_impl.h"\n',
              '#include "rtc_desktop_capturer_impl.h"\n'
              '#include <windows.h>\n'
              '#include "src/win/game_cursor_composer.h"\n'
-             '#include "src/win/screen_sharpen.h"\n')
+             '#include "src/win/screen_fit.h"\n#include "src/win/screen_sharpen.h"\n')
 replace_once(capturer, 'namespace libwebrtc {\n', '''namespace libwebrtc {
 
-static void ApplyScreenFilter(webrtc::I420Buffer* frame) {
+static void ApplyScreenFilter(webrtc::scoped_refptr<webrtc::I420Buffer>& frame) {
   wchar_t enabled[2] = {};
   if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1 && enabled[0] == L'1') {
     SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
   }
+  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", enabled, 2) != 1 || enabled[0] != L'1') return;
+  const auto fit = FitScreen1440(frame->width(), frame->height());
+  if (fit.width == frame->width() && fit.height == frame->height()) return;
+  // Separate pool so alternating source and destination sizes do not evict each other.
+  static std::mutex* lock = new std::mutex();
+  static auto* pool = new webrtc::VideoFrameBufferPool(false, 6);
+  webrtc::scoped_refptr<webrtc::I420Buffer> dst;
+  {
+    std::lock_guard<std::mutex> hold(*lock);
+    dst = pool->CreateI420Buffer(fit.width, fit.height);
+  }
+  if (!dst) dst = webrtc::I420Buffer::Create(fit.width, fit.height);
+  const int x = ((fit.width - fit.content_width) / 2) & ~1;
+  const int y = ((fit.height - fit.content_height) / 2) & ~1;
+  if (fit.width != fit.content_width || fit.height != fit.content_height)
+    webrtc::I420Buffer::SetBlack(dst.get());
+  if (libyuv::I420Scale(frame->DataY(), frame->StrideY(), frame->DataU(), frame->StrideU(),
+                        frame->DataV(), frame->StrideV(), frame->width(), frame->height(),
+                        dst->MutableDataY() + y * dst->StrideY() + x, dst->StrideY(),
+                        dst->MutableDataU() + y / 2 * dst->StrideU() + x / 2, dst->StrideU(),
+                        dst->MutableDataV() + y / 2 * dst->StrideV() + x / 2, dst->StrideV(),
+                        fit.content_width, fit.content_height, libyuv::kFilterBilinear) == 0)
+    frame = std::move(dst);
 }
 ''')
 # Timestamp the acquired frame before conversion and sharpening. CPU time
 # spent on a particular frame must not change its presentation interval.
 for indent in ('    ', '  '):
     handoff = '\n' + indent + 'OnFrame(webrtc::VideoFrame(i420_buffer_, 0, webrtc::TimeMillis(),'
-    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_.get());' +
+    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_);' +
                  handoff.replace('webrtc::TimeMillis()', 'captured_ms'))
 
 # Captured frames, as OBS does it:
