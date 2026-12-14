@@ -2,6 +2,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'phone_usb.dart';
+
 String linkHostName() => '';
 
 Future<List<String>> linkAddresses() async => const [];
@@ -22,3 +24,5 @@ class LinkSound {
   void play(int rate, int channels, Uint8List samples) {}
   void dispose() {}
 }
+
+final cableSetup = CableSetup(() async => CableStatus.unavailable, () async => false);

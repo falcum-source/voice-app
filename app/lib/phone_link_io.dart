@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'phone_link_packets.dart';
+import 'phone_usb.dart';
 
 /// This device's name, shown on your other devices (the PC's computer name).
 String linkHostName() {
@@ -77,7 +78,7 @@ class LinkConnection {
 /// answered with the key.
 Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key) async {
   if (Platform.isWindows || Platform.isMacOS) {
-    for (final id in await _usbDevices()) {
+    for (final id in (await _usbDevices() ?? const <int>[])) {
       final socket = await _usbConnect(id, port);
       if (socket == null) continue;
       final link = await _hello(socket, 0, key, 'cable');
@@ -149,16 +150,22 @@ class _UsbmuxReader {
     _sub = socket.listen((d) {
       _bytes.addAll(d);
       _check();
-    }, onDone: () => _waiting?.complete(null), onError: (Object _) => _waiting?.complete(null));
+    }, onDone: _finish, onError: (Object _) => _finish());
   }
   late final StreamSubscription<Uint8List> _sub;
   final _bytes = <int>[];
   Completer<String?>? _waiting;
 
+  void _finish() {
+    final w = _waiting;
+    if (w != null && !w.isCompleted) w.complete(null);
+  }
+
   void _check() {
     final w = _waiting;
     if (w == null || w.isCompleted || _bytes.length < 16) return;
     final length = ByteData.sublistView(Uint8List.fromList(_bytes.sublist(0, 4))).getUint32(0, Endian.little);
+    if (length < 16 || length > 1024 * 1024) return _finish();
     if (_bytes.length < length) return;
     final text = utf8.decode(_bytes.sublist(16, length), allowMalformed: true);
     _bytes.removeRange(0, length);
@@ -172,28 +179,56 @@ class _UsbmuxReader {
   }
 }
 
-// The phones plugged in by USB (their ids with the service).
-Future<List<int>> _usbDevices() async {
+final cableSetup = CableSetup(_checkCable, _installAppleDevices);
+
+Future<CableStatus> _checkCable() async {
+  if (!Platform.isWindows) return CableStatus.unavailable;
+  final List<int>? ids;
+  try {
+    ids = await _usbDevices(diagnose: true);
+  } catch (_) {
+    return CableStatus.unavailable;
+  }
+  if (ids == null) return CableStatus.missing;
+  return ids.isEmpty ? CableStatus.ready : CableStatus.detected;
+}
+
+Future<bool> _installAppleDevices() async {
+  final local = Platform.environment['LOCALAPPDATA'];
+  if (!Platform.isWindows || local == null) return false;
+  try {
+    // Use the Windows app execution alias, never an executable in the working directory.
+    final result = await Process.run(
+      '$local\\Microsoft\\WindowsApps\\winget.exe',
+      const [
+        'install', '--id', '9NP83LWLPZ9K', '--source', 'msstore', '--exact',
+        '--no-upgrade', '--accept-source-agreements', '--accept-package-agreements',
+        '--disable-interactivity',
+      ],
+      stdoutEncoding: null,
+      stderrEncoding: null,
+    ).timeout(const Duration(minutes: 10));
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  } on TimeoutException {
+    return false;
+  }
+}
+
+// Null means there was no reachable service. An empty list means no devices.
+Future<List<int>?> _usbDevices({bool diagnose = false}) async {
   final socket = await _usbmux();
-  if (socket == null) return const [];
+  if (socket == null) return null;
   try {
     final reader = _UsbmuxReader(socket);
     socket.add(_usbmuxRequest('<key>MessageType</key><string>ListDevices</string>', 1));
     final answer = await reader.next();
     await reader._sub.cancel();
-    if (answer == null) return const [];
-    // Each device: <key>DeviceID</key><integer>N</integer> ... <key>ConnectionType</key><string>USB</string>.
-    final ids = <int>[];
-    final parts = answer.split('<key>DeviceID</key>');
-    for (final part in parts.skip(1)) {
-      final id = RegExp(r'^\s*<integer>(\d+)</integer>').firstMatch(part);
-      if (id == null) continue;
-      final rest = part.split('<key>DeviceID</key>').first;
-      if (!rest.contains('<string>USB</string>')) continue;
-      ids.add(int.parse(id.group(1)!));
-    }
-    return ids;
+    if (answer == null || !answer.contains('<key>DeviceList</key>')) throw const FormatException();
+    return usbDeviceIds(answer);
   } catch (_) {
+    if (diagnose) rethrow;
     return const [];
   } finally {
     socket.destroy();
