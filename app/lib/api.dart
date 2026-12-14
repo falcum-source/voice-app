@@ -3930,7 +3930,8 @@ class Api {
   Future<String?> videoLink(String id) async {
     if (await _inPieces) return null; // the player's own requests would hang there: downloaded in pieces instead
     try {
-      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20));
+      // On the pictures' kept connection: a new one (a full secure handshake) before the player can even start.
+      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20), _pictureClient);
       final url = json['url'];
       return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
     } catch (_) {
@@ -3970,6 +3971,7 @@ class Api {
       '/api/links/preview?url=${Uri.encodeQueryComponent(url)}',
       null,
       const Duration(seconds: 20),
+      _pictureClient, // the card's picture comes over the same kept connection right after
     );
     final card = json['preview'];
     return card is Map<String, dynamic> ? LinkPreview.fromJson(card) : null;
