@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../audio_mode.dart' show isPhone;
 import '../memory_trim.dart';
 import '../pictures.dart';
 import '../video_source.dart';
@@ -133,14 +134,16 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 
   // An encrypted video can't stream: it's downloaded whole before it plays. So one that stays in sight a moment is
   // downloaded ahead (up to [_aheadBytes]; bigger ones wait for a tap), and plays at once when it's tapped.
-  static const _aheadBytes = 60 << 20;
+  // On a phone a smaller one: the whole video is held in memory while it downloads (and it may be on mobile data),
+  // and none while the phone is hot, short of memory or the app is in the background.
+  static int get _aheadBytes => (isPhone ? 24 : 60) << 20;
 
   void _downloadAhead() {
     final sent = widget.sent, api = widget.api;
     if (sent == null || sent.enc == null) return;
     Timer(const Duration(milliseconds: 800), () async {
       bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && player == null;
-      if (!same() || await hasKeptVideo(sent.id)) return;
+      if (!same() || (isPhone && MemoryTrim.constrained) || await hasKeptVideo(sent.id)) return;
       final bytes = await api.videoBytes(sent.id);
       if (bytes == null || bytes > _aheadBytes || !same()) return;
       prefetchVideo(sent.id, () => api.picture(sent));
