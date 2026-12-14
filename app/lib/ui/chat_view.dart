@@ -199,6 +199,7 @@ class _ChannelTitle extends StatelessWidget {
             activityOf: other.id,
             streaming: other.streaming != null,
             live: other.live.firstOrNull,
+            listening: other.listening,
             person: other.username,
             streak: dm?.streak ?? 0,
             onTap: () => personMenu(context, state, other),
@@ -215,6 +216,7 @@ class _ChannelTitle extends StatelessWidget {
   /// [streaming]: they're sharing their screen right now in a call you can get into; shown before all of that
   /// ("Streaming Hollow Knight" when they're in a game, else "Streaming now").
   /// [live]: a channel they linked is live ("Live on Twitch"), shown when they aren't streaming here.
+  /// [listening]: what's on their linked Spotify ("Listening to Song"), shown when they're doing none of that.
   /// [onTap]: in a DM, opens the other person's card from their picture and name (like the Profile button beside it).
   Widget _row(
     BuildContext context,
@@ -224,6 +226,7 @@ class _ChannelTitle extends StatelessWidget {
     String? activityOf,
     bool streaming = false,
     LiveStream? live,
+    Listening? listening,
     String? person,
     int streak = 0,
     VoidCallback? onTap,
@@ -264,11 +267,12 @@ class _ChannelTitle extends StatelessWidget {
                   if (streak > 0) ...[const SizedBox(width: 6), StreakFlame(streak, size: 18)],
                 ],
               ),
-              if (ActivityLine.has(activity, streaming, live))
+              if (ActivityLine.has(activity, streaming, live, listening))
                 ActivityLine(
                   activity: activity,
                   streaming: streaming,
                   live: live,
+                  listening: listening,
                   userId: activityOf,
                   api: AppScope.of(context).api,
                 )

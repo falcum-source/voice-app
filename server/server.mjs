@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
+import { createSpotify } from './spotify.mjs';
 import { createLiveChannels } from './live-channels.mjs';
 import { createApp } from './app.mjs';
 import { openDatabase, startBackups } from './db.mjs';
@@ -85,6 +86,9 @@ const app = createApp({
   // Whether linked Twitch channels are live is asked from Twitch's own API with a Twitch app's keys (made at
   // dev.twitch.tv, see live-channels.mjs); without them the channels' public pages are read.
   liveChannels: createLiveChannels({ twitchClientId: env.TWITCH_CLIENT_ID?.trim() || null, twitchClientSecret: env.TWITCH_CLIENT_SECRET?.trim() || null }),
+  // "Listening on Spotify": a Spotify app's keys (made at developer.spotify.com/dashboard, with
+  // https://<site>/spotify-auth as a redirect URI; see spotify.mjs). Without them, linking Spotify says it isn't set up.
+  spotify: createSpotify({ clientId: env.SPOTIFY_CLIENT_ID?.trim() || null, clientSecret: env.SPOTIFY_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
   ticketsKey: env.TICKETS_KEY?.trim() || null,
   // Signing in with Streamlabs on the phone (the app's alerts): the secret of Destinova's Streamlabs app.
