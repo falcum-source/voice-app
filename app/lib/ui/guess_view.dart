@@ -179,7 +179,12 @@ class _GuessViewState extends State<GuessView> {
       builder: (_) => _PostClipDialog(widget.state.api, widget.chat.channelId, list.settings),
     );
     if (posted != null && mounted) {
-      showMessage(context, 'Clip posted. Others can guess it now.');
+      showMessage(
+        context,
+        posted.feed == 'pending'
+            ? 'Clip posted. Others can guess it once the names in the kill feed are removed (about a minute).'
+            : 'Clip posted. Others can guess it now.',
+      );
       await _load();
     }
   }
@@ -1151,6 +1156,22 @@ class _ClipTile extends StatelessWidget {
                       right: 6,
                       top: 6,
                       child: _RankBadge(index: rank, count: ranks.length, size: 34),
+                    ),
+                  if (clip.feed != null)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        color: clip.feed == 'failed' ? danger.withValues(alpha: 0.85) : Colors.black87,
+                        child: Text(
+                          clip.feed == 'failed'
+                              ? 'Couldn’t remove the names. Delete it and post it again.'
+                              : 'Removing names from the kill feed…',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ),
                     ),
                   if (isNew)
                     Positioned(

@@ -933,7 +933,9 @@ export function openDatabase(dataDir) {
   db.exec('CREATE INDEX IF NOT EXISTS guess_clips_by_channel ON guess_clips (channel_id, number)');
   // The Critical Ops player the clip is from (their in-game name as the game's API gives it, and its id), when the
   // rank was checked with the API (checked 1): then the rank is the player's real one, not just what they said.
-  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0']]) {
+  // feed: 'pending' while the kill feed (the names) is being taken out of its video, 'failed' when it couldn't be;
+  // others only see the clip once it's done (null).
+  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0'], ['feed', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(guess_clips)').all().some(c => c.name === column)) {
       db.exec(`ALTER TABLE guess_clips ADD COLUMN ${column} ${type}`);
     }

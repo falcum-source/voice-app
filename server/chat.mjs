@@ -215,7 +215,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap))
       -- A guess-the-rank channel: clips others posted since you last looked.
       + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND g.user_id != @me
-        AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
+        AND g.feed IS NULL AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
       c.kind, c.ticket_settings
       FROM channels c WHERE c.group_id = @group`),
@@ -2172,6 +2172,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     list: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
         (SELECT rank FROM guess_guesses x WHERE x.clip_id = g.id AND x.user_id = @me) AS my_guess
       FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.channel_id = @channel
+        AND (g.feed IS NULL OR g.user_id = @me)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id)
       ORDER BY g.number DESC LIMIT 500`),
     one: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
@@ -2179,9 +2180,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.id = ?`),
     spread: db.prepare('SELECT rank, COUNT(*) AS n FROM guess_guesses WHERE clip_id = ? GROUP BY rank'),
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM guess_clips WHERE channel_id = ?'),
-    newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ?'),
-    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    // The newest clip others can see (one still having its kill feed taken out isn't read yet).
+    newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ? AND feed IS NULL'),
+    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked, feed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    setFeed: db.prepare('UPDATE guess_clips SET feed = ? WHERE id = ?'),
+    pendingFeeds: db.prepare("SELECT id, video, channel_id FROM guess_clips WHERE feed = 'pending'"),
     guess: db.prepare('INSERT OR IGNORE INTO guess_guesses (clip_id, user_id, rank, created_at) VALUES (?, ?, ?, ?)'),
     remove: db.prepare('DELETE FROM guess_clips WHERE id = ?'),
     setSettings: db.prepare('UPDATE channels SET guess_settings = ? WHERE id = ?'),
@@ -2207,6 +2211,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ...(row.my_guess != null && { myGuess: row.my_guess }),
       // Checked with Critical Ops. The player's name only once the rank is out (it would give the rank away).
       ...(row.checked && { checked: true }),
+      // Your own clip while its kill feed is being taken out ('pending'), or when that failed ('failed').
+      ...(row.feed && mine && { feed: row.feed }),
       ...(revealed && { rank: row.rank, spread, ...(row.ign && { ign: row.ign }) }),
     };
   }
@@ -2226,6 +2232,22 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!Number.isInteger(rank) || rank < 0 || rank >= settings.ranks.length) fail(400, 'Choose one of the ranks.');
     return rank;
   };
+
+  // Takes the kill feed (the players' names) out of a clip's video; others see the clip once that's done. Clips left
+  // waiting when the server stopped are done again when it starts.
+  function hideFeed(clipId, video, channelId) {
+    media.hideKillFeed(video).then(result => {
+      if (gq.setFeed.run(result === 'failed' ? 'failed' : null, clipId).changes === 0) return;
+      bump(channelId);
+      const group = q.channel.get(channelId)?.group_id;
+      if (group) groupChanged(group);
+    }, error => console.error(`Clip ${clipId}'s kill feed:`, error.message));
+  }
+  if (media?.hidesKillFeed) {
+    setTimeout(() => {
+      for (const clip of gq.pendingFeeds.all()) hideFeed(clip.id, clip.video, clip.channel_id);
+    }, 30e3).unref?.();
+  }
 
   function guessRoutes(app, { auth, route, sendLimit }) {
     // The channel's clips (newest first), the leaderboard, and what you may do.
@@ -2304,12 +2326,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const at = now();
       transaction(() => {
         gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
-          player?.name ?? null, player?.id ?? null, player ? 1 : 0);
+          player?.name ?? null, player?.id ?? null, player ? 1 : 0, media?.hidesKillFeed ? 'pending' : null);
         q.attachPicture.run(video);
         q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
       });
       bump(channel.id);
       groupChanged(group.id);
+      if (media?.hidesKillFeed) hideFeed(id, video, channel.id);
       return { clip: clipShape(gq.one.get(req.user.id, id), settings, req.user.id) };
     }));
 

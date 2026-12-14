@@ -52,6 +52,7 @@ class GuessClip {
     this.spread,
     this.checked = false,
     this.ign,
+    this.feed,
   });
   factory GuessClip.fromJson(Map<String, dynamic> json) {
     final author = json['author'] as Map<String, dynamic>;
@@ -71,6 +72,7 @@ class GuessClip {
       spread: (json['spread'] as List?)?.map((n) => (n as num).toInt()).toList(),
       checked: json['checked'] == true,
       ign: json['ign'] as String?,
+      feed: json['feed'] as String?,
     );
   }
   final String id;
@@ -91,6 +93,10 @@ class GuessClip {
 
   /// The player's in-game name: only once the rank is revealed (it would give the rank away).
   final String? ign;
+
+  /// Your own clip while the server takes the kill feed (the players' names) out of it ('pending'; others see it once
+  /// that's done), or when it couldn't ('failed': delete it and post it again). Null once it's done.
+  final String? feed;
 
   bool get revealed => rank != null;
 }
