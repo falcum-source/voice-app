@@ -145,6 +145,10 @@ bool FlutterWindow::OnCreate() {
   desktop::LeaveHiddenPointerOutOfShares();
   // Run as administrator: a second copy's link or "come forward", and Explorer's messages, still get through.
   admin::LetNormalAppsReach(GetHandle());
+  // Maximised, the window fills the whole screen (no gap at the edges), and Windows would take it for a full screen
+  // window (a game, a video) and not bring up a taskbar that hides itself. This tells it the window isn't one. Taken
+  // off in our own full screen (SetFullScreen), where the taskbar should stay away.
+  SetPropW(GetHandle(), L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
 
   RECT frame = GetClientArea();
 
@@ -695,6 +699,7 @@ void FlutterWindow::SetFullScreen(bool on) {
     if (!GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
     full_screen_ = true;
     crash::SetFullScreen(true);
+    RemovePropW(window, L"NonRudeHWND");
     // Without a caption and sizing frame, so Windows takes it as a full screen window and keeps the taskbar under it.
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_ & ~(WS_CAPTION | WS_THICKFRAME));
     const RECT& r = monitor.rcMonitor;
@@ -703,6 +708,7 @@ void FlutterWindow::SetFullScreen(bool on) {
   } else {
     full_screen_ = false;
     crash::SetFullScreen(false);
+    SetPropW(window, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
     SetWindowLongPtr(window, GWL_STYLE, style_before_full_screen_);
     SetWindowPlacement(window, &placement_before_full_screen_);
     SetWindowPos(window, nullptr, 0, 0, 0, 0,
@@ -723,6 +729,7 @@ void FlutterWindow::OnDestroy() {
   links::Stop();
   crash::Stop();
   phone_video::Close();
+  if (GetHandle()) RemovePropW(GetHandle(), L"NonRudeHWND");
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {
@@ -738,29 +745,6 @@ constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
 // The timer that checks, while another window is in use, whether this one can still be seen (see MessageHandler).
 constexpr UINT_PTR kCoveredTimer = 0x44434F;
 bool window_covered = false;
-
-// Maximised while the taskbar hides itself: the window's inside stops 2 pixels short of each screen edge where such a
-// taskbar sits. Filling the whole screen, Windows takes it for a full screen window (a game, a video) and the taskbar
-// doesn't come up when the mouse reaches that edge. Only the inside the plugins worked out shrinks; nothing else about
-// the window (styles, frame, glass) changes.
-void LeaveRoomForHiddenTaskbars(RECT* inside) {
-  MONITORINFO screen = {sizeof(MONITORINFO)};
-  HMONITOR on_screen = MonitorFromRect(inside, MONITOR_DEFAULTTONEAREST);
-  if (!on_screen || !GetMonitorInfo(on_screen, &screen)) return;
-  constexpr LONG kTaskbarGap = 2;
-  const RECT& whole = screen.rcMonitor;
-  const UINT sides[] = {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT};
-  for (UINT side : sides) {
-    APPBARDATA taskbar = {sizeof(APPBARDATA)};
-    taskbar.uEdge = side;
-    taskbar.rc = whole;
-    if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &taskbar)) continue;  // no taskbar hiding itself there
-    if (side == ABE_BOTTOM && inside->bottom >= whole.bottom) inside->bottom = whole.bottom - kTaskbarGap;
-    if (side == ABE_TOP && inside->top <= whole.top) inside->top = whole.top + kTaskbarGap;
-    if (side == ABE_LEFT && inside->left <= whole.left) inside->left = whole.left + kTaskbarGap;
-    if (side == ABE_RIGHT && inside->right >= whole.right) inside->right = whole.right - kTaskbarGap;
-  }
-}
 
 // The window's visible bounds: without the invisible resize borders Windows 10 and 11 add around a window.
 RECT VisibleBounds(HWND window) {
@@ -891,9 +875,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
-      if (message == WM_NCCALCSIZE && wparam && IsZoomed(hwnd)) {
-        LeaveRoomForHiddenTaskbars(&reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]);
-      }
       return *result;
     }
   }
