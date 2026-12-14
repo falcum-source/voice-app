@@ -1156,6 +1156,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     final outside = frame != null && (style.glow || (style.edge != FrameKind.line && style.edge != FrameKind.pixel));
     final margin = outside ? 48.0 : 0.0;
     return Stack(
+      alignment: Alignment.topLeft,
       fit: StackFit.passthrough,
       clipBehavior: Clip.none,
       children: [
