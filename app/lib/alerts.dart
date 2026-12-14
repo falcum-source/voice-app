@@ -219,7 +219,8 @@ class Alerts extends ChangeNotifier {
     _changed();
   }
 
-  /// Muted servers: no sounds or notifications from them, and they don't count in the unread number.
+  /// Muted servers, DMs and group chats (by id): no sounds or notifications from them, and they don't count in the
+  /// unread number. A muted DM's calls still ring. The server leaves them out of iPhone pushes too (push.mjs).
   bool isMuted(String groupId) => _muted.contains(groupId);
   Set<String> get muted => Set.unmodifiable(_muted);
 
@@ -567,6 +568,7 @@ class Alerts extends ChangeNotifier {
     _dmsCatchUp = false;
     if (before == null || catchUp) return; // just started or back: what was already there isn't new
     for (final d in dms) {
+      if (isMuted(d.id)) continue;
       if (d.unread > (before[d.id] ?? 0)) {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
         // Who sent it, with their name and picture; in a group chat, the chat's name goes with it.
@@ -619,8 +621,8 @@ class Alerts extends ChangeNotifier {
     for (final MapEntry(key: id, value: n) in _mentions?.entries ?? const <MapEntry<String, int>>[]) {
       if (!isMuted(id)) total += n;
     }
-    for (final n in _unread?.values ?? const <int>[]) {
-      total += n;
+    for (final MapEntry(key: id, value: n) in _unread?.entries ?? const <MapEntry<String, int>>[]) {
+      if (!isMuted(id)) total += n;
     }
     return total;
   }

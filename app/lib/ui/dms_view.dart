@@ -569,6 +569,11 @@ class DmTile extends StatelessWidget {
                     padding: EdgeInsets.only(left: 6),
                     child: Icon(Icons.push_pin, size: 14, color: mutedText),
                   ),
+                if (state.alerts.isMuted(dm.id))
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Tooltip(message: 'Muted', child: Icon(Icons.notifications_off, size: 14, color: mutedText)),
+                  ),
                 // A call is going on in this conversation.
                 if (dm.inCall.isNotEmpty)
                   const Padding(
@@ -579,7 +584,10 @@ class DmTile extends StatelessWidget {
                   Container(
                     margin: const EdgeInsets.only(left: 6),
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(color: danger, borderRadius: BorderRadius.circular(10)),
+                    decoration: BoxDecoration(
+                      color: state.alerts.isMuted(dm.id) ? Colors.white24 : danger,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                     child: Text(
                       unread > 99 ? '99+' : '$unread',
                       style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
@@ -802,6 +810,7 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
             title: Text(pinned ? 'Unpin' : 'Pin to the top'),
             onTap: () => Navigator.pop(context, 'pin'),
           ),
+          _muteTile(context, state, dm),
           if (other != null)
             ListTile(
               leading: const Icon(Icons.person_outline),
@@ -834,6 +843,8 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
     switch (choice) {
       case 'pin':
         state.togglePinDm(dm);
+      case 'mute':
+        _toggleMute(context, state, dm);
       case 'profile':
         if (other != null) await personMenu(context, state, other);
       case 'restrict':
@@ -855,6 +866,23 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
   } catch (e) {
     if (context.mounted) showError(context, e);
   }
+}
+
+/// Mute or Unmute in a DM's or group chat's menu: no sounds or notifications from it (calls still ring).
+Widget _muteTile(BuildContext context, AppState state, DmChat dm) {
+  final muted = state.alerts.isMuted(dm.id);
+  return ListTile(
+    leading: Icon(muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined),
+    title: Text(muted ? 'Unmute' : 'Mute'),
+    subtitle: muted ? null : const Text('No sounds or notifications from it', style: TextStyle(color: mutedText)),
+    onTap: () => Navigator.pop(context, 'mute'),
+  );
+}
+
+void _toggleMute(BuildContext context, AppState state, DmChat dm) {
+  final mute = !state.alerts.isMuted(dm.id);
+  state.alerts.setMuted(dm.id, mute);
+  showMessage(context, mute ? '${dm.title} muted: no sounds or notifications from it' : '${dm.title} unmuted');
 }
 
 /// Closes [dm] (or deletes it for you), leaving the open chat on a phone.
@@ -890,6 +918,7 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
               title: Text(state.isDmPinned(dm) ? 'Unpin' : 'Pin to the top'),
               onTap: () => Navigator.pop(context, 'pin'),
             ),
+            _muteTile(context, state, dm),
             ListTile(
               leading: const Icon(Icons.person_add_alt_1_outlined),
               title: const Text('Add friends'),
@@ -935,6 +964,8 @@ Future<void> groupChatMenu(BuildContext context, AppState state, DmChat dm) asyn
         await personMenu(context, state, person, groupChat: dm);
       case 'pin':
         state.togglePinDm(dm);
+      case 'mute':
+        _toggleMute(context, state, dm);
       case 'add':
         final candidates = state.friends.friends.where((f) => !dm.members.any((m) => m.id == f.id)).toList();
         if (candidates.isEmpty) {
