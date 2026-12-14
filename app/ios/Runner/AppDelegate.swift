@@ -627,6 +627,7 @@ enum StreamOutBridge {
           return
         }
         if let scene = file("stream_scene.plist") { try? FileManager.default.removeItem(at: scene) }
+        if let link = file("phone_link.json") { try? FileManager.default.removeItem(at: link) }
         map["armedAt"] = Date().timeIntervalSince1970
         map["session"] = UUID().uuidString
         // The layout's picture and the "Powered by Destinova" badge (lib/stream_overlay.dart) go in their own files,
@@ -651,6 +652,36 @@ enum StreamOutBridge {
         ReplayExport.arm(map)
         showPicker(microphone: map["micButton"] as? Bool ?? false)
         result("armed")
+      case "linkStart":
+        // "Connect to PC" (lib/phone_link.dart): {key, screen, sound}. Answers "armed"; the extension waits for the
+        // PC once the person taps Start Broadcast (PhoneLink in Broadcast/SampleHandler.swift).
+        guard var map = call.arguments as? [String: Any], let config = file("phone_link.json") else {
+          return result("error: the shared folder is missing")
+        }
+        map["armedAt"] = Date().timeIntervalSince1970
+        // Not a stream to Twitch or YouTube asked for earlier.
+        if let other = file("stream_out.json") { try? FileManager.default.removeItem(at: other) }
+        if let status = file("phone_link_status.json") { try? FileManager.default.removeItem(at: status) }
+        do {
+          try JSONSerialization.data(withJSONObject: map).write(to: config, options: .atomic)
+        } catch {
+          return result("error: \(error.localizedDescription)")
+        }
+        showPicker(microphone: false)
+        result("armed")
+      case "linkStatus":
+        // {state: waiting, connected or off, at, route?, error?}, or nil before it has started.
+        if let status = file("phone_link_status.json"), let data = try? Data(contentsOf: status),
+           let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+          result(map)
+        } else {
+          result(nil)
+        }
+      case "linkStop":
+        if let config = file("phone_link.json") { try? FileManager.default.removeItem(at: config) }
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "iOS_BroadcastRequestStop" as CFString), nil, nil, true)
+        result(nil)
       case "scene":
         // Publish camera settings and PNG together so a frame never mixes two scenes.
         guard var map = call.arguments as? [String: Any], let target = file("stream_scene.plist") else {

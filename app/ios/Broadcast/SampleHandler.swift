@@ -9,6 +9,7 @@
 import AVFoundation
 import CoreImage
 import CoreMedia
+import ImageIO
 import Darwin
 // Only in test builds for now (ios/Podfile): without it, the streaming below is left out.
 #if canImport(HaishinKit)
@@ -23,6 +24,7 @@ import WebRTC
 #if canImport(DestinovaStreamDenoise)
 import DestinovaStreamDenoise
 #endif
+import Network
 import ReplayKit
 import UIKit
 import OSLog
@@ -45,6 +47,8 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var appSound: AppSound?
     // Set while this broadcast is a stream to Twitch or YouTube instead of a screen shared in a call.
     private var streamOut: StreamOut?
+    // Set while this broadcast goes to your own PC ("Connect to PC", PhoneLink below) instead of a call.
+    private var phoneLink: PhoneLink?
 
     var socketFilePath: String {
         let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Constants.appGroupIdentifier)
@@ -65,6 +69,16 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Constants.appGroupIdentifier),
+           let link = PhoneLink.armed(in: container) {
+            phoneLink = link
+            link.onEnd = { [weak self] message in
+                self?.finishBroadcastWithError(NSError(domain: RPRecordingErrorDomain, code: 10002, userInfo: [NSLocalizedDescriptionKey: message]))
+            }
+            listenForStop()
+            link.start()
+            return
+        }
         if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Constants.appGroupIdentifier),
            let out = StreamOut.armed(in: container) {
             streamOut = out
@@ -88,6 +102,10 @@ class SampleHandler: RPBroadcastSampleHandler {
             out.stop()
             return
         }
+        if let link = phoneLink {
+            link.stop()
+            return
+        }
         DarwinNotificationCenter.shared.postNotification(.broadcastStopped)
         clientConnection?.close()
     }
@@ -95,6 +113,10 @@ class SampleHandler: RPBroadcastSampleHandler {
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
         if let out = streamOut {
             out.append(sampleBuffer, type: sampleBufferType)
+            return
+        }
+        if let link = phoneLink {
+            link.append(sampleBuffer, type: sampleBufferType)
             return
         }
         switch sampleBufferType {
@@ -123,6 +145,12 @@ private extension SampleHandler {
             // The app's Stop button while streaming to Twitch or YouTube.
             out.stop()
             finishBroadcastWithError(NSError(domain: RPRecordingErrorDomain, code: 10001, userInfo: [NSLocalizedDescriptionKey: "Streaming stopped"]))
+            return
+        }
+        if let link = phoneLink {
+            // The app's Disconnect button.
+            link.stop()
+            finishBroadcastWithError(NSError(domain: RPRecordingErrorDomain, code: 10001, userInfo: [NSLocalizedDescriptionKey: "Disconnected from your PC"]))
             return
         }
         if let error = error {
@@ -268,6 +296,320 @@ final class AppSound {
         // The samples first, then the count that says they're there.
         OSMemoryBarrier()
         map.storeBytes(of: written, as: UInt64.self)
+    }
+}
+
+/// "Connect to PC" (lib/phone_link.dart): this broadcast goes to the Destinova app on your own PC, straight over the
+/// Wi-Fi or a USB cable, instead of into a call. The extension listens on [port] (every address, the phone's own one
+/// included: over a cable, the PC's Apple Devices service connects to that one through the cable), takes one PC at a
+/// time, and only one that first sends the one-time key the app passed to it through our server.
+///
+/// What goes over the connection, after the PC's hello ("DLK1", 1 byte: 0 cable, 1 Wi-Fi, then the 32-byte key):
+/// messages of 1 byte type, 4 bytes length (big-endian), then the content:
+///   1: the screen as a JPEG, 2: sound (4 bytes sample rate, 1 byte channels, then 16-bit little-endian samples,
+///   interleaved), 3: JSON {screen, sound, width, height}, 4: nothing (every two seconds, so the PC sees it's alive).
+/// JPEG and plain samples need nothing more than the PC app already has to show and play them, and a cable has room
+/// for full-size pictures (Wi-Fi gets smaller ones).
+final class PhoneLink {
+    static let port: UInt16 = 47823
+
+    private let key: Data
+    private let screen: Bool
+    private let sound: Bool
+    private let statusFile: URL
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.link")
+    private let encodeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.link.jpeg")
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var listener: NWListener?
+    private var client: NWConnection?
+    private var ready = false
+    private var cable = false
+    private var sending = 0
+    private var encoding = false
+    private var lastFrame = 0.0
+    private var timer: DispatchSourceTimer?
+    private var state = "waiting"
+    private var error: String?
+    private var stopped = false
+    private var since = Date()
+    private var samples: [Int16] = []
+
+    var onEnd: ((String) -> Void)?
+
+    /// The connection the app asked for in the last two minutes, if any (used once).
+    static func armed(in container: URL) -> PhoneLink? {
+        let file = container.appendingPathComponent("phone_link.json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        try? FileManager.default.removeItem(at: file)
+        guard let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let at = (map["armedAt"] as? NSNumber)?.doubleValue, abs(Date().timeIntervalSince1970 - at) < 120,
+              let hex = map["key"] as? String, let key = PhoneLink.unhex(hex), key.count == 32 else { return nil }
+        return PhoneLink(key: key, screen: map["screen"] as? Bool ?? true, sound: map["sound"] as? Bool ?? true,
+                         statusFile: container.appendingPathComponent("phone_link_status.json"))
+    }
+
+    private init(key: Data, screen: Bool, sound: Bool, statusFile: URL) {
+        self.key = key
+        self.screen = screen
+        self.sound = sound
+        self.statusFile = statusFile
+    }
+
+    private static func unhex(_ text: String) -> Data? {
+        var data = Data()
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
+    func start() {
+        queue.async {
+            do {
+                let parameters = NWParameters.tcp
+                parameters.allowLocalEndpointReuse = true
+                if let tcp = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+                    tcp.noDelay = true
+                }
+                let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: PhoneLink.port)!)
+                listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+                listener.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
+                    if case .failed(let error) = state {
+                        self.end("Couldn't wait for your PC: \(error.localizedDescription)")
+                    }
+                }
+                listener.start(queue: self.queue)
+                self.listener = listener
+            } catch {
+                self.end("Couldn't wait for your PC: \(error.localizedDescription)")
+                return
+            }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now(), repeating: .seconds(2))
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    func stop() {
+        queue.async {
+            guard !self.stopped else { return }
+            self.stopped = true
+            self.state = "off"
+            self.writeStatus()
+            self.timer?.cancel()
+            self.listener?.cancel()
+            self.client?.cancel()
+            self.client = nil
+        }
+    }
+
+    private func end(_ message: String) {
+        guard !stopped else { return }
+        error = message
+        stopped = true
+        state = "off"
+        writeStatus()
+        timer?.cancel()
+        listener?.cancel()
+        client?.cancel()
+        onEnd?(message)
+    }
+
+    // Nobody came for two minutes: the PC isn't reachable from here.
+    private func tick() {
+        if client == nil || !ready {
+            if state == "waiting" && Date().timeIntervalSince(since) > 120 {
+                end("Your PC didn't connect. Check it's on the same Wi-Fi, or plugged in with the Apple Devices app on it.")
+                return
+            }
+        } else {
+            send(4, Data())
+        }
+        writeStatus()
+    }
+
+    private func writeStatus() {
+        var map: [String: Any] = ["state": state, "at": Date().timeIntervalSince1970]
+        if ready { map["route"] = cable ? "cable" : "wifi" }
+        if let error { map["error"] = error }
+        if let data = try? JSONSerialization.data(withJSONObject: map) { try? data.write(to: statusFile, options: .atomic) }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        guard !stopped else { connection.cancel(); return }
+        connection.start(queue: queue)
+        // Exactly the hello, within a few seconds, or it's closed.
+        connection.receive(minimumIncompleteLength: 37, maximumLength: 37) { [weak self] data, _, _, _ in
+            guard let self, !self.stopped else { connection.cancel(); return }
+            guard let data, data.count == 37, data.prefix(4) == Data("DLK1".utf8),
+                  PhoneLink.same(data.suffix(32), self.key) else {
+                connection.cancel()
+                return
+            }
+            // A newer PC (or the same one again) takes over.
+            self.client?.cancel()
+            self.client = connection
+            self.ready = true
+            self.cable = data[data.startIndex + 4] == 0
+            self.sending = 0
+            self.state = "connected"
+            connection.stateUpdateHandler = { [weak self] state in
+                guard let self, connection === self.client else { return }
+                switch state {
+                case .failed, .cancelled: self.lost(connection)
+                default: break
+                }
+            }
+            self.watchClose(connection)
+            let info: [String: Any] = ["screen": self.screen, "sound": self.sound]
+            if let json = try? JSONSerialization.data(withJSONObject: info) { self.send(3, json) }
+            self.writeStatus()
+        }
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.client !== connection { connection.cancel() }
+        }
+    }
+
+    // The PC sends nothing more; reading tells when it goes.
+    private func watchClose(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, done, error in
+            guard let self, connection === self.client else { return }
+            if done || error != nil { self.lost(connection); return }
+            self.watchClose(connection)
+        }
+    }
+
+    private func lost(_ connection: NWConnection) {
+        guard connection === client else { return }
+        connection.cancel()
+        client = nil
+        ready = false
+        state = "waiting"
+        since = Date()
+        writeStatus()
+    }
+
+    private static func same(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for (x, y) in zip(a, b) { diff |= x ^ y }
+        return diff == 0
+    }
+
+    /// One message to the PC (on [queue]). [counted]: a picture, so that no more are made while two are still on
+    /// their way (a slow Wi-Fi then gets fewer pictures instead of later ones).
+    private func send(_ type: UInt8, _ body: Data, counted: Bool = false) {
+        guard let client, ready else { return }
+        var message = Data(capacity: body.count + 5)
+        message.append(type)
+        var length = UInt32(body.count).bigEndian
+        withUnsafeBytes(of: &length) { message.append(contentsOf: $0) }
+        message.append(body)
+        if counted { sending += 1 }
+        client.send(content: message, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            if counted { self.sending = max(0, self.sending - 1) }
+            if error != nil { self.lost(client) }
+        })
+    }
+
+    func append(_ sample: CMSampleBuffer, type: RPSampleBufferType) {
+        switch type {
+        case .video where screen: picture(sample)
+        case .audioApp where sound: audio(sample)
+        default: break
+        }
+    }
+
+    private func picture(_ sample: CMSampleBuffer) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        let now = CACurrentMediaTime()
+        // 30 pictures a second at most; none while the last one is still being made or two are still on their way.
+        let state: (go: Bool, cable: Bool) = queue.sync {
+            guard ready, !encoding, sending < 2, now - lastFrame >= 1.0 / 31 else { return (false, false) }
+            encoding = true
+            lastFrame = now
+            return (true, cable)
+        }
+        guard state.go else { return }
+        let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil)?.uint32Value ?? 1
+        let orientation = CGImagePropertyOrientation(rawValue: raw) ?? .up
+        encodeQueue.async { [weak self] in
+            guard let self else { return }
+            defer { self.queue.async { self.encoding = false } }
+            var image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            // A cable takes full HD; Wi-Fi gets 1280 on the long side, to stay smooth on a busy network.
+            let longest = max(image.extent.width, image.extent.height)
+            let limit: CGFloat = state.cable ? 1920 : 1280
+            if longest > limit {
+                let scale = limit / longest
+                image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            }
+            image = image.transformed(by: CGAffineTransform(translationX: -image.extent.origin.x, y: -image.extent.origin.y))
+            let quality = state.cable ? 0.8 : 0.6
+            guard let jpeg = self.context.jpegRepresentation(
+                of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality])
+            else { return }
+            self.queue.async { self.send(1, jpeg, counted: true) }
+        }
+    }
+
+    private func audio(_ sample: CMSampleBuffer) {
+        guard let description = CMSampleBufferGetFormatDescription(sample),
+              let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+              format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate > 0 else { return }
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard frames > 0 else { return }
+        let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let bigEndian = format.mFormatFlags & kAudioFormatFlagIsBigEndian != 0
+        let separate = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let channels = max(1, Int(format.mChannelsPerFrame))
+        let bits = Int(format.mBitsPerChannel)
+        guard (isFloat && bits == 32) || (!isFloat && bits == 16) else { return }
+        let out = min(channels, 2)
+        samples.removeAll(keepingCapacity: true)
+        samples.reserveCapacity(frames * out)
+        do {
+            try sample.withAudioBufferList { list, _ in
+                func value(_ buffer: AudioBuffer, _ index: Int) -> Int16 {
+                    guard let data = buffer.mData else { return 0 }
+                    if isFloat {
+                        var raw = data.load(fromByteOffset: index * 4, as: UInt32.self)
+                        if bigEndian { raw = raw.byteSwapped }
+                        return Int16(max(-32768, min(32767, Float(bitPattern: raw) * 32767)))
+                    }
+                    var raw = data.load(fromByteOffset: index * 2, as: UInt16.self)
+                    if bigEndian { raw = raw.byteSwapped }
+                    return Int16(bitPattern: raw)
+                }
+                for i in 0..<frames {
+                    for c in 0..<out {
+                        if separate {
+                            samples.append(c < list.count ? value(list[c], i) : 0)
+                        } else if let first = list.first {
+                            samples.append(value(first, i * channels + c))
+                        }
+                    }
+                }
+            }
+        } catch {
+            return
+        }
+        var body = Data(capacity: 5 + samples.count * 2)
+        var rate = UInt32(format.mSampleRate).bigEndian
+        withUnsafeBytes(of: &rate) { body.append(contentsOf: $0) }
+        body.append(UInt8(out))
+        // Little-endian, as the phone keeps them.
+        samples.withUnsafeBufferPointer { body.append($0) }
+        queue.async { self.send(2, body) }
     }
 }
 

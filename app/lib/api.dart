@@ -2970,6 +2970,13 @@ class Api {
   /// Takes you out of any voice room you're still shown in from this device.
   Future<void> leaveVoice() => _send('POST', '/api/voice/leave', {'device': device});
 
+  /// "Connect your phone to your PC" (phone_link.dart): says this device is here ([kind] 'pc' or 'phone', [name]),
+  /// sends [send] ({to: device, message}) to your other devices, and gets back your other devices that are here and
+  /// the messages sent to this one.
+  Future<Map<String, dynamic>> phoneLink(String kind, String name, {List<Map<String, Object?>> send = const []}) =>
+      _send('POST', '/api/phone-link', {'device': device, 'kind': kind, 'name': name, if (send.isNotEmpty) 'send': send});
+  Future<void> phoneLinkLeft() => _send('POST', '/api/phone-link/left', {'device': device});
+
   /// The pass for a DM's or group chat's call.
   Future<VoicePass> callPass(String chatId) async {
     final json = await _send('POST', '/api/dms/$chatId/call/token', {'device': device});
