@@ -105,8 +105,16 @@ function limiter(limit, windowMs, keyOf = req => req.ip) {
     if (expired) recent.splice(0, expired);
     if (recent.length >= limit) return next(new ApiError(429, 'Too many attempts. Wait a minute and try again.'));
     recent.push(t);
+    // Newest last, so when there are too many keys the ones longest unused go first: never everyone's at once
+    // (which would hand anyone past their limit a fresh start).
+    hits.delete(key);
     hits.set(key, recent);
-    if (hits.size > 10000) hits.clear();
+    if (hits.size > 200000) {
+      for (const [old, times] of hits) {
+        if (hits.size <= 150000 && t - times[times.length - 1] < windowMs) break;
+        hits.delete(old);
+      }
+    }
     next();
   };
 }
@@ -1495,6 +1503,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Sign-up. With email set up, this only sends a 6-digit code; the account is made when the code comes back
   // (/api/signup/verify). Sending sign-up again sends a new code.
   const sendLimit = limiter(Math.max(5, Math.floor(attemptsPerMinute / 2)), 10 * 60e3);
+  // Codes sent to, and guessed for, one email address, whoever asks and from wherever: the limits per address above
+  // don't stop someone with many addresses from guessing a 6-digit code, or from filling a stranger's inbox.
+  const emailKey = req => 'email:' + String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+  const perEmail = perHour => limiter(Math.round(perHour * Math.max(1, attemptsPerMinute / 10)), 3600e3, emailKey);
+  const codeSendLimit = perEmail(6);
+  const codeGuessLimit = perEmail(15);
+  // Where each sign-up code was asked from: only that address can finish the sign-up, so someone who knows your email
+  // can't sign up over yours while you're typing the code and end up with an account of yours under their password.
+  const signupFrom = new Map();
   const validEmail = value => {
     const email = text(value, { min: 3, max: 254, name: 'Email' }).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address.');
@@ -1516,7 +1533,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return password;
   };
 
-  app.post('/api/signup', signLimit, sendLimit, route(async req => {
+  app.post('/api/signup', signLimit, sendLimit, codeSendLimit, route(async req => {
     const email = validEmail(req.body.email);
     const username = validName(req.body.username);
     const password = validPassword(req.body.password);
@@ -1537,6 +1554,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     const code = newCode();
     q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
+    for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
+    signupFrom.delete(email);
+    signupFrom.set(email, { ip: req.ip, until: now() + CODE_MINUTES * 60e3 });
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -1549,10 +1569,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { verify: true, email };
   }));
 
-  app.post('/api/signup/verify', signLimit, route(async req => {
+  app.post('/api/signup/verify', signLimit, codeGuessLimit, route(async req => {
     const email = String(req.body.email ?? '').trim().toLowerCase();
     const pending = q.pending.get(email);
-    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS) {
+    const from = signupFrom.get(email);
+    if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS || (from && from.ip !== req.ip)) {
       fail(400, 'That code has expired. Go back and send a new one.');
     }
     if (!codeMatches(req.body.code, pending.code_hash)) {
@@ -1565,13 +1586,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at);
       q.dropPending.run(email, now());
     });
+    signupFrom.delete(email);
     joinEveryoneServer(id, { welcome: true });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
 
   // Forgotten password: a code by email, then a new password. Always answers the same, so it can't be used to
   // find out who has an account.
-  app.post('/api/password/forgot', signLimit, sendLimit, route(async req => {
+  app.post('/api/password/forgot', signLimit, sendLimit, codeSendLimit, route(async req => {
     if (!mail.ready) fail(503, 'Password reset isn’t available yet.');
     const email = validEmail(req.body.email);
     const user = q.userByEmail.get(email);
@@ -1587,7 +1609,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { sent: true };
   }));
 
-  app.post('/api/password/reset', signLimit, route(async req => {
+  app.post('/api/password/reset', signLimit, codeGuessLimit, route(async req => {
     const email = String(req.body.email ?? '').trim().toLowerCase();
     const user = email && q.userByEmail.get(email);
     const reset = user && q.reset.get(user.id);
@@ -1656,6 +1678,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
   }
 
+  const noAccountPassword = hashPassword(randomBytes(16).toString('hex'));
   app.post('/api/login', signLimit, route(async req => {
     const login = String(req.body.login ?? '').trim();
     const password = String(req.body.password ?? '');
@@ -1667,6 +1690,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       else if (named.length > 1) fail(401, `More than one person is called ${login}. Sign in with your email, or your name with its # number (like ${login}#1234).`);
     }
     if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
+    // The same work whether or not there is such an account, so the time it takes doesn't say which.
+    if (!user) await checkPassword(password, await noAccountPassword);
     const ok = user && await checkPassword(password, user.password);
     // A reset or suspension can finish while scrypt is running.
     const current = ok && q.userById.get(user.id);
@@ -1800,12 +1825,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       await moderation.checkPicture(bytes, type, req.user, { where: 'a profile picture' });
       q.putAvatar.run(req.user.id, bytes, type, now());
     }));
-  app.put('/api/me/status', auth, route(req => {
+  app.put('/api/me/status', auth, limiter(60, 600e3, req => req.user.id), route(req => {
     const status = String(req.body.status ?? '');
     if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
+    const same = status === req.user.status && !away.has(req.user.id);
     q.setStatus.run(status, req.user.id);
     away.delete(req.user.id); // choosing a status means they're here
-    presenceChanged(req.user.id);
+    if (!same) presenceChanged(req.user.id);
     return { status };
   }));
   // The app says whether you've stepped away (see `away` above). Only tells the others when what they see changes.
@@ -4851,7 +4877,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
 
   // ---------- Link cards under messages (see links.mjs) ----------
-  links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id) });
+  links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id),
+    imageLimit: limiter(600, 60e3, req => req.user.id) });
   // ---------- The GIF picker (see gifs.mjs) ----------
   gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
   // ---------- Translating a message (see translate.mjs) ----------
@@ -4937,12 +4964,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // picture in a chat can be (20 MB), so any GIF sent as one can be kept.
   const MAX_GIF_FILE_BYTES = 25 * 1024 * 1024;
   const MAX_GIF_FILES = 500;
+  const MAX_GIF_FILES_BYTES = 400 * 1024 * 1024; // all of one person's together
+  const gifFileLimit = limiter(40, 600e3, req => req.user.id);
   const gifFileBody = express.raw({ type: () => true, limit: MAX_GIF_FILE_BYTES });
   const readGifFile = (req, res, next) => gifFileBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'GIFs can be up to 25 MB to favourite.') : error));
   const gfq = {
     byHash: db.prepare('SELECT id, host FROM gif_files WHERE user_id = ? AND hash = ?'),
-    count: db.prepare('SELECT COUNT(*) AS n FROM gif_files WHERE user_id = ?'),
+    count: db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(image)), 0) AS bytes FROM gif_files WHERE user_id = ?'),
     insert: db.prepare('INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     one: db.prepare('SELECT host, image FROM gif_files WHERE id = ?'),
   };
@@ -4960,13 +4989,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!file) return next(new ApiError(404, 'That GIF is gone.'));
     res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(Buffer.from(file.image));
   });
-  app.post('/api/me/gif-favourites/file', auth, gifLimit, readGifFile, route(async req => {
+  app.post('/api/me/gif-favourites/file', auth, gifLimit, gifFileLimit, readGifFile, route(async req => {
     const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     if (!bytes.length || imageType(bytes) !== 'image/gif') fail(400, 'Only GIFs can be favourited.');
     const hash = createHash('sha256').update(bytes).digest('base64url');
     let file = gfq.byHash.get(req.user.id, hash);
     if (!file) {
-      if (gfq.count.get(req.user.id).n >= MAX_GIF_FILES) fail(400, `You can favourite up to ${MAX_GIF_FILES} GIFs sent as pictures.`);
+      const kept = gfq.count.get(req.user.id);
+      if (kept.n >= MAX_GIF_FILES) fail(400, `You can favourite up to ${MAX_GIF_FILES} GIFs sent as pictures.`);
+      if (kept.bytes + bytes.length > MAX_GIF_FILES_BYTES) fail(400, 'Your favourite GIFs sent as pictures take up too much space to keep another.');
       await moderation.checkPicture(bytes, 'image/gif', req.user, { where: 'a favourite GIF' });
       file = gfq.byHash.get(req.user.id, hash);
       if (!file) {
@@ -5011,36 +5042,39 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Safety: blocking and reporting ----------
   app.get('/api/blocks', auth, route(req => ({ blocked: q.blocks.all(req.user.id) })));
-  app.post('/api/blocks/:userId', auth, route(req => {
+  // Each change tells everyone who can see either of them, so not over and over (nor when nothing changed).
+  const blockLimit = limiter(60, 600e3, req => req.user.id);
+  app.post('/api/blocks/:userId', auth, blockLimit, route(req => {
     if (req.params.userId === req.user.id) fail(400, 'You can’t block yourself.');
     if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
-    transaction(() => {
-      q.insertBlock.run(req.user.id, req.params.userId);
+    const changed = transaction(() => {
+      const added = q.insertBlock.run(req.user.id, req.params.userId).changes;
       unfriend(req.user.id, req.params.userId);
+      return added;
     });
     addPair(blockedSets, req.user.id, req.params.userId);
-    restrictChanged(req.user.id, req.params.userId);
+    if (changed) restrictChanged(req.user.id, req.params.userId);
   }));
-  app.delete('/api/blocks/:userId', auth, route(req => {
-    q.deleteBlock.run(req.user.id, req.params.userId);
+  app.delete('/api/blocks/:userId', auth, blockLimit, route(req => {
+    const changed = q.deleteBlock.run(req.user.id, req.params.userId).changes;
     blockedSets.get(req.user.id)?.delete(req.params.userId);
-    restrictChanged(req.user.id, req.params.userId);
+    if (changed) restrictChanged(req.user.id, req.params.userId);
   }));
   // Restricting someone (as on Instagram): they can still message you, but their DM goes to Restricted (Privacy &
   // safety) instead of your DMs, without a notification, and they can't see when you're online, what you're doing,
   // when you're typing or that you've read their messages. They aren't told, and stay your friend if they were one.
   app.get('/api/restricts', auth, route(req => ({ restricted: q.restricts.all(req.user.id) })));
-  app.post('/api/restricts/:userId', auth, route(req => {
+  app.post('/api/restricts/:userId', auth, blockLimit, route(req => {
     if (req.params.userId === req.user.id) fail(400, 'You can’t restrict yourself.');
     if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
-    q.insertRestrict.run(req.user.id, req.params.userId, now());
+    const changed = q.insertRestrict.run(req.user.id, req.params.userId, now()).changes;
     addPair(restrictedSets, req.user.id, req.params.userId);
-    restrictChanged(req.user.id, req.params.userId);
+    if (changed) restrictChanged(req.user.id, req.params.userId);
   }));
-  app.delete('/api/restricts/:userId', auth, route(req => {
-    q.deleteRestrict.run(req.user.id, req.params.userId);
+  app.delete('/api/restricts/:userId', auth, blockLimit, route(req => {
+    const changed = q.deleteRestrict.run(req.user.id, req.params.userId).changes;
     restrictedSets.get(req.user.id)?.delete(req.params.userId);
-    restrictChanged(req.user.id, req.params.userId);
+    if (changed) restrictChanged(req.user.id, req.params.userId);
   }));
   // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
   function restrictChanged(me, other) {

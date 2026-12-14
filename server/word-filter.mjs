@@ -30,29 +30,49 @@ export function tidyBlockedWords(value, fail) {
   return words;
 }
 
-// One pattern for the whole list, made once per list (the list only changes when someone saves the settings).
+// The list as plain lower-case phrases, made once per list (the list only changes when someone saves the settings).
+// Each is then looked for as it is written, with a check of the letters on either side: one pattern for the whole list
+// (a|b|c…) took a second or two on a long message when the list was 200 phrases that each nearly matched, with the
+// whole server waiting.
 const cache = new Map();
-function patternFor(words) {
+function entriesFor(words) {
   const key = words.join('\n');
-  let pattern = cache.get(key);
-  if (pattern === undefined) {
-    const parts = words.map(word => {
-      const start = word.startsWith('*'), end = word.endsWith('*');
-      const core = word.replace(/^\*+|\*+$/g, '').trim().split(' ').map(escape).join('\\s+');
-      // Letters, digits and _ of any language count as part of a word.
-      return `${start ? '' : '(?<![\\p{L}\\p{N}_])'}${core}${end ? '' : '(?![\\p{L}\\p{N}_])'}`;
-    });
-    pattern = parts.length ? new RegExp(parts.join('|'), 'iu') : null;
+  let entries = cache.get(key);
+  if (entries === undefined) {
+    entries = words.map(word => ({
+      start: word.startsWith('*'), end: word.endsWith('*'),
+      core: word.replace(/^\*+|\*+$/g, '').trim().split(' ').filter(Boolean).join(' ').toLowerCase(),
+    })).filter(entry => entry.core);
     if (cache.size > 500) cache.clear();
-    cache.set(key, pattern);
+    cache.set(key, entries);
   }
-  return pattern;
+  return entries;
 }
+// Letters, digits and _ of any language count as part of a word.
+const wordChar = /[\p{L}\p{N}_]/u;
+const charBefore = (text, at) => {
+  if (at <= 0) return '';
+  const low = text.charCodeAt(at - 1);
+  return low >= 0xdc00 && low <= 0xdfff && at >= 2 ? text.slice(at - 2, at) : text[at - 1];
+};
+const charAt = (text, at) => (at >= text.length ? '' : String.fromCodePoint(text.codePointAt(at)));
+// A message whose letters grow this much when written out plainly (some single characters stand for a whole phrase)
+// isn't read for words: it's refused where a server has a filter.
+const MAX_CHECKED = 8000;
 
 /// Whether [text] has any of [words] in it.
 export function hasBlockedWord(text, words) {
   if (!words?.length || !text) return false;
-  return patternFor(words)?.test(String(text).normalize('NFKC')) ?? false;
+  const plain = String(text).normalize('NFKC');
+  if (plain.length > MAX_CHECKED) return true;
+  // Any run of spaces or line breaks counts as one space, as in the entries.
+  const lower = plain.toLowerCase().replace(/\s+/g, ' ');
+  for (const { core, start, end } of entriesFor(words)) {
+    for (let at = lower.indexOf(core); at !== -1; at = lower.indexOf(core, at + 1)) {
+      if ((start || !wordChar.test(charBefore(lower, at))) && (end || !wordChar.test(charAt(lower, at + core.length)))) return true;
+    }
+  }
+  return false;
 }
 
 // ---------- What happens to someone who uses a blocked word (Server settings → Word filter) ----------
@@ -148,7 +168,9 @@ const STAND_INS = {
 };
 const letter = ch => {
   const set = STAND_INS[ch];
-  return set ? `[${set.replace(/[\]\\^-]/g, '\\$&')}]+` : `${escape(ch)}+`;
+  // Up to 20 of each (not "+"): hasProfanity squeezes longer repeats of one character first, and without a bound a
+  // long run of stand-ins ("s5s5s5…") made the pattern try every way to split it.
+  return set ? `[${set.replace(/[\]\\^-]/g, '\\$&')}]{1,20}` : `${escape(ch)}{1,20}`;
 };
 let profanityPattern;
 function profanity() {
@@ -169,6 +191,9 @@ export function hasProfanity(text) {
   const pattern = profanity();
   pattern.lastIndex = 0;
   // Only stand-ins and no real letter ("455", "$55") is a number or a price, not a word.
-  for (const [match] of String(text).normalize('NFKC').matchAll(pattern)) if (/\p{L}/u.test(match)) return true;
+  const plain = String(text).normalize('NFKC');
+  if (plain.length > MAX_CHECKED) return true;
+  // "fuuuuuuck" reads as "fuuck": the same word to the pattern, without the long run.
+  for (const [match] of plain.replace(/(.)\1{2,}/gsu, '$1$1').matchAll(pattern)) if (/\p{L}/u.test(match)) return true;
   return false;
 }
