@@ -3195,8 +3195,8 @@ class Api {
   /// Tells the server you're now in a room's voice, so the others see you at once.
   Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
 
-  /// A room's voice (or with [call] a DM's or group chat's call) was closed before this app was properly in it: the
-  /// server takes this device out of it if it's still there, and tells everyone who sees the room.
+  /// This device closed a room or call, including an interrupted join.
+  /// Remove it from that room only and update the people who can see it.
   Future<void> droppedVoice(String id, {required bool call}) =>
       _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
 

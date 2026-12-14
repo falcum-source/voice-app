@@ -60,12 +60,25 @@ class AppState extends ChangeNotifier {
     voice.onAnnounce = (roomId, {required micOff, required deafened}) {
       if (!voice.dmCall) unawaited(api.voiceState(roomId, micOff: micOff, deafened: deafened).catchError((Object _) {}));
     };
-    voice.onLeft = ({required switching}) => unawaited(
-      (switching ? Future<void>.value() : api.leaveVoice().catchError((Object _) {})).then((_) {
-        unawaited(loadDms().catchError((Object _) {}));
-        return reloadGroup(quiet: true);
-      }),
-    );
+    voice.onLeft = (id, {required switching, required dmCall}) async {
+      final session = api.token;
+      // Target just this room. The device-wide sweep is for startup and
+      // shutdown, where we don't know which calls the app left behind.
+      if (!switching) await api.droppedVoice(id, call: dmCall).catchError((Object _) {});
+      if (session != api.token || !signedIn) return;
+      unawaited(loadDms(poll: true).catchError((Object _) {}));
+      await reloadGroup(quiet: true).catchError((Object _) {});
+      // A Windows rejoin otherwise needs another pass round trip. Only
+      // prepare the room if it is still visible, joinable and unlimited.
+      if (!Desktop.available || switching || dmCall || session != api.token ||
+          showFriends || !windowActive.value || MemoryTrim.constrained || voice.connected || voice.connecting) {
+        return;
+      }
+      final room = group?.rooms.where((r) => r.id == id).firstOrNull;
+      if (room != null && room.canJoin && room.userLimit == 0) {
+        unawaited(voice.warmUp(api, [id]));
+      }
+    };
     // The soundboard of the server voice room you're in plays while you're connected (not in DM calls), not when deafened.
     Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {

@@ -17,6 +17,23 @@ class _Api extends Api {
 }
 
 void main() {
+  test('a direct join checks expiry even without another warm-up', () async {
+    final api = _Api();
+    var now = DateTime.utc(2026);
+    final cache = VoicePassCache(now: () => now);
+    final warm = cache.warm(api, ['a', 'b']);
+    api.requests.first.complete(VoicePass('url', 'valid', 'a'));
+    api.requests.last.complete(VoicePass('url', 'expired', 'b'));
+    await warm;
+    now = now.add(const Duration(minutes: 9, seconds: 59));
+    expect((await cache.take(api, 'a')).token, 'valid');
+    now = now.add(const Duration(seconds: 1));
+    final join = cache.take(api, 'b');
+    expect(api.requests, hasLength(3));
+    api.requests.last.complete(VoicePass('url', 'fresh', 'b'));
+    expect((await join).token, 'fresh');
+  });
+
   test('the first valid pass starts preparation while other rooms load', () async {
     final api = _Api();
     final cache = VoicePassCache();
