@@ -186,7 +186,7 @@ class _WideLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = state.group;
-    final inThisGroup = state.voice.connected && state.voice.groupId == group?.id;
+    final inThisGroup = (state.voice.connected || state.voice.connecting) && state.voice.groupId == group?.id;
     final width = MediaQuery.sizeOf(context).width;
     final membersWidth = _membersWidth(width);
     final over = membersOverChat(width, state);
@@ -219,7 +219,7 @@ class _WideLayout extends StatelessWidget {
                                 ? HomeSidebar(state)
                                 : _belowStatusBar(
                                     group == null
-                                        ? (state.starting ? const LoadingChannels() : const SizedBox())
+                                        ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const SizedBox())
                                         : RoomsPanel(state, group),
                                   ),
                           ),
@@ -251,12 +251,15 @@ class _WideLayout extends StatelessWidget {
         : _belowStatusBar(MembersView(state, group));
     // The member list on the right, opened and closed with the members button in the channel's header.
     final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
+    final reserveMembers = group == null && !over && membersOpen && (state.savedSidebar?.$1 ?? 0) > 0;
     final members = !withMembers
-        ? null
+        ? reserveMembers
+            ? SizedBox(width: membersWidth, child: ColoredBox(color: panelColor))
+            : null
         : ClipRect(
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
+              curve: surfaceCurve,
               width: membersOpen ? membersWidth : 0,
               decoration: BoxDecoration(
                 color: panelColor,
@@ -347,7 +350,7 @@ class _PhoneLayout extends StatelessWidget {
                               child: state.showFriends
                                   ? HomeSidebar(state)
                                   : group == null
-                                  ? (state.starting ? const LoadingChannels() : const NoGroupView())
+                                  ? (state.starting ? LoadingChannels(layout: state.savedSidebar) : const NoGroupView())
                                   : RoomsPanel(state, group, onMembers: () => openMembersPage(context, state)),
                             ),
                             if (state.voice.connected || state.voice.connecting) VoiceStatusCard(state),
@@ -507,6 +510,7 @@ Future<void> showMarkReadMenu(BuildContext context, AppState state, Offset at) a
     ),
   );
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -2089,6 +2093,7 @@ class _CategoryHeader extends StatelessWidget {
 
   Future<void> _menu(BuildContext context) async {
     final choice = await showModalBottomSheet<String>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       builder: (context) => SafeArea(
         child: Column(
@@ -2226,6 +2231,7 @@ class _CategoryHeader extends StatelessWidget {
   /// + on the header: a text channel or a voice room, in this category.
   Future<void> _add(BuildContext context) async {
     final choice = await showModalBottomSheet<String>(
+      sheetAnimationStyle: sheetMotion(context),
       context: context,
       builder: (context) => SafeArea(
         child: Column(
@@ -2389,6 +2395,7 @@ Future<void> _settingsMenu(
     child: Row(children: [Icon(icon, size: 18), const SizedBox(width: 10), Text(label)]),
   );
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -2553,6 +2560,7 @@ Future<void> addChannel(BuildContext context, AppState state, Group group, {Stri
 
 Future<void> channelMenu(BuildContext context, AppState state, Group group, TextChannel channel) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -3092,6 +3100,7 @@ class GroupMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<String>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'Server options',
       icon: const Icon(Icons.expand_more),
       onSelected: (choice) async {
@@ -3240,6 +3249,7 @@ Future<void> addRoom(BuildContext context, AppState state, Group group, {String?
 
 Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRoom room) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(
@@ -3998,6 +4008,12 @@ class UserBar extends StatelessWidget {
                   message: 'Your profile and status',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
+                    onTapDown: state.user == null
+                        ? null
+                        : (_) {
+                            final id = state.user?.id;
+                            if (id != null) state.profileCards.prepare(id, state.showFriends ? null : state.group?.id);
+                          },
                     // Your roles only while you're in a server (Home keeps the last server open behind it).
                     onTap: state.user == null
                         ? null

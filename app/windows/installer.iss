@@ -79,6 +79,15 @@ Name: "{userdesktop}\{#Name}"; Filename: "{app}\destinova.exe"; IconFilename: "{
 ; Refreshes Windows' saved icons (the taskbar and Start keep showing an old logo otherwise).
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\destinova.exe"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent
-; Auto-updates run this installer silently: reopen the app straight away. --updated: it comes to the front (Windows
-; keeps an app the installer opens behind other windows, where the see-through glass shows grey).
-Filename: "{app}\destinova.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
+; The new app waits for this silent setup to finish before activating its acrylic window.
+; Keep nowait so setup can exit while the app waits.
+Filename: "{app}\destinova.exe"; Parameters: "--updated={code:SetupProcessId}"; Flags: nowait; Check: WizardSilent
+
+[Code]
+function CurrentSetupPid: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function SetupProcessId(Param: String): String;
+begin
+  Result := IntToStr(CurrentSetupPid());
+end;

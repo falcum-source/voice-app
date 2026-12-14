@@ -53,7 +53,7 @@ class WmfAv1Encoder : public VideoEncoder {
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
   uint32_t CapLimit(uint32_t wanted_bps) const;
-  void AskEncoderFor(int percent);
+  void UpdateEncoderRate();
   HRESULT ProcessInput(const VideoFrame& frame);
   HRESULT ProcessOutput();
   HRESULT PumpEvent(bool wait);
@@ -95,10 +95,10 @@ class WmfAv1Encoder : public VideoEncoder {
   std::vector<uint8_t> sequence_header_;
   std::vector<uint8_t> out_;
 
-  // The hard limit on what goes out (wmf_rate_cap.h): the percent of the bitrate the encoder is asked for now, a key
+  // The hard limit on what goes out (wmf_rate_cap.h): the bitrate the encoder is asked for now, a key
   // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
   WmfRateCap cap_;
-  int asked_percent_ = 100;
+  uint32_t asked_bps_ = 0;
   bool key_frame_owed_ = false;
   std::string cap_note_;
   int cap_noted_ = 0;

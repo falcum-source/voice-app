@@ -676,9 +676,18 @@ class ConnectionSignal extends StatefulWidget {
 }
 
 class _ConnectionSignalState extends State<ConnectionSignal> {
-  // The ping is measured every few seconds; looking every two is plenty. Not while nobody can see it (the app in the
-  // background, or a page over it): each look draws a frame.
-  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 2), () => setState(() {}));
+  // Keep the existing sampling interval, but only schedule a frame when
+  // the bars, label or tooltip actually change.
+  late final _tick = VisibleTimer(windowActive, const Duration(seconds: 2), () {
+    if (_signal != _drawn) setState(() {});
+  });
+  (bool, int?, int?)? _drawn;
+
+  (bool, int?, int?) get _signal {
+    final voice = widget.voice;
+    if (voice.connecting || voice.reconnecting) return (true, null, null);
+    return (false, voice.connectionLevel, voice.ping);
+  }
 
   @override
   void didChangeDependencies() {
@@ -694,11 +703,9 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
 
   @override
   Widget build(BuildContext context) {
-    final voice = widget.voice;
-    final waiting = voice.connecting || voice.reconnecting;
-    final level = waiting ? null : voice.connectionLevel;
+    final (waiting, level, ping) = _signal;
+    _drawn = (waiting, level, ping);
     final color = waiting ? Colors.amber : connectionColor(level);
-    final ping = voice.ping;
     final icon = switch (level) {
       3 || null => Icons.signal_cellular_alt,
       2 => Icons.signal_cellular_alt_2_bar,
@@ -1617,7 +1624,12 @@ Future<void> showVoicePersonMenu(
       : memberActions(server, state.user?.id ?? '', id)
           .where((a) => a.action == 'move' || a.action == 'disconnect')
           .toList();
+  // A group chat's call: its owner can take people out of it (they stay in the chat).
+  final ownCallChat = voice.dmCall
+      ? state.dms.where((d) => d.id == voice.groupId && d.isGroup && d.isOwner).firstOrNull
+      : null;
   final picked = await showMenu<String>(
+    popUpAnimationStyle: popupMotion(context),
     context: context,
     position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
     items: [
@@ -1637,8 +1649,15 @@ Future<void> showVoicePersonMenu(
       ),
       const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
-      if (actions.isNotEmpty) ...[
+      if (actions.isNotEmpty || ownCallChat != null) ...[
         const PopupMenuDivider(),
+        if (ownCallChat != null)
+          const PopupMenuItem(
+            value: 'callDisconnect',
+            child: Row(
+              children: [Icon(Icons.phone_disabled_outlined, size: 18), SizedBox(width: 10), Text('Disconnect from call')],
+            ),
+          ),
         for (final a in actions)
           PopupMenuItem(
             value: 'act:${a.action}',
@@ -1652,6 +1671,14 @@ Future<void> showVoicePersonMenu(
   if (!context.mounted) return;
   if (picked != null && picked.startsWith('act:') && server != null) {
     await actOnMember(context, state, server, User(id, name), picked.substring(4));
+  }
+  if (picked == 'callDisconnect' && ownCallChat != null) {
+    try {
+      await state.api.disconnectFromCall(ownCallChat.id, id);
+      if (context.mounted) showMessage(context, '$name was disconnected from the call');
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
   }
   if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);

@@ -1,58 +1,70 @@
 import 'dart:async';
 
-/// Single-use passes, including requests still in flight when a room is picked.
-class VoicePassCache<T extends Object> {
-  final _entries = <String, (Future<T>, DateTime)>{};
-  static const _ttl = Duration(minutes: 10);
-  String? _session;
+import 'api.dart';
+
+/// Share an in-flight warm-up with a join. Removing the entry before awaiting
+/// consumes it exactly once. A late response cannot refill an invalidated room.
+class VoicePassCache {
+  final _entries = <String, (Future<VoicePass>, DateTime)>{};
+  (String, String?, String)? _session;
+
+  void _scope(Api api) {
+    final session = (api.baseUrl, api.token, api.device);
+    if (session != _session) {
+      _entries.clear();
+      _session = session;
+    }
+    final now = DateTime.now();
+    _entries.removeWhere((_, entry) => now.difference(entry.$2) >= const Duration(minutes: 10));
+  }
 
   void drop(String id) => _entries.remove(id);
 
-  void _selectSession(String? session) {
-    if (_session == session) return;
-    _entries.clear();
-    _session = session;
-  }
-
-  /// Any room can warm the shared voice endpoint. Keep fetching the others
-  /// without holding up preparation for a slow or inaccessible room.
-  Future<T?> warm(String? session, Iterable<String> ids, Future<T> Function(String) fetch) {
-    _selectSession(session);
-    final now = DateTime.now();
-    _entries.removeWhere((_, entry) => now.difference(entry.$2) >= _ttl);
-    final first = Completer<T?>();
-    var remaining = 0;
+  Future<VoicePass?> warm(Api api, Iterable<String> rooms) async {
+    _scope(api);
+    final session = _session;
+    final ids = rooms.toSet();
+    if (ids.isEmpty) return null;
+    // All rooms share the voice endpoint. Prepare it as soon as one pass
+    // arrives, leaving the other requests available for their own joins.
+    final first = Completer<VoicePass?>();
+    var remaining = ids.length;
     for (final id in ids) {
-      remaining++;
-      final (request, _) = _entries[id] ??= (Future.sync(() => fetch(id)), now);
-      request
+      final entry = _entries.putIfAbsent(id, () => (Future.sync(() => api.voicePass(id)), DateTime.now()));
+      entry.$1
           .then(
             (pass) {
-              if (!first.isCompleted && identical(_entries[id]?.$1, request)) first.complete(pass);
+              if (!first.isCompleted && _entries[id] == entry) first.complete(pass);
             },
             onError: (Object _) {
-              if (identical(_entries[id]?.$1, request)) drop(id);
+              if (_entries[id] == entry) drop(id);
             },
           )
           .whenComplete(() {
             if (--remaining == 0 && !first.isCompleted) first.complete(null);
           });
     }
-    if (remaining == 0) first.complete(null);
-    return first.future;
+    final ready = await first.future;
+    if (_session != session || session != (api.baseUrl, api.token, api.device)) {
+      return null;
+    }
+    return ready;
   }
 
-  Future<T> take(String? session, String id, Future<T> Function(String) fetch, {bool Function()? canRetry}) async {
-    _selectSession(session);
-    final saved = _entries.remove(id);
-    if (saved != null && DateTime.now().difference(saved.$2) < _ttl) {
-      try {
-        return await saved.$1;
-      } catch (_) {
-        // A speculative request failed. Give the actual join its normal attempt.
-        if (_session != session || canRetry?.call() == false) rethrow;
+  Future<VoicePass> take(Api api, String id, {bool Function()? canRetry}) async {
+    _scope(api);
+    final entry = _entries.remove(id);
+    if (entry == null) return api.voicePass(id);
+    final session = _session;
+    try {
+      return await entry.$1;
+    } catch (_) {
+      // A speculative request may have started while offline. Retain the
+      // normal join attempt, but never retry under a different account.
+      if (_session != session || session != (api.baseUrl, api.token, api.device) || canRetry?.call() == false) {
+        rethrow;
       }
+      return api.voicePass(id);
     }
-    return fetch(id);
   }
 }

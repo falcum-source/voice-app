@@ -27,7 +27,7 @@ class AppUsage {
     this.heat,
   });
 
-  /// iPhone and iPad: iOS's thermal state (0 normal, 1 warm, 2 hot, 3 very hot; DeviceHeat.nameOf).
+  /// Phone or tablet thermal state (0 normal, 1 warm, 2 hot, 3 very hot; DeviceHeat.nameOf).
   final int? heat;
 
   /// The app's processor use, of the whole processor (every core busy = 100). Task Manager shows the same.

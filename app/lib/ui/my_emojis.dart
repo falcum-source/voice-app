@@ -106,6 +106,7 @@ class _MyEmojisListState extends State<MyEmojisList> {
                 title: Text(e.code),
                 subtitle: e.savedFrom == null ? null : const Text('Saved', style: TextStyle(color: mutedText)),
                 trailing: PopupMenuButton<String>(
+                  popUpAnimationStyle: popupMotion(context),
                   tooltip: 'More',
                   icon: const Icon(Icons.more_vert),
                   onSelected: (action) => action == 'rename' ? _rename(context, state, e) : _delete(context, state, e),

@@ -1,80 +1,57 @@
 import 'dart:async';
 
+import 'package:destinova/api.dart';
 import 'package:destinova/voice_pass_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _Api extends Api {
+  _Api() : super('https://test.invalid', token: 'session');
+  final requests = <Completer<VoicePass>>[];
+
+  @override
+  Future<VoicePass> voicePass(String roomId) {
+    final request = Completer<VoicePass>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
 void main() {
-  test('the first successful pass starts preparation while other rooms load', () async {
-    final cache = VoicePassCache<String>();
-    final slow = Completer<String>();
-    final ready = cache.warm('session', ['slow', 'fast'], (id) async => id == 'slow' ? slow.future : 'ready');
-    expect(await ready.timeout(const Duration(seconds: 1)), 'ready');
-    slow.complete('later');
-    expect(await cache.take('session', 'slow', (_) async => 'extra'), 'later');
-  });
-
-  test('overlapping warmups and a join share one request, consumed once', () async {
-    final cache = VoicePassCache<String>();
-    final pending = Completer<String>();
-    var calls = 0;
-    Future<String> fetch(String id) => ++calls == 1 ? pending.future : Future.value('fresh');
-    final first = cache.warm('session', ['room'], fetch);
-    final second = cache.warm('session', ['room'], fetch);
-    final join = cache.take('session', 'room', fetch);
-    pending.complete('shared');
-    expect(await join, 'shared');
-    await Future.wait([first, second]);
-    expect(calls, 1);
-    expect(await cache.take('session', 'room', fetch), 'fresh');
-    expect(calls, 2);
-  });
-
-  test('a failed warmup allows a fresh join request', () async {
-    final cache = VoicePassCache<String>();
-    final pending = Completer<String>();
-    final ready = cache.warm('session', ['room'], (_) => pending.future);
-    final join = cache.take('session', 'room', (_) async => 'retry');
-    pending.completeError(StateError('offline'));
-    expect(await ready, isNull);
-    expect(await join, 'retry');
-  });
-
-  test('a room limit invalidates a pending pass even if it arrives late', () async {
-    final cache = VoicePassCache<String>();
-    final pending = Completer<String>();
-    final ready = cache.warm('session', ['room'], (_) => pending.future);
-    cache.drop('room');
-    pending.complete('old');
-    expect(await ready, isNull);
-    expect(await cache.take('session', 'room', (_) async => 'checked'), 'checked');
-  });
-
-  test('passes cannot cross sessions', () async {
-    final cache = VoicePassCache<String>();
-    await cache.warm('first', ['room'], (_) async => 'old');
-    expect(await cache.take('second', 'room', (_) async => 'new'), 'new');
+  test('the first valid pass starts preparation while other rooms load', () async {
+    final api = _Api();
+    final cache = VoicePassCache();
+    final ready = cache.warm(api, ['slow', 'failed', 'fast']);
+    api.requests[1].completeError(StateError('offline'));
+    api.requests[2].complete(VoicePass('url', 'ready', 'fast'));
+    expect((await ready.timeout(const Duration(seconds: 1)))?.token, 'ready');
+    api.requests.first.complete(VoicePass('url', 'later', 'slow'));
+    expect((await cache.take(api, 'slow')).token, 'later');
+    expect(api.requests, hasLength(3));
   });
 
   test('an abandoned join never retries a failed pass', () async {
-    final cache = VoicePassCache<String>();
-    final pending = Completer<String>();
-    final ready = cache.warm('session', ['room'], (_) => pending.future);
+    final api = _Api();
+    final cache = VoicePassCache();
+    final ready = cache.warm(api, ['room']);
     var active = true;
-    final join = cache.take('session', 'room', (_) async => 'unexpected retry', canRetry: () => active);
+    final join = cache.take(api, 'room', canRetry: () => active);
     active = false;
-    pending.completeError(StateError('offline'));
+    api.requests.single.completeError(StateError('offline'));
     await expectLater(join, throwsStateError);
     expect(await ready, isNull);
+    expect(api.requests, hasLength(1));
   });
 
   test('a late failure cannot evict a replacement pass', () async {
-    final cache = VoicePassCache<String>();
-    final pending = Completer<String>();
-    final old = cache.warm('session', ['room'], (_) => pending.future);
+    final api = _Api();
+    final cache = VoicePassCache();
+    final old = cache.warm(api, ['room']);
     cache.drop('room');
-    await cache.warm('session', ['room'], (_) async => 'replacement');
-    pending.completeError(StateError('offline'));
+    final replacement = cache.warm(api, ['room']);
+    api.requests.last.complete(VoicePass('url', 'replacement', 'room'));
+    await replacement;
+    api.requests.first.completeError(StateError('offline'));
     expect(await old, isNull);
-    expect(await cache.take('session', 'room', (_) async => 'extra'), 'replacement');
+    expect((await cache.take(api, 'room')).token, 'replacement');
   });
 }

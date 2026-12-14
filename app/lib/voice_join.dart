@@ -1,0 +1,43 @@
+import 'api.dart';
+
+/// One attempt. A recording only receives fixed phase labels and elapsed time.
+/// The request can finish before the audio engine, even on a failed join.
+class VoiceJoin {
+  VoiceJoin(this._record) {
+    if (_record != null) _clock.start();
+  }
+
+  /// DM pass requests ring other users and must wait for setup as before.
+  Future<VoicePass> Function() prepare(Future<VoicePass> Function() request, {required bool overlapStartup}) {
+    Future<VoicePass>? pending;
+    Future<VoicePass> take() => pending ??= _load(request);
+    // Cancellation during startup can leave nobody awaiting this future.
+    // ignore handles that case without hiding errors from take().
+    if (overlapStartup) take().ignore();
+    return take;
+  }
+
+  final void Function(String)? _record;
+  final _clock = Stopwatch();
+  bool _subscribed = false;
+
+  void mark(String phase) => _record?.call('Voice join +${_clock.elapsedMilliseconds} ms: $phase');
+
+  Future<VoicePass> _load(Future<VoicePass> Function() request) async {
+    mark('requesting pass');
+    try {
+      final result = await request();
+      mark('pass ready');
+      return result;
+    } catch (_) {
+      mark('pass failed');
+      rethrow;
+    }
+  }
+
+  void remoteMicrophone() {
+    if (_subscribed) return;
+    _subscribed = true;
+    mark('first remote microphone subscribed');
+  }
+}

@@ -6,7 +6,7 @@
 
 /// [liveKit]: rooms() (names of running rooms) and participants(room) and removeParticipant(room, id).
 /// [limitMs]: how long someone may be alone before being taken out. [onRemoved](room, id): after taking someone out.
-export function aloneWatch({ liveKit, limitMs, now = Date.now, prefix = 'room_', onRemoved = () => {} }) {
+export function aloneWatch({ liveKit, limitMs, now = Date.now, prefix = 'room_', ownsRoom = () => true, onRemoved = () => {} }) {
   // Room name → who is alone in it and since when (first seen alone, or their last "Stay").
   const alone = new Map();
   let checking = false;
@@ -15,7 +15,7 @@ export function aloneWatch({ liveKit, limitMs, now = Date.now, prefix = 'room_',
       if (checking || !liveKit?.ready || !liveKit.rooms) return;
       checking = true;
       try {
-        const names = (await liveKit.rooms()).filter(name => name.startsWith(prefix));
+        const names = (await liveKit.rooms()).filter(name => name.startsWith(prefix) && ownsRoom(name));
         const running = new Set(names);
         for (const name of alone.keys()) if (!running.has(name)) alone.delete(name);
         await Promise.all(names.map(async name => {
@@ -34,6 +34,8 @@ export function aloneWatch({ liveKit, limitMs, now = Date.now, prefix = 'room_',
         checking = false;
       }
     },
+    // A join and leave can both happen between polls. Discard the old stretch of time alone.
+    reset(room) { alone.delete(room); },
     // "Stay" in the app's popup: [userId]'s time alone in [room] starts again.
     stay(room, userId) {
       const was = alone.get(room);

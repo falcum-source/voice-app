@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../device_heat.dart';
+import 'window_active.dart' show windowShown;
 import '../picture_clipboard.dart';
 import '../pictures.dart';
 import 'gif_picker.dart' show favouriteGifFrom, favouriteGifPicture, isLoneGifLink;
@@ -79,34 +81,62 @@ class _PictureFullState extends State<_PictureFull> {
 
   bool get _many => widget.items.length > 1;
 
-  Future<Uint8List?> _load(int i) => _loads[i] ??= widget.items[i]
-      .load()
-      .then<Uint8List?>((b) {
-        if (b != null) _ready[i] = b;
-        return b;
-      })
-      .catchError((Object _) => null);
+  Timer? _preload;
+
+  Future<Uint8List?> _load(int i) {
+    if (i == widget.start) return _loads[i]!;
+    return _loads[i] ??= Future.sync(widget.items[i].load)
+        .catchError((Object _) => null)
+        .then((bytes) {
+          if (bytes != null && (_index - i).abs() <= 1) {
+            _ready[i] = bytes;
+          } else {
+            // Let the shared cache own older images and allow a failed
+            // speculative request to retry when the user opens that image.
+            _loads.remove(i);
+          }
+          return bytes;
+        });
+  }
+
+  /// Keep navigation responsive when holding an arrow key. Give the
+  /// displayed photo priority and skip speculative requests while hidden.
+  void _schedulePreload(int step) {
+    _preload?.cancel();
+    final index = _index;
+    bool wanted() => mounted && index == _index && windowShown.value && !DeviceHeat.hot;
+    _preload = Timer(const Duration(milliseconds: 150), () async {
+      if (!wanted()) return;
+      await _load(index);
+      for (final next in step == 0 ? [index + 1, index - 1] : [index + step]) {
+        if (!wanted()) return;
+        if (next >= 0 && next < widget.items.length) await _load(next);
+      }
+    });
+  }
 
   void _go(int step) {
     if (!_many) return;
     final next = _index + step;
     if (next < 0 || next >= widget.items.length) return;
     setState(() => _index = next);
-    // The one after it starts loading too, so going on doesn't wait.
-    if (next + step >= 0 && next + step < widget.items.length) unawaited(_load(next + step));
+    _ready.removeWhere((i, _) {
+      if (i == widget.start || (_index - i).abs() <= 1) return false;
+      _loads.remove(i);
+      return true;
+    });
+    _schedulePreload(step);
   }
 
   @override
   void initState() {
     super.initState();
-    if (_many) {
-      if (_index + 1 < widget.items.length) unawaited(_load(_index + 1));
-      if (_index > 0) unawaited(_load(_index - 1));
-    }
+    if (_many) _schedulePreload(0);
   }
 
   @override
   void dispose() {
+    _preload?.cancel();
     _focus.dispose();
     super.dispose();
   }
@@ -252,6 +282,7 @@ class _OnePicture extends StatelessWidget {
         child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
       );
       final picked = await showMenu<String>(
+        popUpAnimationStyle: popupMotion(context),
         context: context,
         position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
         items: [

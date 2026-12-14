@@ -23,35 +23,57 @@ Future<File> _write(String id, Uint8List bytes) async {
     _ => 'mp4',
   };
   final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$extension');
-  await file.writeAsBytes(bytes, flush: true);
-  return file;
+  // Publish only a complete file. A tap during a send waits for the same
+  // write instead of opening a truncated MP4 or downloading another copy.
+  final partial = File('${file.path}.part');
+  try {
+    await partial.writeAsBytes(bytes);
+    return await partial.rename(file.path);
+  } catch (_) {
+    await partial.delete().catchError((Object _) => partial);
+    rethrow;
+  }
 }
 
-/// Whether video [id] is kept on this device (one you sent, or played before it could stream).
+final _pending = <String, Future<File?>>{};
+
+Future<File?> _cached(String id) async {
+  final folder = await _folder();
+  for (final extension in _extensions) {
+    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
+    final stat = await kept.stat();
+    if (stat.type == FileSystemEntityType.file && stat.size > 0) return kept;
+  }
+  return null;
+}
+
+Future<File?> _obtain(String id, Future<Uint8List?> Function() load) => _pending[id] ??= () async {
+  try {
+    final file = await _cached(id);
+    if (file != null) return file;
+    final bytes = await load();
+    return bytes == null ? null : await _write(id, bytes);
+  } finally {
+    _pending.remove(id);
+  }
+}();
+
 Future<bool> hasKeptVideo(String id) async {
-  final folder = await _folder();
-  for (final extension in _extensions) {
-    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
-    if (await kept.exists() && await kept.length() > 0) return true;
+  try {
+    return await (_pending[id] ?? _cached(id)) != null;
+  } catch (_) {
+    return false;
   }
-  return false;
 }
 
-/// A player for video [id]: from the copy kept on this device, else [load]ed (null when it couldn't be).
+/// Players share file preparation, never a playback controller.
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
-  final folder = await _folder();
-  for (final extension in _extensions) {
-    final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
-    if (await kept.exists() && await kept.length() > 0) return VideoPlayerController.file(kept);
-  }
-  final bytes = await load();
-  if (bytes == null) return null;
-  return VideoPlayerController.file(await _write(id, bytes));
+  final file = await _obtain(id, load);
+  return file == null ? null : VideoPlayerController.file(file);
 }
 
-/// Keeps a video you just sent, so it plays without downloading it again.
 Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
-    await _write(id, bytes);
+    await _obtain(id, () async => bytes);
   } catch (_) {}
 }
