@@ -435,6 +435,31 @@ class AppState extends ChangeNotifier {
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
   bool admin = false;
+
+  int _screenAdminRequest = 0;
+
+  /// A sign-in check can fail or the account can be promoted while signed in.
+  /// Only a response for the current session can change screen sharing access.
+  Future<void> refreshScreenAdmin() async {
+    if (!Desktop.available || !signedIn) return;
+    final session = api.token;
+    final request = ++_screenAdminRequest;
+    bool confirmed;
+    try {
+      confirmed = await api.isAdmin();
+    } on ApiException catch (e) {
+      if (e.status != 401 && e.status != 403) return;
+      confirmed = false;
+    } catch (_) {
+      return;
+    }
+    if (session != api.token || request != _screenAdminRequest) return;
+    if (admin == confirmed && voice.canUpscaleScreen == confirmed) return;
+    admin = confirmed;
+    voice.setScreenAdmin(confirmed);
+    notifyListeners();
+  }
+
   late final profileCards = ProfileCards(api, () => (user?.id, admin));
 
   /// The shop as it stands for you (see shop_view.dart); null when it doesn't show for you, which is everyone but
@@ -945,6 +970,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _screenAdminRequest++;
     _voiceHover?.cancel();
     _stopPolls();
     windowActive.removeListener(_backInFront);

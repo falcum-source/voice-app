@@ -162,11 +162,12 @@ replace_once(h265_encoder, """    // Determine frame type by scanning NALUs
     }
 
 """, '')
-# Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
+# Restore H.265's two-second recovery interval before and after negotiation.
+# Keep the longer spacing used by the AV1 and H.264 encoders separate.
 replace_once(h265_encoder,
              '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n',
              '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n'
-             '  SetScreenGop(codec_api.Get());\n'
+             '  SetScreenGop(codec_api.Get(), 2 * frame_rate_);\n'
              '  gop_note_ = ScreenGopNote(codec_api.Get());\n')
 # Rewriting even an unchanged rate can start another GOP on some drivers.
 replace_once(h265_encoder,
@@ -246,7 +247,7 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
-             '      SetScreenGop(api.Get());\n'
+             '      SetScreenGop(api.Get(), 2 * frame_rate_);\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
              '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'

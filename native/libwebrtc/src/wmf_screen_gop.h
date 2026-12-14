@@ -8,11 +8,11 @@ namespace webrtc {
 
 // NVIDIA latches the spacing before format negotiation. Other MFTs only accept
 // it afterwards. Keep a finite recovery interval if an explicit IDR is ignored.
-inline void SetScreenGop(ICodecAPI* api) {
+inline void SetScreenGop(ICodecAPI* api, ULONG frames = 3600) {
   VARIANT gop;
   VariantInit(&gop);
   gop.vt = VT_UI4;
-  gop.ulVal = 3600;
+  gop.ulVal = frames;
   api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
 }
 

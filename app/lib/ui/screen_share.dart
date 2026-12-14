@@ -91,7 +91,12 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
 /// quality changed (the apps, where what you share is known), changes that without sharing again, so viewers keep
 /// watching.
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
-  final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
+  final state = AppScope.of(context);
+  unawaited(state.refreshScreenAdmin());
+  final choice = await showAppDialog<ShareChoice>(
+    context: context,
+    builder: (_) => ListenableBuilder(listenable: state, builder: (_, _) => GoLiveDialog(voice)),
+  );
   if (choice == null) return;
   if (choice.sharpen case final on?) await voice.setSharpenScreen(on);
   final live = voice.liveSource;
@@ -423,7 +428,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} About ${widget.voice.uploadMbpsFor(_quality, camera: _kind == _ShareKind.camera)} Mbit/s upload. '
+              '${_quality.hint} About ${widget.voice.uploadMbpsFor(_quality)} Mbit/s upload. '
               'Viewers with slower internet get a smaller copy.'
               '${_sizeNote()}',
               style: const TextStyle(color: mutedText, fontSize: 12),
@@ -814,8 +819,7 @@ class SharedScreens extends StatelessWidget {
   }
 }
 
-/// Changes your live screen's quality and bitrate while you're live (see VoiceController.setLiveScreenQuality and
-/// VoiceController.setScreenKbps).
+/// Changes the quality of a live share.
 class _LiveQualityButton extends StatelessWidget {
   const _LiveQualityButton(this.voice);
   final VoiceController voice;
@@ -837,8 +841,6 @@ class _LiveQualityButton extends StatelessWidget {
         for (final q in ScreenQuality.values)
           PopupMenuItem<Object>(
             value: q,
-            // Not above the size of what you share (a 1080p screen can't go out at 1440p), and 1440p only for members
-            // where the shop holds you to it.
             enabled: q == current || (!VoiceController.tallerThan(q, source) && !_lockedFor(context, q)),
             child: Row(
               children: [
@@ -850,7 +852,7 @@ class _LiveQualityButton extends StatelessWidget {
                       ? 'For members'
                       : VoiceController.tallerThan(q, source)
                       ? 'Bigger than what you share'
-                      : '~${voice.uploadMbpsFor(q, camera: voice.liveSource?.cameraId != null)} Mbit/s',
+                      : '~${voice.uploadMbpsFor(q)} Mbit/s',
                   style: hint,
                 ),
               ],

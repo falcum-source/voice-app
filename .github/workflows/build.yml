@@ -84,7 +84,7 @@ on:
       webrtc_trial:
         description: 'Test Windows apps: trial WebRTC libraries to compare with the usual one (Settings → Performance picks one; from the next start). The releases they come from, space separated; empty for none. One that doesn''t exist is skipped. What each should fix: .github/webrtc-libraries.json'
         type: string
-        default: 'webrtc-win-motion-1440'
+        default: ''
       intel_mac:
         description: Build the iPhone app on GitHub's Intel Macs instead of the Apple Silicon ones (both Xcode 26), if those are too busy to start
         type: boolean
@@ -726,7 +726,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: '${{ github.token }}'
-          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'push' && 'webrtc-win-motion-1440' || inputs.webrtc_trial || '' }}"
+          WEBRTC_TRIAL_TAG: "${{ inputs.webrtc_trial || '' }}"
           WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}"
         run: |
           if ($env:TEST_APP -eq 'true' -and !$env:APP_TAG -and (Test-Path ../.github/add-webrtc-trial.ps1)) {

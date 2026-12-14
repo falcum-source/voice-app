@@ -1109,12 +1109,11 @@ class PerformanceRecorder extends ChangeNotifier {
     final lowered = voice.screenLoweredTo;
     return [
       q.label,
-      if (voice.screenKbps != null) 'bitrate set to ${voice.screenKbps} kbit/s',
+      if (Desktop.available) 'full picture preset ${q.kbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
       const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
           : 'codec chosen by the app',
-      if (Desktop.available && isTestApp) 'higher bitrate for motion ${voice.highMotionScreen ? "on" : "off"}',
       if (Desktop.available) 'sharpening ${!voice.sharpenScreen ? "off" : voice.gentleSharpen ? "gentle" : "on"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');

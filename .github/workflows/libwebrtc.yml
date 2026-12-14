@@ -85,6 +85,14 @@ jobs:
         run: |
           python3 scripts/build.py build libwebrtc_win_x64 --libwebrtc-dir "$env:GITHUB_WORKSPACE\libwebrtc" `
             --work-dir 'C:\wb' --commit $env:WEBRTC_COMMIT --no-history
+      - name: Verify the packaged Windows library supports admin screen scaling
+        shell: python
+        run: |
+          from zipfile import ZipFile
+          with ZipFile('C:/wb/_package/libwebrtc-win-x64-release.zip') as archive:
+              dll, = [name for name in archive.namelist() if name.split('/')[-1] == 'libwebrtc.dll']
+              if 'DESTINOVA_SCREEN_UPSCALE'.encode('utf-16-le') not in archive.read(dll):
+                  raise SystemExit('Missing the 1440p screen capture filter in libwebrtc.dll')
       - name: Publish
         shell: bash
         env: { GH_TOKEN: '${{ github.token }}', TEST_NOTE: '${{ inputs.test }}' }

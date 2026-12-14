@@ -468,15 +468,6 @@ enum ScreenQuality {
   final int fps;
   final int kbps;
 
-  // More bits per frame for fast motion without forcing a minimum network rate.
-  int screenRate(bool highMotion) => highMotion
-      ? switch (this) {
-          ScreenQuality.p720fps30 => kbps,
-          ScreenQuality.p1080fps60 => 28000,
-          ScreenQuality.p1440fps60 => 40000,
-        }
-      : kbps;
-
   VideoParameters get params => VideoParameters(
     dimensions: VideoDimensions(width, height),
     encoding: VideoEncoding(maxBitrate: kbps * 1000, maxFramerate: fps),
@@ -510,9 +501,7 @@ class ScreenLimit {
       ? p720fps60
       : p720fps30;
 
-  // A solo share has no room cap. Its quality, encoder and congestion control
-  // still bound the rate, including when a second share leaves the call.
-  int capKbps(int requested) => this == none ? requested : min(requested, kbps);
+  int capKbps(int requested) => min(requested, kbps);
 
   /// Whether a screen shared at [height] and [fps] is sent lower than that under this limit.
   bool lowers(int height, int fps) => height > this.height || fps > this.fps;
@@ -870,10 +859,9 @@ class VoiceController extends ChangeNotifier {
       }
       // Discard the old absolute override so rate adaptation remains enabled.
       if (prefs.containsKey('screenKbps')) unawaited(prefs.remove('screenKbps'));
-      screenKbps = null;
+      if (prefs.containsKey('highMotionScreen')) unawaited(prefs.remove('highMotionScreen'));
       shareScreenSound = prefs.getBool('screenSound') ?? true;
       if (Desktop.available) {
-        if (_testApp) highMotionScreen = prefs.getBool('highMotionScreen') ?? true;
         sharpenScreen = prefs.getBool('screenSharpen') ?? false;
         gentleSharpen = prefs.getBool('gentleSharpen') ?? false;
         await Desktop.screenSharpen(sharpenScreen, gentle: gentleSharpen);
@@ -2342,50 +2330,8 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// The bitrates you can pick for your shared screen's full copy, in kbit/s (see [screenKbps]).
-  static const screenBitrates = [2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000, 25000, 30000, 40000, 50000];
-
-  /// Your shared screen's full copy goes out at up to this bitrate (kbit/s) instead of the quality's own, to try which
-  /// looks best; null: the quality's own. Saved on this device; changes a live screen at once. Not on phones. With
-  /// several screens live in the call, the call's limit still keeps it down (see [ScreenLimit]).
-  int? screenKbps;
-
-  Future<void> setScreenKbps(int? kbps) async {
-    _pressure.reset();
-    _traffic.reset();
-    screenKbps = kbps;
-    notifyListeners();
-    if (sharingScreen) unawaited(_applyScreenLimit());
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      kbps == null ? await prefs.remove('screenKbps') : await prefs.setInt('screenKbps', kbps);
-    } catch (e) {
-      debugPrint('Saving screen bitrate: $e');
-    }
-  }
-
-  bool highMotionScreen = Desktop.available && _testApp;
-
-  Future<void> setHighMotionScreen(bool on) async {
-    if (!Desktop.available || !_testApp || on == highMotionScreen) return;
-    highMotionScreen = on;
-    notifyListeners();
-    if (sharingScreen) await _applyScreenLimit();
-    try {
-      await (await SharedPreferences.getInstance()).setBool('highMotionScreen', on);
-    } catch (e) {
-      debugPrint('Saving screen bitrate preference: $e');
-    }
-  }
-
-  int uploadMbpsFor(ScreenQuality quality, {bool camera = false}) =>
-      ((kbpsFor(quality, camera: camera) + quality.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
-
-  /// The bitrate a screen shared at [quality] goes out at, before the call's limit (kbit/s).
-  int kbpsFor(ScreenQuality quality, {bool camera = false}) {
-    final rate = screenKbps ?? quality.screenRate(highMotionScreen && !camera);
-    return _autoCodecs.contains('h265') ? min(rate, 40000) : rate; // HEVC Main tier, level 5.1
-  }
+  int uploadMbpsFor(ScreenQuality quality) =>
+      ((quality.kbps + quality.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
 
   static const _testApp = bool.fromEnvironment('TEST_APP');
 
@@ -2778,8 +2724,8 @@ class VoiceController extends ChangeNotifier {
       );
     }
     // A lower simulcast layer can run below the requested FPS by design.
-    // Preserve manual bitrates and the iPhone encoder's fixed frame size.
-    if (!_iPhone && screenKbps == null && best.rid == encodings.last.rid) {
+    // Preserve the iPhone encoder's fixed frame size.
+    if (!_iPhone && best.rid == encodings.last.rid) {
       final now = _shareClock.elapsed;
       final lossy = _traffic.sample(
         now,
@@ -2965,22 +2911,20 @@ class VoiceController extends ChangeNotifier {
   ({int height, int fps, int kbps}) get _sharedAt {
     if (isPhone) return (height: 1080, fps: 30, kbps: 5000);
     final q = liveScreenQuality;
-    return (height: q.height, fps: q.fps, kbps: kbpsFor(q, camera: _liveSource?.cameraId != null));
+    return (height: q.height, fps: q.fps, kbps: q.kbps);
   }
 
-  /// What your live screen goes out at before the call's limit: [_sharedAt], but never bigger than the picture
-  /// captured, so a 1080p screen (or a small window) picked at 1440p goes out at its own size, with the bitrate for
-  /// that size rather than 1440p's (a bitrate picked by hand stays as picked).
+  /// Use the native size and bitrate for smaller sources unless Windows is scaling
+  /// to 1440p. Sender stats may still describe the previous frame after a switch.
   ({int height, int fps, int kbps}) get _sentAt {
     final shared = _sharedAt;
     final short = _sourceSize?.short;
-    if (isPhone || short == null || short + 8 >= shared.height) return shared;
+    if (_upscaling || isPhone || short == null || short + 8 >= shared.height) return shared;
     final height = short.round();
-    if (screenKbps != null) return (height: height, fps: shared.fps, kbps: shared.kbps);
     final preset = ScreenQuality.values.where((v) => v.height == height && v.fps == shared.fps).firstOrNull;
     final kbps = preset == null
         ? (shared.kbps * height * height / (shared.height * shared.height)).round()
-        : kbpsFor(preset, camera: _liveSource?.cameraId != null);
+        : preset.kbps;
     return (height: height, fps: shared.fps, kbps: kbps);
   }
 
@@ -2988,7 +2932,7 @@ class VoiceController extends ChangeNotifier {
   double? get liveSourceHeight => sharingScreen ? _sourceSize?.short : null;
 
   /// The short side of your biggest screen in pixels, in the Windows app (null on the website and phones, where it
-  /// isn't known): a screen can't go out above it, so the Go live dialog doesn't offer more.
+  /// isn't known). Verified Windows admins can also choose an upscaled share.
   static double? get biggestScreen {
     if (kIsWeb || isPhone) return null;
     double? most;
@@ -3000,8 +2944,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Whether [q] is more than a picture [short] pixels tall needs (null: not known, so it fits): a lower quality at
-  /// the same frame rate already covers it (a 1080p screen or window can't go out at 1440p). What's picked still goes
-  /// out at most at the picture's own size (see [_sentAt]).
+  /// the same frame rate already covers it. Pass null when admin upscaling is available.
   static bool tallerThan(ScreenQuality q, double? short) =>
       short != null && ScreenQuality.values.any((v) => v.index < q.index && v.fps == q.fps && v.height + 8 >= short);
 
@@ -3021,6 +2964,7 @@ class VoiceController extends ChangeNotifier {
     if (_screenAdmin == admin) return;
     _screenAdmin = admin;
     if (!admin) unawaited(_setUpscale(false));
+    if (sharingScreen) unawaited(_applyScreenLimit());
     notifyListeners();
   }
 
@@ -3060,7 +3004,11 @@ class VoiceController extends ChangeNotifier {
       final captured = _capturedQuality ?? quality;
       final source = _liveSource;
       final camera = source?.cameraId != null;
-      final fitsCapture = quality.fps <= captured.fps && (quality.height <= captured.height || (!kIsWeb && !camera));
+      // A publication started at 1080p can retain its original encoding ceiling.
+      // Republish at the new dimensions when switching into admin upscaling.
+      final needsLargerTrack = quality.height > captured.height && _upscaleFor(quality, ScreenLimit.none, camera: camera);
+      final fitsCapture = !needsLargerTrack && quality.fps <= captured.fps &&
+          (quality.height <= captured.height || (!kIsWeb && !camera));
       if (!fitsCapture && kIsWeb) {
         // The browser can capture more of the same screen, tab or window without asking again.
         LocalVideoTrack? track;
@@ -3112,7 +3060,7 @@ class VoiceController extends ChangeNotifier {
   int _senderFps(int requested) => _traffic.fpsCap(
     requested,
     heat: _iPhone ? DeviceHeat.state.value : 0,
-    autoDesktop: !isPhone && screenKbps == null && _liveSource?.cameraId == null,
+    autoDesktop: !isPhone && _liveSource?.cameraId == null,
   );
   final _shareClock = Stopwatch()..start();
   bool _limiting = false;
@@ -3449,9 +3397,7 @@ class VoiceController extends ChangeNotifier {
             screenShareEncoding: isAndroid
                 ? _phoneScreen.encoding
                 : VideoEncoding(
-                    maxBitrate: (highMotionScreen && cameraId == null
-                        ? screenLimitIfLive.capKbps(kbpsFor(q))
-                        : kbpsFor(q, camera: cameraId != null)) * 1000,
+                    maxBitrate: screenLimitIfLive.capKbps(q.kbps) * 1000,
                     maxFramerate: q.fps,
                   ),
             // The smaller copies are what most viewers get (LiveKit picks a copy by the tile's size in screen

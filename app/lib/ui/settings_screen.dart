@@ -74,7 +74,10 @@ class SettingsScreen extends StatelessWidget {
       children: [
         SettingsSection('Account settings', [
           SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () => open(const VoiceSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () {
+            unawaited(state.refreshScreenAdmin());
+            open(const VoiceSettings());
+          }),
           SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
           SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
           // Only shows for those the server shows the shop to (Destinova's admins, for now).
@@ -655,15 +658,6 @@ class VoiceSettings extends StatelessWidget {
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
               ),
-              if (Desktop.available && isTestApp)
-                AppSwitchTile(
-                  secondary: const Icon(Icons.speed_rounded),
-                  title: const Text('Higher bitrate for motion'),
-                  subtitle: const Text('Uses up to 28 Mbit/s at 1080p or 40 Mbit/s at 1440p for the full picture '
-                      'when yours is the only screen shared. Turn off for slower connections.'),
-                  value: state.voice.highMotionScreen,
-                  onChanged: state.voice.setHighMotionScreen,
-                ),
               if (Desktop.available && isTestApp)
                 AppSwitchTile(
                   secondary: const Icon(Icons.tune_rounded),
