@@ -21,22 +21,23 @@ void main() {
     });
     final overlay = StreamOverlay.forTest();
     await overlay.load();
-    expect(overlay.items.first.isCamera, isTrue);
+    expect(overlay.items.first.isScreen, isTrue);
+    expect(overlay.items[1].isCamera, isTrue);
     await overlay.create('Break', duplicate: true);
     overlay.items.last.text = 'Away';
-    overlay.items.first.visible = false;
+    overlay.items[1].visible = false;
     await overlay.save();
 
     final restored = StreamOverlay.forTest();
     await restored.load();
     expect(restored.active.name, 'Break');
     expect(restored.items.last.text, 'Away');
-    expect(restored.items.first.visible, isFalse);
+    expect(restored.items[1].visible, isFalse);
     await restored.deleteActive();
     await restored.deleteActive();
     expect(restored.scenes, hasLength(1));
     expect(restored.items.last.text, 'Original');
-    expect(restored.items.first.visible, isTrue);
+    expect(restored.items[1].visible, isTrue);
   });
 
   test('only visible sources in the active scene reach the broadcast in layer order', () async {
@@ -76,7 +77,7 @@ void main() {
     final image = (await overlay.addImage(file.path))!;
     final saved = File('${(await overlay.folder()).path}/${image.file}');
     await overlay.create('Copy', duplicate: true);
-    overlay.items.single.x = 0.5;
+    overlay.items.singleWhere((i) => i.isImage).x = 0.5;
     expect((await overlay.output(1280, 720))['overlayRect'], [640, 36, 180, 180]);
     await overlay.deleteActive();
     expect(saved.existsSync(), isTrue);
@@ -111,9 +112,13 @@ void main() {
     await tester.tap(find.text('Add webcam'));
     await tester.pumpAndSettle();
     expect(find.text('Edit link'), findsOneWidget);
-    await tester.tap(find.byTooltip('Hide source'));
+    await tester.ensureVisible(find.byTooltip('Hide source').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hide source').first);
     await tester.pumpAndSettle();
     expect(find.byTooltip('Show source'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('New scene'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('New scene'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField), 'Break');
@@ -123,5 +128,63 @@ void main() {
     await tester.tap(find.text('Scene 1'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Show source'), findsOneWidget);
+  });
+
+  test('the screen is a source: always in the first scene, movable, hideable and stretched back', () async {
+    final overlay = StreamOverlay.forTest();
+    await overlay.load();
+    final screen = overlay.source('screen')!;
+    expect(overlay.items.first, screen);
+    expect(overlay.screenLocked(screen), isTrue);
+    expect(overlay.isFull(screen), isTrue);
+    expect((await overlay.output(1280, 720)).containsKey('screenRect'), isFalse);
+    await overlay.remove(screen);
+    expect(overlay.items, contains(screen));
+
+    screen
+      ..x = .5
+      ..y = .5
+      ..size = .5;
+    expect((await overlay.output(1280, 720))['screenRect'], [640, 360, 640, 360]);
+    overlay.toggleFull(screen);
+    expect((await overlay.output(1280, 720)).containsKey('screenRect'), isFalse);
+    overlay.toggleFull(screen);
+    expect((await overlay.output(1280, 720))['screenRect'], [640, 360, 640, 360]);
+    screen.visible = false;
+    expect((await overlay.output(1280, 720))['screenRect'], [0, 0, 0, 0]);
+
+    // Webcams stay above the screen and can't move under it.
+    final camera = overlay.addCamera(VdoNinjaLink.parse('vdo.ninja/?view=cam')!);
+    expect(overlay.items.indexOf(camera), 1);
+    expect(overlay.canMove(camera, -1), isFalse);
+    expect(overlay.canMove(screen, 1), isFalse);
+
+    // Other scenes start with the screen too, but it can be removed and added back there.
+    await overlay.create('Break');
+    final other = overlay.source('screen')!;
+    expect(overlay.screenLocked(other), isFalse);
+    await overlay.remove(other);
+    expect(overlay.source('screen'), isNull);
+    expect((await overlay.output(1280, 720)).containsKey('screenRect'), isFalse);
+    expect(overlay.addScreen().isScreen, isTrue);
+
+    final restored = StreamOverlay.forTest();
+    await restored.load();
+    await restored.select(restored.scenes.first);
+    expect(restored.source('screen')!.x, .5);
+    expect(restored.source('screen')!.visible, isFalse);
+  });
+
+  test('a picture stretched full screen goes back to where it was', () async {
+    final overlay = StreamOverlay.forTest();
+    await overlay.load();
+    final item = OverlayItem(id: 'p', kind: 'image', file: 'p.png', aspect: 1, x: .1, y: .2, size: .3);
+    overlay.items.add(item);
+    overlay.toggleFull(item);
+    expect([item.x, item.y, item.size, item.aspect], [0, 0, 1, overlay.aspect]);
+    final copy = OverlayItem.fromJson(item.toJson())!;
+    overlay.toggleFull(copy);
+    expect([copy.x, copy.y, copy.size, copy.aspect], [.1, .2, .3, 1]);
+    expect(copy.before, isNull);
   });
 }

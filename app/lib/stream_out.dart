@@ -427,6 +427,7 @@ class StreamOut extends ChangeNotifier {
           'verticalCameras': second?['cameras'],
           if (second?['overlay'] != null) 'verticalOverlay': second!['overlay'],
           if (second?['overlayRect'] != null) 'verticalOverlayRect': second!['overlayRect'],
+          if (second?['screenRect'] != null) 'verticalScreenRect': second!['screenRect'],
           if (secondBadge != null) 'verticalBadge': secondBadge.png,
           if (secondBadge != null) 'verticalBadgeRect': secondBadge.rect,
         },

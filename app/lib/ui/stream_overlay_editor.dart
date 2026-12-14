@@ -236,6 +236,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             },
           ),
           Icon(switch (source.kind) {
+            'screen' => _screenIcon,
             'camera' => Icons.videocam_rounded,
             'image' => Icons.image_outlined,
             'web' => Icons.language_rounded,
@@ -260,6 +261,11 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
       ),
     ),
   );
+
+  static IconData get _screenIcon =>
+      OverlayItem.screenName.startsWith('iPhone') || OverlayItem.screenName.startsWith('Phone')
+          ? Icons.smartphone_rounded
+          : Icons.tablet_mac_rounded;
 
   Future<void> _addImage() async {
     final XFile? file;
@@ -374,6 +380,8 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           shrinkWrap: true,
           children: [
             for (final (kind, icon, title, detail) in [
+              if (overlay.source('screen') == null)
+                ('screen', _screenIcon, OverlayItem.screenName, 'What you’re sharing, live'),
               ('alerts', Icons.notifications_active_outlined, 'Alerts', 'Modern, Classic, Neon or Minimal'),
               ('chat', Icons.chat_bubble_outline_rounded, 'Twitch chat', 'Messages from your signed-in channel'),
               ('image', Icons.image_outlined, 'Picture', 'From your photo library'),
@@ -399,6 +407,8 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
         await _editText();
       case 'web':
         await _addWeb();
+      case 'screen':
+        setState(() => selected = overlay.addScreen());
       default:
         final item = overlay.addLive(choice);
         _fit(item);
@@ -485,6 +495,29 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                         ],
                       ),
               ),
+            ),
+          ),
+        ),
+      );
+    } else if (item.isScreen) {
+      // What the stream captures; the preview only shows where it goes.
+      final height = item.size * h;
+      child = Container(
+        width: height * item.aspect,
+        height: height,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)]),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(_screenIcon, color: Colors.white24),
+                Text(item.label, style: const TextStyle(color: Colors.white24, fontSize: 18)),
+              ],
             ),
           ),
         ),
@@ -578,12 +611,17 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
               onSelect: (layer) => setState(() => selected = layer),
               onSave: overlay.save,
               buildLayer: _item,
-              background: const DecoratedBox(
-                decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)])),
-                child: Center(
-                  child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18)),
-                ),
-              ),
+              // A scene with the screen as a source shows black around it, as the stream does.
+              background: overlay.source('screen') != null
+                  ? const ColoredBox(color: Colors.black)
+                  : const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(colors: [Color(0xFF2B3140), Color(0xFF151821)]),
+                      ),
+                      child: Center(
+                        child: Text('Your screen', style: TextStyle(color: Colors.white24, fontSize: 18)),
+                      ),
+                    ),
             ),
           ),
         ),
@@ -638,9 +676,10 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
         ),
         const SizedBox(height: 8),
         Text(
-          overlay.items.isEmpty
+          overlay.items.every((i) => i.isScreen)
               ? 'Add a source over your screen. The selected scene is used when you go live.'
-              : 'Drag to move. Pinch to resize. Top sources appear in front. Webcams stay behind other sources.',
+              : 'Drag to move. Pinch to resize. Top sources appear in front. The screen and webcams stay behind '
+                    'other sources. Select a source to stretch it full screen.',
           style: TextStyle(color: mutedText, fontSize: 12),
         ),
         for (final source in overlay.items.reversed) _source(source),
@@ -706,6 +745,17 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           ],
           Wrap(
             children: [
+              if (item.canFill)
+                TextButton.icon(
+                  // A source that already fills the stream (the screen at first) has nowhere to go back to.
+                  onPressed: overlay.isFull(item) && item.before == null ? null : () => overlay.toggleFull(item),
+                  icon: Icon(
+                    overlay.isFull(item) && item.before != null
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                  ),
+                  label: Text(overlay.isFull(item) && item.before != null ? 'Exit full screen' : 'Full screen'),
+                ),
               if (item.isCamera)
                 TextButton.icon(
                   onPressed: () => _webcam(item),
@@ -739,7 +789,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                 icon: const Icon(Icons.drive_file_rename_outline),
                 label: const Text('Rename'),
               ),
-              TextButton.icon(
+              if (!overlay.screenLocked(item)) TextButton.icon(
                 style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
                 onPressed: () {
                   setState(() => selected = null);

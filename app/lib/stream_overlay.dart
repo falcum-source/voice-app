@@ -33,12 +33,14 @@ class OverlayItem {
     this.x = 0.05,
     this.y = 0.05,
     this.size = 0.2,
+    this.before,
   });
 
   final String id;
 
-  /// 'image', 'text', 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]) or 'camera' (a live
-  /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]).
+  /// 'image', 'text', 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]), 'camera' (a live
+  /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]) or 'screen' (the phone's or iPad's own
+  /// screen, which the stream captures: always in the first scene, see [StreamOverlay.screenLocked]).
   final String kind;
   bool visible;
   String name;
@@ -47,6 +49,7 @@ class OverlayItem {
       ? name
       : switch (kind) {
           'camera' => 'Webcam',
+          'screen' => screenName,
           'web' => 'Web page',
           'alerts' => 'Alerts',
           'chat' => 'Twitch chat',
@@ -62,8 +65,20 @@ class OverlayItem {
   String text;
   int color;
 
-  /// A picture's width / height.
-  final double aspect;
+  /// A picture's width / height (changed by [StreamOverlay.toggleFull], which stretches a source over the stream).
+  double aspect;
+
+  /// Where the source was before it was stretched over the whole stream: [x, y, size, aspect].
+  List<double>? before;
+
+  /// What this device's own screen is called in the sources.
+  static String get screenName {
+    final views = ui.PlatformDispatcher.instance.views;
+    final view = views.isEmpty ? null : views.first;
+    final tablet = view != null && (view.physicalSize / view.devicePixelRatio).shortestSide >= 600;
+    if (!kIsWeb && Platform.isIOS) return tablet ? 'iPad screen' : 'iPhone screen';
+    return tablet ? 'Tablet screen' : 'Phone screen';
+  }
 
   /// The top left corner, as a part of the stream's width and height.
   double x, y;
@@ -75,9 +90,19 @@ class OverlayItem {
   bool get isImage => kind == 'image' || kind == 'web';
   bool get isWeb => kind == 'web';
   bool get isCamera => kind == 'camera';
+  bool get isScreen => kind == 'screen';
 
-  /// Placed and sized as a box ([aspect] wide for each 1 high): a picture, a web page or a camera.
-  bool get isBox => isImage || isCamera || isLive;
+  /// Placed and sized as a box ([aspect] wide for each 1 high): a picture, a web page, a camera or the screen.
+  bool get isBox => isImage || isCamera || isLive || isScreen;
+
+  /// Drawn by the stream itself (live), not into the layout's picture.
+  bool get drawnLive => isCamera || isLive || isScreen;
+
+  /// Can be stretched over the whole stream.
+  bool get canFill => isImage || isCamera || isScreen;
+
+  /// Layers the stream draws underneath the rest: the screen, then webcams, then everything else.
+  int get layer => isScreen ? 0 : (isCamera ? 1 : 2);
   bool get isLive => kind == 'alerts' || kind == 'chat';
 
   /// Anchor the source in a 3 × 3 grid, leaving a small inset where space permits.
@@ -109,6 +134,7 @@ class OverlayItem {
     'x': x,
     'y': y,
     'size': size,
+    'before': ?before,
   };
 
   static OverlayItem? fromJson(Object? json) {
@@ -118,7 +144,7 @@ class OverlayItem {
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
       visible: json['visible'] != false,
       name: '${json['name'] ?? ''}',
-      kind: const ['image', 'web', 'camera', 'alerts', 'chat'].contains(json['kind']) ? '${json['kind']}' : 'text',
+      kind: const ['image', 'web', 'camera', 'alerts', 'chat', 'screen'].contains(json['kind']) ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
       url: '${json['url'] ?? ''}',
@@ -127,6 +153,9 @@ class OverlayItem {
       x: n('x', 0.05).toDouble(),
       y: n('y', 0.05).toDouble(),
       size: n('size', 0.2).toDouble(),
+      before: json['before'] is List && (json['before'] as List).length == 4 && (json['before'] as List).every((v) => v is num)
+          ? [for (final v in json['before'] as List) (v as num).toDouble()]
+          : null,
     );
   }
 
@@ -149,8 +178,8 @@ class StreamScene {
 
   static StreamScene decode(String name, List data) {
     final items = data.map(OverlayItem.fromJson).whereType<OverlayItem>().toList();
-    // The broadcast draws webcams below the single rendered overlay.
-    return StreamScene(name, [...items.where((i) => i.isCamera), ...items.where((i) => !i.isCamera)]);
+    // The broadcast draws the screen, then webcams, below the single rendered overlay.
+    return StreamScene(name, [for (var layer = 0; layer < 3; layer++) ...items.where((i) => i.layer == layer)]);
   }
 }
 
@@ -218,6 +247,7 @@ class StreamOverlay extends ChangeNotifier {
       if (configured) await prefs.setString(_key, jsonEncode({'active': _index, 'scenes': scenes}));
       await prefs.setBool('$_key.sources', true);
     }
+    _ensureScreen();
     _loaded = true;
     notifyListeners();
   }
@@ -234,7 +264,8 @@ class StreamOverlay extends ChangeNotifier {
   }
 
   Future<void> create(String name, {bool duplicate = false}) {
-    final scene = duplicate ? StreamScene.decode(name, items.map((i) => i.toJson()).toList()) : StreamScene(name, []);
+    final scene =
+        duplicate ? StreamScene.decode(name, items.map((i) => i.toJson()).toList()) : StreamScene(name, [_screen()]);
     scenes.add(scene);
     return select(scene);
   }
@@ -243,6 +274,7 @@ class StreamOverlay extends ChangeNotifier {
     if (scenes.length == 1) return;
     final removed = scenes.removeAt(_index);
     _index = math.min(_index, scenes.length - 1);
+    _ensureScreen();
     await save();
     for (final item in removed.items) {
       await _deleteUnused(item);
@@ -251,7 +283,55 @@ class StreamOverlay extends ChangeNotifier {
 
   bool canMove(OverlayItem item, int delta) {
     final index = items.indexOf(item) + delta;
-    return index >= 0 && index < items.length && items[index].isCamera == item.isCamera;
+    return !item.isScreen && index >= 0 && index < items.length && items[index].layer == item.layer;
+  }
+
+  /// The screen the stream captures, filling the stream at first.
+  OverlayItem _screen() => OverlayItem(id: 'screen', kind: 'screen', aspect: aspect, x: 0, y: 0, size: 1);
+
+  /// The first scene always has the screen (it can be moved, resized or hidden there, not removed).
+  void _ensureScreen() {
+    final first = scenes.first.items;
+    if (!first.any((i) => i.isScreen)) first.insert(0, _screen());
+  }
+
+  /// The screen can't be removed from the first scene.
+  bool screenLocked(OverlayItem item) => item.isScreen && scenes.first.items.contains(item);
+
+  /// Puts the screen back in a scene that doesn't have it.
+  OverlayItem addScreen() {
+    final existing = source('screen');
+    if (existing != null) return existing;
+    final item = _screen();
+    items.insert(0, item);
+    unawaited(save());
+    return item;
+  }
+
+  /// Whether a source covers the whole stream.
+  bool isFull(OverlayItem item) =>
+      item.x.abs() < .001 && item.y.abs() < .001 && (item.size - 1).abs() < .001 && (item.aspect - aspect).abs() < .001;
+
+  /// Stretches a source over the whole stream, or puts it back where it was before.
+  void toggleFull(OverlayItem item) {
+    if (!item.canFill) return;
+    final before = item.before;
+    if (isFull(item) && before != null) {
+      item
+        ..x = before[0]
+        ..y = before[1]
+        ..size = before[2]
+        ..aspect = before[3]
+        ..before = null;
+    } else if (!isFull(item)) {
+      item
+        ..before = [item.x, item.y, item.size, item.aspect]
+        ..x = 0
+        ..y = 0
+        ..size = 1
+        ..aspect = aspect;
+    }
+    unawaited(save());
   }
 
   void move(OverlayItem item, int delta) {
@@ -350,7 +430,8 @@ class StreamOverlay extends ChangeNotifier {
 
   /// Adds a live webcam from a VDO.Ninja link (16:9, a quarter of the stream's height, at the bottom left).
   OverlayItem addCamera(VdoNinjaLink link) {
-    final count = items.takeWhile((i) => i.isCamera).length;
+    final count = items.where((i) => i.isCamera).length;
+    final at = items.where((i) => i.layer <= 1).length;
     final item = OverlayItem(
       id: '${DateTime.now().microsecondsSinceEpoch}',
       kind: 'camera',
@@ -361,7 +442,7 @@ class StreamOverlay extends ChangeNotifier {
       y: 0.71 - (count ~/ 3 % 3) * 0.34,
       size: 0.27,
     );
-    items.insert(count, item);
+    items.insert(at, item);
     unawaited(save());
     return item;
   }
@@ -419,6 +500,7 @@ class StreamOverlay extends ChangeNotifier {
   }
 
   Future<void> remove(OverlayItem item) async {
+    if (screenLocked(item)) return;
     items.remove(item);
     await save();
     await _deleteUnused(item);
@@ -441,17 +523,21 @@ class StreamOverlay extends ChangeNotifier {
     ];
     if (refresh) await refreshWeb(sources);
     final layer = await _render(sources, width, height);
+    // Where the screen goes, in pixels from the top left; [0, 0, 0, 0] when it's hidden. Left out when it fills the
+    // stream (or a scene doesn't have it): the stream then draws the screen as it always has.
+    final screen = items.where((i) => i.isScreen && !(i.visible && isFull(i))).firstOrNull;
     return {
       if (layer != null) 'overlay': layer.png,
       if (layer != null) 'overlayRect': layer.rect,
       'cameras': _cameras(sources, width, height),
+      if (screen != null) 'screenRect': screen.visible ? screen.rect(width, height) : const [0, 0, 0, 0],
     };
   }
 
   /// The layout drawn at the stream's size, cut to the part that has something in it: a PNG and where it goes
   /// ([x, y, width, height] in pixels from the top left). Null when the layout is empty.
   Future<({Uint8List png, List<int> rect})?> _render(List<OverlayItem> items, int width, int height) async {
-    if (items.every((i) => i.isCamera || i.isLive)) return null;
+    if (items.every((i) => i.drawnLive)) return null;
     final dir = await folder();
     final images = <String, ui.Image>{};
     for (final i in items.where((i) => i.isImage)) {
@@ -463,7 +549,7 @@ class StreamOverlay extends ChangeNotifier {
     final placed = <(OverlayItem, Rect, TextPainter?)>[];
     for (final i in items) {
       final at = Offset(i.x * width, i.y * height);
-      if (i.isCamera || i.isLive) continue; // drawn live by the stream (cameras)
+      if (i.drawnLive) continue; // drawn live by the stream (the screen, cameras, alerts and chat)
       if (i.isImage) {
         if (!images.containsKey(i.id)) continue;
         final h = i.size * height;
