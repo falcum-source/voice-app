@@ -396,12 +396,15 @@ class StreamOut extends ChangeNotifier {
       final preset = captureQuality;
       final size = captureSize;
       final layers = await scene.output(size.width, size.height);
-      final badge = isIOS ? await StreamOverlay.renderBadge(size.width, size.height) : null;
+      // "Powered by Destinova" is only for streams: Replay only (nothing streamed) records without it. While
+      // streaming, the replay keeps the stream's own encoded frames, so it shows there too (leaving it out would
+      // need a second encoder).
+      final badge = isIOS && !localOnly ? await StreamOverlay.renderBadge(size.width, size.height) : null;
       final portrait = StreamOverlay.portrait;
       final secondWidth = portraitQuality.height;
       final secondHeight = portraitQuality.width;
       final second = dual ? await portrait.output(secondWidth, secondHeight) : null;
-      final secondBadge = dual ? await StreamOverlay.renderBadge(secondWidth, secondHeight) : null;
+      final secondBadge = dual && !localOnly ? await StreamOverlay.renderBadge(secondWidth, secondHeight) : null;
       List<int>? bounds(String kind) {
         final item = scene.source(kind);
         return item != null && item.visible ? item.rect(size.width, size.height) : null;
