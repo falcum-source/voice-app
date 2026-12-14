@@ -1761,6 +1761,18 @@ class AppState extends ChangeNotifier {
     await loadDms();
   }
 
+  /// Closes a DM or group chat (it leaves the list until a new message comes) or, with [delete], also deletes its
+  /// messages for you (and what this device kept of them).
+  Future<void> closeDm(DmChat dm, {bool delete = false}) async {
+    await (delete ? api.deleteDm(dm.id) : api.closeDm(dm.id));
+    dms = dms.where((d) => d.id != dm.id).toList();
+    if (chat?.channelId == dm.channelId) closeChannel(notify: false);
+    if (delete) ChatCache.forget(dm.channelId);
+    if (_lastDmId == dm.id) _lastDmId = null;
+    notifyListeners();
+    await loadDms();
+  }
+
   /// Closes the open chat. A server channel you were reading has nothing new for you anymore, so its dot and count
   /// go at once, without waiting for the server's list to refresh.
   void _leaveChat() {

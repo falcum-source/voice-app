@@ -13,7 +13,7 @@ let server, base, lkUp = false;
 
 before(async () => {
   lkUp = await fetch(lkUrl.replace('ws', 'http')).then(() => true, () => false);
-  const app = createApp({ db: openDatabase(':memory:'), liveKit: voiceService, adminEmails: ['admin@example.com'], attemptsPerMinute: 1000 });
+  const app = createApp({ db: openDatabase(':memory:'), liveKit: voiceService, mail: { ready: false, trustTestOwners: true }, adminEmails: ['admin@example.com'], attemptsPerMinute: 1000 });
   server = app.listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;

@@ -39,7 +39,7 @@ import { createGrowth } from './growth.mjs';
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
-const SESSION_DAYS = 90;
+const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
 const MAX_ROOMS = 20;
@@ -121,6 +121,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Apply these before body parsing and upload replay, including on early errors.
+  app.use((req, res, next) => {
+    res.set({
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'SAMEORIGIN',
+      'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+    });
+    if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
+    next();
+  });
   // Pictures and uploads in small pieces, for networks that cut connections after a few KB (see pieces.mjs).
   const pieces = createPieces(mediaDir ? { dir: join(mediaDir, '..', 'uploads') } : {});
   app.use(pieces.replay(app));
@@ -150,14 +161,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     next();
   });
 
-  // The browser version is served from the same address, so it needs no CORS. Desktop and phone apps
-  // aren't browsers, so they aren't affected by CORS either.
-  app.use((req, res, next) => {
-    res.set({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
-    if (req.path.startsWith('/api/')) res.set('cache-control', 'no-store');
-    next();
-  });
-
   const q = {
     userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
@@ -170,7 +173,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
     passwordOf: db.prepare('SELECT password FROM users WHERE id = ?'),
     insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES (?, ?, ?, ?)'),
-    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ?'),
+    session: db.prepare('SELECT user_id, used_at FROM sessions WHERE token_hash = ? AND used_at >= ?'),
     touchSession: db.prepare('UPDATE sessions SET used_at = ? WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
@@ -287,6 +290,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     requestState: db.prepare('SELECT state FROM dm_requests WHERE group_id = ? AND user_id = ?'),
     setRequestState: db.prepare(`INSERT INTO dm_requests (group_id, user_id, state) VALUES (?, ?, ?)
       ON CONFLICT (group_id, user_id) DO UPDATE SET state = excluded.state`),
+    closedAt: db.prepare('SELECT closed_at FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    closedOf: db.prepare('SELECT group_id, closed_at FROM dm_closed WHERE user_id = ?'),
+    closeChat: db.prepare(`INSERT INTO dm_closed (group_id, user_id, closed_at) VALUES (?, ?, ?)
+      ON CONFLICT (group_id, user_id) DO UPDATE SET closed_at = excluded.closed_at`),
+    reopenChat: db.prepare('DELETE FROM dm_closed WHERE group_id = ? AND user_id = ?'),
+    // Deleting a conversation for yourself: every message in it is deleted for you only (as one message can be).
+    hideAllIn: db.prepare(`INSERT OR IGNORE INTO hidden_messages (user_id, message_id)
+      SELECT ?, m.id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE c.group_id = ?`),
     // Switching to message requests keeps the DMs you already have as they are (accepted).
     acceptAllDms: db.prepare(`INSERT OR IGNORE INTO dm_requests (group_id, user_id, state)
       SELECT g.id, m.user_id, 'accepted' FROM groups g JOIN members m ON m.group_id = g.id WHERE m.user_id = ? AND g.kind = 'dm'`),
@@ -620,11 +631,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     try { res.json(await handler(req, res) ?? { ok: true }); } catch (error) { next(error); }
   };
 
-  function auth(req, _res, next) {
+  function auth(req, res, next) {
+    // Keep private media cache hits within one sign-in on shared browsers.
+    res.vary('Authorization');
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
     const tokenHash = token && hashToken(token);
-    const session = tokenHash && q.session.get(tokenHash);
-    if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
+    const session = tokenHash && q.session.get(tokenHash, sessionCutoff());
+    if (!session) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
     if (!user) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
@@ -639,7 +652,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   pieces.routes(app, { auth, route, fail });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
-  const push = createPush({ db, now, sender: apns, fail });
+  const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
   push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
@@ -1211,6 +1224,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const termsAt = req.body.acceptedTerms === true ? now() : null;
     if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
     if (!mail.ready) {
+      // Owners are identified by email. Only verified addresses can claim those accounts.
+      if (adminEmails.includes(email) && !(mail.trustTestOwners === true &&
+          db.prepare('PRAGMA database_list').get().file === '')) fail(403, 'Email verification is required for this address.');
       const hashed = await hashPassword(password);
       // Checked again: the same email may have signed up while the password was being hashed (a double tap).
       if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
@@ -1262,7 +1278,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (user) {
       const code = newCode();
       q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
-      await mail.send(codeEmail({
+      // SMTP latency should not reveal whether the address has an account.
+      void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
       })).catch(error => console.error('Reset email failed:', error.message));
@@ -1282,6 +1299,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const password = validPassword(req.body.password);
     const hashed = await hashPassword(password);
     transaction(() => {
+      // Hashing yielded to other requests. Only consume the original, still-valid code once.
+      const current = q.reset.get(user.id);
+      if (!current || current.code_hash !== reset.code_hash || current.expires_at !== reset.expires_at ||
+          current.expires_at < now() || current.attempts >= CODE_ATTEMPTS) {
+        fail(400, 'That code has expired. Ask for a new one.');
+      }
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
       // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
@@ -1299,8 +1322,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   async function accountFromLive(login, password) {
     let answer;
     try {
+      const source = new URL(accountsFrom);
+      if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
+          ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
         signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) return null;
@@ -1310,7 +1336,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     // The sign-in the live site just made isn't needed.
     if (typeof answer?.token === 'string') {
-      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', headers: { authorization: 'Bearer ' + answer.token } })
+      fetch(`${accountsFrom.replace(/\/$/, '')}/api/logout`, { method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + answer.token } })
         .catch(() => {});
     }
     const { username, email } = answer?.user ?? {};
@@ -1341,10 +1367,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
     const ok = user && await checkPassword(password, user.password);
-    if (!ok) fail(401, 'Wrong email/username or password.');
+    // A reset or suspension can finish while scrypt is running.
+    const current = ok && q.userById.get(user.id);
+    if (!current || q.passwordOf.get(user.id).password !== user.password) fail(401, 'Wrong email/username or password.');
+    user = current;
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
-    q.deleteOldSessions.run(now() - SESSION_DAYS * 864e5);
+    q.deleteOldSessions.run(sessionCutoff());
     if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
@@ -1408,6 +1437,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
+    if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     // The username can change while the password is being checked.
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
@@ -2507,9 +2537,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const chats = all.filter(c => !c.request).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
+    // Closed ones stay out until something newer is in them (a message, or a call's line) or a call is going.
+    const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
+    const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
-        .filter(d => d.kind !== 'dm' || d.members.length === 2)
+        .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
       requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
         .filter(d => d.members.length === 2 && d.last)
@@ -2530,7 +2563,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!q.isFriend.get(me, other.id) && !q.sharesAny.get(other.id, me)) fail(403, `Add ${seenName(other.username)} as a friend to message them.`);
       if (friendsOnlyFor(me, other.id)) fail(403, `${seenName(other.username)} only takes messages from friends. Add them as a friend first.`);
       const found = q.directWith.get(me, other.id);
-      if (found) return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      if (found) {
+        // Opening a DM you closed puts it back in your list.
+        if (q.reopenChat.run(found.id, me).changes) dmsChanged(found.id, me);
+        return { dm: dmSummary(found, me, readsEncrypted(req)) };
+      }
       const id = randomUUID();
       transaction(() => {
         q.insertChat.run(id, '', me, 'dm-' + randomUUID(), now(), 'dm');
@@ -2553,6 +2590,31 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }));
 
   app.get('/api/dms/:chatId', auth, route(req => ({ dm: dmSummary(memberChat(req), req.user.id, readsEncrypted(req)) })));
+
+  // Close a DM or group chat: it leaves your list (only yours) until a new message comes or you open it again
+  // (POST /api/dms with them, or /reopen). Nothing in it changes.
+  app.post('/api/dms/:chatId/close', auth, route(req => {
+    const group = memberChat(req);
+    q.closeChat.run(group.id, req.user.id, now());
+    dmsChanged(group.id, req.user.id);
+  }));
+  app.post('/api/dms/:chatId/reopen', auth, route(req => {
+    const group = memberChat(req);
+    if (q.reopenChat.run(group.id, req.user.id).changes) dmsChanged(group.id, req.user.id);
+    return { dm: dmSummary(group, req.user.id, readsEncrypted(req)) };
+  }));
+  // Delete a conversation for yourself: all its messages so far are gone for you (the others keep theirs), it's read,
+  // and it's closed. Writing again, or their next message, starts it afresh in your list.
+  app.post('/api/dms/:chatId/delete', auth, route(req => {
+    const group = memberChat(req);
+    transaction(() => {
+      q.hideAllIn.run(req.user.id, group.id);
+      chat.readAllIn(group.id, req.user.id);
+      q.closeChat.run(group.id, req.user.id, now());
+    });
+    pushRead([group], req.user.id, req.tokenHash);
+    dmsChanged(group.id, req.user.id);
+  }));
 
   // Answer a message request: { accept: true } moves it to your DMs; false declines it (it's hidden, and they can't
   // message or call you there unless you become friends or let everyone message you).
@@ -4618,7 +4680,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       transaction(() => {
         const current = px.get.get(id)?.user_id;
         if (current && current !== req.user.id) fail(404, 'That report was not found.');
-        if (q.session.get(req.tokenHash)?.user_id !== req.user.id) fail(401, 'Please sign in again.');
+        if (q.session.get(req.tokenHash, sessionCutoff())?.user_id !== req.user.id) fail(401, 'Please sign in again.');
         px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
           req.query.done === '1' ? 1 : 0, size, sealed);
         if (!current) px.trim.run(MAX_PERF_REPORTS);
@@ -4678,7 +4740,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const crashText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
   app.post('/api/crash-reports', limiter(20, 3600e3), route(req => {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
-    const userId = token ? q.session.get(hashToken(token))?.user_id ?? null : null;
+    const userId = token ? q.session.get(hashToken(token), sessionCutoff())?.user_id ?? null : null;
     const body = req.body ?? {};
     const reports = Array.isArray(body.reports) ? body.reports.slice(0, 5) : [];
     const insert = db.prepare(`INSERT INTO crash_reports (created_at, crashed_at, user_id, platform, app_version, device, os,

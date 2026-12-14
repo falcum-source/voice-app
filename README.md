@@ -109,8 +109,8 @@ you as a JSON file (GDPR right of access).
   the report. Suspended people are signed out and told why, until when and where to appeal. Reporters see the outcome.
 - Picture check (`server/scanner.mjs`): profile pictures, server icons, emoji, and pictures, picture files and videos
   (a few frames each, with ffmpeg) that aren't end-to-end encrypted are checked on the server with the open-source
-  nsfwjs model (nothing leaves the server), in a thread of its own so it doesn't slow the server. With the optional
-  `@tensorflow/tfjs-node` it takes about 0.05 s a picture, else about 1 s. In server channels, any that look sexual
+  Marqo ViT and nsfwjs MobileNetV2 models in Rust. Without the Rust program, a worker runs MobileNetV2
+  locally using WebAssembly, with JavaScript as a fallback. In server channels, any that look sexual
   (clearly or borderline) are removed, and the sender can appeal (the admins accept it, so it can be sent, or keep it
   removed; see `server/moderation.mjs`). Elsewhere clearly sexual ones are refused; borderline ones go through and are
   reported. It needs the optional packages `npm install` adds; if they can't load, pictures

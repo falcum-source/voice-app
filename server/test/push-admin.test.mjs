@@ -8,9 +8,10 @@ import { liveKit } from '../livekit.mjs';
 const KEY = 'k'.repeat(32);
 const sent = [];
 const fakeApns = { send: async (token, sandbox, payload) => { sent.push({ token, payload }); return { status: 400, reason: 'BadTopic' }; } };
+const db = openDatabase(':memory:');
 let server, base;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, ticketsKey: KEY, apns: fakeApns }).listen(0);
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, ticketsKey: KEY, apns: fakeApns }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -42,4 +43,11 @@ test('admins can see the saved iPhones and what Apple answered', async () => {
   assert.equal(sent.length, 1);
   report = (await api('GET', '/api/admin/push', { token: KEY })).body;
   assert.deepEqual([report.recent[0].event, report.recent[0].status, report.recent[0].reason], ['test', 400, 'BadTopic']);
+
+  // Expiry applies even before a later login cleans up stale session rows.
+  db.prepare('UPDATE sessions SET used_at = 0 WHERE user_id = ?').run(body.user.id);
+  assert.equal((await api('GET', '/api/me', { token: body.token })).status, 401);
+  assert.equal((await api('GET', '/api/admin/push', { token: KEY })).body.devices[0].signedIn, false);
+  assert.equal((await api('POST', '/api/admin/push/test', { token: KEY, body: { username: body.user.username } })).body.sent, 0);
+  assert.equal(sent.length, 1);
 });

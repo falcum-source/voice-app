@@ -8,7 +8,7 @@ import { join } from 'node:path';
 export function openDatabase(dataDir) {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
-    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     file = join(dataDir, 'destinova.db');
   }
   const db = new DatabaseSync(file);
@@ -638,6 +638,14 @@ export function openDatabase(dataDir) {
     state TEXT NOT NULL,
     PRIMARY KEY (group_id, user_id)
   )`);
+  // DMs and group chats someone closed: gone from their list until something newer than closed_at is in it (or they
+  // open it again). Only for them; the others still see it.
+  db.exec(`CREATE TABLE IF NOT EXISTS dm_closed (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    closed_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  )`);
   // A banner picture across the top of a profile card (like profile pictures, kept apart from users).
   db.exec(`CREATE TABLE IF NOT EXISTS banners (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -999,7 +1007,7 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).
 export function startBackups(db, dataDir) {
   const folder = join(dataDir, 'backups');
-  mkdirSync(folder, { recursive: true });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
   const backUp = () => {
     try {
       const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
