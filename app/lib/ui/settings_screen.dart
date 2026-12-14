@@ -3758,8 +3758,9 @@ class _LiveChannelsState extends State<_LiveChannels> {
   );
 }
 
-/// Privacy & safety → Activity: your Spotify account. Linked, what you're playing there shows on your profile card and
-/// under your name ("Listening to …") while you're online, unless the switch under it is off. Linking opens Spotify's
+/// Privacy & safety → Activity: Spotify. What you're playing shows on your profile card and under your name
+/// ("Listening to …") while you're online, unless the switch is off: in the Windows app, read from the Spotify app's
+/// window (activity.dart), and, where the server has Spotify's keys, from your linked account. Linking opens Spotify's
 /// sign-in in the browser; this looks every few seconds (and when the app comes back to the front) until it's done.
 class _SpotifyLink extends StatefulWidget {
   const _SpotifyLink(this.api);
@@ -3852,42 +3853,45 @@ class _SpotifyLinkState extends State<_SpotifyLink> {
   @override
   Widget build(BuildContext context) {
     final now = spotify;
-    if (now == null) return const SizedBox.shrink();
+    // The Windows app reads what the Spotify app plays without any link; elsewhere, only a link can tell.
+    final fromApp = Desktop.available;
+    if (now == null || (!now.ready && !now.linked && !fromApp)) return const SizedBox.shrink();
     final playing = now.listening;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ListTile(
-          leading: const Icon(Icons.music_note_outlined),
-          title: const Text('Spotify'),
+        AppSwitchTile(
+          value: now.show,
+          onChanged: busy ? null : _show,
+          secondary: const Icon(Icons.headphones_outlined),
+          title: const Text('Show what you’re listening to on Spotify'),
           subtitle: Text(
-            !now.linked
-                ? now.ready
-                      ? 'Not linked. Link it to show what you’re listening to on your profile card.'
-                      : 'Not available yet.'
-                : [
-                    now.name == null ? 'Linked' : 'Linked as ${now.name}',
-                    if (playing != null) playing.line,
-                  ].join(' · '),
+            [
+              fromApp
+                  ? 'Shows the song playing in the Spotify app on this computer on your profile card and under your '
+                        'name, while you’re online.'
+                  : 'Shows the song playing on your linked Spotify on your profile card and under your name, while '
+                        'you’re online.',
+              if (playing != null && now.show) 'Now: ${playing.line.replaceFirst('Listening to ', '')}',
+            ].join(' '),
           ),
-          trailing: busy
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-              : now.linked
-              ? TextButton(onPressed: _unlink, child: const Text('Unlink'))
-              : now.ready
-              ? FilledButton(onPressed: _link, child: Text(_waiting != null ? 'Link again' : 'Link'))
-              : null,
-          onTap: busy || now.linked || !now.ready ? null : _link,
         ),
-        if (now.linked)
-          AppSwitchTile(
-            value: now.show,
-            onChanged: busy ? null : _show,
-            secondary: const Icon(Icons.headphones_outlined),
-            title: const Text('Show what you’re listening to'),
-            subtitle: const Text(
-              'Shows the song you’re playing on Spotify on your profile card and under your name, while you’re online.',
+        // Linking the account (only where the server has Spotify set up): what plays on your phone shows too.
+        if (now.ready || now.linked)
+          ListTile(
+            leading: const Icon(Icons.link_rounded),
+            title: const Text('Spotify account'),
+            subtitle: Text(
+              now.linked
+                  ? (now.name == null ? 'Linked' : 'Linked as ${now.name}')
+                  : 'Not linked. Link it to also show what you play on your phone or another device.',
             ),
+            trailing: busy
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : now.linked
+                ? TextButton(onPressed: _unlink, child: const Text('Unlink'))
+                : FilledButton(onPressed: _link, child: Text(_waiting != null ? 'Link again' : 'Link')),
+            onTap: busy || now.linked ? null : _link,
           ),
       ],
     );

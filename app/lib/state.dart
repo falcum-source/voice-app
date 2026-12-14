@@ -41,12 +41,25 @@ class AppState extends ChangeNotifier {
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
     api.onSignedOut = () => unawaited(_forget());
-    // Once you hang up, the server is told at once (so others stop seeing you sooner) and the room list refreshes.
-    voice.onJoined = (roomId) => unawaited(
-      (voice.dmCall ? api.joinedCall(roomId) : api.joinedVoice(roomId))
-          .catchError((Object _) {})
-          .then((_) => loadDms().catchError((Object _) {})),
-    );
+    voice.onJoined = (roomId, initial) async {
+      final session = api.token;
+      final since = voice.since;
+      try {
+        if (voice.dmCall) {
+          await api.joinedCall(roomId);
+        } else {
+          await api.joinedVoice(roomId, initial: initial);
+        }
+      } catch (_) {
+        // If a combined request was lost, restore the separate state
+        // update, using the current mute settings for this same call.
+        if (initial != null && session == api.token && voice.connected &&
+            voice.roomId == roomId && voice.since == since && !voice.dmCall) {
+          voice.onAnnounce?.call(roomId, micOff: !voice.micOn || voice.serverMuted, deafened: voice.deafened);
+        }
+      }
+      if (session == api.token) await loadDms(poll: true).catchError((Object _) {});
+    };
     // A room picked and left again (or swapped for another) before its connection was up: the server is told, so
     // you don't stay listed in it next to the room you're really in.
     voice.onJoinDropped = (roomId, {required dmCall}) => unawaited(
@@ -918,6 +931,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _voiceHover?.cancel();
     _stopPolls();
     windowActive.removeListener(_backInFront);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
@@ -1976,6 +1990,31 @@ class AppState extends ChangeNotifier {
     group = null;
     closeChannel(notify: false);
     await refreshGroups(openFirst: true);
+  }
+
+  Timer? _voiceHover;
+  String? _hoveredRoom;
+
+  // Passing over a row while moving through the sidebar shouldn't load
+  // WebRTC. Recheck the selected server and permissions after the dwell.
+  void hoverVoice(String id, bool over, bool Function() mounted) {
+    if (!Desktop.available || (!over && id != _hoveredRoom)) return;
+    _voiceHover?.cancel();
+    _hoveredRoom = over ? id : null;
+    if (!over || voice.connected || voice.connecting || voice.windowsAudioPrepared) return;
+    final session = api.token;
+    _voiceHover = Timer(const Duration(milliseconds: 220), () {
+      if (!mounted() || !signedIn || session != api.token || showFriends || !windowActive.value ||
+          MemoryTrim.constrained || voice.connected || voice.connecting) {
+        return;
+      }
+      final room = group?.rooms.where((r) => r.id == id).firstOrNull;
+      if (room == null || !room.canJoin ||
+          (room.userLimit > 0 && room.inVoice.length >= room.userLimit)) {
+        return;
+      }
+      unawaited(voice.prepareWindowsAudio());
+    });
   }
 
   Future<void> joinVoice(VoiceRoom room) async {

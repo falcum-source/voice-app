@@ -95,7 +95,8 @@ void noteChatScrolled() {
 
 /// Animations and GIFs inside [child] only move while the app is the window you're using (or, with "Keep profile
 /// pictures moving" on and "Only move while you're in the app" off, while it can be seen at all); with
-/// [stillWhileScrolling] also pause in the list's offscreen cache. Flutter
+/// [stillWhileScrolling] also pause during chat scrolling. On Windows,
+/// offscreen cached rows pause even when visible rows keep moving. Flutter
 /// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
   const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
@@ -120,11 +121,12 @@ class _WhileActiveState extends State<WhileActive> {
   @override
   void didUpdateWidget(WhileActive old) {
     super.didUpdateWidget(old);
-    if (widget.stillWhileScrolling || old.stillWhileScrolling) _watchViewport();
+    if (Desktop.available || widget.stillWhileScrolling || old.stillWhileScrolling) _watchViewport();
   }
 
   void _watchViewport() {
-    final position = widget.stillWhileScrolling ? Scrollable.maybeOf(context)?.position : null;
+    final position = widget.stillWhileScrolling || Desktop.available ? Scrollable.maybeOf(context)?.position : null;
+    if (position != null) MediaQuery.maybeSizeOf(context); // recheck on a window resize
     if (_position != position) {
       _position?.removeListener(_checkSoon);
       chatScrolling.removeListener(_checkSoon);
@@ -174,8 +176,9 @@ class _WhileActiveState extends State<WhileActive> {
     ]),
     builder: (context, child) => TickerMode(
       enabled:
-          (windowActive.value || (Appearance.picturesMoveBehind.value && windowShown.value)) &&
-          (!widget.stillWhileScrolling || (_visible && !chatScrolling.value)),
+          _visible && windowShown.value &&
+          (windowActive.value || Appearance.picturesMoveBehind.value) &&
+          (!widget.stillWhileScrolling || !chatScrolling.value),
       child: child!,
     ),
     child: widget.child,
@@ -447,8 +450,8 @@ class FrameAsks {
 }
 
 /// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
-/// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. While you move the mouse,
-/// scroll or type, frames still come at the screen's full rate, so the app feels as quick as it is. Otherwise frames
+/// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
+/// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
 class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
@@ -486,6 +489,7 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   final _clock = Stopwatch()..start();
   Duration _lastFrame = Duration.zero;
   Duration _fullUntil = Duration.zero;
+  Duration _hoverUntil = Duration.zero;
   Duration _scrollUntil = Duration.zero;
   Timer? _held;
 
@@ -520,7 +524,18 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
     // Keep delivering hover events, but don't unlock the monitor's full refresh rate behind a game.
-    if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
+    if (event is PointerHoverEvent && event.kind == PointerDeviceKind.mouse) {
+      // Deliver every hit test, but don't let a 1000 Hz mouse run all
+      // animations at 333 fps. Clicks, drags and keys retain full speed.
+      if (windowActive.value) {
+        final now = _clock.elapsed;
+        if (now.inMilliseconds + 150 >= _hoverUntil.inMilliseconds) {
+          final first = now >= _hoverUntil;
+          _hoverUntil = now + const Duration(milliseconds: 160);
+          if (first) _releaseHeld();
+        }
+      }
+    } else if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
       _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
     }
     if (event is PointerScrollEvent && _smoothWheel(event)) return;
@@ -621,6 +636,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     final until = _clock.elapsed + grace;
     if (until > _fullUntil) _fullUntil = until;
     if (scrolling && until > _scrollUntil) _scrollUntil = until;
+    _releaseHeld();
+  }
+
+  void _releaseHeld() {
     if (_held != null) {
       _held!.cancel();
       _held = null;
@@ -633,6 +652,7 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   Duration _gap(Duration now) {
     if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
+    if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
     return _calmGap;
   }
 

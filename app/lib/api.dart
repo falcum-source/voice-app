@@ -2323,7 +2323,8 @@ class Friends {
 }
 
 class VoicePass {
-  VoicePass(this.url, this.token, this.roomName, {this.muted = false});
+  VoicePass(this.url, this.token, this.roomName, {this.muted = false, this.joinState = false});
+  final bool joinState;
   final String url;
   final String token;
   final String roomName;
@@ -2826,6 +2827,9 @@ class Api {
     await _send('PUT', '/api/me/channels', {'twitch': twitch, 'youtube': youtube, 'show': ?show}, const Duration(seconds: 40)),
   );
 
+  /// What the Spotify app on this computer is playing: its window title ("Artist - Song"; null: nothing).
+  Future<void> setListening(String? window) => _send('PUT', '/api/me/listening', {'window': ?window});
+
   /// Your Spotify link: whether it's linked, the account and whether what you play shows.
   Future<MySpotify> mySpotify() async => MySpotify.fromJson(await _send('GET', '/api/me/spotify'));
 
@@ -3241,6 +3245,7 @@ class Api {
       json['url'] as String,
       json['token'] as String,
       json['room'] as String,
+      joinState: json['joinState'] == true,
       muted: json['muted'] == true,
     );
   }
@@ -3304,7 +3309,11 @@ class Api {
   VoiceMove? lastMove;
 
   /// Tells the server you're now in a room's voice, so the others see you at once.
-  Future<void> joinedVoice(String roomId) => _send('POST', '/api/rooms/$roomId/joined');
+  Future<void> joinedVoice(String roomId, {({bool micOff, bool deafened})? initial}) =>
+      _send('POST', '/api/rooms/$roomId/joined', initial == null ? null : {
+        'micOff': initial.micOff,
+        'deafened': initial.deafened,
+      });
 
   /// This device closed a room or call, including an interrupted join.
   /// Remove it from that room only and update the people who can see it.

@@ -785,6 +785,10 @@ std::wstring DeviceName(IMMDevice* device) {
   return name.empty() ? L"unnamed device" : name;
 }
 
+// A retained session keeps its preference between calls. Only reuse a
+// complete scan while both device and new-session notifications work.
+std::atomic<unsigned> audio_generation{1};
+std::atomic<bool> watching_audio{false};
 HANDLE devices_changed = nullptr;  // set when a sound device turns on: the watching thread looks again
 
 class DeviceChanges : public IMMNotificationClient {
@@ -805,15 +809,21 @@ class DeviceChanges : public IMMNotificationClient {
     return E_NOINTERFACE;
   }
   HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD state) override {
+    ++audio_generation;
     if (state == DEVICE_STATE_ACTIVE) SetEvent(devices_changed);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+    ++audio_generation;
     SetEvent(devices_changed);
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {
+    ++audio_generation;
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override {
+    ++audio_generation;
     SetEvent(devices_changed);
     return S_OK;
   }
@@ -830,11 +840,14 @@ void WatchNewSessions() {
   devices_changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   if (!devices_changed) return;
   DeviceChanges* changes = new DeviceChanges();
-  devices->RegisterEndpointNotificationCallback(changes);
+  const bool registered = SUCCEEDED(devices->RegisterEndpointNotificationCallback(changes));
   NewSessions* watcher = new NewSessions();
   std::vector<std::wstring> watched;
   std::vector<IAudioSessionManager2*> kept;  // held while watched, for the app's life
   for (;;) {
+    watching_audio = false;
+    const unsigned generation = audio_generation.load();
+    UINT monitored = 0;
     IMMDeviceCollection* list = nullptr;
     UINT count = 0;
     if (SUCCEEDED(devices->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
@@ -843,7 +856,9 @@ void WatchNewSessions() {
         LPWSTR id = nullptr;
         IAudioSessionManager2* sessions = nullptr;
         if (SUCCEEDED(list->Item(i, &device)) && SUCCEEDED(device->GetId(&id)) &&
-            std::find(watched.begin(), watched.end(), id) == watched.end() &&
+            std::find(watched.begin(), watched.end(), id) != watched.end()) {
+          ++monitored;
+        } else if (device && id &&
             SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                        reinterpret_cast<void**>(&sessions)))) {
           // Windows sends new sessions only once the device's sessions have been listed.
@@ -853,6 +868,7 @@ void WatchNewSessions() {
           sessions->RegisterDuckNotification(nullptr, duck);  // held by Windows while registered (the app's life)
           duck->Release();
           if (SUCCEEDED(sessions->RegisterSessionNotification(watcher))) {
+            ++monitored;
             watched.push_back(id);
             kept.push_back(sessions);
             sessions = nullptr;
@@ -864,6 +880,7 @@ void WatchNewSessions() {
       }
     }
     Release(list);
+    watching_audio = registered && count > 0 && monitored == count && generation == audio_generation.load();
     WaitForSingleObject(devices_changed, INFINITE);
   }
 }
@@ -872,6 +889,13 @@ void WatchNewSessions() {
 void DontDuckOtherSounds() { DontDuckOtherSounds(true); }
 
 void DontDuckOtherSounds(bool keep) {
+  // Only keep=true runs on the Flutter window thread. Never transfer COM
+  // objects from the temporary startup thread to the window.
+  static unsigned last_generation = 0;
+  static ULONGLONG last_scan = 0;
+  const unsigned generation = audio_generation.load();
+  if (keep && watching_audio && generation == last_generation && GetTickCount64() - last_scan < 30000) return;
+  bool complete = true;
   IMMDeviceEnumerator* devices = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)))) return;
   std::vector<IAudioSessionControl2*> found;
@@ -889,7 +913,7 @@ void DontDuckOtherSounds(bool keep) {
         // The app's own (default) session on this device: the one the voice engine's streams join.
         if (SUCCEEDED(sessions->GetAudioSessionControl(&GUID_NULL, 0, &session)) &&
             SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&session2)))) {
-          session2->SetDuckingPreference(TRUE);
+          if (FAILED(session2->SetDuckingPreference(TRUE))) complete = false;
           if (keep) {
             found.push_back(session2);
             session2 = nullptr;
@@ -907,6 +931,8 @@ void DontDuckOtherSounds(bool keep) {
   Release(list);
   Release(devices);
   if (!keep) return;
+  last_generation = complete && count > 0 && found.size() == count && watching_audio ? generation : 0;
+  last_scan = GetTickCount64();
   // The ones kept before go (a device unplugged meanwhile); the new ones stay.
   std::vector<IAudioSessionControl2*> old;
   {

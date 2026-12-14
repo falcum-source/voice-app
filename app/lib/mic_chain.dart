@@ -9,6 +9,11 @@ import 'voice.dart' show MicProcessing;
 
 const _mic = MethodChannel('destinova/mic');
 
+// The Windows processor is retained for the app's lifetime. Its attachment
+// is refreshed separately by setAppMicCleanup and settleMic on each join.
+MicProcessing? _appliedChain;
+int _chainRevision = 0;
+
 /// Sends [processing]'s sound chain settings to the app's voice engine; they apply straight away, also mid-call.
 Future<void> setMicChain(MicProcessing processing) async {
   if (kIsWeb) return;
@@ -18,7 +23,12 @@ Future<void> setMicChain(MicProcessing processing) async {
     return;
   }
   try {
-    await _mic.invokeMethod<bool>('chain', processing.chain);
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    if (windows && identical(processing, _appliedChain)) return;
+    final revision = ++_chainRevision;
+    if (windows) _appliedChain = null;
+    final attached = await _mic.invokeMethod<bool>('chain', processing.chain);
+    if (windows && attached == true && revision == _chainRevision) _appliedChain = processing;
   } catch (error) {
     debugPrint('Mic sound chain: $error');
   }
