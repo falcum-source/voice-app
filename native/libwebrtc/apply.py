@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('wmf_gpu_frame.h', 'wmf_frame_headers.h', 'wmf_video_io.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -53,6 +53,22 @@ replace_once(os.path.join(lib, 'src', 'rtc_video_frame_impl.cc'),
   }
 """)
 
+# Optional bridge for the Windows texture plugin. Keep the public RTCVideoFrame
+# vtable unchanged so previous plugins and alternative DLLs remain compatible.
+replace_once(os.path.join(lib, 'src', 'rtc_video_frame_impl.cc'), 'namespace libwebrtc {',
+             """#include "src/win/wmf_gpu_frame.h"
+
+namespace libwebrtc {
+
+extern "C" __declspec(dllexport) BOOL destinova_gpu_views_v1(
+    RTCVideoFrame* frame, ID3D11ShaderResourceView** y, ID3D11ShaderResourceView** uv) {
+  if (!frame || !y || !uv || frame->rotation() != RTCVideoFrame::kVideoRotation_0) return FALSE;
+  // The sink adapter wraps every picture it delivers in VideoFrameBufferImpl.
+  auto buffer = static_cast<VideoFrameBufferImpl*>(frame)->buffer();
+  return webrtc::WmfGpuFrame::Views(buffer.get(), y, uv);
+}
+""")
+
 # Built with the Windows Media Foundation H.265 files (Windows, without the Intel Media SDK).
 replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n',
@@ -66,6 +82,7 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_rate_cap.h",\n'
              '      "src/win/wmf_frame_headers.h",\n'
              '      "src/win/wmf_video_io.h",\n'
+             '      "src/win/wmf_gpu_frame.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
              '      "src/win/wmf_h264_factory.h",\n'
              '      "src/win/wmf_av1_encoder.cc",\n'

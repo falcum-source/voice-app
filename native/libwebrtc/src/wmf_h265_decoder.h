@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "src/win/wmf_video_io.h"
+#include "src/win/wmf_gpu_frame.h"
 #include "api/video/encoded_image.h"
 #include "common_video/include/video_frame_buffer_pool.h"
 #include "api/video/video_frame.h"
@@ -75,7 +76,7 @@ class WmfH265Decoder : public VideoDecoder {
   HRESULT StartFfmpeg();
   int32_t DecodeFfmpeg(const EncodedImage& input_image);
   void Stop();
-  HRESULT SetUpGpu();
+  HRESULT SetUpGpu(bool allow_renderer);
   // With the picture's size when it's known (0: without).
   HRESULT SetInputType(UINT32 width, UINT32 height);
   HRESULT SetOutputType();
@@ -126,6 +127,8 @@ class WmfH265Decoder : public VideoDecoder {
   bool provides_samples_ = false;
   DWORD output_size_ = 0;
   WmfOutputBuffer output_buffer_;
+  WmfSurfacePool surfaces_;
+  bool rendering_device_ = false;
 
   Microsoft::WRL::ComPtr<IMFTransform> decoder_;
   Microsoft::WRL::ComPtr<ID3D11Device> device_;

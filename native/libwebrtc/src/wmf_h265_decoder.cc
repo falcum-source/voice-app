@@ -288,9 +288,17 @@ bool WmfH265Decoder::Configure(const Settings& settings) {
   return true;
 }
 
-HRESULT WmfH265Decoder::SetUpGpu() {
+HRESULT WmfH265Decoder::SetUpGpu(bool allow_renderer) {
   static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-  HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+  // The plugin lends an AddRef'd multithread-protected device on Flutter's
+  // adapter only when native rendering is enabled and its shader is ready.
+  using RenderDevice = ID3D11Device* (*)();
+  const auto plugin = GetModuleHandleW(L"flutter_webrtc_plugin.dll");
+  const auto acquire = plugin ? reinterpret_cast<RenderDevice>(
+      GetProcAddress(plugin, "destinova_render_device_v1")) : nullptr;
+  if (allow_renderer && acquire) device_.Attach(acquire());
+  rendering_device_ = device_ != nullptr;
+  HRESULT hr = rendering_device_ ? S_OK : D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                                  D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
                                  static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION,
                                  &device_, nullptr, nullptr);
@@ -365,7 +373,13 @@ HRESULT WmfH265Decoder::Start(bool use_gpu) {
 
   gpu_ = false;
   if (use_gpu && d3d11_aware) {
-    hr = SetUpGpu();
+    hr = SetUpGpu(true);
+    if (FAILED(hr) && rendering_device_) {
+      decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+      device_manager_.Reset();
+      device_.Reset();
+      hr = SetUpGpu(false);
+    }
     if (SUCCEEDED(hr)) {
       gpu_ = true;
       gpu_trouble_.clear();
@@ -550,6 +564,8 @@ void WmfH265Decoder::Stop() {
     if (device_manager_) decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
     decoder_.Reset();
   }
+  surfaces_ = {};
+  rendering_device_ = false;
   output_buffer_.Reset();
   provides_samples_ = false;
   output_size_ = 0;
@@ -700,6 +716,18 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
   if (FAILED(sample->GetBufferByIndex(0, &buffer))) return false;
 
+  auto deliver = [&](scoped_refptr<I420BufferInterface> picture) {
+    VideoFrame frame = VideoFrame::Builder()
+                           .set_video_frame_buffer(picture)
+                           .set_timestamp_rtp(from.rtp_timestamp)
+                           .set_ntp_time_ms(from.ntp_time_ms)
+                           .build();
+    callback_->Decoded(frame);
+    frames_without_picture_ = 0;
+    errors_ = 0;
+    return true;
+  };
+
   const uint8_t* y = nullptr;
   const uint8_t* uv = nullptr;
   LONG pitch = 0;
@@ -718,6 +746,13 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
     if (desc.Format != DXGI_FORMAT_NV12) return false;
     if (!device_) return false;
     if (!context_) device_->GetImmediateContext(&context_);
+    wchar_t enabled[2] = {};
+    if (rendering_device_ && GetEnvironmentVariableW(L"DESTINOVA_GPU_VIDEO", enabled, 2) == 1 &&
+        enabled[0] == L'1') {
+      auto picture = surfaces_.Copy(device_.Get(), context_.Get(), texture.Get(), index,
+                                    desc, visible_width_, visible_height_);
+      if (picture) return deliver(picture);
+    }
     D3D11_TEXTURE2D_DESC have = {};
     if (staging_) staging_->GetDesc(&have);
     if (!staging_ || have.Width != desc.Width || have.Height != desc.Height) {
@@ -770,15 +805,7 @@ bool WmfH265Decoder::DeliverPicture(IMFSample* sample) {
                      static_cast<int>(visible_width_), static_cast<int>(visible_height_));
   unlock();
 
-  VideoFrame frame = VideoFrame::Builder()
-                         .set_video_frame_buffer(i420)
-                         .set_timestamp_rtp(from.rtp_timestamp)
-                         .set_ntp_time_ms(from.ntp_time_ms)
-                         .build();
-  callback_->Decoded(frame);
-  frames_without_picture_ = 0;
-  errors_ = 0;
-  return true;
+  return deliver(i420);
 }
 
 int32_t WmfH265Decoder::Fail(HRESULT hr, const char* where) {
