@@ -1624,6 +1624,10 @@ Future<void> showVoicePersonMenu(
       : memberActions(server, state.user?.id ?? '', id)
           .where((a) => a.action == 'move' || a.action == 'disconnect')
           .toList();
+  // A group chat's call: its owner can take people out of it (they stay in the chat).
+  final ownCallChat = voice.dmCall
+      ? state.dms.where((d) => d.id == voice.groupId && d.isGroup && d.isOwner).firstOrNull
+      : null;
   final picked = await showMenu<String>(
     popUpAnimationStyle: popupMotion(context),
     context: context,
@@ -1645,8 +1649,15 @@ Future<void> showVoicePersonMenu(
       ),
       const PopupMenuItem(value: 'reset', child: Text('Reset volume')),
       const PopupMenuItem(value: 'profile', child: Text('View profile')),
-      if (actions.isNotEmpty) ...[
+      if (actions.isNotEmpty || ownCallChat != null) ...[
         const PopupMenuDivider(),
+        if (ownCallChat != null)
+          const PopupMenuItem(
+            value: 'callDisconnect',
+            child: Row(
+              children: [Icon(Icons.phone_disabled_outlined, size: 18), SizedBox(width: 10), Text('Disconnect from call')],
+            ),
+          ),
         for (final a in actions)
           PopupMenuItem(
             value: 'act:${a.action}',
@@ -1660,6 +1671,14 @@ Future<void> showVoicePersonMenu(
   if (!context.mounted) return;
   if (picked != null && picked.startsWith('act:') && server != null) {
     await actOnMember(context, state, server, User(id, name), picked.substring(4));
+  }
+  if (picked == 'callDisconnect' && ownCallChat != null) {
+    try {
+      await state.api.disconnectFromCall(ownCallChat.id, id);
+      if (context.mounted) showMessage(context, '$name was disconnected from the call');
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
   }
   if (picked == 'mute') voice.setMutedForMe(id, !voice.isMutedForMe(id));
   if (picked == 'reset') voice.setVolume(id, 1);

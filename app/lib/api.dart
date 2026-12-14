@@ -3825,6 +3825,10 @@ class Api {
 
   /// The owner removes someone; your own id leaves the group chat.
   Future<void> removeFromDm(String id, String userId) => _send('DELETE', '/api/dms/$id/members/$userId');
+
+  /// Takes [userId] out of group chat [id]'s call (only its owner can); they stay in the chat.
+  Future<void> disconnectFromCall(String id, String userId) =>
+      _send('POST', '/api/dms/$id/members/$userId/disconnect');
 }
 
 /// One of your reports, and what came of it.

@@ -2583,6 +2583,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     await liveKit.removeParticipant(callRoom(group.id), target);
   }));
 
+  // The owner takes someone out of the group chat's call (they stay in the chat and can join again), like Disconnect
+  // members in a server's voice rooms.
+  app.post('/api/dms/:chatId/members/:userId/disconnect', auth, route(async req => {
+    const group = groupChat(req);
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'Hang up to leave the call yourself.');
+    if (group.owner_id !== req.user.id) fail(403, 'Only the group chat’s owner can disconnect people from its call.');
+    if (!q.member.get(group.id, target)) fail(404, 'They aren’t in this group chat.');
+    await liveKit.removeParticipant(callRoom(group.id), target);
+    liveKit.forget(callRoom(group.id));
+  }));
+
   // ---------- End-to-end encryption (DMs and group chats) ----------
   // The app makes everything here; the server only keeps it. A person's key pair: the public half, and the private half
   // locked (AES-GCM) with a key the app makes from their password (PBKDF2, `salt`, `iterations`). A conversation's key:
