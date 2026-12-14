@@ -907,6 +907,10 @@ final class StreamPicture {
     private let fit: String
     let motionFilter: Bool
     private var coolingFrames = 0
+    // Accessed only from ReplayKit's serial video callback. Keep encoding at the requested
+    // cadence, using the existing low-cost renderer until heat has subsided for 10 seconds.
+    private var nextHeatCheck = 0.0
+    private var lightUntil = 0.0
     private var filtered = 0
     private var fallbackFrames = 0
     private let overlay: CIImage?
@@ -1130,7 +1134,17 @@ final class StreamPicture {
 
     private func drawFrame(_ sample: CMSampleBuffer, timestamp: Double, fps: Int) -> CMSampleBuffer? {
         guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
-        sampleMotion(source)
+        let wallTime = CACurrentMediaTime()
+        if wallTime >= nextHeatCheck {
+            nextHeatCheck = wallTime + 1
+            let heat = ProcessInfo.processInfo.thermalState
+            if heat == .serious || heat == .critical { lightUntil = wallTime + 10 }
+        }
+        let light = coolingFrames > 0 || wallTime < lightUntil
+        if coolingFrames > 0 { coolingFrames -= 1 }
+        // Locking the source for CPU reads can block on the GPU. Skip it when the
+        // motion filter cannot be applied, including during thermal recovery.
+        if motionFilter && !light { sampleMotion(source) }
         var image = CIImage(cvPixelBuffer: source)
         // How the phone is held (iOS 16 and newer say it).
         if let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
@@ -1148,8 +1162,6 @@ final class StreamPicture {
         let w = e.width * sx, h = e.height * sy
         // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
         image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-        let light = coolingFrames > 0
-        if light { coolingFrames -= 1 }
         statsLock.lock()
         let smooth = motionFilter && motion.moving
         statsLock.unlock()

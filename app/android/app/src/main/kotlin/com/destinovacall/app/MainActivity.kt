@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Debug
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.ViewGroup
@@ -41,6 +42,14 @@ class MainActivity : FlutterActivity() {
     override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(active, config)
         if (active) player.show() else player.hide()
+    }
+
+    private var stopThermal: (() -> Unit)? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        stopThermal?.invoke()
+        stopThermal = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
@@ -96,6 +105,27 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Android 10+ delivers changes on the main thread. No polling or wake lock.
+        val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/device")
+        device.setMethodCallHandler { call, result ->
+            if (call.method != "thermal") {
+                result.notImplemented()
+            } else if (Build.VERSION.SDK_INT < 29) {
+                result.success(null)
+            } else {
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (stopThermal == null) {
+                    val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                        if (stopThermal != null) device.invokeMethod("thermal", status)
+                    }
+                    runCatching {
+                        power.addThermalStatusListener(listener)
+                        stopThermal = { runCatching { power.removeThermalStatusListener(listener) }; Unit }
+                    }
+                }
+                result.success(runCatching { power.currentThermalStatus }.getOrNull())
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer")
             .setMethodCallHandler { call, result ->
                 if (call.method == "watch") {

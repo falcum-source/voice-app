@@ -35,6 +35,7 @@ import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatf
 import 'package:flutter/services.dart' show MethodChannel, MissingPluginException;
 import 'package:flutter/widgets.dart';
 
+import '../visible_timer.dart';
 import 'theme.dart';
 import 'window_active.dart' show windowActive;
 
@@ -334,7 +335,7 @@ class _NativeSnowState extends State<_NativeSnow> {
   static _NativeSnowState? _active;
   static bool _missing = false; // this build has no such layer: Flutter draws the snow
 
-  Timer? _timer;
+  VisibleTimer? _timer;
   String? _sent;
   DateTime _touched = DateTime.now();
   bool _falling = true;
@@ -345,13 +346,13 @@ class _NativeSnowState extends State<_NativeSnow> {
     _active = this;
     if (_missing) return;
     Appearance.instance.addListener(_send);
-    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _send());
+    _timer = VisibleTimer(windowActive, const Duration(milliseconds: 500), _send, refreshOnResume: true);
     _send();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _timer?.dispose();
     Appearance.instance.removeListener(_send);
     if (_active == this) _active = null;
     if (!_missing) unawaited(_channel.invokeMethod<void>('set', {'on': false}).catchError((Object _) {}));
@@ -393,7 +394,7 @@ class _NativeSnowState extends State<_NativeSnow> {
     unawaited(
       _channel.invokeMethod<void>('set', args).catchError((Object e) {
         if (e is MissingPluginException && mounted) {
-          _timer?.cancel();
+          _timer?.dispose();
           setState(() => _missing = true);
         }
       }),
