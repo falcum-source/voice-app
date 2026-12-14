@@ -74,6 +74,9 @@ class _GuessViewState extends State<GuessView> {
   /// The clip being played (stays on screen after guessing, to see the answer, until "Next clip").
   String? _currentId;
 
+  /// The clips list: also the ones you've guessed (and your own), not only those still to guess.
+  bool showAll = false;
+
   /// Clips skipped for now in this visit (they come back after the rest).
   final _skipped = <String>[];
 
@@ -388,6 +391,55 @@ class _GuessViewState extends State<GuessView> {
         child: Text('No clips yet.', style: TextStyle(color: mutedText)),
       );
     }
+    // By default only the clips you haven't guessed yet (not your own).
+    final open = list.clips.where((c) => !c.mine && !c.revealed).toList();
+    final shown = showAll ? list.clips : open;
+    final done = list.clips.length - open.length;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text('Not guessed yet (${open.length})'),
+                selected: !showAll,
+                onSelected: (_) => setState(() => showAll = false),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: Text('All (${list.clips.length})'),
+                selected: showAll,
+                onSelected: (_) => setState(() => showAll = true),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: shown.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'You’ve guessed every clip.',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                        if (done > 0)
+                          TextButton(onPressed: () => setState(() => showAll = true), child: Text('See all $done')),
+                      ],
+                    ),
+                  ),
+                )
+              : _clipGrid(list, shown),
+        ),
+      ],
+    );
+  }
+
+  Widget _clipGrid(GuessList list, List<GuessClip> clips) {
     return RefreshIndicator(
       onRefresh: _load,
       child: LayoutBuilder(
@@ -401,13 +453,14 @@ class _GuessViewState extends State<GuessView> {
               crossAxisSpacing: 10,
               childAspectRatio: 1.25,
             ),
-            itemCount: list.clips.length,
+            itemCount: clips.length,
             itemBuilder: (context, i) => _ClipTile(
+              key: ValueKey('tile:${clips[i].id}'),
               api: widget.state.api,
-              clip: list.clips[i],
+              clip: clips[i],
               ranks: list.settings.ranks,
-              isNew: list.clips[i].number > list.seenUpTo && !list.clips[i].mine,
-              onTap: () => _open(list.clips[i]),
+              isNew: clips[i].number > list.seenUpTo && !clips[i].mine,
+              onTap: () => _open(clips[i]),
             ),
           );
         },
@@ -585,10 +638,17 @@ class _GuessCardState extends State<_GuessCard> {
   int? picked;
   bool sending = false;
 
+  /// You've just locked in your guess: the answer breaks through (an already revealed clip just shows it), and
+  /// everyone's guesses come in after it.
+  bool _breaking = false;
+
   Future<void> _lockIn() async {
     final rank = picked;
     if (rank == null || sending) return;
-    setState(() => sending = true);
+    setState(() {
+      sending = true;
+      _breaking = !MediaQuery.disableAnimationsOf(context);
+    });
     await widget.onGuess(rank);
     if (mounted) setState(() => sending = false);
   }
@@ -715,14 +775,14 @@ class _GuessCardState extends State<_GuessCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: 1),
-          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 600),
-          curve: Curves.easeOutBack,
-          builder: (context, t, child) => Transform.scale(
-            scale: .7 + .3 * t,
-            child: Opacity(opacity: t.clamp(0, 1), child: child),
-          ),
+        _RankBreakthrough(
+          key: ValueKey('break:${clip.id}'),
+          answer: answer,
+          ranks: ranks,
+          animate: _breaking,
+          onDone: () {
+            if (mounted && _breaking) setState(() => _breaking = false);
+          },
           child: Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -736,8 +796,8 @@ class _GuessCardState extends State<_GuessCard> {
             ),
             child: Row(
               children: [
-                _RankBadge(index: answer, count: ranks.length, size: 56),
-                const SizedBox(width: 14),
+                // The breakthrough's badge lands here.
+                const SizedBox(width: 70, height: 56),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -767,7 +827,14 @@ class _GuessCardState extends State<_GuessCard> {
         const SizedBox(height: 16),
         const Text('How everyone guessed', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
-        _Spread(ranks: ranks, spread: clip.spread ?? const [], answer: answer, mine: mine),
+        // Everyone's guesses come in once the rank has broken through.
+        AnimatedOpacity(
+          opacity: _breaking ? 0 : 1,
+          duration: const Duration(milliseconds: 300),
+          child: _breaking
+              ? const SizedBox(height: 190)
+              : _Spread(ranks: ranks, spread: clip.spread ?? const [], answer: answer, mine: mine),
+        ),
         if (widget.onNext != null) ...[
           const SizedBox(height: 14),
           Align(
@@ -1005,6 +1072,7 @@ class _Spread extends StatelessWidget {
 /// A clip in the grid: its first frame, and either "Guess" or the answer with how you did.
 class _ClipTile extends StatelessWidget {
   const _ClipTile({
+    super.key,
     required this.api,
     required this.clip,
     required this.ranks,
@@ -1287,4 +1355,368 @@ class _GuessSettingsDialogState extends State<_GuessSettingsDialog> {
       FilledButton(onPressed: saving ? null : _save, child: const Text('Save')),
     ],
   );
+}
+
+/// The answer's reveal. Right after you guess ([animate]), the rank climbs the ladder, cracks the glass over the card
+/// and breaks through it in a burst of shards, then lands in its place as the card's words come in ([onDone] after).
+/// Otherwise (a clip already revealed, or animations turned off) the card shows as it is, badge in place.
+class _RankBreakthrough extends StatefulWidget {
+  const _RankBreakthrough({
+    super.key,
+    required this.answer,
+    required this.ranks,
+    required this.animate,
+    required this.onDone,
+    required this.child,
+  });
+  final int answer;
+  final List<String> ranks;
+  final bool animate;
+  final VoidCallback onDone;
+
+  /// The card, with a 70×56 space at its left (inside 14 of padding) where the badge lands.
+  final Widget child;
+
+  @override
+  State<_RankBreakthrough> createState() => _RankBreakthroughState();
+}
+
+class _RankBreakthroughState extends State<_RankBreakthrough> with SingleTickerProviderStateMixin {
+  // When each part happens, as parts of the whole run.
+  static const _climbEnd = .42, _breakAt = .56;
+
+  late final AnimationController _run = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onDone();
+    });
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) {
+      _run.forward();
+    } else {
+      _run.value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_RankBreakthrough old) {
+    super.didUpdateWidget(old);
+    if (widget.animate && !old.animate && !_run.isAnimating) _run.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _run.dispose();
+    super.dispose();
+  }
+
+  static double _part(double t, double from, double to) => ((t - from) / (to - from)).clamp(0.0, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    final count = widget.ranks.length;
+    final answer = widget.answer.clamp(0, math.max(0, count - 1)).toInt();
+    final color = rankColor(answer, count);
+    return AnimatedBuilder(
+      animation: _run,
+      builder: (context, _) {
+        final t = _run.value;
+        // The climb speeds up as it goes, from the lowest rank to the answer.
+        final climb = Curves.easeInCubic.transform(_part(t, 0, _climbEnd));
+        final shown = t >= _climbEnd ? answer : (climb * answer).floor().clamp(0, answer).toInt();
+        final charge = _part(t, _climbEnd, _breakAt); // cracks spread, the card shakes
+        final after = _part(t, _breakAt, 1); // shards fly, the badge lands
+        final broken = t >= _breakAt;
+        final land = Curves.easeInOutCubic.transform(_part(t, _breakAt + .06, .86));
+        final words = Curves.easeOut.transform(_part(t, .7, .95));
+        final shake = broken ? 0.0 : math.sin(t * 260) * 5 * charge * charge;
+        return LayoutBuilder(
+          builder: (context, box) {
+            return Transform.translate(
+              offset: Offset(shake, 0),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // The card's words come in once the rank is through.
+                  Opacity(
+                    opacity: words,
+                    child: Transform.translate(offset: Offset(16 * (1 - words), 0), child: widget.child),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: _BreakPainter(
+                          climbColor: rankColor(shown, count),
+                          color: color,
+                          climb: climb,
+                          charge: charge,
+                          after: after,
+                          broken: broken,
+                          seed: answer * 31 + count,
+                          ladder: [for (var i = 0; i < count; i++) rankColor(i, count)],
+                          answerAt: count <= 1 ? 1 : answer / (count - 1),
+                          running: t < 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                  // The badge: in the middle while it climbs and breaks through, then to its place at the left.
+                  _badge(box, shown, count, broken, after, land, charge),
+                  // The rank's name under the badge while it climbs.
+                  if (t < _breakAt + .12)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 10,
+                      child: Opacity(
+                        opacity: 1 - _part(t, _breakAt, _breakAt + .12),
+                        child: Text(
+                          widget.ranks.isEmpty ? '' : widget.ranks[shown.clamp(0, count - 1)],
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: rankColor(shown, count),
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _badge(BoxConstraints box, int shown, int count, bool broken, double after, double land, double charge) {
+    const size = 56.0;
+    final width = box.maxWidth.isFinite ? box.maxWidth : 400.0;
+    final height = box.maxHeight.isFinite ? box.maxHeight : 84.0;
+    // Its centre: the middle of the card, then its place at the left (14 of padding + half the 70 space).
+    final middle = Offset(width / 2, height / 2 - 8);
+    final place = Offset(14 + size / 2, height / 2);
+    final at = Offset.lerp(middle, place, land)!;
+    // Bigger as it charges, a punch through, then settling to its size with a little bounce.
+    double scale;
+    if (!broken) {
+      scale = .9 + .25 * charge;
+    } else {
+      final punch = 1.15 + .55 * Curves.easeOut.transform((after / .18).clamp(0.0, 1.0));
+      scale = after < .18 ? punch : 1 + .7 * (1 - Curves.elasticOut.transform(((after - .18) / .82).clamp(0.0, 1.0)));
+    }
+    return Positioned(
+      left: at.dx - size / 2,
+      top: at.dy - size / 2,
+      child: Transform.scale(
+        scale: scale,
+        child: Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: rankColor(shown, count).withValues(alpha: broken ? .7 * (1 - after) + .25 : .25 + .5 * charge),
+                blurRadius: broken ? 28 * (1 - after) + 10 : 10 + 20 * charge,
+                spreadRadius: broken ? 4 * (1 - after) : 2 * charge,
+              ),
+            ],
+          ),
+          child: _RankBadge(index: shown, count: count, size: size),
+        ),
+      ),
+    );
+  }
+}
+
+/// The glass over the card, the ladder the rank climbs, the cracks, and the break: a flash, a shockwave, light rays
+/// and shards flying out.
+class _BreakPainter extends CustomPainter {
+  _BreakPainter({
+    required this.climbColor,
+    required this.color,
+    required this.climb,
+    required this.charge,
+    required this.after,
+    required this.broken,
+    required this.seed,
+    required this.ladder,
+    required this.answerAt,
+    required this.running,
+  });
+  final Color climbColor;
+  final Color color;
+  final double climb;
+  final double charge;
+  final double after;
+  final bool broken;
+  final int seed;
+  final List<Color> ladder;
+  final double answerAt;
+  final bool running;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!running) return;
+    final center = Offset(size.width / 2, size.height / 2 - 8);
+    final card = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(14));
+    final random = math.Random(seed);
+
+    if (!broken) {
+      // The glass: frosted, tinted by the rank it's climbing through.
+      canvas.drawRRect(
+        card,
+        Paint()
+          ..shader = LinearGradient(
+            colors: [
+              Colors.white.withValues(alpha: .10 + .06 * charge),
+              climbColor.withValues(alpha: .10 + .15 * charge),
+              Colors.white.withValues(alpha: .05),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ).createShader(Offset.zero & size),
+      );
+      canvas.drawRRect(
+        card,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = Colors.white.withValues(alpha: .25 + .4 * charge),
+      );
+      // The ladder along the bottom, filling up to where the rank has climbed.
+      if (ladder.length > 1) {
+        final bar = Rect.fromLTWH(16, size.height - 6, size.width - 32, 3);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(bar, const Radius.circular(2)),
+          Paint()..color = Colors.white.withValues(alpha: .08),
+        );
+        final filled = Rect.fromLTWH(bar.left, bar.top, bar.width * answerAt * climb, bar.height);
+        if (filled.width > 0) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(filled, const Radius.circular(2)),
+            Paint()..shader = LinearGradient(colors: ladder).createShader(bar),
+          );
+          canvas.drawCircle(
+            Offset(filled.right, bar.center.dy),
+            4,
+            Paint()
+              ..color = climbColor
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+          );
+        }
+      }
+      // Cracks spreading out from the badge as it pushes.
+      if (charge > 0) {
+        final crack = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4
+          ..strokeCap = StrokeCap.round
+          ..color = Colors.white.withValues(alpha: .55 + .4 * charge);
+        final reach = math.max(size.width, size.height) * .6 * Curves.easeIn.transform(charge);
+        for (var i = 0; i < 9; i++) {
+          var angle = i / 9 * math.pi * 2 + random.nextDouble() * .5;
+          var point = center;
+          final path = Path()..moveTo(point.dx, point.dy);
+          final steps = 4;
+          for (var s = 1; s <= steps; s++) {
+            angle += (random.nextDouble() - .5) * .7;
+            point =
+                center +
+                Offset(math.cos(angle), math.sin(angle)) * (reach * s / steps * (.6 + random.nextDouble() * .4));
+            path.lineTo(point.dx, point.dy);
+          }
+          canvas.save();
+          canvas.clipRRect(card);
+          canvas.drawPath(path, crack);
+          canvas.restore();
+        }
+      }
+      return;
+    }
+
+    // The break.
+    final fade = 1 - after;
+    // Light rays turning behind the badge.
+    if (after < .8) {
+      final rays = Paint()..color = color.withValues(alpha: .22 * (1 - after / .8));
+      final long = math.max(size.width, size.height) * (.4 + .5 * after);
+      canvas.save();
+      canvas.clipRRect(card.inflate(30));
+      for (var i = 0; i < 12; i++) {
+        final a = i / 12 * math.pi * 2 + after * 1.2;
+        final path = Path()
+          ..moveTo(center.dx, center.dy)
+          ..lineTo(center.dx + math.cos(a - .09) * long, center.dy + math.sin(a - .09) * long)
+          ..lineTo(center.dx + math.cos(a + .09) * long, center.dy + math.sin(a + .09) * long)
+          ..close();
+        canvas.drawPath(path, rays);
+      }
+      canvas.restore();
+    }
+    // The flash.
+    if (after < .25) {
+      canvas.drawRRect(card, Paint()..color = Colors.white.withValues(alpha: .55 * (1 - after / .25)));
+    }
+    // The shockwave.
+    final wave = Curves.easeOutCubic.transform((after / .6).clamp(0.0, 1.0));
+    if (wave < 1) {
+      canvas.drawCircle(
+        center,
+        20 + wave * size.width * .55,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6 * (1 - wave) + 1
+          ..color = color.withValues(alpha: .8 * (1 - wave)),
+      );
+    }
+    // The shards of glass, flying out and falling.
+    final fly = Curves.easeOutCubic.transform(after);
+    for (var i = 0; i < 28; i++) {
+      final angle = random.nextDouble() * math.pi * 2;
+      final speed = 60 + random.nextDouble() * size.width * .5;
+      final spin = (random.nextDouble() - .5) * 8;
+      final big = 4 + random.nextDouble() * 9;
+      final tinted = random.nextBool();
+      final at = center + Offset(math.cos(angle), math.sin(angle)) * speed * fly + Offset(0, 90 * after * after);
+      final alpha = (fade * 1.2).clamp(0.0, 1.0);
+      if (alpha <= 0) continue;
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.rotate(spin * after + angle);
+      final shard = Path()
+        ..moveTo(0, -big)
+        ..lineTo(big * .6, big * .5)
+        ..lineTo(-big * .5, big * .3)
+        ..close();
+      canvas.drawPath(shard, Paint()..color = (tinted ? color : Colors.white).withValues(alpha: .85 * alpha));
+      canvas.drawPath(
+        shard,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = .8
+          ..color = Colors.white.withValues(alpha: .6 * alpha),
+      );
+      canvas.restore();
+    }
+    // Sparks.
+    for (var i = 0; i < 18; i++) {
+      final angle = random.nextDouble() * math.pi * 2;
+      final speed = 40 + random.nextDouble() * size.width * .4;
+      final at = center + Offset(math.cos(angle), math.sin(angle)) * speed * Curves.easeOutQuart.transform(after);
+      canvas.drawCircle(
+        at,
+        2.2 * fade,
+        Paint()
+          ..color = Color.lerp(color, Colors.white, .5)!.withValues(alpha: fade)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BreakPainter old) => true;
 }
