@@ -708,6 +708,29 @@ constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
 constexpr UINT_PTR kCoveredTimer = 0x44434F;
 bool window_covered = false;
 
+// Maximised while the taskbar hides itself: the window's inside stops 2 pixels short of each screen edge where such a
+// taskbar sits. Filling the whole screen, Windows takes it for a full screen window (a game, a video) and the taskbar
+// doesn't come up when the mouse reaches that edge. Only the inside the plugins worked out shrinks; nothing else about
+// the window (styles, frame, glass) changes.
+void LeaveRoomForHiddenTaskbars(RECT* inside) {
+  MONITORINFO screen = {sizeof(MONITORINFO)};
+  HMONITOR on_screen = MonitorFromRect(inside, MONITOR_DEFAULTTONEAREST);
+  if (!on_screen || !GetMonitorInfo(on_screen, &screen)) return;
+  constexpr LONG kTaskbarGap = 2;
+  const RECT& whole = screen.rcMonitor;
+  const UINT sides[] = {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT};
+  for (UINT side : sides) {
+    APPBARDATA taskbar = {sizeof(APPBARDATA)};
+    taskbar.uEdge = side;
+    taskbar.rc = whole;
+    if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &taskbar)) continue;  // no taskbar hiding itself there
+    if (side == ABE_BOTTOM && inside->bottom >= whole.bottom) inside->bottom = whole.bottom - kTaskbarGap;
+    if (side == ABE_TOP && inside->top <= whole.top) inside->top = whole.top + kTaskbarGap;
+    if (side == ABE_LEFT && inside->left <= whole.left) inside->left = whole.left + kTaskbarGap;
+    if (side == ABE_RIGHT && inside->right >= whole.right) inside->right = whole.right - kTaskbarGap;
+  }
+}
+
 // The window's visible bounds: without the invisible resize borders Windows 10 and 11 add around a window.
 RECT VisibleBounds(HWND window) {
   RECT r{};
@@ -825,6 +848,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
+      if (message == WM_NCCALCSIZE && wparam && IsZoomed(hwnd)) {
+        LeaveRoomForHiddenTaskbars(&reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]);
+      }
       return *result;
     }
   }
