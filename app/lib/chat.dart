@@ -1028,13 +1028,15 @@ class ChatCache {
       _timers.remove(channelId);
       final kept = _pending.remove(channelId)!;
       _remember(channelId, kept);
-      final order = [for (final id in p.getStringList('chatCache.order') ?? const <String>[]) if (id != channelId) id, channelId];
+      final before = p.getStringList('chatCache.order') ?? const <String>[];
+      final order = [for (final id in before) if (id != channelId) id, channelId];
       while (order.length > _chats) {
         final oldest = order.removeAt(0);
         _recent.remove(oldest);
         unawaited(p.remove('chatCache.$oldest'));
       }
-      unawaited(p.setStringList('chatCache.order', order));
+      // The same chat again leaves the order as it was: one write, not two.
+      if (!listEquals(order, before)) unawaited(p.setStringList('chatCache.order', order));
       unawaited(p.setString('chatCache.$channelId', jsonEncode(kept)));
     });
   }
