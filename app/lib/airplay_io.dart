@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -88,12 +87,17 @@ Future<bool> _hardwareHevc(Directory dir, Map<String, String> environment) async
   }
 }
 
-List<String> receiverArguments(String pin, {required bool hevc}) => [
+List<String> receiverArguments({required bool hevc}) => [
   '-n',
   'Destinova',
   '-nh',
-  '-pin',
-  pin,
+  // Isolate this receiver from any PIN, password or fullscreen settings in ~/.uxplayrc.
+  '-rc',
+  'destinova.uxplayrc',
+  // Close the standalone video window on disconnect so a reconnect gets a fresh one.
+  '-nc',
+  'no',
+  '-nofreeze',
   if (hevc) '-h265',
   '-s',
   hevc ? '3840x2160@60' : '1920x1080@60',
@@ -104,9 +108,8 @@ List<String> receiverArguments(String pin, {required bool hevc}) => [
 ];
 
 class AirPlaySession {
-  AirPlaySession._(this.process, this.pin);
+  AirPlaySession._(this.process);
   final Process process;
-  final String pin;
   final _ready = Completer<void>();
   Future<void> get ready => _ready.future.timeout(const Duration(seconds: 60));
 
@@ -115,19 +118,19 @@ class AirPlaySession {
     final adapter = File('${File(Platform.resolvedExecutable).parent.path}/destinova_discovery.dll');
     if (!bundled) await adapter.copy('${exe.parent.path}/dnssd.dll');
     final cache = await getApplicationSupportDirectory();
-    final pin = (1000 + Random.secure().nextInt(9000)).toString();
     final environment = {
       'GST_REGISTRY': '${cache.path}/airplay-gst-1.73.7.bin',
       'GST_PLUGIN_FEATURE_RANK': 'd3d11h264dec:MAX,d3d11h265dec:MAX',
     };
     final hevc = await _hardwareHevc(dir, environment);
+    await File('${cache.path}/destinova.uxplayrc').writeAsString('');
     final process = await Process.start(
       exe.path,
-      receiverArguments(pin, hevc: hevc),
-      workingDirectory: dir.path,
+      receiverArguments(hevc: hevc),
+      workingDirectory: cache.path,
       environment: environment,
     );
-    final session = AirPlaySession._(process, pin);
+    final session = AirPlaySession._(process);
     unawaited(process.stdout.drain<void>());
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))

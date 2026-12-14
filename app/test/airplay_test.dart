@@ -18,12 +18,26 @@ void main() {
   });
   tearDownAll(() => root.deleteSync(recursive: true));
 
-  test('request HEVC only with hardware support and require a PIN in both modes', () {
+  test('both codecs use a fresh window without PIN or password pairing', () {
     for (final hevc in [true, false]) {
-      final args = receiverArguments('1729', hevc: hevc);
+      final args = receiverArguments(hevc: hevc);
       expect(args.contains('-h265'), hevc);
       expect(args, contains(hevc ? '3840x2160@60' : '1920x1080@60'));
-      expect(args, containsAllInOrder(['-pin', '1729', '-fps', '60', '-vs', 'd3d11videosink']));
+      expect(args.where((arg) => arg.startsWith('-pin') || arg == '-pw' || arg == '-reg' || arg == '-fs'), isEmpty);
+      expect(
+        args,
+        containsAllInOrder([
+          '-rc',
+          'destinova.uxplayrc',
+          '-nc',
+          'no',
+          '-nofreeze',
+          '-fps',
+          '60',
+          '-vs',
+          'd3d11videosink',
+        ]),
+      );
     }
   });
 
