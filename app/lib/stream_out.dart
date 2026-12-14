@@ -411,14 +411,6 @@ class StreamOut extends ChangeNotifier {
         final item = scene.source(kind);
         return item != null && item.visible ? item.rect(size.width, size.height) : null;
       }
-      // An audio visualiser the extension draws from the stream's sound (StreamVisualizer in SampleHandler.swift).
-      Map<String, Object>? visualizer(StreamOverlay from, int width, int height) {
-        final item = from.source('visualizer');
-        if (!isIOS || item == null || !item.visible) return null;
-        return {'rect': item.rect(width, height), 'style': item.text, 'color': item.color};
-      }
-      final bars = visualizer(scene, size.width, size.height);
-      final secondBars = dual ? visualizer(portrait, secondWidth, secondHeight) : null;
       final alerts = isIOS && !localOnly ? await StreamAlerts.instance.forStream(
         bounds: bounds('alerts'), chat: site == StreamSite.twitch ? bounds('chat') : null,
       ) : null;
@@ -443,7 +435,6 @@ class StreamOut extends ChangeNotifier {
           if (second?['screenRect'] != null) 'verticalScreenRect': second!['screenRect'],
           if (secondBadge != null) 'verticalBadge': secondBadge.png,
           if (secondBadge != null) 'verticalBadgeRect': secondBadge.rect,
-          'verticalVisualizer': ?secondBars,
         },
         'fullRecording': fullRecording,
         if (isIOS) 'savePhotos': savePhotos,
@@ -465,7 +456,6 @@ class StreamOut extends ChangeNotifier {
         if (badge != null) 'badge': badge.png,
         if (badge != null) 'badgeRect': badge.rect,
         'alerts': ?alerts,
-        'visualizer': ?bars,
       });
       if (answer == 'armed') {
         recordClip = false;

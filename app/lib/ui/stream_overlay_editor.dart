@@ -14,7 +14,6 @@ import '../stream_alerts.dart';
 import '../twitch_sign_in.dart';
 import 'stream_alerts_view.dart';
 import 'stream_source_controls.dart';
-import 'stream_visualizer.dart';
 
 /// The layout on a page of its own.
 class StreamOverlayEditor extends StatelessWidget {
@@ -43,7 +42,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
   String? folder;
 
   static const colors = [
-    0xFFFFFFFF, 0xFF000000, 0xFFC9F569, 0xFFFF4D4D, 0xFFFFB020, 0xFFFFE14D, 0xFF4DE07A, 0xFF4DC3FF, 0xFF9B6BFF, 0xFFFF6BD5, //
+    0xFFFFFFFF, 0xFF000000, 0xFFFF4D4D, 0xFFFFB020, 0xFFFFE14D, 0xFF4DE07A, 0xFF4DC3FF, 0xFF9B6BFF, 0xFFFF6BD5, //
   ];
 
   @override
@@ -385,7 +384,6 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
                 ('screen', _screenIcon, OverlayItem.screenName, 'What you’re sharing, live'),
               ('alerts', Icons.notifications_active_outlined, 'Alerts', 'Modern, Classic, Neon or Minimal'),
               ('chat', Icons.chat_bubble_outline_rounded, 'Twitch chat', 'Messages from your signed-in channel'),
-              if (isIOS) ('visualizer', Icons.graphic_eq_rounded, 'Audio visualiser', 'Bars, Wave or Ring that move with your sound'),
               ('image', Icons.image_outlined, 'Picture', 'From your photo library'),
               ('text', Icons.text_fields_rounded, 'Text', 'A caption or channel name'),
               ('web', Icons.language_rounded, 'Web page or camera', 'Page snapshot or live VDO.Ninja link'),
@@ -438,12 +436,6 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
         child: folder == null
             ? const SizedBox()
             : Image.file(File('$folder/${item.file}'), fit: BoxFit.fill, gaplessPlayback: true),
-      );
-    } else if (item.kind == 'visualizer') {
-      child = SizedBox(
-        width: item.size * h * item.aspect,
-        height: item.size * h,
-        child: VisualizerSample(item.text, Color(item.color)),
       );
     } else if (item.isLive) {
       final alerts = StreamAlerts.instance.defaults;
@@ -719,39 +711,11 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
             ],
           ),
           if (item.kind == 'chat') ...[const SourceColours(chat: true), SourcePosition(item, scene: overlay)],
-          if (item.kind == 'visualizer') ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: SegmentedButton<String>(
-                showSelectedIcon: false,
-                segments: [for (final s in visualizerStyles) ButtonSegment(value: s, label: Text(s))],
-                selected: {visualizerStyles.contains(item.text) ? item.text : visualizerStyles.first},
-                onSelectionChanged: (values) => setState(() {
-                  final before = item.text == 'Ring';
-                  item.text = values.first;
-                  // The ring is round; bars and the wave are wide. Keep the same height and centre.
-                  if (before != (item.text == 'Ring')) {
-                    final centre = item.x + item.size * item.aspect / overlay.aspect / 2;
-                    item.aspect = item.text == 'Ring' ? 1 : 4;
-                    item.x = centre - item.size * item.aspect / overlay.aspect / 2;
-                    _fit(item);
-                  }
-                  overlay.save();
-                }),
-              ),
-            ),
-            const Text(
-              'Moves with what the stream sends: the phone’s sound and your voice.',
-              style: TextStyle(color: mutedText, fontSize: 12),
-            ),
-            const SizedBox(height: 10),
-            SourcePosition(item, scene: overlay),
-          ],
           if (item.kind == 'alerts') ...[
             TextButton.icon(onPressed: _editAlerts, icon: const Icon(Icons.tune_rounded), label: const Text('Edit alerts')),
             SourcePosition(item, scene: overlay),
           ],
-          if (!item.isBox || item.kind == 'visualizer') ...[
+          if (!item.isBox) ...[
             Wrap(
               spacing: 10,
               runSpacing: 10,
