@@ -48,6 +48,7 @@ import '../emoji_names.dart';
 import 'emoji_picker.dart';
 import 'chat_rows.dart' show sameChatDay;
 import 'cops_view.dart';
+import 'crosshair_card.dart';
 import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
@@ -1204,12 +1205,27 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Future<void> _submit() async {
-    final words = _withTokens(input.text.trim());
+    var words = _withTokens(input.text.trim());
     final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
     final files = editing == null ? [...attachedFiles] : <OutgoingFile>[];
     if (words.isEmpty && pictures.isEmpty && files.isEmpty) return;
     // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
-    final command = editing == null && pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
+    var command = editing == null && pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
+    if (command?.name == 'crosshair') {
+      // /crosshair CODE sends the code itself: every chat draws a message that's only a crosshair code.
+      final code = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).firstOrNull;
+      if (code == null || !isCrosshairCode(code)) {
+        showError(
+          context,
+          code == null
+              ? 'Paste the code: /crosshair code'
+              : 'That isn’t a Critical Ops crosshair code (copy it in the game: Settings > Crosshair).',
+        );
+        return;
+      }
+      words = code;
+      command = null;
+    }
     if (command != null) {
       input.clear();
       chat.typingChanged(false);
@@ -5359,6 +5375,30 @@ class _Bubble extends StatelessWidget {
           child: body,
         );
       }
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && isCrosshairCode(m.text)) {
+      // A message that's only a Critical Ops crosshair code shows the crosshair (with the code to copy), no bubble.
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (m.replyTo != null) _ReplyQuote(m.replyTo!, mine: mine, group: group, chat: lifted ? null : chat),
+          CrosshairCard(code: m.text, key: ValueKey(m.text.trim())),
+          if (m.editedAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(_edited(m.editedAt!), style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6))),
+            ),
+        ],
+      );
+      if (lifted) {
+        body = DecoratedBox(
+          decoration: const BoxDecoration(
+            borderRadius: BorderRadius.all(r),
+            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+          ),
+          child: body,
+        );
+      }
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && !m.noEmbeds &&
         isLoneAppLink(m.text, chat.api)) {
       // A message that's only an invite or friend link shows its card alone: no link above it, no bubble around it.
@@ -7214,6 +7254,7 @@ const _anyone = '*';
 
 const _commands = [
   _Command('search', 'name', 'Look up a Critical Ops player.', _anyone, Icons.person_search),
+  _Command('crosshair', 'code', 'Show a Critical Ops crosshair code in the chat.', _anyone, Icons.gps_fixed),
   _Command('levels', '', 'See the server’s leaderboard and your level.', '', Icons.military_tech),
   _Command(
     'kick',
