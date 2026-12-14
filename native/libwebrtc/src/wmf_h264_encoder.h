@@ -48,6 +48,7 @@ class WmfH264Encoder : public VideoEncoder {
  private:
   HRESULT InitMediaFoundation();
   HRESULT CreateEncoder();
+  HRESULT StartEncoder(bool settings_first);
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
@@ -98,6 +99,9 @@ class WmfH264Encoder : public VideoEncoder {
   // The hard limit on what goes out (wmf_rate_cap.h): the bitrate the encoder is asked for now, a key
   // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
   WmfRateCap cap_;
+  bool settings_first_ = false;
+  bool delivered_ = false;
+  std::string start_note_;
   uint32_t asked_bps_ = 0;
   bool key_frame_owed_ = false;
   std::string cap_note_;

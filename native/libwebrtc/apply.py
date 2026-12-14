@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -34,6 +34,7 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
+             '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
              '      "src/win/wmf_rate_cap.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
@@ -72,6 +73,31 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
 # frames back (B-frames, no low-latency mode) and sent a key frame every second or two, which at a screen's bitrate
 # made the picture blocky.
 h265_encoder = os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.cc')
+replace_once(h265_encoder, '#include <wmcodecdsp.h>\n',
+             '#include <wmcodecdsp.h>\n#include "src/win/wmf_screen_gop.h"\n')
+replace_once(h265_encoder, '  codec_settings_ = *codec_settings;\n',
+             '  gop_note_.clear();\n  codec_settings_ = *codec_settings;\n')
+# Reapply after format negotiation and CBR setup. Leave explicit keyframe requests intact.
+replace_once(h265_encoder,
+             '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n',
+             '  hr = codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);\n'
+             '  SetScreenGop(codec_api.Get());\n'
+             '  gop_note_ = ScreenGopNote(codec_api.Get());\n')
+# Rewriting even an unchanged rate can start another GOP on some drivers.
+replace_once(h265_encoder,
+             '  target_bitrate_bps_ = parameters.bitrate.get_sum_bps();\n'
+             '  frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps);\n'
+             '  if (frame_rate_ == 0) frame_rate_ = 30;\n',
+             '  if (parameters.framerate_fps >= 1)\n'
+             '    frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);\n'
+             '  const uint32_t bps = parameters.bitrate.get_sum_bps();\n'
+             '  if (!bps || bps == target_bitrate_bps_) return;\n')
+replace_once(h265_encoder,
+             '    var.ulVal = target_bitrate_bps_;\n'
+             '    codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n',
+             '    var.ulVal = bps;\n'
+             '    if (SUCCEEDED(codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var)))\n'
+             '      target_bitrate_bps_ = bps;\n')
 # The level the encoder writes is set by the picture's size and rate further down. What the receiver is offered:
 # Main tier level 5.1 covers 1440p60 and up to 40 Mbps.
 replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_factory.cc'),
@@ -99,8 +125,7 @@ replace_once(h265_encoder,
              '      api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);\n'
              '      var.ulVal = 0;\n'
              '      api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &var);\n'
-             '      var.ulVal = 2 * frame_rate_;  // recovery if the driver ignores an IDR request\n'
-             '      api->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);\n'
+             '      SetScreenGop(api.Get());\n'
              '      var.vt = VT_BOOL;\n'
              '      var.boolVal = VARIANT_TRUE;\n'
              '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'
@@ -225,6 +250,7 @@ replace_once(h265_encoder,
              '    note(trouble_);\n'
              '  } else {\n'
              '    note(mft_name_);\n'
+             '    note(gop_note_);\n'
              '    note(params);\n'
              '    if (!trouble_.empty()) note("started after: " + trouble_);\n'
              '  }\n'
@@ -308,6 +334,7 @@ replace_once(os.path.join(lib, 'src', 'win', 'wmf_h265_encoder.h'),
              '  void Trouble(const char* step, HRESULT hr);\n'
              '  UINT32 mft_index_ = 0;\n'
              '  UINT32 mft_count_ = 0;\n'
+             '  std::string gop_note_;\n'
              '  std::string mft_name_;\n'
              '  std::string trouble_;\n'
              '  bool dead_ = false;\n')

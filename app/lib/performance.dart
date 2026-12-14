@@ -1043,6 +1043,7 @@ class PerformanceRecorder extends ChangeNotifier {
       const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
           : 'codec chosen by the app',
+      if (Desktop.available) 'sharpening ${voice.sharpenScreen ? "on" : "off"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',
     ].join(', ');
   }
