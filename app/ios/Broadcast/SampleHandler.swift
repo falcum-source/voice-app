@@ -366,17 +366,131 @@ final class AppSound {
     }
 }
 
+// One encoder per connection. Only the serial encode queue touches the session.
+// Every IDR carries its parameter sets so rotation and reconnects are self-contained.
+private final class LinkVideoEncoder {
+    private var session: VTCompressionSession?
+    private var width = 0
+    private var height = 0
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let color = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    deinit { if let session { VTCompressionSessionInvalidate(session) } }
+
+    private func prepare(_ w: Int, _ h: Int, cable: Bool) -> Bool {
+        if let old = session {
+            if w == width && h == height { return true }
+            VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(old)
+            session = nil
+        }
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        var made: VTCompressionSession?
+        let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
+            width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_H264,
+            encoderSpecification: nil, imageBufferAttributes: attributes as CFDictionary,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made)
+        guard status == noErr, let made else { return false }
+        let settings: [String: Any] = [
+            kVTCompressionPropertyKey_RealTime as String: true,
+            kVTCompressionPropertyKey_AllowFrameReordering as String: false,
+            kVTCompressionPropertyKey_ProfileLevel as String: kVTProfileLevel_H264_High_AutoLevel,
+            kVTCompressionPropertyKey_ExpectedFrameRate as String: 60,
+            kVTCompressionPropertyKey_AverageBitRate as String: cable ? 32_000_000 : 22_000_000,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval as String: 60,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as String: 1
+        ]
+        guard VTSessionSetProperties(made, propertyDictionary: settings as CFDictionary) == noErr,
+              VTCompressionSessionPrepareToEncodeFrames(made) == noErr else {
+            VTCompressionSessionInvalidate(made)
+            return false
+        }
+        session = made
+        width = w
+        height = h
+        return true
+    }
+
+    func encode(_ image: CIImage, time: CMTime, cable: Bool, output: @escaping (Data?) -> Void) {
+        // Preserve the full screen. A 4:3 iPad becomes 1440x1080, a 16:9 screen 1920x1080.
+        let size = image.extent.size
+        guard size.width > 0, size.height > 0 else { output(nil); return }
+        let scale = min(1, 1920 / max(size.width, size.height), 1080 / min(size.width, size.height))
+        let w = max(2, Int(size.width * scale / 2) * 2)
+        let h = max(2, Int(size.height * scale / 2) * 2)
+        guard prepare(w, h, cable: cable), let session,
+              let pool = VTCompressionSessionGetPixelBufferPool(session) else { output(nil); return }
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess, let pixel else {
+            output(nil)
+            return
+        }
+        let scaled = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / size.width, y: CGFloat(h) / size.height))
+        context.render(scaled, to: pixel, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: color)
+        let result = VTCompressionSessionEncodeFrame(session, imageBuffer: pixel,
+            presentationTimeStamp: time, duration: CMTime(value: 1, timescale: 60),
+            frameProperties: nil, infoFlagsOut: nil, outputHandler: { status, _, sample in
+                guard status == noErr, let sample else { output(nil); return }
+                output(LinkVideoEncoder.packet(sample))
+            })
+        if result != noErr { output(nil) }
+    }
+
+    // VideoToolbox writes length-prefixed NAL units. The receiver takes Annex B access units.
+    private static func packet(_ sample: CMSampleBuffer) -> Data? {
+        guard let format = CMSampleBufferGetFormatDescription(sample),
+              let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
+        let length = CMBlockBufferGetDataLength(block)
+        guard length >= 5, length < 16 * 1024 * 1024 else { return nil }
+        let prefix: [UInt8] = [0, 0, 0, 1]
+        var result = Data(capacity: length + 128)
+        let attachments = sample.sampleAttachments
+        if attachments.isEmpty || attachments[0][.notSync] == nil {
+            for i in 0...1 {
+                var bytes: UnsafePointer<UInt8>?
+                var size = 0
+                var header: Int32 = 0
+                guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: i,
+                    parameterSetPointerOut: &bytes, parameterSetSizeOut: &size,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: &header) == noErr,
+                    let bytes, header == 4 else { return nil }
+                result.append(contentsOf: prefix)
+                result.append(bytes, count: size)
+            }
+        }
+        var data = Data(count: length)
+        let copied = data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: bytes.baseAddress!)
+        }
+        guard copied == noErr else { return nil }
+        var index = 0
+        while index < length {
+            guard index + 4 <= length else { return nil }
+            let count = data[index..<(index + 4)].reduce(0) { ($0 << 8) | Int($1) }
+            guard count > 0, count <= length - index - 4 else { return nil }
+            data.replaceSubrange(index..<(index + 4), with: prefix)
+            index += 4 + count
+        }
+        result.append(data)
+        return result
+    }
+}
+
 /// "Connect to PC" (lib/phone_link.dart): this broadcast goes to the Destinova app on your own PC, straight over the
 /// Wi-Fi or a USB cable, instead of into a call. The extension listens on [port] (every address, the phone's own one
 /// included: over a cable, the PC's Apple Devices service connects to that one through the cable), takes one PC at a
 /// time, and only one that first sends the one-time key the app passed to it through our server.
 ///
-/// What goes over the connection, after the PC's hello ("DLK1", 1 byte: 0 cable, 1 Wi-Fi, then the 32-byte key):
+/// What goes over the connection, after the PC's hello ("DLK1", 1 byte: bit 0 Wi-Fi, bit 1 H.264, then the 32-byte key):
 /// messages of 1 byte type, 4 bytes length (big-endian), then the content:
 ///   1: the screen as a JPEG, 2: sound (4 bytes sample rate, 1 byte channels, then 16-bit little-endian samples,
 ///   interleaved), 3: JSON {screen, sound, width, height}, 4: nothing (every two seconds, so the PC sees it's alive).
-/// JPEG and plain samples need nothing more than the PC app already has to show and play them, and a cable has room
-/// for full-size pictures (Wi-Fi gets smaller ones).
+///   5: one H.264 Annex B access unit. Old PCs still receive type 1.
 final class PhoneLink {
     static let port: UInt16 = 47823
 
@@ -385,7 +499,7 @@ final class PhoneLink {
     private let sound: Bool
     private let statusFile: URL
     private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.link")
-    private let encodeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.link.jpeg")
+    private let encodeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.link.video")
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var listener: NWListener?
     private var client: NWConnection?
@@ -393,6 +507,10 @@ final class PhoneLink {
     private var cable = false
     private var sending = 0
     private var encoding = false
+    private var encoder: LinkVideoEncoder?
+    private var inFlight = 0
+    private var failures = 0
+    private var nextFrame = 0.0
     private var lastFrame = 0.0
     private var timer: DispatchSourceTimer?
     private var state = "waiting"
@@ -524,7 +642,12 @@ final class PhoneLink {
             self.client?.cancel()
             self.client = connection
             self.ready = true
-            self.cable = data[data.startIndex + 4] == 0
+            let flags = data[data.startIndex + 4]
+            self.cable = (flags & 1) == 0
+            self.encoder = self.screen && (flags & 2) != 0 ? LinkVideoEncoder() : nil
+            self.inFlight = 0
+            self.nextFrame = 0
+            self.failures = 0
             self.sending = 0
             self.state = "connected"
             connection.stateUpdateHandler = { [weak self] state in
@@ -557,6 +680,7 @@ final class PhoneLink {
         guard connection === client else { return }
         connection.cancel()
         client = nil
+        encoder = nil
         ready = false
         state = "waiting"
         since = Date()
@@ -585,7 +709,7 @@ final class PhoneLink {
     private func sendMessage(_ message: Data, to client: NWConnection, counted: Bool) {
         if counted { sending += 1 }
         client.send(content: message, completion: .contentProcessed { [weak self] error in
-            guard let self else { return }
+            guard let self, self.client === client else { return }
             if counted { self.sending = max(0, self.sending - 1) }
             if error != nil { self.lost(client) }
         })
@@ -601,19 +725,48 @@ final class PhoneLink {
 
     private func picture(_ sample: CMSampleBuffer) {
         guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
-        let now = CACurrentMediaTime()
-        // 30 pictures a second at most; none while the last one is still being made or two are still on their way.
-        let state: (go: Bool, cable: Bool) = queue.sync {
-            guard ready, !encoding, sending < 2, now - lastFrame >= 1.0 / 31 else { return (false, false) }
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sample)
+        let now = timestamp.seconds.isFinite ? timestamp.seconds : CACurrentMediaTime()
+        let state: (client: NWConnection, cable: Bool, encoder: LinkVideoEncoder?)? = queue.sync {
+            guard ready, let client else { return nil }
+            if let encoder {
+                // Use capture timestamps, not callback timing. Keep fractional cadence across jitter.
+                guard sending + inFlight < 3 else { return nil }
+                if abs(nextFrame - now) > 0.1 { nextFrame = now }
+                guard now + 0.002 >= nextFrame else { return nil }
+                nextFrame = max(nextFrame + 1.0 / 60, now + 1.0 / 120)
+                inFlight += 1
+                return (client, cable, encoder)
+            }
+            guard !encoding, sending < 2, now - lastFrame >= 1.0 / 31 else { return nil }
             encoding = true
             lastFrame = now
-            return (true, cable)
+            return (client, cable, nil)
         }
-        guard state.go else { return }
+        guard let state else { return }
         let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil)?.uint32Value ?? 1
         let orientation = CGImagePropertyOrientation(rawValue: raw) ?? .up
         encodeQueue.async { [weak self] in
             guard let self else { return }
+            if let codec = state.encoder {
+                let frame = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+                let connection = state.client
+                codec.encode(frame, time: timestamp, cable: state.cable) { [weak self] packet in
+                    guard let self else { return }
+                    self.queue.async {
+                        guard self.client === connection else { return }
+                        self.inFlight = max(0, self.inFlight - 1)
+                        if let packet {
+                            self.failures = 0
+                            self.send(5, packet, counted: true)
+                        } else {
+                            self.failures += 1
+                            if self.failures >= 5 { self.encoder = nil }
+                        }
+                    }
+                }
+                return
+            }
             defer { self.queue.async { self.encoding = false } }
             var image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
             // A cable takes full HD; Wi-Fi gets 1280 on the long side, to stay smooth on a busy network.
@@ -629,7 +782,7 @@ final class PhoneLink {
                 of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
                 options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality])
             else { return }
-            self.queue.async { self.send(1, jpeg, counted: true) }
+            self.queue.async { if self.client === state.client { self.send(1, jpeg, counted: true) } }
         }
     }
 
