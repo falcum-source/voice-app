@@ -1721,6 +1721,17 @@ class Reaction {
   ], mine: json['mine'] == true);
 }
 
+/// A message translated with "Translate": the words, the language they came from (null if not known) and whether it
+/// was already in the language asked for.
+class MessageTranslation {
+  const MessageTranslation({required this.text, this.from, this.same = false});
+  factory MessageTranslation.fromJson(Map<String, dynamic> j) =>
+      MessageTranslation(text: j['text'] as String? ?? '', from: j['from'] as String?, same: j['same'] == true);
+  final String text;
+  final String? from;
+  final bool same;
+}
+
 class ChatMessage {
   ChatMessage({
     required this.id,
@@ -4009,6 +4020,11 @@ class Api {
       (json['next'] as num?)?.toInt(),
     );
   }
+
+  /// [text] translated into the language [to] ("en", "zh-CN") by the server (Google's free translator). Only for
+  /// text that isn't end-to-end encrypted: it leaves this device.
+  Future<MessageTranslation> translate(String text, String to) async =>
+      MessageTranslation.fromJson(await _send('POST', '/api/translate', {'text': text, 'to': to}));
 
   /// A Critical Ops player by their in-game name, for /search (the server asks the game's API).
   Future<CopsPlayer> copsPlayer(String name) async => CopsPlayer.fromJson(
