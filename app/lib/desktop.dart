@@ -387,6 +387,10 @@ class Desktop {
     }
   }
 
+  /// The Spotify app's window title while it plays a song ("Artist - Song"; windows/runner/games.cpp), else "" (or
+  /// null from an app from before this).
+  static Future<String?> spotifyTitle() => _call<String>('spotifyTitle');
+
   /// The other apps with a window open (windows/runner/games.cpp): each one's program path, window title, whether it's
   /// in front or covers its whole screen, and its own name for itself ("" if none). Empty where that can't be read.
   static Future<List<RunningApp>> runningApps() async {

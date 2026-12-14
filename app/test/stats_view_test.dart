@@ -37,6 +37,24 @@ void main() {
           {'day': '2026-12-01', 'count': 1},
         ],
         'newest': [],
+        'apps': {
+          'windows': {
+            'total': 9,
+            'month': 4,
+            'from': {
+              'microsoft': {'total': 3, 'month': 2},
+              'none': {'total': 5, 'month': 2},
+              'unknown': {'total': 1, 'month': 0},
+            },
+          },
+          'android': {
+            'total': 2,
+            'month': 1,
+            'from': {
+              'none': {'total': 2, 'month': 1},
+            },
+          },
+        },
         'machine': {
           'warnings': ['Memory is almost full'],
           'cpu': 15,
@@ -75,6 +93,10 @@ void main() {
       await tester.tap(find.text('Overview'));
       await tester.pumpAndSettle();
       expect(find.text('Registered'), findsOneWidget);
+      expect(find.text('Microsoft Store'), findsOneWidget);
+      expect(find.text('3 · 2 last 30 days'), findsOneWidget);
+      expect(find.text('Google Play'), findsOneWidget);
+      expect(find.text('Not known yet (older app)'), findsOneWidget);
     });
   }
 }

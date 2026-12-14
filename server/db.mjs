@@ -764,7 +764,9 @@ export function openDatabase(dataDir) {
   )`);
   // The app build and version each person last used on each platform (sent by the app as x-app-build and
   // x-app-version; apps from before 0.1.16 send no version), shown to Destinova's admins on profile cards.
-  for (const [column, type] of [['build', 'INTEGER'], ['version', 'TEXT']]) {
+  // store: where that app came from, as newer apps say (x-app-store): 'microsoft' (Microsoft Store), 'google' (Google
+  // Play), 'none' (the site's installer or APK); null for apps from before that don't say.
+  for (const [column, type] of [['build', 'INTEGER'], ['version', 'TEXT'], ['store', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(user_platforms)').all().some(c => c.name === column)) db.exec(`ALTER TABLE user_platforms ADD COLUMN ${column} ${type}`);
   }
   // A role kept up to date automatically: everyone in the server who uses that app ('windows', 'android', 'browser').

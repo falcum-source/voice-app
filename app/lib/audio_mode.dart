@@ -256,7 +256,7 @@ const _mic = MethodChannel('destinova/mic');
 /// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Standard: DeepFilterNet 3, 1
 /// Speed: RNNoise, 2 Test: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
 /// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
-Future<void> setAppMicCleanup(int strength, int engine) async {
+Future<void> setAppMicCleanup(int strength, int engine, {bool localOnly = false}) async {
   final windowsOrAndroid = !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.android);
   if (!isIOS && !windowsOrAndroid) return;
@@ -276,8 +276,9 @@ Future<void> setAppMicCleanup(int strength, int engine) async {
 
   if (isIOS || strength == 0) return send(null);
   final here = await noiseModelDirIfHere(engine);
+  if (_cleanup != (strength, engine)) return;
   await send(here);
-  if (here != null || engine == 1) return;
+  if (localOnly || here != null || engine == 1) return;
   // Fetched meanwhile (joining voice doesn't wait for it), then sent again if the settings haven't changed.
   unawaited(
     fetchNoiseModel(engine).then((dir) async {

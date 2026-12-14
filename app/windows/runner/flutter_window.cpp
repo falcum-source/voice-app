@@ -554,6 +554,8 @@ bool FlutterWindow::OnCreate() {
             }));
           }
           result->Success(flutter::EncodableValue(apps));
+        } else if (method == "spotifyTitle") {
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SpotifyTitle().c_str())));
         } else if (method == "installedFonts") {
           flutter::EncodableList fonts;
           for (const std::wstring& font : desktop::InstalledFonts()) {
