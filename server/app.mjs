@@ -235,6 +235,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       FROM json_each(?) g CROSS JOIN rooms r ON r.group_id = g.value
       ORDER BY r.group_id, r.position IS NULL, r.position, r.created_at, r.id`),
     voiceNames: db.prepare('SELECT id, username FROM users WHERE id IN (SELECT value FROM json_each(?))'),
+    listRoomRoles: db.prepare(`SELECT m.group_id, m.role_id, r.permissions FROM json_each(?) g
+      CROSS JOIN member_roles m ON m.group_id = g.value AND m.user_id = ?
+      LEFT JOIN roles r ON r.id = m.role_id`),
     categories: db.prepare('SELECT id, name, view_roles FROM categories WHERE group_id = ? ORDER BY position, created_at, id'),
     category: db.prepare('SELECT * FROM categories WHERE id = ?'),
     categoryCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS top FROM categories WHERE group_id = ?'),
@@ -2295,12 +2298,28 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!rows.length) return { groups: [] };
     const groups = new Map(rows.map(g => [g.id, { group: { ...g, kind: 'server' }, rooms: [], snapshot: {} }]));
     const ids = [...groups.keys()];
-    for (const room of q.listRooms.iterate(JSON.stringify(ids))) {
+    const encodedIds = JSON.stringify(ids);
+    let loadedRoles = false;
+    for (const room of q.listRooms.iterate(encodedIds)) {
       const { group, rooms, snapshot } = groups.get(room.group_id);
-      // Only a room outside a category with no role restriction is unconditionally public.
-      if ((room.view_roles == null && !room.category_id) || seesRoom(room, group, req.user.id, snapshot)) {
+      if (room.view_roles == null && !room.category_id) {
         rooms.push(voiceRoom(room.id));
+        continue;
       }
+      // Fetch the viewer's grants once, only if a room needs them. These
+      // snapshots are never reused for channel checks after the voice wait.
+      if (!loadedRoles) {
+        loadedRoles = true;
+        for (const role of q.listRoomRoles.iterate(encodedIds, req.user.id)) {
+          const entry = groups.get(role.group_id).snapshot;
+          (entry.roles ??= new Set()).add(role.role_id);
+          const permissions = permsOf(role);
+          if (permissions.includes('admin') || permissions.includes('manage_channels')) entry.manager = true;
+        }
+      }
+      snapshot.roles ??= new Set();
+      snapshot.manager ??= group.owner_id === req.user.id;
+      if (seesRoom(room, group, req.user.id, snapshot)) rooms.push(voiceRoom(room.id));
     }
     const inRooms = await liveKit.occupants(rows.flatMap(g => groups.get(g.id).rooms), { wait: LIST_VOICE_WAIT_MS });
     const previews = new Map();
@@ -5414,8 +5433,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     };
   }
 
-  app.get('/api/health', async (_req, res) => res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
-    pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false }));
+  app.get('/api/health', async (_req, res) => {
+    if (app.locals.backendId) res.set('X-Destinova-Backend', app.locals.backendId);
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
+      pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
+  });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
 
   // ---------- Privacy policy and terms of use (see legal.mjs) ----------
