@@ -869,7 +869,11 @@ class VoiceController extends ChangeNotifier {
       screenKbps = null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
       if (Desktop.available) {
-        if (_testApp) highMotionScreen = prefs.getBool('highMotionScreen') ?? true;
+        if (_testApp) {
+          highMotionScreen = prefs.getBool('highMotionScreen') ?? true;
+          gpuVideo = gpuVideoAvailable && (prefs.getBool('gpuVideo') ?? true);
+          await Desktop.gpuVideo(gpuVideo);
+        }
         sharpenScreen = prefs.getBool('screenSharpen') ?? false;
         gentleSharpen = prefs.getBool('gentleSharpen') ?? false;
         await Desktop.screenSharpen(sharpenScreen, gentle: gentleSharpen);
@@ -2308,6 +2312,22 @@ class VoiceController extends ChangeNotifier {
       kbps == null ? await prefs.remove('screenKbps') : await prefs.setInt('screenKbps', kbps);
     } catch (e) {
       debugPrint('Saving screen bitrate: $e');
+    }
+  }
+
+  static bool get gpuVideoAvailable => Desktop.available && _testApp && const bool.fromEnvironment('GPU_VIDEO');
+
+  bool gpuVideo = gpuVideoAvailable;
+
+  Future<void> setGpuVideo(bool on) async {
+    if (!gpuVideoAvailable || on == gpuVideo) return;
+    gpuVideo = on;
+    notifyListeners();
+    await Desktop.gpuVideo(on);
+    try {
+      await (await SharedPreferences.getInstance()).setBool('gpuVideo', on);
+    } catch (e) {
+      debugPrint('Saving GPU playback preference: $e');
     }
   }
 

@@ -614,6 +614,10 @@ jobs:
         if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
+      - name: Native Windows GPU video and shader tests
+        if: env.TEST_APP == 'true' && inputs.webrtc == 'webrtc-win-gpu-video'
+        shell: pwsh
+        run: ../.github/gpu-video.ps1
       # Fast games on the graphics card keep their sharpness and frame rate (see the script).
       - name: Whole game shares
         shell: pwsh
@@ -642,7 +646,19 @@ jobs:
         run: |
           native/dfn/build-apps.sh windows
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }} --dart-define=GPU_VIDEO=${{ inputs.webrtc == 'webrtc-win-gpu-video' }}
+      - name: Verify the packaged GPU bridge
+        if: env.TEST_APP == 'true' && inputs.webrtc == 'webrtc-win-gpu-video'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dump = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $dir = 'build/windows/x64/runner/Release'
+          foreach ($item in @{'libwebrtc'='destinova_gpu_views_v1'; 'flutter_webrtc_plugin'='destinova_render_device_v1'}.GetEnumerator()) {
+            $exports = & $dump /exports "$dir/$($item.Key).dll"
+            if ($LASTEXITCODE -or !($exports -match $item.Value)) { throw "Missing $($item.Value)" }
+            Write-Host "Verified $($item.Value) in $($item.Key).dll"
+          }
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
       # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
       # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.

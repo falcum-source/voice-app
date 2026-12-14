@@ -299,13 +299,18 @@ class Desktop {
     return ((got['formFactor'] as num?)?.toInt() ?? -1, got['name'] as String? ?? '');
   }
 
-  static Future<Map<String, (int, int)>> textureCounts() async {
+  static Future<void> gpuVideo(bool on) => _call('gpuVideo', {'on': on});
+
+  static Future<Map<String, (int, int, int)>> textureCounts() async {
     if (!available) return {};
     try {
       final counts = await const MethodChannel('FlutterWebRTC.Method').invokeMapMethod<String, dynamic>('destinovaTextureCounts');
       return {
         for (final entry in counts?.entries ?? const <MapEntry<String, dynamic>>[])
-          if (entry.value case [final int received, final int copied]) entry.key: (received, copied),
+          if (entry.value case [final int received, final int copied, final int native])
+            entry.key: (received, copied, native)
+          else if (entry.value case [final int received, final int copied])
+            entry.key: (received, copied, 0),
       };
     } on MissingPluginException {
       return {};

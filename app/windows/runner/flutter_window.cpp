@@ -273,6 +273,9 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("formFactor"), flutter::EncodableValue(kind.form_factor)},
               {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(kind.name.c_str()))},
           }));
+        } else if (method == "gpuVideo") {
+          SetEnvironmentVariableW(L"DESTINOVA_GPU_VIDEO", BoolArgument(args, "on") ? L"1" : nullptr);
+          result->Success();
         } else if (method == "screenSharpen") {
           // The desktop capturer in libwebrtc reads this before handing off each frame.
           const wchar_t* strength = BoolArgument(args, "gentle") ? L"2" : L"1";

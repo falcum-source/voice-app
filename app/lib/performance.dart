@@ -511,7 +511,7 @@ class PerformanceRecorder extends ChangeNotifier {
   String? _lastPath;
   final _pathReadings = <String, int>{};
   final _pings = <int>[];
-  Map<String, (int, int)> _textureCounts = {};
+  Map<String, (int, int, int)> _textureCounts = {};
   final _textureClock = Stopwatch();
   String? _lastScreenSound;
   int _screenEchoReadings = 0;
@@ -551,9 +551,11 @@ class PerformanceRecorder extends ChangeNotifier {
       if (before == null || elapsed <= 0) continue;
       final received = entry.value.$1 - before.$1;
       final copied = entry.value.$2 - before.$2;
+      final native = entry.value.$3 - before.$3;
       if (received == 0 && copied == 0) continue;
       rates.add('Video texture ${entry.key}: ${(received * 1000 / elapsed).round()} fps received, '
-          '${(copied * 1000 / elapsed).round()} fps picked up by Flutter');
+          '${(copied * 1000 / elapsed).round()} fps picked up by Flutter, '
+          '${(native * 1000 / elapsed).round()} fps GPU direct');
     }
     _textureCounts = counts;
     return rates;
@@ -1074,6 +1076,7 @@ class PerformanceRecorder extends ChangeNotifier {
       const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
           ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
           : 'codec chosen by the app',
+      if (VoiceController.gpuVideoAvailable) 'GPU video playback ${voice.gpuVideo ? "on" : "off"}',
       if (Desktop.available && isTestApp) 'higher bitrate for motion ${voice.highMotionScreen ? "on" : "off"}',
       if (Desktop.available) 'sharpening ${!voice.sharpenScreen ? "off" : voice.gentleSharpen ? "gentle" : "on"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',

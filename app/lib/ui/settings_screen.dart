@@ -614,6 +614,15 @@ class VoiceSettings extends StatelessWidget {
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
               ),
+              if (VoiceController.gpuVideoAvailable)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.monitor_rounded),
+                  title: const Text('GPU video playback'),
+                  subtitle: const Text('Keep supported video on the graphics card while watching. '
+                      'Rejoin the call after changing this. Turn off if video flickers or goes black.'),
+                  value: state.voice.gpuVideo,
+                  onChanged: state.voice.setGpuVideo,
+                ),
               if (Desktop.available && isTestApp)
                 AppSwitchTile(
                   secondary: const Icon(Icons.speed_rounded),
