@@ -125,6 +125,7 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   await say(ana, channelId, 'answer', { replyTo: cyWrote.id });
   await settle();
   assert.deepEqual(sent.map(s => s.token), [tokenFor(2)]);
+  assert.equal(sent[0].payload.aps.alert.subtitle, 'Pushers · #general');
 
   // Cy turns replies off: no more for replies, @mentions still come. Then Cy mutes the server: nothing from it.
   sent.length = 0;

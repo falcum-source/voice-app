@@ -23,6 +23,8 @@ class _WebNoiseFilter implements NoiseFilter {
   Map<String, Object> _chain;
   JSObject get _settings => {'strength': _strength, 'chain': _chain}.jsify()! as JSObject;
   MediaStreamTrackWeb? _sent;
+  int _generation = 0;
+  int _settingsVersion = 0;
 
   @override
   String get name => 'noise-filter';
@@ -32,27 +34,36 @@ class _WebNoiseFilter implements NoiseFilter {
 
   @override
   Future<void> init(AudioProcessorOptions options) async {
+    _stop();
+    final generation = _generation;
+    final version = _settingsVersion;
     final mic = options.track;
     if (mic is! MediaStreamTrackWeb) return;
     try {
       final sent = await _noise!.callMethod<JSPromise<JSObject>>('start'.toJS, mic.jsTrack, _settings).toDart;
+      // Loading the worklets may outlast a device switch or leaving the call.
+      if (generation != _generation) {
+        _noise?.callMethod('stop'.toJS, sent);
+        return;
+      }
       // An extension type over the browser's track: the same object, seen as the type the voice engine wants.
       _sent = MediaStreamTrackWeb(sent as dynamic);
+      if (version != _settingsVersion) _noise?.callMethod('set'.toJS, sent, _settings);
     } catch (e) {
       // Without it the microphone is sent as it is (with the browser's own clean-up off, so a bit noisier).
       debugPrint('Noise filter: $e');
-      _sent = null;
+      if (generation == _generation) _stop();
     }
   }
 
   @override
-  Future<void> restart(AudioProcessorOptions options) async {
-    await destroy();
-    await init(options);
-  }
+  Future<void> restart(AudioProcessorOptions options) => init(options);
 
   @override
-  Future<void> destroy() async {
+  Future<void> destroy() async => _stop();
+
+  void _stop() {
+    _generation++;
     final sent = _sent;
     _sent = null;
     if (sent != null) _noise?.callMethod('stop'.toJS, sent.jsTrack);
@@ -60,6 +71,7 @@ class _WebNoiseFilter implements NoiseFilter {
 
   @override
   void set({required int strength, required Map<String, Object> chain}) {
+    _settingsVersion++;
     _strength = strength;
     _chain = chain;
     final sent = _sent;

@@ -16,7 +16,7 @@ function setup(ownsRoom) {
   };
   const told = [];
   const watch = aloneWatch({ liveKit, ownsRoom, limitMs: 1000, now: () => t, onRemoved: (room, id) => told.push([room, id]) });
-  return { watch, inRoom, removed, told, at: ms => { t = ms; } };
+  return { liveKit, watch, inRoom, removed, told, at: ms => { t = ms; } };
 }
 
 test('alone past the limit: taken out; rooms with others and calls stay', async () => {
@@ -68,4 +68,18 @@ test('a brief visit between checks resets the idle timer', async () => {
   assert.deepEqual(removed, []);
   at(2000); await watch.check();
   assert.deepEqual(removed, [['room_a', 'u1']]);
+});
+
+test('failed removal retries next check without announcing a departure', async () => {
+  const { liveKit, watch, told, at } = setup();
+  const remove = liveKit.removeParticipant;
+  await watch.check();
+  at(1000);
+  liveKit.removeParticipant = async () => false;
+  await watch.check();
+  assert.deepEqual(told, []);
+  liveKit.removeParticipant = remove;
+  at(1100);
+  await watch.check();
+  assert.deepEqual(told, [['room_a', 'u1']]);
 });

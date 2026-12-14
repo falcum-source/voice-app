@@ -44,7 +44,7 @@ bool get showIphoneFixes => false;
 bool get onPhone =>
     defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
-const _gameAndroid = AndroidAudioSessionConfiguration(
+const gameAndroidSession = AndroidAudioSessionConfiguration(
   audioMode: AndroidAudioMode.normal,
   manageAudioFocus: false,
   streamType: AndroidAudioStreamType.music,
@@ -52,7 +52,7 @@ const _gameAndroid = AndroidAudioSessionConfiguration(
   contentType: AndroidAudioAttributesContentType.speech,
 );
 
-const _gameApple = AppleAudioSessionConfiguration(
+const gameAppleSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -67,7 +67,7 @@ const _gameApple = AppleAudioSessionConfiguration(
 // (music quality) has no microphone, so the headset goes on its call profile (HFP). That sounded poor outside Apple's
 // voice-chat mode, so it's voice chat as in other voice apps (Apple's call processing and AirPods' better call link),
 // still mixing with the game and with Apple's ducking of it kept as low as it goes.
-const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
+const gameAppleHeadsetMicSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -83,7 +83,7 @@ const _gameAppleHeadsetMic = AppleAudioSessionConfiguration(
 // other apps. Without mixing, another app starting its sound (a YouTube video on an iPad) took the sound away from the
 // call, and iOS then stopped the app in the background, so you dropped out of voice. Mixing, the other app plays on
 // (turned down by Apple's call processing, as before) and the call stays.
-const _callApple = AppleAudioSessionConfiguration(
+const callAppleSession = AppleAudioSessionConfiguration(
   category: AppleAudioCategory.playAndRecord,
   categoryOptions: {
     AppleAudioCategoryOption.mixWithOthers,
@@ -117,7 +117,7 @@ Future<void> _setGameSession() async {
     await _mic.invokeMethod('appleDucking');
     await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
     await AudioManager.instance.setAudioSessionOptions(
-      const AudioSessionOptions.communication(apple: _gameAppleHeadsetMic),
+      const AudioSessionOptions.communication(apple: gameAppleHeadsetMicSession),
     );
     await _mic.invokeMethod('appleDucking');
     return;
@@ -126,7 +126,7 @@ Future<void> _setGameSession() async {
   final apple = iphoneFix('appleVoice');
   if (apple) await _mic.invokeMethod('appleDucking');
   await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
-  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _gameApple));
+  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: gameAppleSession));
   if (apple) await _mic.invokeMethod('appleDucking');
   await _mic.invokeMethod('pickMic');
 }
@@ -145,7 +145,7 @@ Future<void> startAudioEngine({required bool gameAudio}) async {
   gameAudioAtStart = gameAudio;
   try {
     await LiveKitClient.initialize(
-      initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: _gameAndroid) : null,
+      initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: gameAndroidSession) : null,
     );
   } catch (error) {
     debugPrint('Audio engine setup failed: $error');
@@ -242,7 +242,7 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
       await _setGameSession();
     } else {
       await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
-      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: _callApple));
+      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: callAppleSession));
     }
   } catch (error) {
     debugPrint('Audio mode setup failed: $error');

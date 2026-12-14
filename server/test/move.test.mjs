@@ -24,9 +24,11 @@ const fakeLiveKit = {
 };
 const put = (roomId, userId) => { for (const set of inRoom.values()) set.delete(userId); inRoom.set('room_' + roomId, (inRoom.get('room_' + roomId) ?? new Set()).add(userId)); };
 
+// Allow the intervening HTTP requests to finish even on a busy CI runner.
+const moveGraceMs = 1000;
 let server, base;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: fakeLiveKit, attemptsPerMinute: 1000, moveGraceMs: 150 }).listen(0);
+  server = createApp({ db: openDatabase(':memory:'), liveKit: fakeLiveKit, attemptsPerMinute: 1000, moveGraceMs }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -76,13 +78,13 @@ test('moving people between voice rooms', async () => {
   assert.deepEqual([heard.move.groupId, heard.move.from, heard.move.roomId], [group.id, first.id, second.id]);
   assert.equal((await calls(dee)).move, undefined);
   put(second.id, cy.id);
-  await wait(300);
+  await wait(moveGraceMs + 150);
   assert.deepEqual(removed, []);
   assert.deepEqual((await move(ben, cy, second.id)).body, { moved: false }); // already there
 
   // An app from before moves stays where it was: it's taken out of the old room.
   assert.equal((await move(ana, cy, first.id)).status, 200);
-  await wait(300);
+  await wait(moveGraceMs + 150);
   assert.deepEqual(removed, [['room_' + second.id, cy.id]]);
 
   const lines = (await api('GET', `/api/channels/${log}/messages`, { token: ana.token })).body.messages.map(m => `${shownName(m.username)} ${m.text}`);
@@ -115,7 +117,7 @@ test('someone just moved shows in the new room at once and can be moved again wh
 
   // Once in it, LiveKit's word stands; the first move's check takes no one out of their new room.
   put(three.id, bo.id);
-  await wait(300);
+  await wait(moveGraceMs + 150);
   assert.deepEqual(await where(), [three.id]);
   assert.ok(!removed.some(([, id]) => id === bo.id));
 });

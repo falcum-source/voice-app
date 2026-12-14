@@ -8,6 +8,7 @@
 
 import AVFoundation
 import CoreImage
+import ImageIO
 import CoreMedia
 import ImageIO
 import Darwin
@@ -172,6 +173,17 @@ private extension SampleHandler {
                 Unmanaged<SampleHandler>.fromOpaque(observer).takeUnretainedValue().stop(nil)
             },
             DarwinNotification.broadcastRequestStop.rawValue as CFString, nil, .deliverImmediately)
+        #if canImport(HaishinKit)
+        guard streamOut != nil else { return }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), observer,
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let handler = Unmanaged<SampleHandler>.fromOpaque(observer).takeUnretainedValue()
+                handler.streamOut?.checkReplayRequest()
+            },
+            "com.destinovacall.app.saveReplay" as CFString, nil, .deliverImmediately)
+        #endif
     }
 
     // A cancelled share can finish before the app creates its socket. Keep retries owned
@@ -923,13 +935,295 @@ private final class ComparisonClip {
     }
 }
 
+// Use the same dimensions and timing for rendering, compression and RTMP metadata.
+struct VerticalProfile {
+    let hd: Bool
+    var width: Int { hd ? 1080 : 720 }
+    var height: Int { hd ? 1920 : 1280 }
+    var fps: Int { hd ? 60 : 30 }
+    var bitrate: Int { hd ? 12_000_000 : 6_000_000 }
+}
+
+// A live-only portrait scene has no consumer until YouTube accepts publishing.
+// Replay owns the same encoder and must keep receiving every frame offline.
+final class VerticalDemand {
+    private let lock = NSLock()
+    private var publishing = false
+    private var needsSync = false
+
+    func setPublishing(_ active: Bool) {
+        lock.lock()
+        publishing = active
+        needsSync = active
+        lock.unlock()
+    }
+
+    func shouldRender(replay: Bool) -> Bool {
+        if replay { return true }
+        lock.lock()
+        defer { lock.unlock() }
+        return publishing
+    }
+
+    // Consume only after drawing succeeds, including after a pool miss.
+    func takeSyncRequest() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let needed = needsSync
+        needsSync = false
+        return needed
+    }
+}
+
+// The second YouTube ingest has its own connection and audio muxer. A lost
+// vertical connection must never stop wide capture or either replay writer.
+private final class VerticalLive: NSObject {
+    private let connection = RTMPConnection()
+    private lazy var stream = RTMPStream(connection: connection)
+    private let queue = DispatchQueue(label: "com.destinovacall.vertical.live")
+    private let url: String
+    private let key: String
+    private let bitrate: Int
+    private var message = "Connecting vertical stream…"
+    let demand = VerticalDemand()
+    private var publishing = false {
+        didSet { demand.setPublishing(publishing) }
+    }
+    private var awaitingKeyframe = true
+    private var stopped = false
+    private var retrying = false
+    private var retries = 0
+
+    init(url: String, key: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+        self.url = url
+        self.key = key
+        self.bitrate = bitrate
+        super.init()
+        stream.externalVideo = true
+        stream.videoSettings = VideoCodecSettings(videoSize: CGSize(width: width, height: height),
+            bitRate: bitrate, profileLevel: kVTProfileLevel_H264_High_AutoLevel as String)
+        stream.frameRate = Double(fps)
+        var audio = stream.audioSettings
+        audio.bitRate = 128_000
+        stream.audioSettings = audio
+    }
+
+    func start() {
+        connection.addEventListener(.rtmpStatus, selector: #selector(status(_:)), observer: self)
+        connection.addEventListener(.ioError, selector: #selector(error(_:)), observer: self)
+        connection.connect(url)
+    }
+
+    @objc private func status(_ notification: Notification) {
+        guard let data = Event.from(notification).data as? ASObject, let code = data["code"] as? String else { return }
+        queue.async {
+            guard !self.stopped, !self.retrying else { return }
+            switch code {
+            case RTMPConnection.Code.connectSuccess.rawValue:
+                self.stream.publish(self.key)
+            case RTMPStream.Code.publishStart.rawValue:
+                self.awaitingKeyframe = true
+                self.publishing = true
+                self.message = "Vertical stream connected to YouTube"
+            case RTMPStream.Code.publishBadName.rawValue, RTMPConnection.Code.connectRejected.rawValue:
+                self.finish("YouTube rejected the vertical stream. Check the second key.")
+            case RTMPConnection.Code.connectClosed.rawValue, RTMPConnection.Code.connectFailed.rawValue,
+                 RTMPConnection.Code.connectInvalidApp.rawValue, RTMPStream.Code.connectClosed.rawValue,
+                 RTMPStream.Code.connectFailed.rawValue, RTMPStream.Code.connectRejected.rawValue:
+                self.lost()
+            default: break
+            }
+        }
+    }
+
+    @objc private func error(_ notification: Notification) {
+        queue.async { self.lost() }
+    }
+
+    private func lost() {
+        guard !stopped, !retrying else { return }
+        publishing = false
+        guard retries < 5 else { finish("Vertical stream disconnected. Wide stream continues."); return }
+        retries += 1
+        retrying = true
+        message = "Reconnecting vertical stream…"
+        stream.close()
+        connection.close()
+        queue.asyncAfter(deadline: .now() + min(8, 1 << retries)) { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.retrying = false
+            self.connection.connect(self.url)
+        }
+    }
+
+    func append(_ sample: CMSampleBuffer, video: Bool, keyframe: Bool = false) {
+        queue.async {
+            guard self.publishing else { return }
+            // RTMP starts each track at zero. Don't start audio while waiting for an IDR.
+            if self.awaitingKeyframe {
+                guard video && keyframe else { return }
+                self.awaitingKeyframe = false
+            }
+            if self.connection.broadcastQueueBytes > Int64(self.bitrate) / 4 {
+                self.lost()
+                return
+            }
+            if video { self.stream.appendEncodedVideo(sample) }
+            else { self.stream.append(sample) }
+        }
+    }
+
+    func report() -> String { queue.sync { message } }
+
+    func stop(_ reason: String) {
+        queue.sync { finish(reason) }
+    }
+
+    private func finish(_ reason: String) {
+        guard !stopped else { return }
+        stopped = true
+        publishing = false
+        message = reason
+        connection.removeEventListener(.rtmpStatus, selector: #selector(status(_:)), observer: self)
+        connection.removeEventListener(.ioError, selector: #selector(error(_:)), observer: self)
+        stream.close()
+        connection.close()
+    }
+}
+
+// The compression callback can outlive the last submitted frame.
+private final class VerticalOutput {
+    let buffer: ReplayBuffer?
+    let live: VerticalLive?
+
+    private let statsLock = NSLock()
+    private var encoded = 0
+    private var dropped = 0
+
+    func count(encoded success: Bool) {
+        statsLock.lock()
+        if success { encoded += 1 } else { dropped += 1 }
+        statsLock.unlock()
+    }
+
+    func takeCounts() -> (frames: Int, dropped: Int) {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        let result = (encoded, dropped)
+        encoded = 0
+        dropped = 0
+        return result
+    }
+
+    init(buffer: ReplayBuffer?, live: VerticalLive?) {
+        self.buffer = buffer
+        self.live = live
+    }
+
+    func failed() {
+        buffer?.encoderFailed()
+        live?.stop("Vertical encoder unavailable. Try 720p30.")
+    }
+}
+
+// A second scene needs its own encoder. Only compressed frames enter the replay
+// ring. Keep at most three portrait pixel buffers in flight and never queue raw
+// screen samples behind the live broadcast.
+private final class VerticalReplay {
+    let picture: StreamPicture
+    let output: VerticalOutput
+    private let profile: VerticalProfile
+    private let lock = NSLock()
+    private var session: VTCompressionSession?
+
+    init(picture: StreamPicture, buffer: ReplayBuffer?, url: String, key: String?, profile: VerticalProfile) {
+        self.profile = profile
+        self.picture = picture
+        let live: VerticalLive?
+        if let key {
+            live = VerticalLive(url: url, key: key, width: profile.width, height: profile.height,
+                                fps: profile.fps, bitrate: profile.bitrate)
+        } else { live = nil }
+        output = VerticalOutput(buffer: buffer, live: live)
+    }
+
+    func start() {
+        var encoder: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault, width: Int32(profile.width), height: Int32(profile.height), codecType: kCMVideoCodecType_H264,
+            encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
+            outputCallback: { context, _, status, _, sample in
+                guard let context else { return }
+                let output = Unmanaged<VerticalOutput>.fromOpaque(context).takeUnretainedValue()
+                guard status == noErr else { output.failed(); return }
+                guard let sample, CMSampleBufferDataIsReady(sample) else { output.count(encoded: false); return }
+                output.count(encoded: true)
+                let attachments = sample.sampleAttachments
+                let key = attachments.isEmpty || attachments[0][.notSync] == nil
+                output.buffer?.append(sample, video: true, key: key)
+                output.live?.append(sample, video: true, keyframe: key)
+            }, refcon: Unmanaged.passUnretained(output).toOpaque(), compressionSessionOut: &encoder)
+        guard status == noErr, let encoder else { output.failed(); return }
+        let options: [String: Any] = [
+            kVTCompressionPropertyKey_RealTime as String: true,
+            kVTCompressionPropertyKey_AllowFrameReordering as String: false,
+            kVTCompressionPropertyKey_AverageBitRate as String: profile.bitrate,
+            kVTCompressionPropertyKey_ExpectedFrameRate as String: profile.fps,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval as String: profile.fps * 2,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as String: 2
+        ]
+        guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr,
+              VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
+            VTCompressionSessionInvalidate(encoder)
+            output.failed()
+            return
+        }
+        session = encoder
+        output.live?.start()
+    }
+
+    func append(_ sample: inout ScreenFrame) {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        guard let session else { return }
+        let render = output.live?.demand.shouldRender(replay: output.buffer != nil) ?? (output.buffer != nil)
+        guard let frame = picture.draw(&sample, fps: profile.fps, render: render) else { return }
+        // Keep the replay's existing keyframe cadence when the stream shares it.
+        let sync = output.buffer?.takeKeyframeRequest() ?? output.live?.demand.takeSyncRequest() ?? false
+        let properties = sync
+            ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: frame.pixels,
+            presentationTimeStamp: frame.timestamp, duration: frame.duration, frameProperties: properties, sourceFrameRefcon: nil, infoFlagsOut: nil)
+        if status != noErr {
+            VTCompressionSessionInvalidate(session)
+            self.session = nil
+            output.failed()
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let session {
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(session)
+            self.session = nil
+        }
+        output.live?.stop("Vertical stream stopped")
+    }
+
+    deinit {
+        if let session { VTCompressionSessionInvalidate(session) }
+    }
+}
+
 /// Streaming the screen to Twitch, YouTube or another RTMP server, straight from this extension with HaishinKit
 /// (lib/stream_out.dart). The app "arms" it just before it opens the Start Broadcast sheet: it writes where to stream
 /// to into `stream_out.json` in the shared app group; a broadcast started within two minutes of that is a stream,
 /// any other is a screen shared in a call. What the stream is doing goes back in `stream_out_status.json`, which the
 /// app reads.
 ///
-/// Picture: the screen, turned the way the phone is held, filled into 16:9 with the overlay on top (StreamPicture
+/// Picture: the screen, turned the way the phone is held, fitted to the scene with the overlay on top (StreamPicture
 /// below). Sound: what the phone plays, with your voice mixed in (StreamVoice below).
 final class StreamOut: NSObject {
     private let url: String
@@ -947,6 +1241,11 @@ final class StreamOut: NSObject {
     private var sceneTimer: DispatchSourceTimer?
     private let levelsFile: URL
     private let statsFile: URL
+    private let statsClock: DateFormatter = {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        return clock
+    }()
     private var statsLines = 0
     private var statsTime = CACurrentMediaTime()
     private var uploaded: Int64 = 0
@@ -955,8 +1254,14 @@ final class StreamOut: NSObject {
     private var levelsChanged: Date?
     private let voice: StreamVoice
     private let picture: StreamPicture
+    private var cameras: [StreamCamera]
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+    deinit { pressure.cancel() }
     private let clip: ComparisonClip?
     private let replay: ReplayBuffer?
+
+    func checkReplayRequest() { replay?.checkRequest() }
+    private let vertical: VerticalReplay?
     private let local: Bool
 
     private let connection = RTMPConnection()
@@ -994,6 +1299,7 @@ final class StreamOut: NSObject {
             return (container.appendingPathComponent(file),
                     CGRect(x: rect[0].doubleValue, y: rect[1].doubleValue, width: rect[2].doubleValue, height: rect[3].doubleValue))
         }
+        var cameras = CameraInset.Registry()
         return StreamOut(
             url: url, name: name, place: map["where"] as? String ?? "the stream",
             width: width, height: height, fps: number("fps", 30) == 60 ? 60 : 30,
@@ -1005,18 +1311,33 @@ final class StreamOut: NSObject {
                                    fit: map["fit"] as? String ?? "stretch",
                                    overlay: layer("overlay"), badge: layer("badge"),
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
-                                       StreamAlerts(config: $0, picture: (map["alertImage"] as? String).map { container.appendingPathComponent($0) },
-                                                    width: width, height: height)
+                                       StreamAlerts(config: $0, container: container, width: width, height: height)
                                    },
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
-                                       StreamCamera(config: $0, streamHeight: CGFloat(height))
-                                   }),
+                                       CameraInset(config: $0, canvas: CGSize(width: width, height: height), registry: &cameras)
+                                   }, bufferLimit: map["limitCaptureBuffers"] as? Bool == true ? 4 : 8),
+            vertical: {
+                let key = !local && url == "rtmps://a.rtmps.youtube.com:443/live2" ? map["verticalKey"] as? String : nil
+                guard replay?.portrait != nil || key != nil else { return nil }
+                let profile = VerticalProfile(hd: map["vertical1080"] as? Bool == true)
+                let scene = StreamPicture(width: profile.width, height: profile.height, motionFilter: false,
+                    fit: map["verticalFit"] as? String ?? "bars",
+                    overlay: layer("verticalOverlay"), badge: layer("verticalBadge"), alerts: nil,
+                    cameras: (map["verticalCameras"] as? [[String: Any]] ?? []).compactMap {
+                        CameraInset(config: $0, canvas: CGSize(width: profile.width, height: profile.height), registry: &cameras)
+                    }, bufferLimit: 3)
+                return VerticalReplay(picture: scene, buffer: replay?.portrait, url: url, key: key, profile: profile)
+            }(),
             replay: replay, local: local, recordClip: map["recordClip"] as? Bool == true, container: container)
     }
 
     private init(url: String, name: String, place: String, width: Int, height: Int, fps: Int, bitrate: Int, mic: Bool, clean: Bool, hevc: Bool,
-                 picture: StreamPicture, replay: ReplayBuffer?, local: Bool, recordClip: Bool, container: URL) {
+                 picture: StreamPicture, vertical: VerticalReplay?, replay: ReplayBuffer?, local: Bool, recordClip: Bool, container: URL) {
         self.replay = replay
+        self.vertical = vertical
+        var seen = Set<ObjectIdentifier>()
+        let insets = picture.cameras + (vertical?.picture.cameras ?? [])
+        cameras = insets.map(\.source).filter { seen.insert(ObjectIdentifier($0)).inserted }
         self.local = local
         clip = recordClip ? ComparisonClip(container: container) : nil
         self.picture = picture
@@ -1035,6 +1356,15 @@ final class StreamOut: NSObject {
         statsFile = container.appendingPathComponent("stream_stats.txt")
         voice = StreamVoice(path: container.appendingPathComponent("stream_voice").path, wanted: mic, clean: clean)
         super.init()
+        picture.onTrim = { [weak self] in
+            self?.vertical?.picture.flushPool()
+            self?.picture.clearCameraLayers()
+            self?.vertical?.picture.clearCameraLayers()
+        }
+        pressure.setEventHandler { [weak self] in
+            self?.picture.requestTrim()
+        }
+        pressure.resume()
     }
 
     /// Whether this device has a hardware HEVC encoder for that size.
@@ -1080,15 +1410,16 @@ final class StreamOut: NSObject {
         connection.addEventListener(.ioError, selector: #selector(onError(_:)), observer: self)
         clip?.begin()
         replay?.begin()
+        vertical?.start()
         if replay != nil || clip != nil {
             BroadcastMeter.shared.setVideoTap { [weak self] sample, keyframe in
                 self?.replay?.append(sample, video: true, key: keyframe)
                 self?.clip?.enqueue(sample, keyframe: keyframe)
             }
         }
-        picture.prepareBadge()
+        picture.prepareBadge(fallback: vertical?.picture)
         picture.alerts?.start()
-        picture.cameras.forEach { $0.start() }
+        cameras.forEach { $0.start() }
         let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
             + "\(StreamPicture.sharpScaling ? "sharp" : "plain") scaling, motion filter \(picture.motionFilter ? "on" : "off"), Rec. 709 video range, microphone noise removal \(voiceClean ? "on" : "off"), "
             + "\(ProcessInfo.processInfo.processorCount) cores, \(ProcessInfo.processInfo.physicalMemory >> 30) GB"
@@ -1128,7 +1459,16 @@ final class StreamOut: NSObject {
               let map = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
         else { return }
         sceneChanged = changed
-        picture.applyScene(map)
+        let before = cameras
+        var registry = CameraInset.Registry()
+        for inset in picture.cameras + (vertical?.picture.cameras ?? []) {
+            registry.sources[inset.id] = inset.source
+        }
+        picture.applyScene(map, registry: &registry)
+        var seen = Set<ObjectIdentifier>()
+        cameras = (picture.cameras + (vertical?.picture.cameras ?? [])).map(\.source).filter { seen.insert(ObjectIdentifier($0)).inserted }
+        for source in before where !seen.contains(ObjectIdentifier(source)) { source.stop() }
+        for source in cameras where !before.contains(where: { $0 === source }) { source.start() }
     }
 
     /// Stopped by the person (the app's button, or iOS's own).
@@ -1138,6 +1478,7 @@ final class StreamOut: NSObject {
             stopped = true
             state = "off"
             BroadcastMeter.shared.setVideoTap(nil)
+            vertical?.stop()
             replay?.stop()
             clip?.stop()
             write()
@@ -1149,10 +1490,13 @@ final class StreamOut: NSObject {
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         switch type {
         case .video:
-            if let drawn = picture.draw(sampleBuffer, fps: fps) { stream.append(drawn) }
+            var frame = ScreenFrame(sampleBuffer)
+            if let drawn = picture.drawSample(&frame, fps: fps) { stream.append(drawn) }
+            vertical?.append(&frame)
         case .audioApp:
-            let mixed = voice.mixed(into: sampleBuffer) ?? sampleBuffer
+            let mixed = voice.mixed(into: sampleBuffer, alert: picture.alerts?.sound) ?? sampleBuffer
             replay?.append(mixed, video: false)
+            vertical?.output.live?.append(mixed, video: false)
             if !local { stream.append(mixed) }
         case .audioMic:
             voice.microphone(sampleBuffer)
@@ -1166,7 +1510,7 @@ final class StreamOut: NSObject {
         sceneTimer = nil
         try? FileManager.default.removeItem(at: sceneFile)
         picture.alerts?.stop()
-        picture.cameras.forEach { $0.stop() }
+        cameras.forEach { $0.stop() }
         timer?.cancel()
         timer = nil
         connection.removeEventListener(.rtmpStatus, selector: #selector(onStatus(_:)), observer: self)
@@ -1218,6 +1562,7 @@ final class StreamOut: NSObject {
             stopped = true
             state = "off"
             BroadcastMeter.shared.setVideoTap(nil)
+            vertical?.stop()
             replay?.stop()
             clip?.stop()
             write(error: message)
@@ -1252,9 +1597,7 @@ final class StreamOut: NSObject {
     /// time to draw them, encoder and socket activity, memory and heat. Started fresh with
     /// each stream. Compact older samples periodically to bound file size.
     private func writeStats(header: String? = nil) {
-        let clock = DateFormatter()
-        clock.dateFormat = "HH:mm:ss"
-        let time = clock.string(from: Date())
+        let time = statsClock.string(from: Date())
         if let header = header {
             try? "Stream started \(time): \(header)\n".write(to: statsFile, atomically: true, encoding: .utf8)
             statsLines = 0
@@ -1288,16 +1631,26 @@ final class StreamOut: NSObject {
         case .critical: heat = "too hot"
         @unknown default: heat = "?"
         }
-        let incident = (!local && state != "live") || queued >= Int64(bitrate) / 8 || s.drawWorst > 2000 / Double(fps)
+        var verticalDetails = ""
+        var verticalIssue = false
+        if let vertical {
+            let draw = vertical.picture.takeStats()
+            let counts = vertical.output.takeCounts()
+            verticalIssue = draw.issue || counts.dropped > 0
+            verticalDetails = String(format: " | vertical drawn %.1f fps, encoded %.1f fps, dropped %d, draw %.1f ms avg, %.1f ms peak",
+                Double(draw.framesOut) / seconds, Double(counts.frames) / seconds, counts.dropped, draw.drawAverage, draw.drawWorst)
+                + " | " + draw.cadence
+        }
+        let incident = verticalIssue || (!local && state != "live") || queued >= Int64(bitrate) / 8 || s.drawWorst > 2000 / Double(fps)
             || s.issue || encoder.issue || heat == "hot" || heat == "too hot"
         let line = String(format: "%@ | %@ | in %.1f fps | drawn %.1f fps | %@ | draw %.1f ms, worst %.1f | RTMP %.1f Mbit/s, socket %.1f Mbit/s, queued %.0f KB | memory %.0f MB | heat %@",
                           time, state, Double(s.framesIn) / seconds, Double(s.framesOut) / seconds, encoder.text,
                           s.drawAverage, s.drawWorst, Double(stream.info.currentBytesPerSecond) * 8 / 1e6,
                           upload, Double(queued) / 1024, StreamOut.memoryMB(), heat)
-            + " | " + s.cadence + (incident ? " | incident" : "") + (stalled ? " (upload stalled)" : "") + "\n"
+            + " | " + s.cadence + verticalDetails + (incident ? " | incident" : "") + (stalled ? " (upload stalled)" : "") + "\n"
         var cameraText = ""
-        for (i, camera) in picture.cameras.enumerated() {
-            cameraText += " | camera\(picture.cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report(seconds: seconds))"
+        for (i, camera) in cameras.enumerated() {
+            cameraText += " | camera\(cameras.count > 1 ? " \(i + 1)" : ""): \(camera.report(seconds: seconds))"
         }
         let full = cameraText.isEmpty ? line : String(line.dropLast()) + cameraText + "\n"
         if statsLines >= 1800, let text = try? String(contentsOf: statsFile, encoding: .utf8) {
@@ -1329,6 +1682,7 @@ final class StreamOut: NSObject {
         if state == "live" { map["bitrate"] = Int(stream.info.currentBytesPerSecond) * 8 }
         if let clip { map["clip"] = clip.status }
         if let replay { map["replay"] = replay.status() }
+        if let live = vertical?.output.live { map["verticalStatus"] = live.report() }
         if let error = error { map["error"] = error }
         if let data = try? JSONSerialization.data(withJSONObject: map) {
             try? data.write(to: statusFile, options: .atomic)
@@ -1336,8 +1690,37 @@ final class StreamOut: NSObject {
     }
 }
 
+// ReplayKit hands the same frame to both scenes. Resolve orientation once, only
+// after at least one scene accepts the timestamp and obtains an output buffer.
+struct ScreenFrame {
+    let sample: CMSampleBuffer
+    let time: Double
+    init(_ sample: CMSampleBuffer) {
+        self.sample = sample
+        time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+    }
+
+    private var oriented: CIImage?
+    mutating func image(_ source: CVPixelBuffer) -> CIImage {
+        if let oriented { return oriented }
+        var image = CIImage(cvPixelBuffer: source)
+        if let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
+           let orientation = CGImagePropertyOrientation(rawValue: raw.uint32Value), orientation != .up {
+            image = image.oriented(orientation)
+        }
+        oriented = image
+        return image
+    }
+}
+
+struct SceneFrame {
+    let pixels: CVPixelBuffer
+    let timestamp: CMTime
+    let duration: CMTime
+}
+
 /// The stream's picture, drawn for each frame of the screen: turned the way the phone is held, filled into the
-/// stream's size (16:9) as chosen in the app (stretched, cropped or with black bars), with the overlay the app drew
+/// scene's size as chosen in the app (stretched, cropped or with black bars), with the overlay the app drew
 /// (its pictures and text, stream_overlay.png in the app group) on top, and "Powered by Destinova" (stream_badge.png)
 /// for 12 seconds every five minutes, from 30 seconds in. Drawn on the graphics chip with Core Image,
 /// into the 4:2:0 frames the encoder takes, to limit the extension’s memory usage.
@@ -1357,33 +1740,34 @@ final class StreamPicture {
     private let badge: CIImage?
     let alerts: StreamAlerts?
     /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
-    private(set) var cameras: [StreamCamera]
+    private(set) var cameras: [CameraInset]
     private var firstFrame: Double?
     private let black: CIImage
     // Convert tagged inputs (including P3 screens) to SDR Rec. 709 before the NV12 conversion.
     static let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
-    private let context: CIContext = {
+    private static let sharedContext: CIContext = {
         let options: [CIContextOption: Any] = [.workingColorSpace: StreamPicture.colorSpace,
             .outputColorSpace: StreamPicture.colorSpace, .cacheIntermediates: false, .workingFormat: CIFormat.RGBA8.rawValue]
         if let device = MTLCreateSystemDefaultDevice() { return CIContext(mtlDevice: device, options: options) }
         return CIContext(options: options)
     }()
-    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+    private var context: CIContext { Self.sharedContext }
+    // Only the primary scene clears the shared context, before either draw.
+    var onTrim: (() -> Void)?
     private var trimRequested = false
     private var pressureEvents = 0
-
-    deinit { pressure.cancel() }
 
     private var pool: CVPixelBufferPool?
     private var covers = false
     // At most this many frames waiting in the encoder: when it falls behind, a frame is skipped instead of memory
     // growing (iOS closes the extension when it uses too much).
-    private static let poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 8] as CFDictionary
+    private let poolLimit: CFDictionary
     private var format: CMVideoFormatDescription?
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
     init(width: Int, height: Int, motionFilter: Bool, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
-         cameras: [StreamCamera] = []) {
+         cameras: [CameraInset] = [], bufferLimit: Int = 8) {
+        poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: bufferLimit] as CFDictionary
         size = CGSize(width: width, height: height)
         self.alerts = alerts
         self.cameras = cameras
@@ -1402,18 +1786,28 @@ final class StreamPicture {
         CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
         // The screen fills the whole picture (stretched or cropped): no black behind it to draw.
         covers = fit != "bars"
-        pressure.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.statsLock.lock()
-            self.trimRequested = true
-            self.pressureEvents += 1
-            self.statsLock.unlock()
-        }
-        pressure.resume()
+    }
+
+    func requestTrim() {
+        statsLock.lock()
+        trimRequested = true
+        pressureEvents += 1
+        statsLock.unlock()
+    }
+
+    func flushPool() {
+        if let pool { CVPixelBufferPoolFlush(pool, .excessBuffers) }
     }
 
     // Called on the stream queue, like camera stats and shutdown. ReplayKit draws on another thread.
-    func applyScene(_ map: [String: Any]) {
+    func clearCameraLayers() {
+        sceneLock.lock()
+        let current = cameras
+        sceneLock.unlock()
+        current.forEach { $0.resize.clearLayer() }
+    }
+
+    func applyScene(_ map: [String: Any], registry: inout CameraInset.Registry) {
         var next: CIImage?
         if let png = map["overlay"] as? Data {
             guard let r = map["overlayRect"] as? [NSNumber], r.count == 4,
@@ -1421,22 +1815,13 @@ final class StreamPicture {
             next = Self.place(image, rect: CGRect(x: r[0].doubleValue, y: r[1].doubleValue,
                                                   width: r[2].doubleValue, height: r[3].doubleValue), height: size.height)
         }
-        var previous = cameras
-        var added = [StreamCamera]()
-        let updated = (map["cameras"] as? [[String: Any]] ?? []).compactMap { config -> StreamCamera? in
-            if let index = previous.firstIndex(where: { $0.config.isEqual(to: config) }) {
-                return previous.remove(at: index)
-            }
-            guard let camera = StreamCamera(config: config, streamHeight: size.height) else { return nil }
-            added.append(camera)
-            return camera
+        let updated = (map["cameras"] as? [[String: Any]] ?? []).compactMap {
+            CameraInset(config: $0, canvas: size, registry: &registry)
         }
         sceneLock.lock()
         overlay = next
         cameras = updated
         sceneLock.unlock()
-        previous.forEach { $0.stop() }
-        added.forEach { $0.start() }
     }
 
     /// A picture the app drew, put in its place ([layer]: the file, and where it goes in pixels from the top left).
@@ -1465,8 +1850,8 @@ final class StreamPicture {
     private static let badgeLength = 12.0
 
     // Warm up the fade and sweep kernels on the small badge, before the first live frame.
-    func prepareBadge() {
-        guard let badge else { return }
+    func prepareBadge(fallback: StreamPicture?) {
+        guard let badge = badge ?? fallback?.badge else { return }
         autoreleasepool {
             for t in [0.35, 1.3] {
                 let image = badgeFrame(badge, at: t)
@@ -1565,21 +1950,26 @@ final class StreamPicture {
         return (framesIn, framesOut, framesOut > 0 ? drawTotal / Double(framesOut) : 0, drawWorst, details, issue)
     }
 
-    func draw(_ sample: CMSampleBuffer, fps: Int) -> CMSampleBuffer? {
+    func draw(_ sample: inout ScreenFrame, fps: Int, render: Bool = true) -> SceneFrame? {
         let began = CACurrentMediaTime()
         statsLock.lock()
         framesIn += 1
-        let timestamp = cadence.accept(CMSampleBufferGetPresentationTimeStamp(sample).seconds, fps: fps)
+        let timestamp = cadence.accept(sample.time, fps: fps)
         let trim = trimRequested
         if timestamp != nil { trimRequested = false }
         statsLock.unlock()
         guard let timestamp = timestamp else { return nil }
-        if trim {
-            if let pool { CVPixelBufferPoolFlush(pool, .excessBuffers) }
-            context.clearCaches()
-            cameras.forEach { $0.clearLayer() }
+        // Keep cadence and badge timing on the capture clock during reconnects.
+        if !render {
+            if firstFrame == nil { firstFrame = sample.time }
+            return nil
         }
-        let made = autoreleasepool { drawFrame(sample, timestamp: timestamp, fps: fps) }
+        if trim {
+            flushPool()
+            context.clearCaches()
+            onTrim?()
+        }
+        let made = autoreleasepool { drawFrame(&sample, timestamp: timestamp, fps: fps) }
         if made == nil {
             statsLock.lock()
             cadence.drawFailures += 1
@@ -1603,8 +1993,11 @@ final class StreamPicture {
     // Lanczos scaling (sharper) where the graphics chip has room for it at 60 fps; plain scaling on older devices.
     static let sharpScaling = ProcessInfo.processInfo.physicalMemory >= 6 << 30
 
-    private func drawFrame(_ sample: CMSampleBuffer, timestamp: Double, fps: Int) -> CMSampleBuffer? {
-        guard let source = CMSampleBufferGetImageBuffer(sample), let pool = pool else { return nil }
+    private func drawFrame(_ sample: inout ScreenFrame, timestamp: Double, fps: Int) -> SceneFrame? {
+        guard let source = CMSampleBufferGetImageBuffer(sample.sample), let pool else { return nil }
+        var made: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, poolLimit, &made) == kCVReturnSuccess,
+              let out = made else { return nil }
         let wallTime = CACurrentMediaTime()
         if wallTime >= nextHeatCheck {
             nextHeatCheck = wallTime + 1
@@ -1616,12 +2009,7 @@ final class StreamPicture {
         // Locking the source for CPU reads can block on the GPU. Skip it when the
         // motion filter cannot be applied, including during thermal recovery.
         if motionFilter && !light { sampleMotion(source) }
-        var image = CIImage(cvPixelBuffer: source)
-        // How the phone is held (iOS 16 and newer say it).
-        if let raw = CMGetAttachment(sample, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
-           let orientation = CGImagePropertyOrientation(rawValue: raw.uint32Value), orientation != .up {
-            image = image.oriented(orientation)
-        }
+        var image = sample.image(source)
         let e = image.extent
         guard e.width > 0, e.height > 0 else { return nil }
         var sx = size.width / e.width, sy = size.height / e.height
@@ -1633,9 +2021,12 @@ final class StreamPicture {
         let w = e.width * sx, h = e.height * sy
         // Lanczos: sharper than the usual scaling, above all when a smaller screen is sent at 1440p.
         image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-        statsLock.lock()
-        let smooth = motionFilter && motion.moving
-        statsLock.unlock()
+        var smooth = false
+        if motionFilter {
+            statsLock.lock()
+            smooth = motion.moving
+            statsLock.unlock()
+        }
         if smooth || light {
             // Avoid amplifying fine moving textures with Lanczos. Spend fewer bits
             // on shimmer so the encoder can preserve larger shapes and edges.
@@ -1670,32 +2061,166 @@ final class StreamPicture {
             if let live = camera.layer(context: context) { picture = live.composited(over: picture) }
         }
         if let overlay = currentOverlay { picture = overlay.composited(over: picture) }
-        let now = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let now = sample.time
         if now.isFinite, firstFrame == nil { firstFrame = now }
         let elapsed = now.isFinite ? now - (firstFrame ?? now) : 0
         if let badge = badge, let t = StreamPicture.badgeTime(at: elapsed) {
             let layer = t >= 1.8 && t <= StreamPicture.badgeLength - 0.6 ? badge : badgeFrame(badge, at: t)
             picture = layer.composited(over: picture)
         }
+        if let chat = alerts?.chatLayer(at: elapsed) { picture = chat.composited(over: picture) }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
-        var made: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, StreamPicture.poolLimit, &made) == kCVReturnSuccess,
-              let out = made else { return nil }
         CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         context.render(picture, to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: StreamPicture.colorSpace)
+        return SceneFrame(pixels: out, timestamp: CMTime(seconds: timestamp, preferredTimescale: 60000),
+                          duration: CMTime(value: 1, timescale: CMTimeScale(fps)))
+    }
+
+    // Only the HaishinKit input needs a sample wrapper. The vertical encoder takes NV12 directly.
+    func drawSample(_ sample: inout ScreenFrame, fps: Int) -> CMSampleBuffer? {
+        guard let frame = draw(&sample, fps: fps) else { return nil }
+        let out = frame.pixels
         if format == nil {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: out, formatDescriptionOut: &format)
         }
         guard let format = format else { return nil }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
-                                        presentationTimeStamp: CMTime(seconds: timestamp, preferredTimescale: 60000),
+        var timing = CMSampleTimingInfo(duration: frame.duration, presentationTimeStamp: frame.timestamp,
                                         decodeTimeStamp: .invalid)
         var result: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: out, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result)
         return result
+    }
+}
+
+// The registry lives only while constructing the two scenes. Decode once per
+// source and resize once per exact pixel size, regardless of placement.
+final class CameraInset {
+    struct SourceID: Hashable {
+        let view: String
+        let password: String
+    }
+
+    struct ResizeID: Hashable {
+        let source: SourceID
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    struct Registry {
+        var sources = [SourceID: StreamCamera]()
+        var resizes = [ResizeID: CameraResize]()
+    }
+
+    let id: SourceID
+    let source: StreamCamera
+    let resize: CameraResize
+    private let offset: CGAffineTransform
+
+    init?(config: [String: Any], canvas: CGSize, registry: inout Registry) {
+        guard let view = config["view"] as? String, !view.isEmpty,
+              let r = config["rect"] as? [NSNumber], r.count == 4 else { return nil }
+        let rect = CGRect(x: r[0].doubleValue, y: r[1].doubleValue,
+                          width: r[2].doubleValue, height: r[3].doubleValue)
+        guard rect.size.width > 0, rect.size.height > 0,
+              !rect.intersection(CGRect(origin: .zero, size: canvas)).isEmpty else { return nil }
+        id = SourceID(view: view, password: config["password"] as? String ?? "")
+        source = registry.sources[id] ?? StreamCamera(view: view, password: id.password)
+        registry.sources[id] = source
+        let key = ResizeID(source: id, width: rect.width, height: rect.height)
+        resize = registry.resizes[key] ?? CameraResize(size: rect.size)
+        registry.resizes[key] = resize
+        offset = CGAffineTransform(translationX: rect.minX, y: canvas.height - rect.maxY)
+    }
+
+    func layer(context: CIContext) -> CIImage? {
+        resize.layer(source: source, context: context)?.transformed(by: offset)
+    }
+}
+
+final class CameraResize {
+    private let rect: CGRect
+    private let frameLock = NSLock()
+
+    init(size: CGSize) { rect = CGRect(origin: .zero, size: size) }
+
+    private let resizeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.inset", qos: .userInitiated)
+    private static let insetLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 3] as CFDictionary
+    private var insetPool: CVPixelBufferPool?
+    private var resizing = false
+    private var trimGeneration: UInt64 = 0
+    private var cachedGeneration: UInt64 = 0
+    private var cachedLayer: CIImage?
+
+    func clearLayer() {
+        frameLock.lock()
+        trimGeneration &+= 1
+        cachedLayer = nil
+        frameLock.unlock()
+        resizeQueue.async { [weak self] in self?.insetPool = nil }
+    }
+
+    /// The newest frame, filling the camera's box. Nil before the first one.
+    func layer(source: StreamCamera, context: CIContext) -> CIImage? {
+        let (image, version) = source.snapshot()
+        frameLock.lock()
+        let ready = cachedLayer
+        let reuse = resizing || (cachedGeneration == version && ready != nil)
+        frameLock.unlock()
+        guard let image else { return nil }
+        if reuse, let ready { return ready }
+        let e = image.extent
+        guard e.width > 0, e.height > 0 else { return nil }
+        let scale = max(rect.width / e.width, rect.height / e.height)
+        let w = e.width * scale, h = e.height * scale
+        let local = rect
+        let scaled = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: scale < 0.75)
+            .transformed(by: CGAffineTransform(translationX: (rect.width - w) / 2, y: (rect.height - h) / 2))
+            .cropped(to: local)
+        // A single outstanding resize, never a queue of decoded camera frames.
+        // Keep displaying the last completed inset while the next one is prepared.
+        guard !reuse, scale < 1, rect.width * rect.height <= 960 * 540 else {
+            return scaled
+        }
+        frameLock.lock()
+        resizing = true
+        let generation = trimGeneration
+        frameLock.unlock()
+        resizeQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.frameLock.lock()
+                self.resizing = false
+                self.frameLock.unlock()
+            }
+            if self.insetPool == nil {
+                let attrs: [String: Any] = [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(local.width),
+                    kCVPixelBufferHeightKey as String: Int(local.height)
+                ]
+                CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &self.insetPool)
+            }
+            var buffer: CVPixelBuffer?
+            guard let pool = self.insetPool,
+                  CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, Self.insetLimit, &buffer) == kCVReturnSuccess,
+                  let inset = buffer else { return }
+            context.render(scaled, to: inset, bounds: local, colorSpace: StreamPicture.colorSpace)
+            let layer = CIImage(cvPixelBuffer: inset, options: [.colorSpace: StreamPicture.colorSpace])
+            self.frameLock.lock()
+            // A GPU job submitted before a memory warning must not refill the cache.
+            if self.trimGeneration == generation {
+                self.cachedLayer = layer
+                self.cachedGeneration = version
+            }
+            self.frameLock.unlock()
+        }
+        return ready ?? scaled
     }
 }
 
@@ -1714,10 +2239,8 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
     }()
 
-    let config: NSDictionary
     private let streamID: String
     private let phrase: String? // password + salt, for the encrypted messages
-    private let rect: CGRect // in Core Image's coordinates (from the bottom left)
     private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.camera")
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
@@ -1739,24 +2262,13 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     private let frameLock = NSLock()
     private var latest: CIImage?
     private var generation: UInt64 = 0
-    private let resizeQueue = DispatchQueue(label: "com.destinovacall.app.broadcast.inset", qos: .userInitiated)
-    private var insetPool: CVPixelBufferPool?
-    private var resizing = false
-    private var cachedGeneration: UInt64 = 0
-    private var cachedLayer: CIImage?
-
-    func clearLayer() {
+    func snapshot() -> (CIImage?, UInt64) {
         frameLock.lock()
-        cachedLayer = nil
-        frameLock.unlock()
-        resizeQueue.async { [weak self] in self?.insetPool = nil }
+        defer { frameLock.unlock() }
+        return (latest, generation)
     }
 
-    init?(config: [String: Any], streamHeight: CGFloat) {
-        guard let view = config["view"] as? String, !view.isEmpty,
-              let r = config["rect"] as? [NSNumber], r.count == 4, r[2].doubleValue > 0, r[3].doubleValue > 0 else { return nil }
-        self.config = config as NSDictionary
-        let password = config["password"] as? String ?? ""
+    init(view: String, password: String) {
         let salt = "vdo.ninja"
         if password.isEmpty {
             streamID = view
@@ -1767,8 +2279,6 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
             streamID = view + hash.prefix(6)
             phrase = password + salt
         }
-        rect = CGRect(x: r[0].doubleValue, y: Double(streamHeight) - r[1].doubleValue - r[3].doubleValue,
-                      width: r[2].doubleValue, height: r[3].doubleValue)
         super.init()
     }
 
@@ -1798,66 +2308,6 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
         frameLock.lock()
         latest = nil
         frameLock.unlock()
-    }
-
-    /// The newest frame, filling the camera's box. Nil before the first one.
-    func layer(context: CIContext) -> CIImage? {
-        frameLock.lock()
-        let image = latest
-        let version = generation
-        let ready = cachedLayer
-        let reuse = resizing || (cachedGeneration == version && ready != nil)
-        frameLock.unlock()
-        guard let image else { return nil }
-        if reuse { return ready }
-        let e = image.extent
-        guard e.width > 0, e.height > 0 else { return nil }
-        let scale = max(rect.width / e.width, rect.height / e.height)
-        let w = e.width * scale, h = e.height * scale
-        let local = CGRect(origin: .zero, size: rect.size)
-        let offset = CGAffineTransform(translationX: rect.minX, y: rect.minY)
-        let scaled = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-            .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: scale < 0.75)
-            .transformed(by: CGAffineTransform(translationX: (rect.width - w) / 2, y: (rect.height - h) / 2))
-            .cropped(to: local)
-        // A single outstanding resize, never a queue of decoded camera frames.
-        // Keep displaying the last completed inset while the next one is prepared.
-        guard scale < 1, rect.width * rect.height <= 960 * 540 else {
-            return scaled.transformed(by: offset)
-        }
-        frameLock.lock()
-        resizing = true
-        frameLock.unlock()
-        resizeQueue.async { [weak self] in
-            guard let self else { return }
-            defer {
-                self.frameLock.lock()
-                self.resizing = false
-                self.frameLock.unlock()
-            }
-            if self.insetPool == nil {
-                let attrs: [String: Any] = [
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-                    kCVPixelBufferMetalCompatibilityKey as String: true,
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                    kCVPixelBufferWidthKey as String: Int(local.width),
-                    kCVPixelBufferHeightKey as String: Int(local.height)
-                ]
-                CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &self.insetPool)
-            }
-            var buffer: CVPixelBuffer?
-            let limit = [kCVPixelBufferPoolAllocationThresholdKey as String: 3] as CFDictionary
-            guard let pool = self.insetPool,
-                  CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool, limit, &buffer) == kCVReturnSuccess,
-                  let inset = buffer else { return }
-            context.render(scaled, to: inset, bounds: local, colorSpace: StreamPicture.colorSpace)
-            let layer = CIImage(cvPixelBuffer: inset, options: [.colorSpace: StreamPicture.colorSpace]).transformed(by: offset)
-            self.frameLock.lock()
-            self.cachedLayer = layer
-            self.cachedGeneration = version
-            self.frameLock.unlock()
-        }
-        return ready ?? scaled.transformed(by: offset)
     }
 
     // MARK: Signalling (VDO.Ninja's WebSocket)
@@ -2286,6 +2736,111 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
     }
 }
 
+/// Normalized layout coordinates arrive as pixels measured from the top left.
+private func streamBox(_ value: Any?, height: Int) -> CGRect? {
+    guard let r = value as? [NSNumber], r.count == 4, r[2].intValue > 0, r[3].intValue > 0 else { return nil }
+    return CGRect(x: r[0].intValue, y: height - r[1].intValue - r[3].intValue, width: r[2].intValue, height: r[3].intValue)
+}
+
+private func streamLayer(in box: CGRect, draw: (CGContext, CGSize) -> Void) -> CIImage? {
+    // Limit temporary allocations on high resolution streams.
+    let scale = min(1, 960 / max(box.width, box.height))
+    let size = CGSize(width: ceil(box.width * scale), height: ceil(box.height * scale))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { draw($0.cgContext, size) }
+    guard let cg = image.cgImage else { return nil }
+    return CIImage(cgImage: cg, options: [.colorSpace: NSNull()]).transformed(by:
+        CGAffineTransform(translationX: box.minX, y: box.minY).scaledBy(x: box.width / size.width, y: box.height / size.height))
+}
+
+/// Alert audio is mixed into ReplayKit's samples, never played through the phone speaker.
+final class StreamAlertSound {
+    private let lock = NSLock()
+    private let synth: AVSpeechSynthesizer?
+    private var pending: [Float] = []
+    private var cursor = 0.0
+    private static let rate = 24000.0
+
+    init(speech: Bool) {
+        synth = speech ? AVSpeechSynthesizer() : nil
+    }
+
+    private func enqueueClip(_ file: URL?, gain: Float) {
+        var clip: [Float] = []
+        guard let file = file, let audio = try? AVAudioFile(forReading: file) else { return }
+        let format = audio.processingFormat
+        guard format.channelCount <= 2, format.sampleRate <= 192000,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else { return }
+        while clip.count < 120000 {
+            do { try audio.read(into: buffer) } catch { break }
+            guard buffer.frameLength > 0 else { break }
+            let samples = Self.mono(buffer)
+            if samples.isEmpty { break }
+            clip.append(contentsOf: samples.prefix(120000 - clip.count))
+        }
+        enqueue(clip, gain: gain)
+    }
+
+    private static func mono(_ pcm: AVAudioPCMBuffer) -> [Float] {
+        let scale = pcm.format.sampleRate / rate
+        guard scale > 0, pcm.frameLength > 0 else { return [] }
+        let count = Int(Double(pcm.frameLength) / scale)
+        if let data = pcm.floatChannelData {
+            return (0..<count).map { data[0][Int(Double($0) * scale) * pcm.stride] }
+        }
+        if let data = pcm.int16ChannelData {
+            return (0..<count).map { Float(data[0][Int(Double($0) * scale) * pcm.stride]) / 32768 }
+        }
+        return []
+    }
+
+    private func enqueue(_ samples: [Float], gain: Float) {
+        let scaled = samples.map { $0 * gain }
+        lock.lock()
+        defer { lock.unlock() }
+        // Keep at most 15 seconds, even if the app stops sending audio.
+        if cursor >= 1 {
+            let consumed = min(Int(cursor), pending.count)
+            pending.removeFirst(consumed)
+            cursor -= Double(consumed)
+        }
+        pending.append(contentsOf: scaled.prefix(360000 - pending.count))
+    }
+
+    func play(file: URL?, volume: Int, message: String?) {
+        let gain = Float(max(0, min(100, volume))) * 327.68
+        guard gain > 0 else { return }
+        enqueueClip(file, gain: gain)
+        guard let synth = synth, let message = message, !message.isEmpty else { return }
+        let utterance = AVSpeechUtterance(string: String(message.prefix(160)))
+        synth.write(utterance) { [weak self] buffer in
+            if let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 {
+                self?.enqueue(Self.mono(pcm), gain: gain)
+            }
+        }
+    }
+
+    func mix(into samples: UnsafeMutablePointer<Int16>, frames: Int, rate: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !pending.isEmpty else { return }
+        for i in 0..<frames {
+            if Int(cursor) >= pending.count {
+                pending.removeAll()
+                cursor = 0
+                break
+            }
+            let add = pending[Int(cursor)]
+            for c in 0..<2 {
+                let value = Float(samples[i * 2 + c]) + add
+                samples[i * 2 + c] = value.isFinite ? Int16(max(-32768, min(32767, value))) : 0
+            }
+            cursor += Self.rate / rate
+        }
+    }
+}
+
 /// Pop-ups on the stream for follows, subscribers, members, donations, bits, raids and Super Chats, on Twitch and
 /// YouTube, from Streamlabs (its Socket API, with the socket token the person pasted in the app; lib/stream_alerts.dart),
 /// and, when the person signed in with Twitch (lib/twitch_sign_in.dart), Twitch's own from Twitch (EventSub over a
@@ -2295,7 +2850,18 @@ final class StreamCamera: NSObject, RTCPeerConnectionDelegate, RTCVideoRenderer,
 final class StreamAlerts: NSObject {
     static let testNotification = "com.destinovacall.app.streamAlertTest"
 
+    private struct Profile {
+        let style: String
+        let image, audio: URL?
+        let anchor: Int?
+        let duration: Double
+        let volume: Int
+        let speech: Bool
+        let color, titleColor, messageColor, background, border: UIColor
+    }
+
     private struct Alert {
+        let profile: Profile
         let title: String
         let message: String
     }
@@ -2304,14 +2870,20 @@ final class StreamAlerts: NSObject {
     private let twitch: (token: String, clientId: String, userId: String)?
     private var twitchSocket: URLSessionWebSocketTask?
     private let texts: [String: String]
-    private let color: UIColor
-    private let duration: Double
-    private let position: String
-    private let picture: UIImage?
-    private let size: CGSize
+    private let profiles: [String: Profile]
+    private let testFile: URL
+    private let frameSize: CGSize
+    private let chatName, chatText, chatBackground: UIColor
+    private let bounds: CGRect?
+    private let chat: CGRect?
+    private var source: CGImageSource?
+    private var frame = 0
+    private var nextFrame = 0.0
+    private var cached: CIImage?
+    let sound: StreamAlertSound
     private let lock = NSLock()
     private var waiting: [Alert] = []
-    private var showing: (image: CIImage, since: Double)?
+    private var showing: (alert: Alert, since: Double)?
     private var seen = Set<String>()
 
     private lazy var session = URLSession(configuration: .default)
@@ -2320,22 +2892,41 @@ final class StreamAlerts: NSObject {
     private var stopped = false
     private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.alerts")
 
-    init?(config: [String: Any], picture file: URL?, width: Int, height: Int) {
+    init?(config: [String: Any], container: URL, width: Int, height: Int) {
         texts = config["texts"] as? [String: String] ?? [:]
-        guard !texts.isEmpty else { return nil }
+        chat = streamBox(config["chat"], height: height)
+        bounds = streamBox(config["bounds"], height: height)
+        guard !texts.isEmpty || chat != nil else { return nil }
+        frameSize = CGSize(width: width, height: height)
+        testFile = container.appendingPathComponent("stream_alert_test")
         token = (config["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if let t = config["twitch"] as? [String: String], let token = t["token"], let client = t["clientId"], let user = t["userId"] {
             twitch = (token, client, user)
         } else {
             twitch = nil
         }
-        let argb = (config["color"] as? NSNumber)?.uint32Value ?? 0xFF9B6BFF
-        color = UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
-                        blue: CGFloat(argb & 0xFF) / 255, alpha: 1)
-        duration = max(2, min(30, (config["duration"] as? NSNumber)?.doubleValue ?? 6))
-        position = config["position"] as? String ?? "top"
-        picture = file.flatMap { UIImage(contentsOfFile: $0.path) }
-        size = CGSize(width: width, height: height)
+        func tint(_ values: [String: Any], _ key: String, _ fallback: UInt32, alpha: CGFloat = 1) -> UIColor {
+            let rgb = (values[key] as? NSNumber)?.uint32Value ?? fallback
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: alpha)
+        }
+        chatName = tint(config, "chatName", 0xC9F569)
+        chatText = tint(config, "chatText", 0xFFFFFF)
+        chatBackground = tint(config, "chatBackground", 0x101210, alpha: 0.82)
+        let media = container.appendingPathComponent("stream_alerts", isDirectory: true)
+        let settings = config["profiles"] as? [String: [String: Any]] ?? [:]
+        profiles = settings.mapValues { values in
+            Profile(style: values["style"] as? String ?? "Modern",
+                    image: (values["image"] as? String).map { media.appendingPathComponent($0) },
+                    audio: (values["audio"] as? String).map { media.appendingPathComponent($0) },
+                    anchor: values["anchor"] as? Int,
+                    duration: max(2, min(30, (values["duration"] as? NSNumber)?.doubleValue ?? 6)),
+                    volume: values["volume"] as? Int ?? 70, speech: values["speech"] as? Bool ?? false,
+                    color: tint(values, "color", 0xC9F569), titleColor: tint(values, "title", 0xFFFFFF),
+                    messageColor: tint(values, "message", 0xE0E2DD),
+                    background: tint(values, "background", 0x101210, alpha: 0.92), border: tint(values, "border", 0xC9F569))
+        }
+        sound = StreamAlertSound(speech: profiles.values.contains { $0.speech })
         super.init()
     }
 
@@ -2368,8 +2959,11 @@ final class StreamAlerts: NSObject {
     }
 
     private func test() {
-        let template = texts["follow"] ?? texts.values.first ?? "{name} just followed!"
-        add(Alert(title: fill(template, name: "Destinova", amount: "$5.00", months: "3"), message: "This is a test alert"))
+        let requested = (try? String(contentsOf: testFile, encoding: .utf8)) ?? ""
+        guard let key = requested.isEmpty ? (texts["donation"] != nil ? "donation" : texts.keys.sorted().first) : requested,
+              let template = texts[key], let profile = profiles[key] else { return }
+        let amount = key == "bits" ? "100" : key == "raid" ? "24" : "$5.00"
+        add(Alert(profile: profile, title: fill(template, name: "Destinova", amount: amount, months: "3"), message: "This is a test alert"))
     }
 
     private func add(_ alert: Alert) {
@@ -2443,10 +3037,10 @@ final class StreamAlerts: NSObject {
     private func received(_ event: [String: Any]) {
         guard let type = event["type"] as? String else { return }
         // Twitch's own come from Twitch when signed in.
-        if twitch != nil, event["for"] as? String == "twitch_account" { return }
+        if twitch != nil, type != "donation", event["for"] as? String == "twitch_account" { return }
         let youtube = event["for"] as? String == "youtube_account"
         let key = youtube && (type == "follow" || type == "subscription") ? "youtube_\(type)" : type
-        guard let template = texts[key] else { return }
+        guard let template = texts[key], let profile = profiles[key] else { return }
         let items = event["message"] as? [[String: Any]] ?? []
         for item in items {
             // Streamlabs sometimes sends the same event twice.
@@ -2465,7 +3059,7 @@ final class StreamAlerts: NSObject {
             let amount = string(["formatted_amount", "formattedAmount", "displayString", "raiders", "viewers", "amount"]) ?? ""
             let months = string(["months"]) ?? "1"
             let message = string(["message", "comment"]) ?? ""
-            add(Alert(title: fill(template, name: name, amount: amount, months: months), message: message))
+            add(Alert(profile: profile, title: fill(template, name: name, amount: amount, months: months), message: message))
         }
     }
 
@@ -2514,6 +3108,7 @@ final class StreamAlerts: NSObject {
             }
         case "notification":
             guard let type = meta["subscription_type"] as? String, let event = payload["event"] as? [String: Any] else { return }
+            if seen.count > 1024 { seen.removeAll(keepingCapacity: true) }
             if let id = meta["message_id"] as? String {
                 if seen.contains(id) { return }
                 seen.insert(id)
@@ -2522,6 +3117,10 @@ final class StreamAlerts: NSObject {
                 if let v = event[key] as? String { return v }
                 if let n = event[key] as? NSNumber { return n.stringValue }
                 return ""
+            }
+            if type.hasPrefix("channel.chat.") {
+                chatEvent(type, event)
+                return
             }
             switch type {
             case "channel.follow":
@@ -2547,13 +3146,18 @@ final class StreamAlerts: NSObject {
     private func subscribeTwitch(session id: String) {
         guard let twitch = twitch, let url = URL(string: "https://api.twitch.tv/helix/eventsub/subscriptions") else { return }
         let me = twitch.userId
-        let wanted: [(String, String, [String: String])] = [
+        var wanted: [(String, String, [String: String])] = texts.isEmpty ? [] : [
             ("channel.follow", "2", ["broadcaster_user_id": me, "moderator_user_id": me]),
             ("channel.subscribe", "1", ["broadcaster_user_id": me]),
             ("channel.subscription.message", "1", ["broadcaster_user_id": me]),
             ("channel.cheer", "1", ["broadcaster_user_id": me]),
             ("channel.raid", "1", ["to_broadcaster_user_id": me]),
         ]
+        if chat != nil {
+            for type in ["channel.chat.message", "channel.chat.clear", "channel.chat.clear_user_messages", "channel.chat.message_delete"] {
+                wanted.append((type, "1", ["broadcaster_user_id": me, "user_id": me]))
+            }
+        }
         for (type, version, condition) in wanted {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -2569,8 +3173,8 @@ final class StreamAlerts: NSObject {
     }
 
     private func notify(_ key: String, name: String, amount: String = "", months: String = "1", message: String = "") {
-        guard let template = texts[key] else { return }
-        add(Alert(title: fill(template, name: name.isEmpty ? "Someone" : name, amount: amount, months: months), message: message))
+        guard let template = texts[key], let profile = profiles[key] else { return }
+        add(Alert(profile: profile, title: fill(template, name: name.isEmpty ? "Someone" : name, amount: amount, months: months), message: message))
     }
 
     private func fill(_ template: String, name: String, amount: String, months: String) -> String {
@@ -2581,31 +3185,125 @@ final class StreamAlerts: NSObject {
 
     // MARK: Drawing
 
-    /// The pop-up to lay over the picture at [time] (seconds), if one is showing.
-    func layer(at time: Double) -> CIImage? {
+    private var lines: [(id: String, user: String, text: String)] = []
+    private var chatDirty = false
+    private var chatImage: CIImage?
+    private var lastChat = -1.0
+
+    private func chatEvent(_ type: String, _ event: [String: Any]) {
+        guard chat != nil else { return }
         lock.lock()
         defer { lock.unlock() }
-        if let current = showing, time - current.since >= duration { showing = nil }
-        if showing == nil, !waiting.isEmpty {
-            let next = waiting.removeFirst()
-            if let image = draw(next) { showing = (image, time) }
+        switch type {
+        case "channel.chat.message":
+            guard let name = event["chatter_user_name"] as? String,
+                  let message = event["message"] as? [String: Any], let text = message["text"] as? String else { return }
+            if lines.count >= 6 { lines.removeFirst() }
+            lines.append((event["message_id"] as? String ?? "", event["chatter_user_id"] as? String ?? "",
+                          "\(name)   \(String(text.prefix(150)))"))
+        case "channel.chat.message_delete":
+            lines.removeAll { $0.id == event["message_id"] as? String }
+        case "channel.chat.clear_user_messages":
+            lines.removeAll { $0.user == event["target_user_id"] as? String }
+        case "channel.chat.clear":
+            lines.removeAll()
+        default: return
+        }
+        chatDirty = true
+    }
+
+    func chatLayer(at time: Double) -> CIImage? {
+        guard let box = chat else { return nil }
+        guard time - lastChat > 0.15 else { return chatImage }
+        lock.lock()
+        guard chatDirty else { lock.unlock(); return chatImage }
+        let messages = lines
+        chatDirty = false
+        lock.unlock()
+        lastChat = time
+        chatImage = messages.isEmpty ? nil : streamLayer(in: box) { ctx, size in
+            let unit = size.height / 420
+            var y = size.height
+            for line in messages.reversed() {
+                let text = NSMutableAttributedString(string: line.text, attributes: [
+                    .foregroundColor: self.chatText, .font: UIFont.systemFont(ofSize: 24 * unit, weight: .semibold),
+                ])
+                if let split = line.text.range(of: "   ") {
+                    text.addAttribute(.foregroundColor, value: self.chatName,
+                                      range: NSRange(line.text.startIndex..<split.lowerBound, in: line.text))
+                }
+                let width = size.width - 30 * unit
+                let h = min(62 * unit, ceil(text.boundingRect(with: CGSize(width: width, height: 62 * unit),
+                    options: [.usesLineFragmentOrigin], context: nil).height))
+                y -= h + 22 * unit
+                if y < 0 { break }
+                self.chatBackground.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 0, y: y, width: size.width, height: h + 22 * unit),
+                             cornerRadius: 16 * unit).fill()
+                text.draw(with: CGRect(x: 15 * unit, y: y + 11 * unit, width: width, height: h),
+                          options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                y -= 6 * unit
+            }
+        }
+        return chatImage
+    }
+
+    /// Keep a single decoded thumbnail. GIFs reuse the card until the next frame is due.
+    private func artwork(_ index: Int) -> UIImage? {
+        guard let source = source else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                       kCGImageSourceThumbnailMaxPixelSize: 300, kCGImageSourceShouldCache: false]
+        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary).map { UIImage(cgImage: $0) }
+    }
+
+    func layer(at time: Double) -> CIImage? {
+        guard var box = bounds else { return nil }
+        if let current = showing, time - current.since >= current.alert.profile.duration {
+            showing = nil
+            source = nil
+            cached = nil
+        }
+        if showing == nil {
+            lock.lock()
+            let next = waiting.isEmpty ? nil : waiting.removeFirst()
+            lock.unlock()
+            guard let alert = next else { return nil }
+            showing = (alert, time)
+            frame = 0
+            nextFrame = 0
+            cached = nil
+            let profile = alert.profile
+            source = profile.image.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
+            queue.async {
+                self.sound.play(file: profile.audio, volume: profile.volume, message: profile.speech ? alert.message : nil)
+            }
         }
         guard let current = showing else { return nil }
         let t = time - current.since
-        // Slides in and fades in over 0.4 s, fades out over the last 0.4 s.
-        let shown = CGFloat(max(0, min(1, t / 0.4, (duration - t) / 0.4)))
-        let e = current.image.extent
-        let margin = size.height * 0.05
-        let x = (size.width - e.width) / 2
-        let y: CGFloat
-        switch position {
-        case "bottom": y = margin
-        case "center": y = (size.height - e.height) / 2
-        default: y = size.height - margin - e.height
+        if cached == nil || t >= nextFrame {
+            if let index = current.alert.profile.anchor, (0..<9).contains(index) {
+                func offset(_ length: CGFloat, _ extent: CGFloat, _ step: Int) -> CGFloat {
+                    let free = max(0, length - extent)
+                    let margin = min(length * 0.05, free / 2)
+                    return [margin, free / 2, free - margin][step]
+                }
+                box.origin.x = offset(frameSize.width, box.width, index % 3)
+                box.origin.y = offset(frameSize.height, box.height, 2 - index / 3)
+            }
+            cached = draw(current.alert, box: box, picture: artwork(frame))
+            nextFrame = .infinity
+            if let source = source, CGImageSourceGetCount(source) > 1 {
+                let props = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any]
+                let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+                let delay = gif?[kCGImagePropertyGIFDelayTime] as? Double ?? 0.1
+                nextFrame = t + max(0.066, delay)
+                frame = (frame + 1) % CGImageSourceGetCount(source)
+            }
         }
-        let slide = (1 - shown) * size.height * 0.04 * (position == "bottom" ? -1 : 1)
-        var image = current.image.transformed(by: CGAffineTransform(translationX: x - e.minX, y: y + slide - e.minY))
+        guard var image = cached else { return nil }
+        let shown = CGFloat(max(0, min(1, t / 0.35, (current.alert.profile.duration - t) / 0.35)))
         if shown < 1 {
+            image = image.transformed(by: CGAffineTransform(translationX: 0, y: (shown - 1) * box.height * 0.12))
             image = image.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: shown, y: 0, z: 0, w: 0),
                 "inputGVector": CIVector(x: 0, y: shown, z: 0, w: 0),
@@ -2616,58 +3314,104 @@ final class StreamAlerts: NSObject {
         return image
     }
 
-    /// The pop-up's card: the picture on the left, the title and the message on the right.
-    private func draw(_ alert: Alert) -> CIImage? {
-        let unit = size.height / 1080
-        let pad = 24 * unit
-        let pictureSize = picture == nil ? 0 : 150 * unit
-        let textWidth = min(size.width * 0.6, 1100 * unit) - pictureSize - pad * (picture == nil ? 2 : 3)
-        let title = NSAttributedString(string: alert.title, attributes: [
-            .font: UIFont.systemFont(ofSize: 46 * unit, weight: .heavy),
-            .foregroundColor: UIColor.white,
-        ])
-        let message = NSAttributedString(string: String(alert.message.prefix(200)), attributes: [
-            .font: UIFont.systemFont(ofSize: 30 * unit, weight: .medium),
-            .foregroundColor: UIColor.white.withAlphaComponent(0.85),
-        ])
-        let bound = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
-        let titleBox = title.boundingRect(with: bound, options: [.usesLineFragmentOrigin], context: nil).integral
-        let messageBox = alert.message.isEmpty
-            ? CGRect.zero
-            : message.boundingRect(with: CGSize(width: textWidth, height: 120 * unit), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil).integral
-        let gap = alert.message.isEmpty ? 0 : 8 * unit
-        let textHeight = titleBox.height + gap + messageBox.height
-        let height = max(pictureSize, textHeight) + pad * 2
-        let width = ceil(pad + (picture == nil ? 0 : pictureSize + pad) + max(titleBox.width, messageBox.width) + pad)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
-        let card = UIGraphicsImageRenderer(size: CGSize(width: width, height: ceil(height)), format: format).image { _ in
-            let box = CGRect(x: 0, y: 0, width: width, height: ceil(height))
-            let shape = UIBezierPath(roundedRect: box.insetBy(dx: 2 * unit, dy: 2 * unit), cornerRadius: 22 * unit)
-            UIColor(white: 0.06, alpha: 0.88).setFill()
-            shape.fill()
-            color.setStroke()
-            shape.lineWidth = 4 * unit
-            shape.stroke()
-            var textX = pad
-            if let picture = picture {
-                let r = CGRect(x: pad, y: (height - pictureSize) / 2, width: pictureSize, height: pictureSize)
-                let s = picture.size
-                let fit = min(r.width / max(1, s.width), r.height / max(1, s.height))
-                let w = s.width * fit, h = s.height * fit
-                picture.draw(in: CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
-                textX = pad * 2 + pictureSize
+    private func draw(_ alert: Alert, box: CGRect, picture: UIImage?) -> CIImage? {
+        let style = alert.profile.style
+        let classic = style == "Classic", neon = style == "Neon", minimal = style == "Minimal"
+        return streamLayer(in: box) { ctx, size in
+            let u = size.height / 300
+            let art = (classic ? 142 : 90) * u
+            let pad = 28 * u
+            let width = size.width - (classic ? 2 * pad : 3 * pad + art)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = classic ? .center : .natural
+            let title = NSAttributedString(string: String(alert.title.prefix(160)), attributes: [
+                .font: UIFont.systemFont(ofSize: (classic ? 36 : 43) * u, weight: .heavy),
+                .foregroundColor: alert.profile.titleColor, .paragraphStyle: paragraph,
+            ])
+            let message = NSAttributedString(string: String(alert.message.prefix(200)), attributes: [
+                .font: UIFont.systemFont(ofSize: 30 * u, weight: .medium),
+                .foregroundColor: alert.profile.messageColor, .paragraphStyle: paragraph,
+            ])
+            let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            func height(_ text: NSAttributedString, _ limit: CGFloat) -> CGFloat {
+                let bound = CGSize(width: width, height: limit * u)
+                return min(bound.height, ceil(text.boundingRect(with: bound, options: options, context: nil).height))
             }
-            let top = (height - textHeight) / 2
-            title.draw(with: CGRect(x: textX, y: top, width: textWidth, height: titleBox.height), options: [.usesLineFragmentOrigin], context: nil)
-            if !alert.message.isEmpty {
-                message.draw(with: CGRect(x: textX, y: top + titleBox.height + gap, width: textWidth, height: messageBox.height),
-                             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+            let th = height(title, classic ? 90 : 108)
+            let mh = minimal || alert.message.isEmpty ? 0 : height(message, classic ? 40 : 76)
+            let total = th + (mh > 0 ? 6 * u + mh : 0)
+            let h = max(art, total) + 2 * pad
+            let y = (size.height - h) / 2
+            if classic {
+                ctx.setShadow(offset: .zero, blur: 6 * u, color: UIColor.black.cgColor)
+            } else {
+                let card = CGRect(x: 8 * u, y: y, width: size.width - 16 * u, height: h)
+                let path = UIBezierPath(roundedRect: card, cornerRadius: minimal ? h / 2 : 36 * u)
+                alert.profile.background.setFill()
+                path.fill()
+                if neon {
+                    ctx.saveGState()
+                    ctx.setShadow(offset: .zero, blur: 14 * u, color: alert.profile.border.cgColor)
+                    alert.profile.border.setStroke()
+                    path.lineWidth = 5 * u
+                    path.stroke()
+                    ctx.restoreGState()
+                }
+            }
+            let r = CGRect(x: classic ? (size.width - art) / 2 : pad,
+                           y: classic ? 0 : (size.height - art) / 2, width: art, height: art)
+            if let image = picture ?? UIImage(systemName: "heart.fill")?.withTintColor(alert.profile.color, renderingMode: .alwaysOriginal) {
+                let fit = art / max(1, max(image.size.width, image.size.height))
+                let w = image.size.width * fit, h = image.size.height * fit
+                image.draw(in: CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
+            }
+            let x = classic ? pad : art + 2 * pad
+            let top = classic ? art + 10 * u : (size.height - total) / 2
+            title.draw(with: CGRect(x: x, y: top, width: width, height: th), options: options, context: nil)
+            if mh > 0 {
+                message.draw(with: CGRect(x: x, y: top + th + 6 * u, width: width, height: mh), options: options, context: nil)
             }
         }
-        guard let cg = card.cgImage else { return nil }
-        return CIImage(cgImage: cg)
+    }
+}
+
+enum VoiceRing {
+    static let rate = 48000.0
+    static let ring = 48000
+
+    static func swapStereo(_ samples: UnsafeMutablePointer<Int16>, frames: Int) {
+        for i in 0..<(frames * 2) { samples[i] = samples[i].byteSwapped }
+    }
+
+    /// The next samples of a ring written at 48 kHz, read about 60 ms behind what's written.
+    static func read(_ out: inout [Float], written: UInt64, readAt: inout Double, step: Double, _ at: (Int) -> Float) {
+        let end = Double(written)
+        if readAt < 0 || readAt > end || end - readAt > rate / 5 {
+            readAt = max(0, end - rate * 0.06)
+        }
+        // At native rate, compute the position once per contiguous span.
+        // Keep the last sample in reserve just like the resampling path.
+        if step == 1, readAt.rounded(.down) == readAt {
+            let count = min(out.count, max(0, Int(end - readAt) - 1))
+            var index = Int(UInt64(readAt) % UInt64(ring))
+            for i in 0..<count {
+                out[i] = at(index)
+                index += 1
+                if index == ring { index = 0 }
+            }
+            for i in count..<out.count { out[i] = 0 }
+            readAt += Double(count)
+            return
+        }
+        for i in 0..<out.count {
+            if readAt + 1 >= end {
+                // A short read must never repeat voice from the previous callback.
+                for j in i..<out.count { out[j] = 0 }
+                break
+            }
+            out[i] = at(Int(UInt64(readAt) % UInt64(ring)))
+            readAt += step
+        }
     }
 }
 
@@ -2867,7 +3611,7 @@ final class StreamVoice {
 
     /// The phone's sound in [sampleBuffer] with your voice added, as a new buffer for the same moment (16-bit stereo
     /// at the same rate); nil when it can't be read (the caller then sends it as it is).
-    func mixed(into sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+    func mixed(into sampleBuffer: CMSampleBuffer, alert: StreamAlertSound?) -> CMSampleBuffer? {
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         #if canImport(DestinovaBroadcastAudio)
         var result: CMSampleBuffer?
@@ -2876,6 +3620,7 @@ final class StreamVoice {
                 withVoice { ring, written, cursor, sound, voice in
                     cursor = broadcast_mix(&pcm, output, ring, written, cursor, StreamVoice.rate / rate, sound, voice)
                 }
+                alert?.mix(into: output, frames: pcm.frames, rate: rate)
             }
         }) { return result }
         #endif
@@ -2888,7 +3633,7 @@ final class StreamVoice {
             soundGain = sound
             voiceGain = gain
             if let ring = ring {
-                StreamVoice.read(&voice, written: written, readAt: &cursor, step: StreamVoice.rate / got.rate) { ring[$0] }
+                VoiceRing.read(&voice, written: written, readAt: &cursor, step: StreamVoice.rate / got.rate) { ring[$0] }
             }
         }
         return StreamVoice.buffer(frames: frames, rate: got.rate, at: time) { mix in
@@ -2897,19 +3642,7 @@ final class StreamVoice {
                 mix[i * 2] = l.isFinite ? Int16(max(-32768, min(32767, l))) : 0
                 mix[i * 2 + 1] = r.isFinite ? Int16(max(-32768, min(32767, r))) : 0
             }
-        }
-    }
-
-    /// The next samples of a ring written at 48 kHz, read about 60 ms behind what's written.
-    private static func read(_ out: inout [Float], written: UInt64, readAt: inout Double, step: Double, _ at: (Int) -> Float) {
-        let end = Double(written)
-        if readAt < 0 || readAt > end || end - readAt > rate / 5 {
-            readAt = max(0, end - rate * 0.06)
-        }
-        for i in 0..<out.count {
-            if readAt + 1 >= end { break }
-            out[i] = at(Int(UInt64(readAt) % UInt64(ring)))
-            readAt += step
+            alert?.mix(into: mix, frames: frames, rate: got.rate)
         }
     }
 

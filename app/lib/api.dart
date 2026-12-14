@@ -563,9 +563,24 @@ class VoiceMove {
   );
 }
 
+/// A private greeting shown only on a new invite join.
+class WelcomeScreen {
+  const WelcomeScreen(this.greeting, this.rules, this.channels);
+  final String greeting;
+  final String rules;
+  final List<String> channels;
+
+  static WelcomeScreen? parse(Object? value) => value is Map<String, dynamic>
+      ? WelcomeScreen(value['greeting'] as String, value['rules'] as String, (value['channels'] as List).cast<String>())
+      : null;
+
+  Map<String, Object> toJson() => {'greeting': greeting, 'rules': rules, 'channels': channels};
+}
+
 /// What a server says when someone joins or leaves, and where (a text channel's id; null when it's off).
 /// `{user}` and `{server}` in the text are filled in with the person's and the server's names.
 class ServerSettings {
+  final WelcomeScreen? welcomeScreen;
   ServerSettings({
     this.welcomeChannelId,
     this.welcomeText = '',
@@ -582,6 +597,7 @@ class ServerSettings {
     this.everyoneMentions = false,
     this.inviteButton = const InviteButton(),
     this.inviteChannelId,
+    this.welcomeScreen,
   });
 
   /// How the button on this server's invite cards looks.
@@ -633,6 +649,7 @@ class ServerSettings {
     everyoneMentions: json['everyoneMentions'] == true,
     inviteButton: InviteButton.fromJson(json['inviteButton']),
     inviteChannelId: json['inviteChannelId'] as String?,
+    welcomeScreen: WelcomeScreen.parse(json['welcomeScreen']),
   );
 }
 
@@ -742,6 +759,7 @@ class GroupSummary {
     this.latestFrom,
     this.latestFromName,
     this.latestText,
+    this.latestChannel,
   });
   final String id;
   final String name;
@@ -751,6 +769,7 @@ class GroupSummary {
   final String? latestFrom;
   final String? latestFromName;
   final String? latestText;
+  final String? latestChannel;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -786,6 +805,7 @@ class GroupSummary {
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
     latestText: (json['latest'] as Map?)?['text'] as String?,
+    latestChannel: (json['latest'] as Map?)?['channel'] as String?,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -2722,9 +2742,9 @@ class Api {
   }
 
   /// Joins with an invite: the server, and the channel the invite opens in (null: the usual one).
-  Future<(Group, String?)> joinGroup(String code) async {
+  Future<(Group, String?, WelcomeScreen?)> joinGroup(String code) async {
     final json = await _send('POST', '/api/groups/join', {'code': code});
-    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?);
+    return (Group.fromJson(json['group'] as Map<String, dynamic>), json['channelId'] as String?, WelcomeScreen.parse(json['welcomeScreen']));
   }
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
 
@@ -3207,6 +3227,9 @@ class Api {
     if (police) 'police': true,
     if (allow) 'allow': true,
   });
+  Future<void> revertReport(String reportId, num resolvedAt) =>
+      _send('POST', '/api/admin/reports/$reportId/revert', {'resolvedAt': resolvedAt});
+
   Future<void> unsuspend(String userId) => _send('POST', '/api/admin/users/$userId/unsuspend');
 
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and

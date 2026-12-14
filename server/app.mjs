@@ -1030,6 +1030,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(group_id) DO UPDATE SET filter_punish = excluded.filter_punish`),
     saveProfanityFilter: db.prepare(`INSERT INTO server_settings (group_id, profanity_filter) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET profanity_filter = excluded.profanity_filter`),
+    saveWelcomeScreen: db.prepare(`INSERT INTO server_settings (group_id, welcome_screen) VALUES (?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET welcome_screen = excluded.welcome_screen`),
     saveInviteChannel: db.prepare(`INSERT INTO server_settings (group_id, invite_channel_id) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET invite_channel_id = excluded.invite_channel_id`),
     saveInviteButton: db.prepare(`INSERT INTO server_settings (group_id, invite_button_color, invite_button_effect) VALUES (?, ?, ?)
@@ -1116,6 +1118,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const defaultWelcome = 'Welcome {user} to {server}!';
   const defaultGoodbye = '{user} left the server.';
   const defaultLevelUp = '{user} reached level {level}!';
+  function welcomeScreen(groupId, settings) {
+    if (!settings?.welcome_screen) return null;
+    const screen = JSON.parse(settings.welcome_screen);
+    screen.channels = screen.channels.filter(id => chat.isPublic(id, groupId));
+    return screen;
+  }
   function settingsJson(groupId) {
     const s = rq.settings.get(groupId);
     return {
@@ -1135,6 +1143,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // How the button on this server's invite cards looks: its colour (null: the app's accent) and effect.
       inviteButton: inviteButtonOf(s),
       // The channel people joining with the invite open in (null: the usual one); only while it's public.
+      welcomeScreen: welcomeScreen(groupId, s),
       inviteChannelId: inviteChannelOf(groupId, s),
     };
   }
@@ -1975,14 +1984,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = code && q.groupByCode.get(code);
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
-    if (q.insertMember.run(group.id, req.user.id, now()).changes) {
+    const joined = q.insertMember.run(group.id, req.user.id, now()).changes;
+    if (joined) {
       memberJoined(group, req.user);
       audit(group, req, `joined with the invite code ${code}`);
     }
     groupChanged(group.id);
     // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
     const channelId = inviteChannelOf(group.id);
-    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
+    const screen = joined && welcomeScreen(group.id, rq.settings.get(group.id));
+    return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }),
+      ...(screen && { welcomeScreen: screen }) };
   }));
 
   // What an invite link leads to, to ask "Join … ?" before joining.
@@ -2207,9 +2219,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = allowedGroup(req, 'disconnect');
     const target = req.params.userId;
     if (target !== req.user.id) mustOutrank(group, req, target, 'disconnect');
-    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
-    await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    const removals = await Promise.allSettled(q.rooms.all(group.id).map(async room =>
+      liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
+    if (removals.some(r => r.status === 'rejected' || r.value === false)) {
+      fail(503, 'Couldn’t confirm the voice disconnect. Check the room and try again.');
+    }
+    if (target !== req.user.id) audit(group, req, `disconnected ${nameOf(target)} from voice`);
   }));
 
   // Move someone in one of the server's voice rooms to another (Move members). Their app hears it through /api/calls
@@ -3349,6 +3365,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.patch('/api/groups/:groupId/settings', auth, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const current = settingsJson(group.id);
+    let screen = req.body.welcomeScreen;
+    if (screen !== undefined && screen !== null) {
+      const { greeting, rules = '', channels = [] } = screen;
+      if (typeof greeting !== 'string' || !greeting.trim() || greeting.length > 300 ||
+          typeof rules !== 'string' || rules.length > 1500) fail(400, 'Enter a greeting up to 300 characters and rules up to 1500.');
+      if (!Array.isArray(channels) || channels.length > 3 || new Set(channels).size !== channels.length ||
+          channels.some(id => typeof id !== 'string' || !chat.isPublic(id, group.id))) {
+        fail(400, 'Choose up to three different public channels in this server.');
+      }
+      screen = { greeting: greeting.trim(), rules: rules.trim(), channels };
+    }
     const channel = (key, current) => {
       if (!(key in req.body)) return current;
       const id = req.body[key];
@@ -3449,6 +3476,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         rq.saveInviteChannel.run(group.id, id);
         audit(group, req, id ? `made the invite open #${picked.name}` : 'made the invite open the first channel');
       }
+    }
+    if (screen !== undefined && JSON.stringify(screen) !== JSON.stringify(current.welcomeScreen)) {
+      rq.saveWelcomeScreen.run(group.id, screen ? JSON.stringify(screen) : null);
+      audit(group, req, screen ? 'updated the welcome screen' : 'disabled the welcome screen');
     }
     // The profanity filter: on or off ({ profanityFilter }).
     if ('profanityFilter' in req.body) {

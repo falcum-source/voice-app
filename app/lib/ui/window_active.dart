@@ -240,6 +240,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
+        chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
       }
@@ -255,6 +256,7 @@ class SlowClock extends ChangeNotifier {
       if (effect) {
         EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
+        chatScrolling.removeListener(_sync);
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
@@ -273,7 +275,8 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final run = _users > 0 && moving && !(effect && DeviceHeat.hot);
+    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    final run = _users > 0 && moving && !(effect && (DeviceHeat.hot || (phone && chatScrolling.value)));
     final reduced = effect && (DeviceHeat.state.value == 1 || EffectBudget.shared.reduced.value);
     final tick = run && displaySync && !reduced;
     final rate = reduced ? math.min(fps, 20) : fps;

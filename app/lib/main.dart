@@ -58,7 +58,7 @@ Future<void> main(List<String> args) async {
   GraphicsCache.start();
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
   IncomingLinks.instance.start();
-  // iPhone and iPad: how hot the device is; the app does less while it's hot (device_heat.dart).
+  // Phones: how hot the device is; the app does less while it's hot (device_heat.dart).
   DeviceHeat.start();
   // Windows and phones adjust media caches for visibility and memory pressure.
   MemoryTrim.start();
@@ -115,7 +115,16 @@ Future<AppState> prepare() async {
     // The Windows app starts it with the voice library, when voice is first needed (voice_library.dart).
     if (VoiceLibrary.loaded) await startAudioEngine(gameAudio: state.gameAudio);
   }
-  if (isPhone || kIsWeb) {
+  if (isPhone) {
+    // Alerts must be ready for incoming calls. Room sounds and WebRTC can
+    // initialize alongside the first frame. Joining and warm-up await both.
+    gameAudioAtStart = state.gameAudio;
+    await Sounds.instance.init();
+    audioEngineReady = () async {
+      await state.roomSounds.init();
+      await startAudioEngine(gameAudio: gameAudioAtStart);
+    }();
+  } else if (kIsWeb) {
     await engine();
   } else {
     // Computers: the app shows first and the voice engine (loading WebRTC, its audio devices and threads) gets ready

@@ -48,6 +48,8 @@ class OverlayItem {
       : switch (kind) {
           'camera' => 'Webcam',
           'web' => 'Web page',
+          'alerts' => 'Alerts',
+          'chat' => 'Twitch chat',
           'image' => 'Picture',
           _ => text,
         };
@@ -75,7 +77,24 @@ class OverlayItem {
   bool get isCamera => kind == 'camera';
 
   /// Placed and sized as a box ([aspect] wide for each 1 high): a picture, a web page or a camera.
-  bool get isBox => isImage || isCamera;
+  bool get isBox => isImage || isCamera || isLive;
+  bool get isLive => kind == 'alerts' || kind == 'chat';
+
+  /// Anchor the source in a 3 × 3 grid, leaving a small inset where space permits.
+  (double, double) placement(int index, {double canvasAspect = 16 / 9}) {
+    double offset(double free, int step) {
+      final margin = math.min(.05, free / 2);
+      return [margin, free / 2, free - margin][step];
+    }
+    return (offset(math.max(0, 1 - size * aspect / canvasAspect), index % 3), offset(1 - size, index ~/ 3));
+  }
+
+  List<int> rect(int width, int height) => [
+    (x * width).round(),
+    (y * height).round(),
+    (size * height * aspect).round(),
+    (size * height).round(),
+  ];
 
   Map<String, Object> toJson() => {
     'id': id,
@@ -99,7 +118,7 @@ class OverlayItem {
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
       visible: json['visible'] != false,
       name: '${json['name'] ?? ''}',
-      kind: const ['image', 'web', 'camera'].contains(json['kind']) ? '${json['kind']}' : 'text',
+      kind: const ['image', 'web', 'camera', 'alerts', 'chat'].contains(json['kind']) ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
       url: '${json['url'] ?? ''}',
@@ -136,18 +155,22 @@ class StreamScene {
 }
 
 class StreamOverlay extends ChangeNotifier {
-  StreamOverlay._();
-  static final instance = StreamOverlay._();
+  StreamOverlay._(this.vertical);
+  static final instance = StreamOverlay._(false);
+  static final portrait = StreamOverlay._(true);
 
-  static const _key = 'streamOut.overlay';
+  final bool vertical;
+  double get aspect => webWidth / webHeight;
+  String get _key => vertical ? 'streamOut.overlay.vertical' : 'streamOut.overlay';
   @visibleForTesting
-  StreamOverlay.forTest();
+  StreamOverlay.forTest() : vertical = false;
 
   final scenes = [StreamScene('Scene 1', [])];
   int _index = 0;
   StreamScene get active => scenes[_index];
   List<OverlayItem> get items => active.items;
   Future<void>? _loading;
+  bool _loaded = false;
   Directory? _dir;
 
   /// Where the layout's pictures are kept.
@@ -157,10 +180,11 @@ class StreamOverlay extends ChangeNotifier {
     return dir;
   }
 
-  Future<void> load() => _loading ??= _load();
+  Future<void> load() => _loaded ? Future<void>.value() : (_loading ??= _load());
 
   Future<void> _load() async {
-    final raw = (await SharedPreferences.getInstance()).getString(_key);
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_key);
     if (raw != null) {
       try {
         final data = jsonDecode(raw);
@@ -183,6 +207,18 @@ class StreamOverlay extends ChangeNotifier {
         // Keep the empty scene if the saved JSON was truncated.
       }
     }
+    // Older layouts always had alerts, positioned separately.
+    if (!vertical && !prefs.containsKey('$_key.sources')) {
+      final position = prefs.getString('streamOut.alerts.position');
+      final configured = prefs.getKeys().any((key) => key.startsWith('streamOut.alerts.')) ||
+          prefs.containsKey('streamOut.twitch.token');
+      if (configured && source('alerts') == null) {
+        items.add(_alerts(position));
+      }
+      if (configured) await prefs.setString(_key, jsonEncode({'active': _index, 'scenes': scenes}));
+      await prefs.setBool('$_key.sources', true);
+    }
+    _loaded = true;
     notifyListeners();
   }
 
@@ -257,7 +293,8 @@ class StreamOverlay extends ChangeNotifier {
   static const _channel = MethodChannel('destinova/stream');
 
   /// The size web pages are laid out at (CSS pixels), as in OBS: most stream overlays are made for 1920x1080.
-  static const webWidth = 1920, webHeight = 1080;
+  int get webWidth => vertical ? 1080 : 1920;
+  int get webHeight => vertical ? 1920 : 1080;
 
   /// Draws a web page into a see-through picture (the iPhone's web view; the stream can't run a browser itself).
   Future<Uint8List?> _snapshot(String url) async {
@@ -286,7 +323,7 @@ class StreamOverlay extends ChangeNotifier {
       kind: 'web',
       file: '$id.png',
       url: address,
-      aspect: webWidth / webHeight,
+      aspect: aspect,
       x: 0,
       y: 0,
       size: 1,
@@ -348,6 +385,32 @@ class StreamOverlay extends ChangeNotifier {
     ];
   }
 
+  OverlayItem? source(String kind) => items.where((i) => i.kind == kind).firstOrNull;
+
+  OverlayItem _alerts(String? position) => OverlayItem(
+    id: 'alerts',
+    kind: 'alerts',
+    size: .3,
+    aspect: 3,
+    x: .246875,
+    y: switch (position) {
+      'center' => .35,
+      'bottom' => .65,
+      _ => .05,
+    },
+  );
+
+  OverlayItem addLive(String kind) {
+    final existing = source(kind);
+    if (existing != null) return existing;
+    final item = kind == 'alerts'
+        ? _alerts(null)
+        : OverlayItem(id: 'chat', kind: 'chat', size: .42, aspect: 1.25, x: .03, y: .53);
+    items.add(item);
+    unawaited(save());
+    return item;
+  }
+
   OverlayItem addText(String text) {
     final item = OverlayItem(id: '${DateTime.now().microsecondsSinceEpoch}', kind: 'text', text: text, size: 0.07);
     items.add(item);
@@ -388,7 +451,7 @@ class StreamOverlay extends ChangeNotifier {
   /// The layout drawn at the stream's size, cut to the part that has something in it: a PNG and where it goes
   /// ([x, y, width, height] in pixels from the top left). Null when the layout is empty.
   Future<({Uint8List png, List<int> rect})?> _render(List<OverlayItem> items, int width, int height) async {
-    if (items.every((i) => i.isCamera)) return null;
+    if (items.every((i) => i.isCamera || i.isLive)) return null;
     final dir = await folder();
     final images = <String, ui.Image>{};
     for (final i in items.where((i) => i.isImage)) {
@@ -400,7 +463,7 @@ class StreamOverlay extends ChangeNotifier {
     final placed = <(OverlayItem, Rect, TextPainter?)>[];
     for (final i in items) {
       final at = Offset(i.x * width, i.y * height);
-      if (i.isCamera) continue; // drawn live by the stream (cameras)
+      if (i.isCamera || i.isLive) continue; // drawn live by the stream (cameras)
       if (i.isImage) {
         if (!images.containsKey(i.id)) continue;
         final h = i.size * height;
@@ -471,7 +534,7 @@ class StreamOverlay extends ChangeNotifier {
       final data = await rootBundle.load('assets/icon/icon.png');
       final icon = await _decode(data.buffer.asUint8List());
       const accent = Color(0xFFC9F569);
-      final h = (height * 0.082).roundToDouble();
+      final h = (math.min(width, height) * 0.082).roundToDouble();
       final pad = (h * 0.2).roundToDouble();
       final shadow = (h * 0.3).roundToDouble(); // room for the soft shadow around the card
       final iconSize = h - pad * 2;
@@ -562,7 +625,7 @@ class StreamOverlay extends ChangeNotifier {
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       if (png == null) return null;
-      final margin = (height * 0.035).round();
+      final margin = (math.min(width, height) * 0.035).round();
       return (
         png: png.buffer.asUint8List(),
         rect: [
