@@ -39,8 +39,10 @@ class OverlayItem {
   final String id;
 
   /// 'image', 'text', 'web' (a web page, drawn into a picture: see [StreamOverlay.addWeb]), 'camera' (a live
-  /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]) or 'screen' (the phone's or iPad's own
-  /// screen, which the stream captures: always in the first scene, see [StreamOverlay.screenLocked]).
+  /// webcam from VDO.Ninja, received by the stream itself: see [VdoNinjaLink]), 'screen' (the phone's or iPad's own
+  /// screen, which the stream captures: always in the first scene, see [StreamOverlay.screenLocked]), 'alerts', 'chat'
+  /// or 'visualizer' (an audio visualiser the iPhone's stream draws: [text] is its style, one of visualizerStyles in
+  /// ui/stream_visualizer.dart, and [color] its colour).
   final String kind;
   bool visible;
   String name;
@@ -53,6 +55,7 @@ class OverlayItem {
           'web' => 'Web page',
           'alerts' => 'Alerts',
           'chat' => 'Twitch chat',
+          'visualizer' => 'Audio visualiser',
           'image' => 'Picture',
           _ => text,
         };
@@ -103,7 +106,7 @@ class OverlayItem {
 
   /// Layers the stream draws underneath the rest: the screen, then webcams, then everything else.
   int get layer => isScreen ? 0 : (isCamera ? 1 : 2);
-  bool get isLive => kind == 'alerts' || kind == 'chat';
+  bool get isLive => kind == 'alerts' || kind == 'chat' || kind == 'visualizer';
 
   /// Anchor the source in a 3 × 3 grid, leaving a small inset where space permits.
   (double, double) placement(int index, {double canvasAspect = 16 / 9}) {
@@ -144,7 +147,7 @@ class OverlayItem {
       id: '${json['id'] ?? DateTime.now().microsecondsSinceEpoch}',
       visible: json['visible'] != false,
       name: '${json['name'] ?? ''}',
-      kind: const ['image', 'web', 'camera', 'alerts', 'chat', 'screen'].contains(json['kind']) ? '${json['kind']}' : 'text',
+      kind: const ['image', 'web', 'camera', 'alerts', 'chat', 'visualizer', 'screen'].contains(json['kind']) ? '${json['kind']}' : 'text',
       file: '${json['file'] ?? ''}',
       text: '${json['text'] ?? ''}',
       url: '${json['url'] ?? ''}',
@@ -484,9 +487,12 @@ class StreamOverlay extends ChangeNotifier {
   OverlayItem addLive(String kind) {
     final existing = source(kind);
     if (existing != null) return existing;
-    final item = kind == 'alerts'
-        ? _alerts(null)
-        : OverlayItem(id: 'chat', kind: 'chat', size: .42, aspect: 1.25, x: .03, y: .53);
+    final item = switch (kind) {
+      'alerts' => _alerts(null),
+      'visualizer' => OverlayItem(id: 'visualizer', kind: 'visualizer', text: 'Bars', color: 0xFFC9F569, size: .12, aspect: 4,
+          x: .05, y: .83),
+      _ => OverlayItem(id: 'chat', kind: 'chat', size: .42, aspect: 1.25, x: .03, y: .53),
+    };
     items.add(item);
     unawaited(save());
     return item;
