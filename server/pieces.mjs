@@ -127,6 +127,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
           const proof = createHash('sha256');
           for (let at = 0; at < u.offset; at += piece) proof.update(u.got.get(at).hash, 'hex');
           for (const at of u.got.keys()) if (at >= u.offset) u.got.delete(at);
+          u.received = u.offset;
           const fresh = randomBytes(16).toString('base64url');
           uploads.delete(id);
           uploads.set(fresh, u);
@@ -137,7 +138,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       if (open >= OPEN_PER_SIGN_IN) fail(429, 'Too many uploads at once. Wait for one to finish.');
       let mine = 0, bytes = size, everyone = 0;
       for (const u of uploads.values()) {
-        everyone += u.offset; // only what's really here: asking for room without sending anything fills nothing
+        everyone += u.received ?? 0; // only what's really here: asking for room without sending anything fills nothing
         if (u.user === req.user.id) { mine++; bytes += u.size; }
       }
       if (mine >= OPEN_PER_ACCOUNT || bytes > OPEN_BYTES_PER_ACCOUNT) fail(429, 'Too many uploads at once. Wait for one to finish.');
@@ -175,6 +176,9 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
         }
       }
       if (upload.got.size >= 65536) fail(413, 'Too many pieces.');
+      let everyone = bytes.length;
+      for (const u of uploads.values()) everyone += u.received ?? 0;
+      if (everyone > OPEN_BYTES_EVERYONE) fail(503, 'Lots of uploads right now. Try again in a minute.');
       const fd = openSync(upload.path, 'r+');
       try {
         let written = 0;
@@ -185,6 +189,7 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
         }
       } finally { closeSync(fd); }
       upload.got.set(at, { hash, end: at + bytes.length });
+      upload.received = (upload.received ?? 0) + bytes.length;
       // Only a contiguous chain of received ranges can finish the upload.
       // Counting bytes allows overlaps to mask an unwritten hole.
       if (!upload.piece && at > upload.offset) (upload.pending ??= new Map()).set(at, at + bytes.length);

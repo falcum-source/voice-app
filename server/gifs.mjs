@@ -43,12 +43,12 @@ export function createGifs({ apiKey = null, fetchImpl = fetch, now = Date.now } 
     while (asked.length && now() - asked[0].at >= 3600e3) asked.shift();
     const lately = asked.filter(a => now() - a.at < 600e3);
     const busy = asked.length >= PER_HOUR - (query ? 10 : 0) || lately.length >= PER_HOUR / 3
-      || (userId != null && query && lately.filter(a => a.by === userId).length >= 10);
+      || (userId != null && query && !offset && lately.filter(a => a.by === userId && a.first).length >= 20);
     if (busy) {
       if (kept) return kept.answer; // an older answer is better than none
       throw Object.assign(new Error('GIPHY limit'), { busy: true });
     }
-    asked.push({ at: now(), by: userId });
+    asked.push({ at: now(), by: userId, first: !offset }); // (scrolling on through one search isn't a new one)
     const params = new URLSearchParams({ api_key: apiKey, limit: String(PAGE), offset: String(offset), rating: 'pg-13' });
     if (query) params.set('q', query);
     const res = await fetchImpl(`https://api.giphy.com/v1/gifs/${query ? 'search' : 'trending'}?${params}`,

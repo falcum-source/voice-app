@@ -252,7 +252,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       if (/\w/.test(lower[from] ?? '')) continue; // <metadata>, <linker>
       const end = lower.indexOf('>', at);
       if (end === -1) break;
-      if (end - at <= 2000) tags.push(head.slice(at, end + 1));
+      if (end - at <= 4000) tags.push(head.slice(at, end + 1));
       from = end + 1; // the next tag may start right here (a page with no line breaks)
     }
     return tags;
@@ -282,8 +282,8 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     const link = rel => {
       for (const tag of links) {
         // The attribute read once, then looked through: one pattern for both is slow on a tag made of "rel=rel=rel=".
-        const given = /\brel\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-        if (!given || !(given[2] ?? given[3] ?? given[4]).toLowerCase().split(/\s+/).includes(rel)) continue;
+        const given = /(?<![-\w])rel\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+        if (!given || !(given[2] ?? given[3] ?? given[4].replace(/\/$/, '')).toLowerCase().split(/\s+/).includes(rel)) continue;
         const href = /\bhref\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
         if (href) return decode(href[2] ?? href[3] ?? href[4]);
       }
@@ -303,7 +303,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
         (Number(meta['og:image:width']) > 0 && Number(meta['og:image:width']) === Number(meta['og:image:height'])),
       large: meta['twitter:card'] === 'summary_large_image' || Boolean(meta['og:video'] || meta['og:video:url']),
       color: /^#[\da-f]{6}$/i.test(meta['theme-color'] ?? '') ? meta['theme-color'] : null,
-      icon: absolute(link('icon') ?? link('shortcut icon') ?? link('apple-touch-icon')) ?? absolute('/favicon.ico'),
+      icon: absolute(link('icon') ?? link('apple-touch-icon') ?? link('apple-touch-icon-precomposed')) ?? absolute('/favicon.ico'),
     };
   }
 

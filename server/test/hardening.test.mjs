@@ -218,6 +218,9 @@ test('one person can change network between asking for a sign-up code and typing
 test('odd input is refused, not a server error', async () => {
   assert.equal((await api('POST', '/api/login', { body: { login: { toString: 1 }, password: { valueOf: 2 } } })).status, 401);
   assert.equal((await fetch(base + '/api/channels/%ff/messages')).status, 400);
+  const raw = body => fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  assert.equal((await raw('{"login":{"to\\u0053tring":1},"password":"x"}')).status, 401);
+  assert.equal((await raw('{"login":' + '['.repeat(9000) + ']'.repeat(9000) + '}')).status, 400);
 });
 
 test('a code a stranger asked for later cannot finish a sign-up started elsewhere', async () => {

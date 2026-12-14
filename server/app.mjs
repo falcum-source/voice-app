@@ -192,17 +192,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   // `toString` and `valueOf` are left out of what's sent: an object carrying its own would make every String(...) of
   // it throw (a 500 and a stack trace in the log for each request).
-  // (Looked for in the bytes first: going over every key of every request would cost ten times the reading itself.)
-  const odd = /"(toString|valueOf)"/;
-  const withoutOdd = value => {
-    if (!value || typeof value !== 'object') return value;
+  // Nothing the apps send is more than a few levels deep: lists inside lists by the thousand are refused.
+  const withoutOdd = (value, depth = 0) => {
+    if (!value || typeof value !== 'object') return;
+    if (depth > 32) throw new ApiError(400, 'The request was not valid JSON.');
     for (const key of Object.keys(value)) {
-      if (key === 'toString' || key === 'valueOf') delete value[key]; else withoutOdd(value[key]);
+      if (key === 'toString' || key === 'valueOf') delete value[key]; else withoutOdd(value[key], depth + 1);
     }
-    return value;
   };
-  app.use(express.json({ limit: '32kb', verify: (req, _res, buf) => { if (odd.test(buf.toString('latin1'))) req.oddKeys = true; } }));
-  app.use((req, _res, next) => { if (req.oddKeys) withoutOdd(req.body); next(); });
+  app.use(express.json({ limit: '32kb' }));
+  app.use((req, _res, next) => {
+    try { withoutOdd(req.body); } catch (error) { return next(error); }
+    next();
+  });
   // Express 5 leaves req.body undefined when a request has no JSON body; the routes read fields from it, so a request
   // without one gets their usual 400 instead of crashing into a 500. (Picture uploads still get their raw bytes.)
   app.use((req, _res, next) => { req.body ??= {}; next(); });
@@ -5583,7 +5585,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           crashText(r.reason, 40) ?? 'unknown', crashText(r.description, 2000), crashText(r.trace, 20000));
       }
       db.prepare(`DELETE FROM crash_reports WHERE user_id IS ${userId ? 'NOT NULL' : 'NULL'} AND id <= (SELECT id FROM crash_reports
-        WHERE user_id IS ${userId ? 'NOT NULL' : 'NULL'} ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(userId ? MAX_CRASH_REPORTS : 150);
+        WHERE user_id IS ${userId ? 'NOT NULL' : 'NULL'} ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(userId ? MAX_CRASH_REPORTS : 40);
     });
   }));
   app.get('/api/admin/crash-reports', auth, route(req => {
