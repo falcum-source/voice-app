@@ -227,6 +227,8 @@ class VoiceRecorder extends ChangeNotifier {
   final _loudness = <double>[];
   AudioEncoder _encoder = AudioEncoder.aacLc;
 
+  static bool get _iphone => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
   bool get recording => _started != null;
   Duration get elapsed => _started == null ? Duration.zero : DateTime.now().difference(_started!);
 
@@ -252,8 +254,11 @@ class VoiceRecorder extends ChangeNotifier {
           bitRate: aac ? 64000 : 256000,
           sampleRate: aac ? 44100 : 16000,
           numChannels: 1,
-          autoGain: true,
-          echoCancel: true,
+          // iPhone: no echo cancelling or auto gain. Since record 7 they turn on Apple's voice processing for the
+          // recording, which fails or records nothing on some iPhones (its input has several channels), and clashes
+          // with a call's own voice processing. A message is spoken into the phone, so it isn't needed there.
+          autoGain: !_iphone,
+          echoCancel: !_iphone,
           noiseSuppress: true,
           // Your game's sound keeps playing, and a call's Bluetooth headset is left as the call set it.
           audioInterruption: AudioInterruptionMode.none,
