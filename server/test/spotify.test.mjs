@@ -95,7 +95,10 @@ test('a linked Spotify account shows what’s playing, until it’s paused, hidd
   // A made-up state links nothing.
   assert.match(await (await fetch(`${at}/spotify-auth?state=madeup&code=good-code`)).text(), /run out/);
   assert.equal((await api('GET', '/api/me/spotify', { token: cool.token })).body.linked, false);
-  const page = await (await fetch(`${at}/spotify-auth?state=${state}&code=good-code`)).text();
+  // Spotify sends the browser back: a page asks whether to link it to this account, and pressing Link does it.
+  const confirm = body => fetch(`${at}/spotify-auth`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+  assert.match(await (await fetch(`${at}/spotify-auth?state=${state}&code=good-code`)).text(), /Link Spotify to[^<]*\?/);
+  const page = await (await confirm(`state=${state}&code=good-code`)).text();
   assert.match(page, /Linked as Cool Person/);
   assert.match(await (await fetch(`${at}/spotify-auth?state=${state}&code=good-code`)).text(), /run out/); // only once
   assert.deepEqual((await api('GET', '/api/me/spotify', { token: cool.token })).body, { ready: true, linked: true, name: 'Cool Person', show: true });
@@ -144,7 +147,7 @@ test('a linked Spotify account shows what’s playing, until it’s paused, hidd
 
   // Linked again, then the permission is taken back in Spotify: unlinked by itself once the token runs out.
   const again = new URL((await api('POST', '/api/me/spotify/link', { token: cool.token })).body.url).searchParams.get('state');
-  await fetch(`${at}/spotify-auth?state=${again}&code=good-code`);
+  await confirm(`state=${again}&code=good-code`);
   await until(async () => (await card())?.title === 'Again');
   revoked = true;
   // Spotify stops taking the access token, and won't give a new one: unlinked by itself, and gone from her card.

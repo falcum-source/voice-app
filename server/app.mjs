@@ -2117,17 +2117,33 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     spotifyStates.set(state, { userId: req.user.id, at: now() });
     return { url: spotify.authorizeUrl(state, spotifyRedirect(req)) };
   }));
-  app.get('/spotify-auth', async (req, res) => {
+  // Spotify sends the browser back here. First a page asking whether to link it to this Destinova account (by name):
+  // the link to Spotify's sign-in can be sent to someone else, who would otherwise link their Spotify to the sender's
+  // account without knowing, and show the sender what they listen to. Pressing Link (a POST) does it.
+  const spotifyAnswer = [limiter(30 * loose, 60e3), express.urlencoded({ extended: false, limit: '8kb' })];
+  app.all('/spotify-auth', ...spotifyAnswer, async (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'POST') return next();
+    const given = req.method === 'POST' ? req.body ?? {} : req.query;
+    const html = value => String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
     const page = (title, text) => res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).type('html')
       .send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         + `<title>Destinova</title><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">`
         + `<h2>${title}</h2><p>${text}</p></body>`);
-    const state = String(req.query.state ?? '');
+    const state = typeof given.state === 'string' ? given.state : '';
     const asked = spotifyStates.get(state);
+    const code = typeof given.code === 'string' ? given.code : '';
+    const owner = asked && now() - asked.at <= 10 * 60e3 && q.userById.get(asked.userId);
+    if (req.method === 'GET' && owner && !given.error && code && code.length <= 2000 && spotify.ready) {
+      return page(`Link Spotify to ${html(seenName(owner.username))}?`,
+        `Your Spotify account will be linked to the Destinova account <b>${html(owner.username)}</b>, which can then show what you’re listening to. `
+        + 'Only go on if that’s your account.'
+        + `<form method="post" action="/spotify-auth" style="margin-top:24px"><input type="hidden" name="state" value="${html(state)}">`
+        + `<input type="hidden" name="code" value="${html(code)}">`
+        + '<button style="font:inherit;padding:10px 28px;border:0;border-radius:8px;background:#1db954;color:#000;font-weight:600;cursor:pointer">Link</button></form>');
+    }
     spotifyStates.delete(state);
-    if (!asked || now() - asked.at > 10 * 60e3) return page('That link has run out', 'Go back to Destinova and press Link again.');
-    if (req.query.error) return page('Spotify wasn’t linked', 'You can close this and go back to Destinova.');
-    const code = String(req.query.code ?? '');
+    if (!owner) return page('That link has run out', 'Go back to Destinova and press Link again.');
+    if (given.error) return page('Spotify wasn’t linked', 'You can close this and go back to Destinova.');
     if (!code || code.length > 2000 || !spotify.ready) return page('Spotify wasn’t linked', 'Go back to Destinova and try again.');
     try {
       const got = await spotify.exchange(code, spotifyRedirect(req));
