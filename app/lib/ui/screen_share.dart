@@ -420,7 +420,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${_quality.hint} About ${_uploadMbps(widget.voice, _quality)} Mbit/s upload. '
+              '${_quality.hint} About ${widget.voice.uploadMbpsFor(_quality, camera: _kind == _ShareKind.camera)} Mbit/s upload. '
               'Viewers with slower internet get a smaller copy.'
               '${_sizeNote()}',
               style: const TextStyle(color: mutedText, fontSize: 12),
@@ -811,10 +811,6 @@ class SharedScreens extends StatelessWidget {
   }
 }
 
-/// About how much upload sharing at [q] takes with the bitrate picked (see VoiceController.screenKbps), in Mbit/s.
-int _uploadMbps(VoiceController voice, ScreenQuality q) =>
-    ((voice.kbpsFor(q) + q.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
-
 /// Changes your live screen's quality and bitrate while you're live (see VoiceController.setLiveScreenQuality and
 /// VoiceController.setScreenKbps).
 class _LiveQualityButton extends StatelessWidget {
@@ -851,7 +847,7 @@ class _LiveQualityButton extends StatelessWidget {
                       ? 'For members'
                       : VoiceController.tallerThan(q, source)
                       ? 'Bigger than what you share'
-                      : '~${_uploadMbps(voice, q)} Mbit/s',
+                      : '~${voice.uploadMbpsFor(q, camera: voice.liveSource?.cameraId != null)} Mbit/s',
                   style: hint,
                 ),
               ],

@@ -616,6 +616,15 @@ class VoiceSettings extends StatelessWidget {
               ),
               if (Desktop.available && isTestApp)
                 AppSwitchTile(
+                  secondary: const Icon(Icons.speed_rounded),
+                  title: const Text('Higher bitrate for motion'),
+                  subtitle: const Text('Uses up to 20 Mbit/s at 1080p or 30 Mbit/s at 1440p for the full picture '
+                      'when yours is the only screen shared. Turn off for slower connections.'),
+                  value: state.voice.highMotionScreen,
+                  onChanged: state.voice.setHighMotionScreen,
+                ),
+              if (Desktop.available && isTestApp)
+                AppSwitchTile(
                   secondary: const Icon(Icons.tune_rounded),
                   title: const Text('Sharpen shared screens'),
                   subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
@@ -632,7 +641,7 @@ class VoiceSettings extends StatelessWidget {
                     children: [
                       Text(
                         '${state.voice.screenQuality.hint} '
-                        'About ${state.voice.screenQuality.uploadMbps} Mbit/s upload. '
+                        'About ${state.voice.uploadMbpsFor(state.voice.screenQuality)} Mbit/s upload. '
                         'Viewers with slower internet get a smaller copy. Changes take effect the next time you share.',
                       ),
                       const SizedBox(height: 10),
