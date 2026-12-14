@@ -91,6 +91,7 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   final choice = await showAppDialog<ShareChoice>(context: context, builder: (_) => GoLiveDialog(voice));
   if (choice == null) return;
+  if (choice.sharpen case final on?) await voice.setSharpenScreen(on);
   final live = voice.liveSource;
   if (!kIsWeb &&
       live != null &&
@@ -120,12 +121,14 @@ class ShareChoice {
     required this.label,
     required this.quality,
     this.sound,
+    this.sharpen,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
   final bool window;
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
+  final bool? sharpen;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
@@ -178,6 +181,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _screenHeight);
   late bool _sound = widget.voice.shareScreenSound;
+  late bool _sharpen = widget.voice.sharpenScreen;
   bool _canBetter = false;
   bool _canAv1 = false;
   bool _canH265 = false;
@@ -317,6 +321,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           label: source.name,
           quality: _quality,
           sound: _sound,
+          sharpen: Desktop.available ? _sharpen : null,
         );
     }
   }
@@ -467,21 +472,39 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ],
             if (_kind != _ShareKind.camera) ...[
               const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                value: _sound,
-                onChanged: (on) => setState(() => _sound = on ?? true),
-                title: const Text('Share sound'),
-                subtitle: Text(
-                  kIsWeb
-                      ? 'Your browser may also ask whether to share the sound.'
-                      : _kind == _ShareKind.window
-                      ? "The window's own sound."
-                      : 'Everything you hear except this app.',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      dense: true,
+                      value: _sound,
+                      onChanged: (on) => setState(() => _sound = on ?? true),
+                      title: const Text('Share sound'),
+                      subtitle: Text(
+                        kIsWeb
+                            ? 'Your browser may also ask whether to share the sound.'
+                            : _kind == _ShareKind.window
+                            ? "The window's own sound."
+                            : 'Everything you hear except this app.',
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                    ),
+                  ),
+                  if (Desktop.available)
+                    Expanded(
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        dense: true,
+                        value: _sharpen,
+                        onChanged: (on) => setState(() => _sharpen = on ?? false),
+                        title: const Text('Sharpen shared screens'),
+                        subtitle: const Text('Clearer edges, extra CPU use.', style: TextStyle(color: mutedText, fontSize: 12)),
+                      ),
+                    ),
+                ],
               ),
             ] else
               const SizedBox(height: 16),

@@ -273,6 +273,10 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("formFactor"), flutter::EncodableValue(kind.form_factor)},
               {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(kind.name.c_str()))},
           }));
+        } else if (method == "screenSharpen") {
+          // The desktop capturer in libwebrtc reads this before handing off each frame.
+          SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", BoolArgument(args, "on") ? L"1" : nullptr);
+          result->Success();
         } else if (method == "screenSoundDevice") {
           // Read by our screen-sound capture in flutter_webrtc (native/flutter_webrtc), in this same process.
           const std::wstring id = WideArgument(args, "id");

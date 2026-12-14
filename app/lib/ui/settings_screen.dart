@@ -614,6 +614,14 @@ class VoiceSettings extends StatelessWidget {
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
               ),
+              if (Desktop.available)
+                AppSwitchTile(
+                  secondary: const Icon(Icons.tune_rounded),
+                  title: const Text('Sharpen shared screens'),
+                  subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
+                  value: state.voice.sharpenScreen,
+                  onChanged: state.voice.setSharpenScreen,
+                ),
               if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
                 title: const Text('Quality'),

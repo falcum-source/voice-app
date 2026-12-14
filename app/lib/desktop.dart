@@ -299,6 +299,8 @@ class Desktop {
     return ((got['formFactor'] as num?)?.toInt() ?? -1, got['name'] as String? ?? '');
   }
 
+  static Future<void> screenSharpen(bool on) => _call('screenSharpen', {'on': on});
+
   /// The sound output the call plays on ([id] as the voice engine lists it; null: Windows' default). A whole shared
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.

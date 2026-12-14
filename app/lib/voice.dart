@@ -858,6 +858,10 @@ class VoiceController extends ChangeNotifier {
       if (prefs.containsKey('screenKbps')) unawaited(prefs.remove('screenKbps'));
       screenKbps = null;
       shareScreenSound = prefs.getBool('screenSound') ?? true;
+      if (Desktop.available) {
+        sharpenScreen = prefs.getBool('screenSharpen') ?? false;
+        await Desktop.screenSharpen(sharpenScreen);
+      }
       // The phone apps have no input mode setting for now (phoneInputMode): always voice activity.
       pushToTalk = (phoneInputMode || !isPhone) && (prefs.getBool('pttOn') ?? false);
       talkReleaseDelay = prefs.getBool('pttDelay') ?? true;
@@ -2795,6 +2799,21 @@ class VoiceController extends ChangeNotifier {
       plays: plays,
       turnedDown: turnedDown,
     );
+  }
+
+  /// Windows desktop capture only. Changes apply to the next frame, including while live.
+  bool sharpenScreen = false;
+
+  Future<void> setSharpenScreen(bool on) async {
+    if (!Desktop.available || on == sharpenScreen) return;
+    sharpenScreen = on;
+    notifyListeners();
+    await Desktop.screenSharpen(on);
+    try {
+      await (await SharedPreferences.getInstance()).setBool('screenSharpen', on);
+    } catch (e) {
+      debugPrint('Saving screen sharpening: $e');
+    }
   }
 
   /// Whether your shared screen's sound goes out with it (the Go live dialog, or Settings → Screen sharing);
