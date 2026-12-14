@@ -200,9 +200,10 @@ class StreamOut extends ChangeNotifier {
 
   Future<bool> saveReplay() async => await _channel.invokeMethod<bool>('saveReplay') ?? false;
 
-  /// Android: the floating clip button over your game while the replay buffer runs (ClipBubble.kt). It needs
-  /// "Display over other apps"; [bubbleAllowed] is whether Android gave it.
-  bool clipBubble = false;
+  /// Android: the floating clip button over your game while the replay buffer runs (ClipBubble.kt). On by default;
+  /// turned off, replays are saved from the notification only. It needs "Display over other apps"; [bubbleAllowed]
+  /// is whether Android gave it.
+  bool clipBubble = true;
   bool bubbleAllowed = false;
 
   /// Whether Android lets the button show; with [ask], opens Android's page to allow it when it doesn't.
@@ -251,7 +252,7 @@ class StreamOut extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final seconds = prefs.getInt('streamOut.replaySeconds');
     if (seconds != null && lengths.contains(seconds)) replaySeconds = seconds;
-    clipBubble = prefs.getBool('streamOut.clipBubble') ?? false;
+    clipBubble = prefs.getBool('streamOut.clipBubble') ?? true;
     if (clipBubble) unawaited(checkBubble());
     site = StreamSite.values.asNameMap()[prefs.getString(_siteKey)] ?? StreamSite.twitch;
     quality = StreamQuality.values.asNameMap()[prefs.getString(_qualityKey)] ?? StreamQuality.p720;
