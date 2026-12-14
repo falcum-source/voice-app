@@ -496,3 +496,23 @@ mark { background: rgba(201,245,105,.3); color: inherit; border-radius: 3px; }
   .tags { gap: 4px; }
   .tag { font-size: 11px; padding: 4px 6px; }
 }
+
+/* How-to pop-ups: tiles and table rows that open one */
+.how-hint { font-size: 14.5px !important; color: var(--accent) !important; opacity: .85; }
+.tile.how-open { cursor: pointer; transition: border-color .15s, transform .15s; position: relative; }
+.tile.how-open::after { content: "How to use →"; display: block; margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--accent); }
+.tile.how-open:hover, .tile.how-open:focus-visible { border-color: rgba(201,245,105,.45); transform: translateY(-2px); outline: none; }
+a.feat-link { color: inherit; text-decoration: none; border-bottom: 1px dashed rgba(201,245,105,.5); }
+a.feat-link:hover { color: var(--accent); }
+#how-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 28px 28px 22px;
+              background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 18px;
+              box-shadow: 0 30px 90px rgba(0,0,0,.6); }
+#how-dialog::backdrop { background: rgba(5,6,8,.65); backdrop-filter: blur(4px); }
+#how-dialog h3 { font-size: 24px; margin: 0 36px 10px 0; }
+#how-dialog p { color: var(--muted); font-size: 15.5px; margin: 0 0 14px; }
+#how-dialog .hl { display: block; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); margin: 16px 0 8px; }
+#how-dialog ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
+#how-dialog li + li { margin-top: 6px; }
+.how-x { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+         background: transparent; color: var(--text); font-size: 22px; line-height: 1; cursor: pointer; }
+.how-x:hover { border-color: rgba(255,255,255,.3); }
