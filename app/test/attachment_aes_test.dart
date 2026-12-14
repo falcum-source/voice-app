@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:destinova/e2ee.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,7 +11,8 @@ void main() {
   test('attachments use the same authenticated packet across worker and inline paths', () async {
     final pair = await X25519().newKeyPair();
     final public = base64Encode((await pair.extractPublicKey()).bytes);
-    SharedPreferences.setMockInitialValues({
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
       'e2ee.key': jsonEncode({'private': base64Encode(await pair.extractPrivateKeyBytes()), 'public': public}),
     });
     final e2ee = E2ee(await SharedPreferences.getInstance());
