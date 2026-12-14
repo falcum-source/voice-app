@@ -4,8 +4,36 @@ One server runs everything: the live site and API (`destinovacall.com`), the tes
 and voice, camera and screen sharing (LiveKit, `voice.destinovacall.com`). Nothing is hosted on Hostinger or
 LiveKit Cloud any more, so there are no limits on requests at once and no per-GB billing for voice.
 
-Pushes to `main` and releases work as before: GitHub Actions publishes the `deploy-test` and `deploy` branches, and
-the server picks them up within a minute (it restarts a site only when its server code changed).
+GitHub Actions publishes `deploy-test` from `main` and `deploy` for releases. The VPS checks once a minute.
+The live host has a systemd override for [rolling API updates](rolling-live.mjs). The test site still uses
+the updater in `setup.sh`. A push to `main` does not replace the live updater or release a production build.
+
+## Live API updates
+
+The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go
+straight through. Backend releases wait for both sites to have no open LiveKit rooms or active TCP relays.
+Changes to `db.mjs`, npm dependencies or picture models need compatibility review. Check other migrations
+and in-memory state before publishing since two API processes can overlap briefly against one SQLite database.
+
+The updater warms a loopback standby, verifies its health and redirects new Caddy connections to it.
+If the old upstream pool stays busy, it checks voice again before gracefully reloading Caddy with its
+unchanged HTTP configuration. A reload can close WebSockets. The updater waits for established connections
+to drain before restarting the primary. It checks the new primary before returning traffic. A failed
+activation attempts rollback behind the standby. A failed handoff holds that revision for investigation.
+
+Check the current state without changing the route or printing environment settings.
+
+```sh
+git -C /srv/destinova/live rev-parse --short=12 HEAD
+systemctl is-active destinova@live destinova-roll-bridge livekit caddy
+journalctl -u destinova-update.service -n 40 --no-pager -o cat
+```
+
+In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary
+is healthy. Avoid running the old live updater by hand since that bypasses draining. The install and
+retry commands in this copy are pinned to the original rollout revisions. Review the host, units, port
+mapping and expected revisions before installing on another host. Run `node --test vps/rolling-live.test.mjs`
+from the repository root after changing the updater.
 
 ## Which server
 
