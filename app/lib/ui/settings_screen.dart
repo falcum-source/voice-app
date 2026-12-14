@@ -18,6 +18,7 @@ import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
+import 'dms_view.dart' show openDm;
 import '../crash_reports.dart';
 import '../banners.dart';
 import '../sounds.dart';
@@ -1443,6 +1444,55 @@ class SafetySettings extends StatelessWidget {
                 }),
                 child: const Text('Unblock'),
               ),
+            ),
+        ]),
+        SettingsSection('Restricted people', [
+          if (state.restricted.isEmpty)
+            const ListTile(
+              leading: Icon(Icons.visibility_off_outlined),
+              title: Text('No one'),
+              subtitle: Text(
+                'People you restrict can still message you, but it comes here without a notification. They can’t '
+                'see when you’re online, what you’re doing, or when you’ve read their messages, and aren’t told.',
+              ),
+            ),
+          for (final person in state.restricted)
+            Builder(
+              builder: (context) {
+                final dm = state.restrictedDmWith(person.id);
+                final unread = dm?.unread ?? 0;
+                return ListTile(
+                  leading: Avatar(person.username, size: 32),
+                  title: Text(person.name),
+                  subtitle: Text(
+                    dm == null
+                        ? 'No messages'
+                        : unread > 0
+                        ? '$unread new message${unread == 1 ? '' : 's'}'
+                        : 'Open messages',
+                  ),
+                  // Their DM opens from here (it isn't in your DMs).
+                  onTap: dm == null
+                      ? null
+                      : () {
+                          final navigator = Navigator.of(context);
+                          navigator.popUntil((route) => route.isFirst);
+                          openDm(navigator.context, state, dm);
+                        },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (unread > 0) Badge(label: Text('$unread')),
+                      TextButton(
+                        onPressed: () => state.setRestricted(person.id, false).catchError((Object e) {
+                          if (context.mounted) showError(context, e);
+                        }),
+                        child: const Text('Unrestrict'),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
         ]),
         const _MyReports(),

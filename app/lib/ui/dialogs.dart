@@ -127,3 +127,12 @@ Future<void> personMenu(
   DmChat? groupChat,
   Rect? above,
 }) => showProfile(context, state, person, server: server, groupChat: groupChat, above: above);
+
+/// Asks before restricting [name] (profile cards and the friends list).
+Future<bool> confirmRestrict(BuildContext context, String name) => confirm(
+  context,
+  title: 'Restrict $name?',
+  message: 'Their messages go to Restricted in Privacy & safety, without a notification. They can’t see when you’re '
+      'online, what you’re doing, or when you’ve read their messages. They won’t know.',
+  action: 'Restrict',
+);

@@ -360,6 +360,53 @@ class _MessageRequestBarState extends State<MessageRequestBar> {
   );
 }
 
+/// Above the composer in a DM with someone you restricted: they don't know, and it's undone here.
+class RestrictedBar extends StatefulWidget {
+  const RestrictedBar(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+
+  @override
+  State<RestrictedBar> createState() => _RestrictedBarState();
+}
+
+class _RestrictedBarState extends State<RestrictedBar> {
+  bool busy = false;
+
+  Future<void> _unrestrict() async {
+    final other = widget.dm.other(widget.state.user?.id ?? '');
+    if (other == null) return;
+    setState(() => busy = true);
+    try {
+      await widget.state.setRestricted(other.id, false);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: panelColor,
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Row(
+      children: [
+        const Icon(Icons.visibility_off_outlined, size: 18, color: mutedText),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            'You restricted ${widget.dm.title}. They don’t know, and can’t see when you’re online or have read this.',
+            style: const TextStyle(color: mutedText, fontSize: 13),
+          ),
+        ),
+        TextButton(onPressed: busy ? null : _unrestrict, child: const Text('Unrestrict')),
+      ],
+    ),
+  );
+}
+
 /// The emoji a message without words starts with in the list ("📷 Photo", see `preview` in server/chat.mjs), and the
 /// icon drawn in its place.
 const _attachmentSigns = {
@@ -761,6 +808,13 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
               title: const Text('Profile'),
               onTap: () => Navigator.pop(context, 'profile'),
             ),
+          if (other != null && !state.isRestricted(other.id))
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Restrict'),
+              subtitle: const Text('Their messages go to Restricted, and they won’t know'),
+              onTap: () => Navigator.pop(context, 'restrict'),
+            ),
         ],
       ),
     ),
@@ -772,6 +826,8 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
         state.togglePinDm(dm);
       case 'profile':
         if (other != null) await personMenu(context, state, other);
+      case 'restrict':
+        if (other != null && await confirmRestrict(context, other.name)) await state.setRestricted(other.id, true);
     }
   } catch (e) {
     if (context.mounted) showError(context, e);

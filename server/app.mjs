@@ -249,6 +249,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ORDER BY u.username COLLATE NOCASE`),
     insertBlock: db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id) VALUES (?, ?)'),
     deleteBlock: db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?'),
+    restricts: db.prepare(`SELECT u.id, u.username FROM restricts r JOIN users u ON u.id = r.restricted_id WHERE r.user_id = ?
+      ORDER BY u.username COLLATE NOCASE`),
+    insertRestrict: db.prepare('INSERT OR IGNORE INTO restricts (user_id, restricted_id, created_at) VALUES (?, ?, ?)'),
+    deleteRestrict: db.prepare('DELETE FROM restricts WHERE user_id = ? AND restricted_id = ?'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userByName: db.prepare('SELECT 1 FROM users WHERE username = ?'),
     usernameTaken: db.prepare('SELECT 1 FROM users WHERE username = ? AND id != ?'),
@@ -396,6 +400,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
   // memory: it ends when they come back, change their status, or their app goes quiet.
   const away = new Set();
+  // Who each person blocked and restricted (user id → Set of user ids), read once at the start and kept up to date by
+  // the routes below, so member and friend lists can leave out your status for them without another query.
+  const blockedSets = new Map(), restrictedSets = new Map();
+  const addPair = (map, a, b) => { if (!map.has(a)) map.set(a, new Set()); map.get(a).add(b); };
+  for (const r of db.prepare('SELECT user_id, blocked_id FROM blocks').all()) addPair(blockedSets, r.user_id, r.blocked_id);
+  for (const r of db.prepare('SELECT user_id, restricted_id FROM restricts').all()) addPair(restrictedSets, r.user_id, r.restricted_id);
+  // [userId] restricted [otherId].
+  const restricted = (userId, otherId) => restrictedSets.get(userId)?.has(otherId) ?? false;
+  // [userId] blocked or restricted [viewerId]: the viewer sees them as offline, with no custom status or activity, and
+  // doesn't see them typing or reading in a DM or group chat.
+  const hidesFrom = (userId, viewerId) => Boolean(viewerId) && userId !== viewerId
+    && (restricted(userId, viewerId) || (blockedSets.get(userId)?.has(viewerId) ?? false));
   const statusOf = (userId, chosen) => {
     if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || chosen === 'offline') return 'offline';
     if (!STATUSES.includes(chosen) || chosen === 'online') return away.has(userId) ? 'idle' : 'online';
@@ -565,8 +581,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return days ? { streak: days } : {};
   };
   // [viewerId]: who it's for (see withActivity).
-  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
-    ...withActivity(member.id, status, viewerId) });
+  const withStatus = ({ status, ...member }, viewerId) => hidesFrom(member.id, viewerId) ? { ...member, status: 'offline' }
+    : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
@@ -778,7 +794,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
     onServerMessage: (...a) => earnXp(...a), onTalk: (userId, group) => dmTalkedToday(group, userId), media,
-    onMessage: info => pushMessage(info) });
+    onMessage: info => pushMessage(info), hiddenFrom: (...a) => hidesFrom(...a) });
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
@@ -2375,14 +2391,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const channels = shownChannels(other.id);
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
-      user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+      user: { id: other.id, username: other.username, joinedAt: other.created_at,
+        ...(hidesFrom(other.id, me) ? { status: 'offline' } : { status: statusOf(other.id, other.status),
+          ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
       friend, blocked: q.blocks.all(me).some(u => u.id === other.id),
+      ...(restricted(me, other.id) && { restricted: true }),
       ...(serverJoinedAt && { serverJoinedAt }),
       // You and them: time in calls together (ms) and messages in your DM (yours and theirs).
       ...(other.id !== me && betweenUs(me, other.id)),
@@ -2423,7 +2441,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
       };
       const members = q.members.all(group.id);
-      push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
+      push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)
+        && !restrictedDm(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
         ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id, members) }),
         sealed: sealed(m), from,
@@ -2481,22 +2500,30 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const state = q.requestState.get(group.id, viewerId)?.state;
     return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
   }
+  // A DM with someone [viewerId] restricted: it goes in their Restricted list (Privacy & safety), not their DMs, with
+  // no notification or ring. The other person isn't told: for them it's an ordinary DM.
+  const restrictedDm = (group, viewerId) => group.kind === 'dm'
+    && q.members.all(group.id).some(m => m.id !== viewerId && restricted(viewerId, m.id));
   const chatName = value => (value == null || String(value).trim() === '' ? '' : text(value, { max: 40, name: 'Group chat name' }));
 
   // Your DMs and group chats, newest conversation first.
   app.get('/api/dms', auth, route(async req => {
     // Message requests come apart (`requests`, only those with a message in them), so they don't count as unread
     // or make a sound; declined ones aren't shown at all.
-    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id) }));
-    const chats = all.filter(c => !c.request).map(c => c.g);
+    // DMs with people you restricted come apart too (`restricted`), with no unread count, sound or notification.
+    const all = q.chatsOf.all(req.user.id).map(g => ({ g, request: requestFor(g, req.user.id), restricted: restrictedDm(g, req.user.id) }));
+    const chats = all.filter(c => !c.request && !c.restricted).map(c => c.g);
     const inCalls = await liveKit.occupants(chats.map(g => callRoom(g.id)), { wait: LIST_VOICE_WAIT_MS });
     const newest = (a, b) => (b.last?.at ?? b.createdAt) - (a.last?.at ?? a.createdAt);
     return {
       dms: chats.map(g => withCall(dmSummary(g, req.user.id, readsEncrypted(req)), inCalls.get(callRoom(g.id))))
         .filter(d => d.kind !== 'dm' || d.members.length === 2)
         .sort(newest),
-      requests: all.filter(c => c.request === 'pending').map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
+      requests: all.filter(c => c.request === 'pending' && !c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), request: true }))
         .filter(d => d.members.length === 2 && d.last)
+        .sort(newest),
+      restricted: all.filter(c => c.restricted).map(c => ({ ...dmSummary(c.g, req.user.id, readsEncrypted(req)), restricted: true }))
+        .filter(d => d.members.length === 2)
         .sort(newest),
     };
   }));
@@ -4218,7 +4245,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     for (const [chatId, ring] of ringing) {
       if (ring.from.id === me || ring.done.has(me) || !q.member.get(chatId, me)) continue;
       const group = q.group.get(chatId);
-      if (!group || blockedEither(me, ring.from.id)) continue;
+      if (!group || blockedEither(me, ring.from.id) || restrictedDm(group, me)) continue;
       calls.push({ chatId, title: chatTitle(group, me), isGroup: group.kind === 'group', from: ring.from, at: ring.at });
     }
     // A moderator moved you to another voice room in the last minute: the app leaves `from` and joins `roomId`.
@@ -4447,8 +4474,41 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.insertBlock.run(req.user.id, req.params.userId);
       unfriend(req.user.id, req.params.userId);
     });
+    addPair(blockedSets, req.user.id, req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
   }));
-  app.delete('/api/blocks/:userId', auth, route(req => { q.deleteBlock.run(req.user.id, req.params.userId); }));
+  app.delete('/api/blocks/:userId', auth, route(req => {
+    q.deleteBlock.run(req.user.id, req.params.userId);
+    blockedSets.get(req.user.id)?.delete(req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  // Restricting someone (as on Instagram): they can still message you, but their DM goes to Restricted (Privacy &
+  // safety) instead of your DMs, without a notification, and they can't see when you're online, what you're doing,
+  // when you're typing or that you've read their messages. They aren't told, and stay your friend if they were one.
+  app.get('/api/restricts', auth, route(req => ({ restricted: q.restricts.all(req.user.id) })));
+  app.post('/api/restricts/:userId', auth, route(req => {
+    if (req.params.userId === req.user.id) fail(400, 'You can’t restrict yourself.');
+    if (!q.userById.get(req.params.userId)) fail(404, 'That person was not found.');
+    q.insertRestrict.run(req.user.id, req.params.userId, now());
+    addPair(restrictedSets, req.user.id, req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  app.delete('/api/restricts/:userId', auth, route(req => {
+    q.deleteRestrict.run(req.user.id, req.params.userId);
+    restrictedSets.get(req.user.id)?.delete(req.params.userId);
+    restrictChanged(req.user.id, req.params.userId);
+  }));
+  // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
+  function restrictChanged(me, other) {
+    if (!q.userById.get(other)) return;
+    dmsChanged(null, me);
+    dmsChanged(null, other);
+    friendsChanged(me, other);
+    for (const g of q.presenceServers.all(me)) groupChanged(g.id);
+    // An open DM between them shows (or stops showing) typing and "Seen" at once.
+    const dm = q.directWith.get(me, other);
+    if (dm) chat.changed(chat.firstChannel(dm.id));
+  }
 
   // ---------- Tickets, for Claude ----------
   // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
@@ -4778,6 +4838,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         .map(f => ({ username: f.username, since: at(f.created_at) })),
       friendRequestsSent: all(`SELECT u.username FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ?`, userId).map(r => r.username),
       blocked: all(`SELECT u.username FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?`, userId).map(b => b.username),
+      restricted: all(`SELECT u.username FROM restricts r JOIN users u ON u.id = r.restricted_id WHERE r.user_id = ?`, userId).map(r => r.username),
       messages: all(`SELECT m.id, m.channel_id, c.group_id, m.text, m.enc, m.picture_id, m.more_pictures, m.reply_to, m.created_at, m.edited_at, m.deleted
         FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND m.kind IS NULL ORDER BY m.seq`, userId)
         .map(m => ({ id: m.id, conversation: m.group_id, channel: m.channel_id, ...(m.enc ? { encrypted: m.text, enc: m.enc } : { text: m.text }),

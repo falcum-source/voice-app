@@ -304,6 +304,14 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
     case 'unblock':
       await state.setBlocked(person.id, false);
       if (context.mounted) showMessage(context, '$name unblocked');
+    case 'restrict':
+      if (await confirmRestrict(context, name)) {
+        await state.setRestricted(person.id, true);
+        if (context.mounted) showMessage(context, '$name restricted');
+      }
+    case 'unrestrict':
+      await state.setRestricted(person.id, false);
+      if (context.mounted) showMessage(context, '$name unrestricted');
     case 'report':
       final draft = await askReport(context, title: 'Report $name');
       if (draft == null) return;
@@ -790,7 +798,8 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const SizedBox(width: 8),
                       if (isMe) const _Chip('You'),
                       if (p == null ? state.friends.has(person.id) : p.friend == 'friends') const _Chip('Friend', icon: Icons.check),
-                      if (p?.blocked ?? state.isBlocked(person.id)) const _Chip('Blocked', color: danger),
+                      if (p?.blocked ?? state.isBlocked(person.id)) const _Chip('Blocked', color: danger)
+                      else if (p?.restricted ?? state.isRestricted(person.id)) const _Chip('Restricted'),
                       if (widget.server != null && widget.server!.ownerId == person.id)
                         const _Chip('Owner', icon: Icons.star_rounded),
 
@@ -1462,6 +1471,11 @@ class _ProfileCardState extends State<_ProfileCard> {
       icon: Icon(Icons.more_horiz, color: _ink),
       onSelected: (action) => Navigator.pop(context, _Action(action)),
       itemBuilder: (_) => [
+        if (!p.blocked && p.user.id != me)
+          if (p.restricted)
+            item('unrestrict', Icons.visibility_outlined, 'Unrestrict')
+          else
+            item('restrict', Icons.visibility_off_outlined, 'Restrict'),
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
