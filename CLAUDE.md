@@ -68,11 +68,10 @@
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
 
-## Streaming to Twitch or YouTube from the phone — test builds only for now
-The user doesn't want it live until they've got it working (they say when). Until then keep it out of live builds:
-`StreamOut.available` (app/lib/stream_out.dart) is only true in a test app, and a live iPhone build leaves HaishinKit
-out (`TEST_APP` in app/ios/Podfile; SampleHandler.swift's `#if canImport(HaishinKit)`). Don't put it in the update
-notes before then. When it goes live, take both conditions away.
+## Streaming to Twitch or YouTube from the phone
+Live since Dec 14, 2026 (the user's OK): `StreamOut.available` (app/lib/stream_out.dart) is true on Android and the
+iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHandler.swift keeps its
+`#if canImport(HaishinKit)` fallback only for a build without the pod.
 
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:

@@ -16,10 +16,10 @@ import CommonCrypto
 import CryptoKit
 import HaishinKit
 import Metal
-// Live cameras from VDO.Ninja on the stream (StreamCamera; test builds only, like HaishinKit).
+// Live cameras from VDO.Ninja on the stream (StreamCamera).
 import WebRTC
 #endif
-// RNNoise for the extension's own microphone on a stream (native/stream_denoise.h; test builds only, like HaishinKit).
+// RNNoise for the extension's own microphone on a stream (native/stream_denoise.h).
 #if canImport(DestinovaStreamDenoise)
 import DestinovaStreamDenoise
 #endif
@@ -2418,7 +2418,7 @@ final class StreamVoice {
     }
 }
 #else
-/// A live build has no streaming to Twitch or YouTube yet (ios/Podfile leaves HaishinKit out): never armed, so every
+/// Without HaishinKit (a build whose Pods leave it out) there is no streaming to Twitch or YouTube: never armed, so every
 /// broadcast is a screen shared in a call.
 final class StreamOut {
     var onEnd: ((String) -> Void)?

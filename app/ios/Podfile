@@ -40,31 +40,20 @@ end
 
 # The screen sharing extension streams to Twitch and YouTube with HaishinKit (Broadcast/SampleHandler.swift). Its
 # build settings reach the extension through Broadcast/Broadcast.xcconfig.
-# Test builds only for now: a live build (TEST_APP=false, set by build.yml and codemagic.yaml) leaves HaishinKit out,
-# and SampleHandler.swift then builds without the streaming (#if canImport(HaishinKit)), as the extension was before
-# it. Take the condition away when streaming goes live (with StreamOut.available in lib/stream_out.dart).
-if ENV['TEST_APP'] != 'false'
-  target 'Broadcast' do
-    use_frameworks!
+target 'Broadcast' do
+  use_frameworks!
 
-    pod 'HaishinKit', '1.9.9'
-    # RNNoise for the extension's own microphone on a stream (native/stream_denoise.h).
-    pod 'DestinovaStreamDenoise', :path => '../native'
-    # WebRTC for live cameras from VDO.Ninja on a stream (StreamCamera): the same version flutter_webrtc gives the app
-    # (flutter_webrtc's podspec; change both together).
-    pod 'WebRTC-SDK', '150.7871.09'
-  end
-else
-  # A Pods folder kept from a test build: its settings for the extension mustn't reach a live build.
-  require 'fileutils'
-  FileUtils.rm_rf(File.join(File.dirname(File.realpath(__FILE__)), 'Pods', 'Target Support Files', 'Pods-Broadcast'))
+  pod 'HaishinKit', '1.9.9'
+  # RNNoise for the extension's own microphone on a stream (native/stream_denoise.h).
+  pod 'DestinovaStreamDenoise', :path => '../native'
+  # WebRTC for live cameras from VDO.Ninja on a stream (StreamCamera): the same version flutter_webrtc gives the app
+  # (flutter_webrtc's podspec; change both together).
+  pod 'WebRTC-SDK', '150.7871.09'
 end
 
 post_install do |installer|
-  if ENV['TEST_APP'] != 'false'
-    patch = File.join(__dir__, 'BroadcastSupport', 'patch.py')
-    system('python3', patch, installer.sandbox.pod_dir('HaishinKit').to_s) or raise 'HaishinKit broadcast patch failed'
-  end
+  patch = File.join(__dir__, 'BroadcastSupport', 'patch.py')
+  system('python3', patch, installer.sandbox.pod_dir('HaishinKit').to_s) or raise 'HaishinKit broadcast patch failed'
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
     # permission_handler leaves out every permission it isn't told to include, and then answers "denied" without
