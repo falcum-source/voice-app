@@ -51,6 +51,10 @@ const _pictureFor = <String, String>{
   'contextMenu': 'arrow',
   'click': 'hand',
   'grab': 'hand',
+  // A picture that opens bigger. Windows has no zoom cursor of its own (it showed its plain arrow there, so the
+  // set seemed to go away over pictures): the set's hand, as on anything else that can be clicked.
+  'zoomIn': 'hand',
+  'zoomOut': 'hand',
   'text': 'text',
   'wait': 'wait',
   'progress': 'wait',

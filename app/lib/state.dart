@@ -220,6 +220,7 @@ class AppState extends ChangeNotifier {
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
     state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
+    state.seenFriendRequests = (prefs.getStringList('friendRequestsSeen') ?? const []).toSet();
     try {
       state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
     } catch (_) {}
@@ -493,7 +494,32 @@ class AppState extends ChangeNotifier {
 
   /// People you restricted (Privacy & safety): their DMs go to [dmRestricted], and they can't see your status.
   List<User> restricted = [];
-  Friends friends = Friends.empty();
+  Friends _friends = Friends.empty();
+  Friends get friends => _friends;
+  set friends(Friends value) {
+    _friends = value;
+    _noteFriendRequests();
+  }
+
+  /// Whose friend requests have been looked at (their ids): the Home button counts only the others, so its number
+  /// goes once the Friends page has shown them, while the Friends row goes on counting them all until they're
+  /// answered. Kept on this device.
+  Set<String> seenFriendRequests = {};
+
+  /// Friend requests not looked at yet: the Home button's number.
+  int get newFriendRequests => _friends.incoming.where((u) => !seenFriendRequests.contains(u.id)).length;
+
+  // Requests showing on the Friends page are looked at; ones answered or taken back are forgotten, so the same
+  // person asking again counts again. True if the Home button's number changed.
+  bool _noteFriendRequests() {
+    final waiting = {for (final u in _friends.incoming) u.id};
+    final seen = _friendsOnScreen > 0 ? waiting : seenFriendRequests.intersection(waiting);
+    if (setEquals(seen, seenFriendRequests)) return false;
+    final before = newFriendRequests;
+    seenFriendRequests = seen;
+    unawaited(_prefs.setStringList('friendRequestsSeen', seen.toList()..sort()));
+    return newFriendRequests != before;
+  }
 
   /// The text channel that's open, if any: a server's channel, a DM or a group chat.
   ChannelChat? chat;
@@ -968,8 +994,11 @@ class AppState extends ChangeNotifier {
     _dmPoll = null;
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _screenAdminRequest++;
     _voiceHover?.cancel();
     _stopPolls();
@@ -2115,6 +2144,13 @@ class AppState extends ChangeNotifier {
   void friendsShown(bool on) {
     _friendsOnScreen = max(0, _friendsOnScreen + (on ? 1 : -1));
     _syncListPoll();
+    // Its requests are in sight now: the Home button stops counting them. (Told right after, not now: the page says
+    // it's on screen while it's being built.)
+    if (on && _noteFriendRequests()) {
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    }
     if (on && _friendsOnScreen == 1 && signedIn) unawaited(loadFriends(poll: true).catchError((Object _) {}));
   }
 

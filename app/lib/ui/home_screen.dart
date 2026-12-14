@@ -446,14 +446,15 @@ class GroupRail extends StatelessWidget {
     final rail = state.rail;
     final hold = _holdToDrag;
     final header = <Widget>[
-          // Home: Friends and DMs. Its number: friend requests only (unread DMs show as their own pictures below).
+          // Home: Friends and DMs. Its number: friend requests not looked at yet (unread DMs show as their own pictures
+          // below). Once the Friends page has shown a request it stops counting here; the Friends row still shows it.
           _RailItem(
             selected: state.showFriends,
             tooltip: 'Home: friends and direct messages (right-click to mark as read)',
             onTap: state.openHome,
             onMenu: (at) => showMarkReadMenu(context, state, at),
             child: _WithCount(
-              state.friends.incoming.length,
+              state.newFriendRequests,
               child: SnowLedge(
                 radius: 24,
                 child: CircleAvatar(
