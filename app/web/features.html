@@ -966,22 +966,30 @@
     (() => {
       const gl = document.getElementById('gl'), cur = document.getElementById('gl-cursor');
       const step = n => document.querySelectorAll('#gl-steps li').forEach(li => li.classList.toggle('on', +li.dataset.s === n));
-      const move = (x, y) => { cur.style.transform = 'translate(' + x + 'cqw,' + y + 'cqh)'; };
+      // The cursor goes to the real spot of what it clicks (the dialog keeps its size while the window grows or
+      // shrinks, so fixed percentages missed its buttons on some screens). Its tip is ~3px in from its corner.
+      const rest = () => { const r = gl.getBoundingClientRect(); return [r.width * .3, r.height * .3]; };
+      const place = ([x, y]) => { cur.style.transform = 'translate(' + x + 'px,' + y + 'px)'; };
+      const to = sel => { const g = gl.getBoundingClientRect(), r = gl.querySelector(sel).getBoundingClientRect();
+        return [r.left - g.left + r.width / 2 - 3, r.top - g.top + r.height / 2 - 2]; };
+      const move = target => place(typeof target === 'string' ? to(target) : target());
+      const jump = target => { cur.style.transition = 'none'; move(target); cur.getBoundingClientRect(); cur.style.transition = ''; };
       const click = () => { cur.classList.add('click'); setTimeout(() => cur.classList.remove('click'), 150); };
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) { gl.classList.add('live'); step(3); return; }
       const run = at => {
-        gl.className = 'pcwin gl'; move(30, 30); step(0);
-        at(700, () => move(50.5, 88));
+        gl.className = 'pcwin gl'; jump(rest); step(0);
+        at(700, () => move('.gl-share'));
         at(1500, () => { click(); gl.classList.add('open'); step(1); });
-        at(2300, () => move(36, 50));
+        // After the dialog has slid into place (.3s), so its buttons are where they stay.
+        at(2300, () => move('.gl-src.gl-game'));
         at(3000, () => { click(); gl.classList.add('picked'); });
-        at(3600, () => { move(64, 64); step(2); });
+        at(3600, () => { move('.gl-q .q1080'); step(2); });
         at(4300, () => { click(); gl.classList.add('hq'); });
-        at(4900, () => move(70, 72));
+        at(4900, () => move('.gl-sound .sw'));
         at(5500, () => { click(); gl.classList.add('sound'); });
-        at(6100, () => move(66, 83));
+        at(6100, () => move('.gl-go i'));
         at(6800, () => { click(); gl.classList.remove('open'); gl.classList.add('live'); step(3); });
-        at(7500, () => move(30, 30));
+        at(7500, () => move(rest));
       };
       walkthrough(gl, 10500, run);
     })();
