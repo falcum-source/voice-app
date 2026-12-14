@@ -40,6 +40,7 @@ dependencies:
   shared_preferences: ^2.5.6
   permission_handler: ^13.0.2
   crypto: ^3.0.8
+  archive: ^4.7.1 # Optional Windows AirPlay download
   path_provider: ^2.1.6
   url_launcher: ^6.3.3
   window_manager: ^0.5.1

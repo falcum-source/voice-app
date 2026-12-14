@@ -751,6 +751,10 @@ jobs:
         if: env.SIGN == 'true'
         shell: pwsh
         run: Remove-Item build\windows\x64\runner\Release\sign-files.txt
+      - name: Bundle the optional AirPlay receiver in test installers
+        if: env.TEST_APP == 'true'
+        shell: pwsh
+        run: ../.github/add-airplay.ps1
       - name: Make the installer
         shell: pwsh
         run: |

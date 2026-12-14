@@ -46,6 +46,7 @@ import 'profile_banner.dart';
 import 'profile_card.dart' show adminBadgeColor, supporterBadgeColor, testerBadgeColor;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
 import 'stats_view.dart';
+import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
 import 'phone_link_view.dart';
 import 'stream_out_view.dart';
 import 'dialogs.dart';
@@ -100,6 +101,12 @@ class SettingsScreen extends StatelessWidget {
               icon: Icons.sensors_rounded,
               title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
+            ),
+          if (Desktop.available)
+            SettingsNavRow(
+              icon: Icons.airplay_rounded,
+              title: 'AirPlay',
+              onTap: () => open(const SettingsPage(title: 'AirPlay', children: [AirPlaySection()])),
             ),
           // Test apps for now: the phone's screen and sound on the PC, over Wi-Fi or a cable (phone_link.dart).
           if (PhoneLink.canSend || PhoneLink.canShow)
