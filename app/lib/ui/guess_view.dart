@@ -899,13 +899,40 @@ class _GuessCardState extends State<_GuessCard> {
 
 /// A rank's badge: a shield in its tier colour with its place on the ladder.
 class _RankBadge extends StatelessWidget {
-  const _RankBadge({required this.index, required this.count, this.size = 36});
+  const _RankBadge({required this.index, required this.count, this.name, this.size = 36});
   final int index;
   final int count;
+
+  /// The rank's name: Critical Ops' ranks (Iron to Elite Ops) show the game's badge, others a numbered shield.
+  final String? name;
   final double size;
+
+  static const _badges = {
+    'iron': 'iron',
+    'bronze': 'bronze',
+    'silver': 'silver',
+    'gold': 'gold',
+    'platinum': 'platinum',
+    'diamond': 'diamond',
+    'master': 'master',
+    'spec ops': 'spec_ops',
+    'elite ops': 'elite_ops',
+  };
 
   @override
   Widget build(BuildContext context) {
+    final badge = _badges[name?.trim().toLowerCase()];
+    if (badge != null) {
+      return SizedBox.square(
+        dimension: size,
+        child: Image.asset(
+          'assets/ranks/$badge.png',
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.medium,
+          semanticLabel: name,
+        ),
+      );
+    }
     final color = rankColor(index, count);
     return SizedBox.square(
       dimension: size,
@@ -996,7 +1023,7 @@ class _RankChoice extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _RankBadge(index: index, count: count, size: 28),
+                _RankBadge(index: index, count: count, name: name, size: 28),
                 const SizedBox(width: 6),
                 Text(name, style: TextStyle(fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
               ],
@@ -1174,7 +1201,12 @@ class _ClipTile extends StatelessWidget {
                     Positioned(
                       right: 6,
                       top: 6,
-                      child: _RankBadge(index: rank, count: ranks.length, size: 34),
+                      child: _RankBadge(
+                        index: rank,
+                        count: ranks.length,
+                        name: rank < ranks.length ? ranks[rank] : null,
+                        size: 34,
+                      ),
                     ),
                   if (clip.feed != null)
                     Positioned(
@@ -1924,7 +1956,7 @@ class _RankTile extends StatelessWidget {
           ),
           child: Row(
             children: [
-              _RankBadge(index: index, count: count, size: 42),
+              _RankBadge(index: index, count: count, name: name, size: 42),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -2208,7 +2240,7 @@ class _RankBreakthroughState extends State<_RankBreakthrough> with SingleTickerP
               ),
             ],
           ),
-          child: _RankBadge(index: shown, count: count, size: size),
+          child: _RankBadge(index: shown, count: count, name: widget.ranks[shown], size: size),
         ),
       ),
     );
