@@ -42,6 +42,14 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     super.initState();
     unawaited(out.load().then((_) => _fill()));
     if (isIOS) unawaited(out.refreshExport());
+    // Whether you're a member now (an admin may have given you a membership since you signed in).
+    if (isIOS) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await AppScope.of(context).loadShop();
+        if (mounted) setState(() {});
+      });
+    }
     unawaited(twitch.load());
     out.addListener(_changed);
     twitch.addListener(_changed);
@@ -79,13 +87,14 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   }
 
   Future<void> _go() async {
-    final voice = AppScope.of(context).voice;
+    final state = AppScope.of(context);
+    final voice = state.voice;
     if (voice.sharingScreen) {
       showMessage(context, 'Stop sharing your screen in the call first: the screen is recorded for one at a time.');
       return;
     }
     if (!out.localOnly) await out.save(key: keyField.text, server: serverField.text);
-    final problem = await out.start(inVoice: voice.connected, verticalKey: verticalKey.text);
+    final problem = await out.start(inVoice: voice.connected, verticalKey: verticalKey.text, noWatermark: state.noWatermark);
     if (problem != null && mounted) showMessage(context, problem);
   }
 
@@ -230,6 +239,13 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
             if (out.replayEnabled && !isIOS)
               const Text('Save a replay from the notification while you play, too. Unsaved footage clears when you stop.'),
             if (enabled && isIOS) const Text('Return to Destinova to finish saving.'),
+            if (isIOS && !AppScope.of(context).noWatermark)
+              Text(out.localOnly
+                  ? 'Replay only recordings don’t show “Powered by Destinova”.'
+                  : 'Your stream shows “Powered by Destinova” for 12 seconds every 5 minutes. Replays and recordings made '
+                    'while streaming show it too: they’re saved from the stream’s own video, so the phone doesn’t '
+                    'have to encode twice. Replay only recordings never show it, and the membership takes it away '
+                    'everywhere.'),
             if (enabled && !isIOS) const Text('Videos are saved in your Gallery, in Movies/Destinova.'),
           ]),
         ),
