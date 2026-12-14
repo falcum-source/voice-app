@@ -3968,12 +3968,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ),
                           ),
                         ],
-                        // Animate the total width once. The mic stays mounted during a long press,
-                        // even when recording replaces the text field and hides the emoji button.
-                        MotionSize(
+                        // Reserve the final width immediately so typing never shifts the field.
+                        // Keep the mic mounted through the transition into recording.
+                        MotionIn(
                           key: const ValueKey('composerActions'),
-                          alignment: Alignment.centerRight,
-                          milliseconds: 150,
+                          change: mic,
+                          onMount: false,
+                          rise: 0,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -4829,13 +4830,12 @@ class _DeliveryLabelState extends State<_DeliveryLabel> {
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedSwitcher(
-    duration: Motion.time(context, 200),
-    switchInCurve: Motion.enter,
-    switchOutCurve: Motion.exit,
+  Widget build(BuildContext context) => MotionIn(
+    change: _delay == null ? widget.label : null,
+    onMount: false,
+    rise: 0,
     child: Text(
       _delay == null ? widget.label : ' ',
-      key: ValueKey(_delay == null ? widget.label : null),
       style: const TextStyle(fontSize: 11.5, color: mutedText, fontWeight: FontWeight.w600),
     ),
   );
@@ -4927,7 +4927,7 @@ class _MessageRowState extends State<_MessageRow> {
   @override
   Widget build(BuildContext context) {
     final row = LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
-    return _animateEntry ? MotionIn(child: row) : row;
+    return _animateEntry ? MotionIn(rise: widget.message.mine ? 0 : 8, child: row) : row;
   }
 
   // Keep the wrapper stable through rebuilds so playing media stays mounted.

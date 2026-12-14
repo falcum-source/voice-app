@@ -159,10 +159,11 @@ abstract final class Motion {
 /// Animate just the incoming content. Keeping an outgoing chat or form alive
 /// would also keep its focus, media players and listeners alive.
 class MotionIn extends StatefulWidget {
-  const MotionIn({super.key, this.change, this.onMount = true, this.fade = true, required this.child});
+  const MotionIn({super.key, this.change, this.onMount = true, this.fade = true, this.rise = 8, required this.child});
 
   final Object? change;
   final bool onMount;
+  final double rise;
   final bool fade;
   final Widget child;
 
@@ -204,7 +205,7 @@ class _MotionInState extends State<MotionIn> with SingleTickerProviderStateMixin
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _progress,
-    builder: (context, child) => Transform.translate(offset: Offset(0, 8 * (1 - _progress.value)), child: child),
+    builder: (context, child) => Transform.translate(offset: Offset(0, widget.rise * (1 - _progress.value)), child: child),
     child: FadeTransition(
       opacity: widget.fade ? _progress.drive(Tween(begin: .55, end: 1.0)) : kAlwaysCompleteAnimation,
       child: widget.child,
