@@ -1282,7 +1282,7 @@ class VoiceController extends ChangeNotifier {
   void Function(String roomId, {required bool switching, required bool dmCall})? onLeft;
 
   /// Called once you're connected to a room (the app tells the server, so others see you there at once).
-  void Function(String roomId)? onJoined;
+  void Function(String roomId, ({bool micOff, bool deafened})? initial)? onJoined;
   void Function(String)? onJoinTiming;
 
   /// Called when a room's connection was closed without you ever being in it: you hung up or picked another room
@@ -1643,7 +1643,9 @@ class VoiceController extends ChangeNotifier {
     final mine = '$micOff $deafened';
     final key = '$mine ${watching.join(',')} ${plays?.join(',')}';
     if (!again && _announced[local] == key) return;
-    final micChanged = _announced[local]?.startsWith('$mine ') != true;
+    final previous = _announced[local];
+    final micChanged = previous == null ? _initialState[local] != (micOff: micOff, deafened: deafened)
+        : !previous.startsWith('$mine ');
     _announced[local] = key;
     unawaited(
       local
@@ -1794,6 +1796,7 @@ class VoiceController extends ChangeNotifier {
     ];
   }
   final _announced = Expando<String>();
+  final _initialState = Expando<({bool micOff, bool deafened})>();
 
   /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
   final _peerStates = <String, ({bool micOff, bool deafened, Set<String> watching, Set<String>? plays})>{};
@@ -3728,6 +3731,25 @@ class VoiceController extends ChangeNotifier {
     ];
   }
 
+  bool get windowsAudioPrepared => VoiceLibrary.loaded && _playsRead != null;
+
+  // Load plugins and prime only already-installed processing resources.
+  // No voice pass, room connection, capture, or model download on hover.
+  Future<void> prepareWindowsAudio() async {
+    if (!Desktop.available || connected || connecting || windowsAudioPrepared) return;
+    try {
+      await VoiceLibrary.load();
+      if (connected || connecting || !windowActive.value) return;
+      await Future.wait([
+        _readPlays(),
+        setMicChain(processing),
+        setAppMicCleanup(processing.noiseStrength, _noiseEngine, localOnly: true),
+      ]);
+    } catch (e) {
+      debugPrint('Preparing voice: $e');
+    }
+  }
+
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
@@ -3757,16 +3779,16 @@ class VoiceController extends ChangeNotifier {
 
   /// LiveKit gives the voice server 10 seconds to answer; slow or unsteady connections (some countries' networks,
   /// the relay on port 443) can need longer, so joining waits up to 25 (see where it's used for the retry).
-  static const _connectOptions = ConnectOptions(
-    timeouts: Timeouts(
-      connection: Duration(seconds: 25),
-      debounce: Duration(milliseconds: 20),
-      publish: Duration(seconds: 20),
-      subscribe: Duration(seconds: 20),
-      peerConnection: Duration(seconds: 25),
-      iceRestart: Duration(seconds: 20),
-    ),
+  static Timeouts _timeouts({int debounceMs = 20}) => Timeouts(
+    connection: const Duration(seconds: 25),
+    debounce: Duration(milliseconds: debounceMs),
+    publish: const Duration(seconds: 20),
+    subscribe: const Duration(seconds: 20),
+    peerConnection: const Duration(seconds: 25),
+    iceRestart: const Duration(seconds: 20),
   );
+
+  static final _connectOptions = ConnectOptions(timeouts: _timeouts());
 
   // Windows test builds can start gathering network candidates as soon
   // as LiveKit creates the peers, while it negotiates media. Keep all
@@ -3781,7 +3803,12 @@ class VoiceController extends ChangeNotifier {
   bool singleConnection = false;
   // Avoid repeating a failed /rtc/v1 probe on every rejoin to an older server.
   String? _dualOnlyServer;
-  static final _singleConnectOptions = _windowsConnectOptions.copyWith(singlePeerConnection: true);
+  // The single transport needs the outgoing offer before either direction
+  // can connect. Batch same-turn changes with a shorter negotiation delay.
+  static final _singleConnectOptions = _windowsConnectOptions.copyWith(
+    singlePeerConnection: true,
+    timeouts: _timeouts(debounceMs: 5),
+  );
 
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
@@ -3884,20 +3911,32 @@ class VoiceController extends ChangeNotifier {
         if (!overlap) cleared,
       ]);
       if (attempt != _joins) return;
+      // On Windows the sound chain is independent of the RTC offer.
+      // Keep capture behind both the handshake and processing setup.
+      final windows = Desktop.available;
+      final mode = applyAudioMode(gameAudio: gameAudio);
+      final micReady = Future.wait([
+        setAppMicCleanup(processing.noiseStrength, _noiseEngine),
+        setMicChain(processing),
+      ]).then((_) => timing.mark('microphone processing ready'));
+      if (windows) micReady.ignore();
       final results = await Future.wait<Object?>([
         if (isPhone) Permission.microphone.request(),
-        applyAudioMode(gameAudio: gameAudio).then((_) => null),
-        setAppMicCleanup(processing.noiseStrength, _noiseEngine).then((_) => null),
-        setMicChain(processing).then((_) => null),
+        mode.then((_) => null),
+        if (!windows) micReady.then((_) => null),
         if (inputId == null) _refreshWindowsMic().then((_) => null),
         // A phone may have changed routes while closing its previous call.
         // Reuse a browser scan in progress. Requesting another would queue a
         // second scan, and either can stall while the tab is hidden.
-        (kIsWeb
+        if (!windows || processing.echoCancellation != windowsEcho)
+          (kIsWeb
                 ? (_headphonesCheck ?? checkHeadphones()).timeout(const Duration(seconds: 2), onTimeout: () {})
                 : isPhone ? checkHeadphones() : _headphonesCheck ?? checkHeadphones())
             .then((_) => null),
-        Desktop.dontDuckOtherSounds().then((_) => null),
+        Desktop.dontDuckOtherSounds().then((_) {
+          if (windows) timing.mark('Windows audio sessions ready');
+          return null;
+        }),
         leaving.then<Object?>((_) => null, onError: (Object e) {
           debugPrint('Leaving the old room: $e');
           return null;
@@ -4073,7 +4112,11 @@ class VoiceController extends ChangeNotifier {
       if (pool) timing.mark('early ICE gathering enabled');
       timing.mark('connecting to voice server');
       try {
-        await room.connect(pass.url, pass.token, connectOptions: options);
+        final connection = room.connect(pass.url, pass.token, connectOptions: options);
+        // Windows echo cancellation follows its own setting. Device labels
+        // can be refreshed while the signalling socket is opening.
+        if (windows && _headphonesCheck == null) unawaited(checkHeadphones());
+        await connection;
         // A successful dual connection here means the SDK handled a 404.
         // ignore: invalid_use_of_internal_member
         if (single && !room.engine.signalClient.useV1SignalPath) _dualOnlyServer = pass.url;
@@ -4099,6 +4142,13 @@ class VoiceController extends ChangeNotifier {
         return;
       }
       timing.mark('room connected');
+      if (windows) {
+        await micReady;
+        if (attempt != _joins) {
+          await _closeDropped(room, roomId, dmCall: dmCall);
+          return;
+        }
+      }
       _room = room;
       since = DateTime.now();
       _checkAlone();
@@ -4107,7 +4157,12 @@ class VoiceController extends ChangeNotifier {
       // You're in: show it now, and finish the rest without making you wait.
       connecting = false;
       notifyListeners();
-      onJoined?.call(roomId);
+      // Send the initial mute state with membership on supporting servers.
+      // LiveKit peers still get the full data message, including codecs.
+      final initial = pass.joinState && !dmCall ? (micOff: !micOn || serverMuted, deafened: deafened) : null;
+      final participant = room.localParticipant;
+      if (participant != null && initial != null && onJoined != null) _initialState[participant] = initial;
+      onJoined?.call(roomId, initial);
       if (kIsWeb) {
         silenceVideoPlayers();
         await room.startAudio();

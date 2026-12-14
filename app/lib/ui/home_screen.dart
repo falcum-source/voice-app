@@ -2922,6 +2922,7 @@ class _RoomTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
+            onHover: current || !room.canJoin ? null : (over) => state.hoverVoice(room.id, over, () => context.mounted),
             // Your own room shows the call again (on a PC, when a text channel was open instead).
             onTap: current
                 ? state.closeChannel

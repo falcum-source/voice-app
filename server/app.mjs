@@ -4035,7 +4035,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
     growth.joinedVoice(req.user.id);
-    return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
+    return { url: liveKit.url, token, room: room.name, joinState: true, ...(muted && { muted: true }) };
   }));
 
   // The app on this device is not in voice (it just opened, or is closing): take you out of any room you are still
@@ -4077,10 +4077,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // What your app says about you in a room's voice: microphone off, deafened (see voiceState). Everyone with the group
   // open sees it at once. Kept until the server restarts; only shown while you're in the room.
   const voiceStates = new Map();
-  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(async req => {
-    const { room, group } = roomFor(req);
+  function rememberVoiceState(room, req) {
     if (voiceStates.size > 20000) voiceStates.clear();
     voiceStates.set(`${room.id}:${req.user.id}`, { micOff: req.body?.micOff === true, deafened: req.body?.deafened === true });
+  }
+  app.post('/api/rooms/:roomId/state', auth, limiter(120, 60e3, req => req.user.id), route(async req => {
+    const { room, group } = roomFor(req);
+    rememberVoiceState(room, req);
     // Told only if it shows: not when it's what was already shown, or you aren't in the room (yet).
     await voiceMoved([[group, [room]]], { fresh: false });
   }));
@@ -4192,6 +4195,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.post('/api/rooms/:roomId/joined', auth, route(async req => {
     const { room, group } = roomFor(req);
     const vr = voiceRoom(room.id);
+    const stateKey = `${room.id}:${req.user.id}`;
+    const previousState = voiceStates.get(stateKey);
     // In with a pass from before the room was limited to some roles: out again.
     if (!inRoomAllowed(room, group, req.user.id)) {
       await liveKit.removeParticipant(vr, req.user.id);
@@ -4218,6 +4223,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         }
       }
     }
+    // New clients include their initial mute state in the join. Do not
+    // overwrite a newer update that arrived during the capacity check.
+    if (typeof req.body?.micOff === 'boolean' && typeof req.body?.deafened === 'boolean' &&
+        voiceStates.get(stateKey) === previousState) rememberVoiceState(room, req);
     // The group's other rooms are asked about afresh too: you may have just left one of them (or closed it while it
     // was still connecting), and what was known a moment ago would show you in both. Not when LiveKit tells us of
     // changes itself and has already said you're here: then everyone knows, and nothing is asked or told again.
