@@ -14,7 +14,7 @@ class LinkConnection {
   void close() {}
 }
 
-Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key) async => null;
+Future<LinkConnection?> openLink(List<String> ips, int port, Uint8List key, {bool video = false}) async => null;
 
 List<String> linkSoundOutputs() => const [];
 

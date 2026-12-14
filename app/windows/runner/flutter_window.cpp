@@ -27,6 +27,13 @@
 #include "utils.h"
 #include "voice_plugins.h"
 
+namespace phone_video {
+int64_t Open(FlutterDesktopPluginRegistrarRef plugin, bool hardware);
+void Close();
+bool Push(const std::vector<uint8_t>& data);
+int64_t Stats();
+}
+
 namespace {
 
 // Windows' own, undocumented way to put a blur behind a window (user32's SetWindowCompositionAttribute).
@@ -186,7 +193,18 @@ bool FlutterWindow::OnCreate() {
         const auto* given = std::get_if<flutter::EncodableMap>(call.arguments());
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
-        if (method == "badge") {
+        if (method == "phoneVideoOpen") {
+          auto plugin = flutter_controller_->engine()->GetRegistrarForPlugin("DestinovaPhoneVideo");
+          result->Success(flutter::EncodableValue(phone_video::Open(plugin, BoolArgument(args, "hardware"))));
+        } else if (method == "phoneVideoClose") {
+          phone_video::Close();
+          result->Success();
+        } else if (method == "phoneVideoFrame") {
+          auto bytes = std::get_if<std::vector<uint8_t>>(call.arguments());
+          result->Success(flutter::EncodableValue(bytes && phone_video::Push(*bytes)));
+        } else if (method == "phoneVideoStats") {
+          result->Success(flutter::EncodableValue(phone_video::Stats()));
+        } else if (method == "badge") {
           result->Success(flutter::EncodableValue(desktop::SetBadge(GetHandle(), static_cast<int>(IntArgument(args, "count")),
                                                                       BoolArgument(args, "inCall"))));
         } else if (method == "foregroundOurs") {
@@ -704,6 +722,7 @@ void FlutterWindow::OnDestroy() {
   desktop::Stop();
   links::Stop();
   crash::Stop();
+  phone_video::Close();
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;
   if (flutter_controller_) {

@@ -96,6 +96,62 @@ Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Fun
   return file == null ? null : VideoPlayerController.file(file);
 }
 
+/// Windows' own player streams poorly (it stalls and stutters), so there a video is downloaded from its [link] first
+/// and played from the file: written as it comes in, not held in memory; [progress] hears how far it is (0 to 1, null
+/// when the size isn't known). Kept like the others, so playing it again starts at once. Null when it couldn't be.
+Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async {
+  final file = await (_pending[id] ??= () async {
+    try {
+      return await _cached(id) ?? await _download(id, link, progress);
+    } finally {
+      _pending.remove(id);
+    }
+  }());
+  return file == null ? null : VideoPlayerController.file(file);
+}
+
+/// Whether videos are downloaded before they play here (Windows).
+bool get downloadsBeforePlaying => Platform.isWindows;
+
+Future<File?> _download(String id, String link, void Function(double?)? progress) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  File? partial;
+  try {
+    final response = await (await client.getUrl(Uri.parse(link))).close().timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) {
+      await response.drain<void>().catchError((Object _) {});
+      return null;
+    }
+    final type = response.headers.contentType?.mimeType ?? '';
+    final extension = type == 'video/quicktime'
+        ? 'mov'
+        : type == 'video/webm'
+        ? 'webm'
+        : 'mp4';
+    final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$extension');
+    partial = File('${file.path}.part');
+    final total = response.contentLength;
+    final sink = partial.openWrite();
+    var got = 0;
+    try {
+      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        sink.add(chunk);
+        got += chunk.length;
+        progress?.call(total > 0 ? got / total : null);
+      }
+    } finally {
+      await sink.close();
+    }
+    if (total > 0 && got != total) throw const HttpException('The download stopped part way.');
+    return await partial.rename(file.path);
+  } catch (_) {
+    await partial?.delete().catchError((Object _) => partial!);
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
     await _obtain(id, () async => bytes);

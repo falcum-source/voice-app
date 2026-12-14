@@ -5,7 +5,7 @@
 //    (POST /api/phone-link); it lists your other devices and passes the phone's offer to the PC you picked: its
 //    Wi-Fi addresses, its port and a one-time key.
 //  * The iPhone: the app writes down the offer for its screen extension and opens iOS's Start Broadcast sheet; the
-//    extension (PhoneLink in ios/Broadcast/SampleHandler.swift) then waits for the PC and sends it the screen (JPEG
+//    extension (PhoneLink in ios/Broadcast/SampleHandler.swift) then waits for the PC and sends it the screen (H.264 or JPEG
 //    pictures) and the sound (plain samples). Over a cable the PC reaches it through Apple's device service, which
 //    the Apple Devices app (or iTunes) puts on the PC.
 //  * The PC (phone_link_io.dart): tries the cable first, then each Wi-Fi address, and shows what comes in.
@@ -167,7 +167,7 @@ class PhoneLink extends ChangeNotifier {
         if (key is! String || key == _key) return;
         final name = devices.where((d) => d.device == from).firstOrNull?.name ?? 'Your phone';
         _connect(LinkDevice(from, 'phone', name), key,
-            [for (final ip in (message['ips'] as List? ?? const [])) if (ip is String) ip]);
+            [for (final ip in (message['ips'] as List? ?? const [])) if (ip is String) ip], avc: message['avc'] == true);
       case 'bye':
         if (other?.device == from) _disconnectPc(null);
     }
@@ -193,7 +193,7 @@ class PhoneLink extends ChangeNotifier {
     state = 'starting';
     _offer = {
       'to': pc.device,
-      'message': {'type': 'offer', 'ips': ips, 'port': port, ...config},
+      'message': {'type': 'offer', 'ips': ips, 'port': port, 'avc': mode.screen, ...config},
     };
     notifyListeners();
     unawaited(_tick());
@@ -261,6 +261,89 @@ class PhoneLink extends ChangeNotifier {
 
   // ---- The PC ----
 
+  static const _video = MethodChannel('destinova/desktop');
+  int? texture;
+  int videoWidth = 0, videoHeight = 0, decodedFps = 0;
+  bool _avc = false;
+  int _jpegFrames = 0, _submitted = 0;
+  Timer? _stats;
+  bool _software = false;
+
+  Future<int?> _openDecoder(bool software) async {
+    try {
+      final id = await _video.invokeMethod<int>('phoneVideoOpen', {'hardware': !software});
+      return id != null && id >= 0 ? id : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  void _stopVideo() {
+    _stats?.cancel();
+    _stats = null;
+    if (texture != null) unawaited(_video.invokeMethod<void>('phoneVideoClose'));
+    texture = null;
+    videoWidth = videoHeight = decodedFps = _submitted = _jpegFrames = 0;
+    final old = frame.value;
+    frame.value = null;
+    old?.dispose();
+  }
+
+  void _retryVideo(int attempt) {
+    final phone = other;
+    final key = _key;
+    if (attempt != _attempt || phone == null || key == null || texture == null) return;
+    // A failed hardware decoder gets one software attempt, then the original JPEG protocol.
+    _connect(phone, key, _ips, avc: !_software, software: true);
+  }
+
+  void _measure(int attempt) {
+    final clock = Stopwatch()..start();
+    var previous = 0, lastInput = 0, stalled = 0;
+    var reading = false;
+    _stats = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (reading || !phoneScreen) return;
+      reading = true;
+      final id = texture;
+      try {
+        var count = _jpegFrames;
+        if (id != null) {
+          final packed = await _video.invokeMethod<int>('phoneVideoStats') ?? 0;
+          if (attempt != _attempt || id != texture) return;
+          videoWidth = (packed >> 16) & 0xffff;
+          videoHeight = packed & 0xffff;
+          count = packed >> 32;
+          stalled = count == previous && _submitted > lastInput ? stalled + 1 : 0;
+          lastInput = _submitted;
+          if (stalled >= 3) return _retryVideo(attempt);
+        } else {
+          videoWidth = frame.value?.width ?? 0;
+          videoHeight = frame.value?.height ?? 0;
+        }
+        decodedFps = ((count - previous) * 1000000 / max(1, clock.elapsedMicroseconds)).round();
+        previous = count;
+        clock.reset();
+        notifyListeners();
+      } on PlatformException {
+        _retryVideo(attempt);
+      } finally {
+        reading = false;
+      }
+    });
+  }
+
+  Future<void> _submit(Uint8List bytes, int attempt) async {
+    if (texture == null) return;
+    _submitted++;
+    try {
+      if (await _video.invokeMethod<bool>('phoneVideoFrame', bytes) != true) _retryVideo(attempt);
+    } on PlatformException {
+      _retryVideo(attempt);
+    }
+  }
+
   String? _key;
   List<String> _ips = const [];
   LinkConnection? _link;
@@ -273,8 +356,10 @@ class PhoneLink extends ChangeNotifier {
   bool phoneScreen = true;
   bool phoneSound = true;
 
-  void _connect(LinkDevice phone, String keyHex, List<String> ips) {
+  void _connect(LinkDevice phone, String keyHex, List<String> ips, {required bool avc, bool software = false}) {
     _closeLink();
+    _avc = avc;
+    _software = software;
     _key = keyHex;
     _ips = ips;
     other = phone;
@@ -286,10 +371,18 @@ class PhoneLink extends ChangeNotifier {
     ]);
     final attempt = ++_attempt;
     unawaited(() async {
+      if (avc) {
+        final id = await _openDecoder(software);
+        if (attempt != _attempt) {
+          if (id != null && state == 'off') unawaited(_video.invokeMethod<void>('phoneVideoClose'));
+          return;
+        }
+        texture = id;
+      }
       // The phone may still be on its Start Broadcast sheet: keep trying for two minutes.
       final until = DateTime.now().add(const Duration(minutes: 2));
       while (attempt == _attempt && DateTime.now().isBefore(until)) {
-        final link = await openLink(ips, port, key);
+        final link = await openLink(ips, port, key, video: texture != null);
         if (attempt != _attempt) {
           link?.close();
           return;
@@ -309,6 +402,7 @@ class PhoneLink extends ChangeNotifier {
     route = link.route;
     state = 'connected';
     notifyListeners();
+    _measure(attempt);
     _player ??= LinkSound(soundOutput);
     var lastHeard = DateTime.now();
     final alive = Timer.periodic(const Duration(seconds: 2), (t) {
@@ -322,7 +416,14 @@ class PhoneLink extends ChangeNotifier {
         lastHeard = DateTime.now();
         final (type, body) = m;
         switch (type) {
+          case 5:
+            unawaited(_submit(body, attempt));
           case 1:
+            if (texture != null) {
+              _stopVideo();
+              _measure(attempt);
+              notifyListeners();
+            }
             _picture(body);
           case 2:
             if (body.length > 5) {
@@ -345,7 +446,7 @@ class PhoneLink extends ChangeNotifier {
         final key = _key;
         if (phone != null && key != null) {
           _key = null;
-          _connect(phone, key, _ips);
+          _connect(phone, key, _ips, avc: _avc, software: _software);
         }
       },
     );
@@ -368,6 +469,7 @@ class PhoneLink extends ChangeNotifier {
             picture.dispose();
           } else {
             final old = frame.value;
+            _jpegFrames++;
             frame.value = picture;
             old?.dispose();
           }
@@ -391,6 +493,7 @@ class PhoneLink extends ChangeNotifier {
 
   void _closeLink() {
     _attempt++;
+    _stopVideo();
     _link?.close();
     _link = null;
     _player?.dispose();
@@ -406,9 +509,6 @@ class PhoneLink extends ChangeNotifier {
     state = 'off';
     route = null;
     error = why;
-    final old = frame.value;
-    frame.value = null;
-    old?.dispose();
     notifyListeners();
     if (_pages == 0) _stopBeat();
   }

@@ -104,8 +104,9 @@ List<String> receiverArguments({required bool hevc, bool limitFps = false, int h
   '-s',
   switch ((hevc, height)) {
     (false, _) || (true, 1080) => '1920x1080@60',
-    (true, 1440) => '2560x1440@60',
-    _ => '3840x2160@60',
+    (true, 2160) => '3840x2160@60',
+    // At the sender's bitrate, 1440p leaves over twice the bits per pixel of 4K.
+    _ => '2560x1440@60',
   },
   '-fps',
   limitFps ? '30' : '60',
@@ -142,7 +143,11 @@ class AirPlaySession {
     };
     final hevc = await _hardwareHevc(dir, environment);
     await File('${cache.path}/destinova.uxplayrc').writeAsString('');
-    final args = receiverArguments(hevc: hevc, limitFps: limitFps, height: height);
+    final args = receiverArguments(
+      hevc: hevc,
+      limitFps: limitFps,
+      height: height == 0 ? AirPlayStats.autoHeight : height,
+    );
     final process = await Process.start(exe.path, args, workingDirectory: cache.path, environment: environment);
     final session = AirPlaySession._(process);
     final stats = AirPlayStats(

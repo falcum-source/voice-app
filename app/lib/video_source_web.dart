@@ -31,6 +31,11 @@ String _blobUrl(String id, Uint8List bytes) {
 /// Whether video [id] is already in the page (one you sent, or played before it could stream).
 Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 
+/// Browsers stream videos well: they aren't downloaded first.
+Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async =>
+    null;
+bool get downloadsBeforePlaying => false;
+
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
   final url =

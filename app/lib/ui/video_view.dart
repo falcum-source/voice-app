@@ -85,6 +85,9 @@ class ChatVideo extends StatefulWidget {
 class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixin {
   VideoPlayerController? player;
   bool loading = false;
+
+  /// While a video is downloaded before it plays (Windows): how far it is (0 to 1; null when the size isn't known).
+  final _progress = ValueNotifier<double?>(null);
   String? error;
 
   // Kept while it plays, so scrolling it out of sight doesn't stop it. A paused or finished one scrolled out of
@@ -166,6 +169,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   @override
   void dispose() {
     _release();
+    _progress.dispose();
     super.dispose();
   }
 
@@ -187,7 +191,18 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
         try {
           final link = await api.videoLink(sent.id);
           if (!current()) return;
-          if (link != null) {
+          if (link != null && downloadsBeforePlaying) {
+            _progress.value = null;
+            made = await downloadedVideo(
+              sent.id,
+              link,
+              progress: (done) {
+                if (current()) _progress.value = done;
+              },
+            );
+            if (!current()) return;
+            if (made != null) await made.initialize();
+          } else if (link != null) {
             made = VideoPlayerController.networkUrl(Uri.parse(link));
             await made.initialize().timeout(const Duration(seconds: 15));
           }
@@ -300,6 +315,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
                             .clamp(1, 640),
                     sending: outgoing != null && sent == null && widget.message?.failed != true,
                     loading: loading,
+                    progress: _progress,
                     error: error,
                     onTap: sent == null ? null : _play,
                   ),
@@ -318,6 +334,7 @@ class _Cover extends StatelessWidget {
     required this.poster,
     required this.sending,
     required this.loading,
+    required this.progress,
     required this.error,
     required this.onTap,
   });
@@ -326,6 +343,7 @@ class _Cover extends StatelessWidget {
   final ChatPicture? poster;
   final bool sending;
   final bool loading;
+  final ValueNotifier<double?> progress;
   final String? error;
   final VoidCallback? onTap;
 
@@ -371,7 +389,17 @@ class _Cover extends StatelessWidget {
               ),
             Center(
               child: sending || loading
-                  ? SizedBox.square(dimension: 34, child: CircularProgressIndicator(strokeWidth: 2.5, color: accent))
+                  ? SizedBox.square(
+                      dimension: 34,
+                      child: ValueListenableBuilder<double?>(
+                        valueListenable: progress,
+                        builder: (context, done, _) => CircularProgressIndicator(
+                          value: loading && done != null ? done.clamp(0.02, 1.0) : null,
+                          strokeWidth: 2.5,
+                          color: accent,
+                        ),
+                      ),
+                    )
                   : Container(
                       width: 58,
                       height: 58,
