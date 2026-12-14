@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,10 +9,33 @@ import 'api.dart' show videoTypeOf;
 
 const _extensions = ['mp4', 'mov', 'webm'];
 
-Future<Directory> _folder() async {
-  final folder = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}destinova-videos');
-  await folder.create(recursive: true);
-  return folder;
+// Videos played or downloaded ahead are kept here; past this, the oldest are let go (once a run, before any is written).
+const _keepBytes = 1500 << 20;
+
+Future<Directory>? _made;
+Future<Directory> _folder() => _made ??= () async {
+  try {
+    final folder = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}destinova-videos');
+    await folder.create(recursive: true);
+    await _trim(folder).catchError((Object _) {});
+    return folder;
+  } catch (_) {
+    _made = null; // tried again next time
+    rethrow;
+  }
+}();
+
+Future<void> _trim(Directory folder) async {
+  final files = <(File, FileStat)>[];
+  await for (final entry in folder.list()) {
+    if (entry is File) files.add((entry, await entry.stat()));
+  }
+  files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified)); // newest first
+  var kept = 0;
+  for (final (file, stat) in files) {
+    kept += stat.size;
+    if (kept > _keepBytes || file.path.endsWith('.part')) await file.delete().catchError((Object _) => file);
+  }
 }
 
 String _name(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
@@ -76,4 +100,30 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
     await _obtain(id, () async => bytes);
   } catch (_) {}
+}
+
+// Downloads ahead, one at a time, newest asked first.
+final _ahead = <(String, Future<Uint8List?> Function())>[];
+var _aheadBusy = false;
+
+/// Downloads video [id] ahead (an encrypted one, which can't stream), so it plays at once when it's tapped.
+void prefetchVideo(String id, Future<Uint8List?> Function() load) {
+  if (_pending.containsKey(id) || _ahead.any((a) => a.$1 == id)) return;
+  _ahead.add((id, load));
+  if (_ahead.length > 4) _ahead.removeAt(0); // scrolled past: the oldest asks are dropped
+  if (!_aheadBusy) unawaited(_nextAhead());
+}
+
+Future<void> _nextAhead() async {
+  _aheadBusy = true;
+  try {
+    while (_ahead.isNotEmpty) {
+      final (id, load) = _ahead.removeLast();
+      try {
+        await _obtain(id, load);
+      } catch (_) {}
+    }
+  } finally {
+    _aheadBusy = false;
+  }
 }

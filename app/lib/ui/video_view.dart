@@ -128,10 +128,33 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
     _pausedInForeground = false;
   }
 
+  // An encrypted video can't stream: it's downloaded whole before it plays. So one that stays in sight a moment is
+  // downloaded ahead (up to [_aheadBytes]; bigger ones wait for a tap), and plays at once when it's tapped.
+  static const _aheadBytes = 60 << 20;
+
+  void _downloadAhead() {
+    final sent = widget.sent, api = widget.api;
+    if (sent == null || sent.enc == null) return;
+    Timer(const Duration(milliseconds: 800), () async {
+      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && player == null;
+      if (!same() || await hasKeptVideo(sent.id)) return;
+      final bytes = await api.videoBytes(sent.id);
+      if (bytes == null || bytes > _aheadBytes || !same()) return;
+      prefetchVideo(sent.id, () => api.picture(sent));
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _downloadAhead();
+  }
+
   @override
   void didUpdateWidget(ChatVideo old) {
     super.didUpdateWidget(old);
     if (old.sent?.id != widget.sent?.id || old.api != widget.api) {
+      _downloadAhead();
       _release();
       _resumeAt = Duration.zero;
       loading = false;

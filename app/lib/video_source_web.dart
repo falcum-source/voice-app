@@ -55,3 +55,6 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
     // A browser can refuse a large blob. Playback can still use the server.
   }
 }
+
+/// The website doesn't download videos ahead (each would be held in the page's memory).
+void prefetchVideo(String id, Future<Uint8List?> Function() load) {}
