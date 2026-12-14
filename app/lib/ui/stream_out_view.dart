@@ -148,8 +148,8 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ),
       ),
       if (out.localOnly)
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(isIOS
               ? 'Local capture · 1440p60 · 24 Mbit/s. No stream key or upload. Your layout and connected cameras are included.'
               : 'Local capture · 1440p60 · 24 Mbit/s (1080p or 720p on phones that can’t record 1440p). No stream key or '
