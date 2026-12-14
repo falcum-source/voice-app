@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <charconv>
 #include <string>
 
 #include "admin.h"
@@ -11,8 +12,34 @@
 #include "links_windows.h"
 #include "utils.h"
 #include "webrtc_library.h"
+#ifdef DESTINOVA_DFN
+#include "../../native/app_core.h"
+// The WebRTC plugin is a separate DLL. Expose the two block operations
+// from the already linked Rust library without adding a DLL dependency.
+extern "C" void stereo_add(int32_t*, const int16_t*, size_t);
+extern "C" void stereo_finish(int16_t*, const int32_t*, size_t);
+extern "C" __declspec(dllexport) void destinova_stereo_add_v1(int32_t* dst, const int16_t* src, size_t n) {
+  stereo_add(dst, src, n);
+}
+extern "C" __declspec(dllexport) void destinova_stereo_finish_v1(int16_t* dst, const int32_t* src, size_t n) {
+  stereo_finish(dst, src, n);
+}
+#endif
 
 namespace {
+
+// Silent setup launches us before its own windows close. Let it finish before taking focus:
+// losing activation during startup leaves the Windows acrylic backdrop solid grey.
+void WaitForInstaller(const std::string& pid) {
+  DWORD id = 0;
+  const auto end = pid.data() + pid.size();
+  const auto parsed = std::from_chars(pid.data(), end, id);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !id || id == GetCurrentProcessId()) return;
+  HANDLE installer = OpenProcess(SYNCHRONIZE, FALSE, id);
+  if (!installer) return;  // Already exited, or inaccessible.
+  WaitForSingleObject(installer, 5000);  // Still open the app if setup stalls.
+  CloseHandle(installer);
+}
 
 // Which Windows session this start is in, for the update check at start (main.dart): "--session=<sign-in id>:<boot
 // time>". The sign-in id is new each time someone signs in to Windows (also after a shutdown with Fast startup, which
@@ -81,10 +108,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   bool opened_as_admin = false;
   // The installer reopening the app after an update (installer.iss), or Windows opening it at sign-in
   // (lib/start_with_windows_io.dart).
-  bool updated = false;
+  bool automatic_start = false;
   for (auto it = command_line_arguments.begin(); it != command_line_arguments.end();) {
-    if (*it == "--updated" || *it == "--startup") {
-      updated = true;
+    const bool has_installer = it->rfind("--updated=", 0) == 0;
+    if (has_installer || *it == "--updated" || *it == "--startup") {
+      if (has_installer) WaitForInstaller(it->substr(sizeof("--updated=") - 1));
+      automatic_start = true;
       it = command_line_arguments.erase(it);
     } else if (*it == "--restart" || *it == "--as-admin") {
       restarting = true;
@@ -119,7 +148,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   // Opened by the installer, by Windows at sign-in or by the app itself, not by a click: Windows wouldn't put it in front by itself.
-  if (updated || restarting) window.ComeForwardOnFirstShow();
+  if (automatic_start || restarting) window.ComeForwardOnFirstShow();
   // Where you left it last time (and maximised if it was); the first time, centred on the main screen.
   RECT bounds;
   bool maximized = false;

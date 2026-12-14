@@ -6,27 +6,35 @@
   <!-- The front page (destinovacall.com/). The web app itself is at /app. -->
   <title>Destinova – voice chat that doesn’t silence your game</title>
   <meta name="description" content="Voice chat that doesn’t silence your game. Free on Windows, Android, iPhone and in your browser.">
+  <link rel="canonical" href="https://destinovacall.com/">
   <meta property="og:site_name" content="Destinova">
-  <meta property="og:title" content="Destinova">
-  <meta property="og:description" content="Voice chat that doesn’t silence your game.">
+  <meta property="og:title" content="Destinova – voice chat that doesn’t silence your game">
+  <meta property="og:description" content="Talk with friends and keep your game at full volume. Free on Windows, Android, iPhone and the web.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://destinovacall.com/">
-  <meta property="og:image" content="https://destinovacall.com/icons/Icon-512.png">
-  <meta property="og:image:width" content="512">
-  <meta property="og:image:height" content="512">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://destinovacall.com/home-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Four friends in a Destinova voice room with game sound at 100%.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Destinova – voice chat that doesn’t silence your game">
+  <meta name="twitter:description" content="Talk with friends and keep your game at full volume. Free on Windows, Android, iPhone and the web.">
+  <meta name="twitter:image" content="https://destinovacall.com/home-preview.png">
+  <meta name="twitter:image:alt" content="Four friends in a Destinova voice room with game sound at 100%.">
   <meta name="theme-color" content="#121316">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/icons/Icon-192.png">
   <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/public.css">
+  <script src="/public.js" defer></script>
 </head>
-<body>
+<body class="home">
   <header>
     <div class="wrap">
       <a class="brand" href="/"><img src="/icons/Icon-192.png" alt="">Destinova</a>
       <nav>
         <a class="link" href="/features">Features</a>
-        <a class="link" href="#download">Download</a>
+        <a class="link" href="/download">Download</a>
         <a class="btn small ghost" id="open" href="/app">Sign in</a>
       </nav>
     </div>
@@ -38,17 +46,16 @@
         <div>
           <span class="eyebrow">Free voice chat for gamers</span>
           <h1>Voice chat that <em>doesn’t silence</em> your game.</h1>
-          <p class="lead">Talk with your friends while you play. Your game keeps its full sound, on your phone, your PC and in
-            the browser.</p>
+          <p class="lead">Talk with friends while you play. Keep your game at full volume on your phone or PC.</p>
           <div class="actions">
-            <a class="btn primary" href="#download">Download Destinova</a>
-            <a class="btn ghost" href="/app">Open in your browser</a>
+            <a class="btn primary" href="#download"><span>Download<span class="extended"> Destinova</span></span></a>
+            <a class="btn ghost" href="/app">Open in browser</a>
           </div>
           <p class="platforms">Windows · Android · iPhone · Browser</p>
         </div>
 
         <div class="room" aria-hidden="true">
-          <div class="room-top"><i class="dot"></i><b>🔊 Squad</b><span>4 in voice</span></div>
+          <div class="room-top"><i class="dot"></i><b><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 010 7M19 5a10 10 0 010 14"/></svg> Squad</b><span>4 in voice</span></div>
           <div class="people">
             <div class="person speaking"><div class="avatar" style="background:#c9f569">A</div>Alex</div>
             <div class="person"><div class="avatar" style="background:#7dd3fc">S</div>Sam</div>
@@ -66,37 +73,55 @@
         <p class="sub">Servers, voice rooms, chat and screen sharing, built for people who talk while they game.
           <a href="/features" style="color:var(--accent);text-decoration:none;font-weight:600">See every feature →</a></p>
         <div class="grid">
-          <div class="card">
+          <a class="card card-link" href="/features#game-sound">
             <div class="icon"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/><path d="M19 5a10 10 0 010 14"/></svg></div>
             <h3>Your game stays loud</h3>
             <p>Most call apps turn your game down when you join a call. Destinova leaves it alone.</p>
-          </div>
-          <div class="card">
+          </a>
+          <a class="card card-link" href="/features#platforms">
             <div class="icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
             <h3>Every device</h3>
             <p>Windows, Android, iPhone and the browser can all talk to each other in the same room.</p>
-          </div>
-          <div class="card">
+          </a>
+          <a class="card card-link" href="/features#how-servers">
             <div class="icon"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg></div>
             <h3>Servers for your group</h3>
             <p>Make a server, share the invite link, and get voice rooms and text channels for your crew.</p>
-          </div>
-          <div class="card">
+          </a>
+          <a class="card card-link" href="/features#screen-sharing">
             <div class="icon"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M10 8l4 2-4 2z"/></svg></div>
             <h3>Screen sharing</h3>
             <p>Stream your game to the room so your friends can watch along.</p>
-          </div>
-          <div class="card">
+          </a>
+          <a class="card card-link" href="/features#how-dms">
             <div class="icon"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></div>
             <h3>DMs and group chats</h3>
             <p>Message friends one to one or in groups, with replies, reactions and pictures.</p>
-          </div>
-          <div class="card">
+          </a>
+          <a class="card card-link" href="/features#how-dms">
             <div class="icon"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg></div>
             <h3>Private by default</h3>
             <p>Direct messages and group chats are end-to-end encrypted. Only the people in them can read them.</p>
-          </div>
+          </a>
         </div>
+      </div>
+    </section>
+
+    <section id="new">
+      <div class="wrap split">
+        <div>
+          <h2>New: stream to Twitch or YouTube</h2>
+          <p class="sub" style="margin-bottom:0">Go live from your phone with your own layout, alerts and camera. On iPhone,
+            save the last few minutes as a replay, or record the whole session.
+            <a href="/features#stream-out" style="color:var(--accent);text-decoration:none;font-weight:600">See how →</a></p>
+          <ul class="checks">
+            <li>Up to 1440p at 60 fps on YouTube</li>
+            <li>Pop-up alerts for follows, subs and donations</li>
+            <li>Replays saved to Photos, with or without streaming</li>
+          </ul>
+        </div>
+        <video class="whatsnew" src="/whats-new.mp4" poster="/whats-new.jpg" muted loop playsinline autoplay
+          aria-label="Destinova 0.1.32: streaming and replays"></video>
       </div>
     </section>
 
@@ -170,10 +195,13 @@
     </div>
   </footer>
   <script>
-    // Someone already signed in on this browser (the web app keeps its sign-in in localStorage as "flutter.token"):
-    // the top button opens Destinova instead of offering to sign in.
-    try { if (localStorage.getItem('flutter.token')) document.getElementById('open').textContent = 'Go to Destinova'; } catch (e) {}
+    const room = document.querySelector('.room');
+    new IntersectionObserver(([entry]) => {
+      room.classList.toggle('active', entry.isIntersecting);
+    }).observe(room);
   </script>
-  <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
+  <script>
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) document.querySelectorAll('video.whatsnew').forEach(v => { v.autoplay = false; v.pause(); });
+  </script>
 </body>
 </html>

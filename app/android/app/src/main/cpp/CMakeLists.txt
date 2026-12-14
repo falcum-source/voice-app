@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../native")
 
-add_library(destinova_mic SHARED mic_cleanup_jni.cpp "${NATIVE}/rnnoise2_all.c")
+add_library(destinova_mic SHARED mic_cleanup_jni.cpp screen_sound_jni.cpp "${NATIVE}/rnnoise2_all.c")
 target_include_directories(destinova_mic PRIVATE "${NATIVE}")
 # RNNoise is someone else's code: no warnings. Everything optimised, also in debug builds (it runs on every 10 ms of
 # sound).

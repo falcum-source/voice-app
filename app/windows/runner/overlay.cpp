@@ -704,7 +704,7 @@ void Update(const Settings& given, const std::wstring& title, const std::vector<
   Render();
 }
 
-void SetOnPlaced(std::function<void(double x, double y)> placed) { on_placed = std::move(placed); }
+void SetOnPlaced(std::function<void(double x, double y)> callback) { on_placed = std::move(callback); }
 
 void Close() {
   if (window) DestroyWindow(window);

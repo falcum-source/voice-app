@@ -8,7 +8,7 @@ import 'dart:async';
 import 'package:livekit_client/livekit_client.dart' show RemoteVideoTrack, VideoTrack;
 import 'package:material_ui/material_ui.dart';
 
-import '../audio_mode.dart' show isIOS;
+import '../audio_mode.dart' show isPhone;
 import '../visible_timer.dart';
 import '../voice.dart';
 import 'window_active.dart' show windowActive, windowShown;
@@ -45,28 +45,22 @@ class _Box extends StatefulWidget {
 }
 
 class _BoxState extends State<_Box> {
-  late final VisibleTimer _visible;
   int _generation = 0;
+  late final _visible = VisibleTimer(
+    isPhone ? windowActive : windowShown,
+    const Duration(seconds: 1),
+    () => unawaited(_read()),
+    initialVisibility: false,
+    onPause: () {
+      _generation++;
+      _before = null;
+      _empty = 0;
+    },
+  );
   Map<String, Object?>? _before;
   List<String> _lines = const ['Reading…'];
   bool _reading = false;
   int _empty = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _visible = VisibleTimer(
-      isIOS ? windowActive : windowShown,
-      const Duration(seconds: 1),
-      () => unawaited(_read()),
-      initialVisibility: false,
-      onPause: () {
-        _generation++;
-        _before = null;
-        _empty = 0;
-      },
-    );
-  }
 
   @override
   void didChangeDependencies() {
@@ -82,11 +76,12 @@ class _BoxState extends State<_Box> {
   }
 
   Future<void> _read() async {
-    final receiver = widget.track.receiver;
+    final generation = _generation;
+    final track = widget.track;
+    final receiver = track.receiver;
     if (receiver == null || _reading) return;
     _reading = true;
-    final generation = _generation;
-    bool stale() => !mounted || generation != _generation || widget.track.receiver != receiver;
+    bool stale() => !mounted || generation != _generation || widget.track != track || track.receiver != receiver;
     try {
       final reports = await receiver.getStats();
       if (stale()) return;

@@ -150,3 +150,18 @@ test('a name font goes with the name wherever the server names someone', async (
   assert.equal(cleared.status, 200);
   assert.equal(cleared.body.user.nameFont, undefined);
 });
+
+test('reusing a renamed handle does not inherit the previous display name or font', async () => {
+  const a = (await signUp('reuse', 'reuse@example.com')).body;
+  const b = (await signUp('otherreuse', 'otherreuse@example.com')).body;
+  const update = (token, path, body) => api('PUT', '/api/me/' + path, { token, body });
+  await update(a.token, 'display-name', { displayName: 'First User' });
+  await update(a.token, 'name-font', { nameFont: 'pacifico' });
+  const changed = await update(a.token, 'name', { name: 'newreuse' });
+  assert.equal(changed.body.user.displayName, 'First User');
+  assert.equal(changed.body.user.nameFont, 'pacifico');
+  const reused = await update(b.token, 'name', { name: 'reuse', tag: a.user.username.slice(-4) });
+  assert.equal(reused.body.user.username, a.user.username);
+  assert.equal(reused.body.user.displayName, undefined);
+  assert.equal(reused.body.user.nameFont, undefined);
+});

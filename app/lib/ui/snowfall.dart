@@ -346,7 +346,7 @@ class _NativeSnowState extends State<_NativeSnow> {
     _active = this;
     if (_missing) return;
     Appearance.instance.addListener(_send);
-    _timer = VisibleTimer(windowActive, const Duration(milliseconds: 500), _send);
+    _timer = VisibleTimer(windowActive, const Duration(milliseconds: 500), _send, refreshOnResume: true);
     _send();
   }
 

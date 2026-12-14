@@ -6,6 +6,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:record/record.dart';
 
+import 'core/core.dart';
 import 'api.dart';
 import 'sounds.dart';
 import 'ui/window_active.dart' show windowShown;
@@ -118,8 +119,8 @@ class VoicePlayer extends ChangeNotifier {
     _keptBytes -= _kept.remove(id)?.length ?? 0;
     _kept[id] = bytes;
     _keptBytes += bytes.length;
-    while (_kept.length > 20 || _keptBytes > (32 << 20)) {
-      _keptBytes -= _kept.remove(_kept.keys.first)!.length;
+    for (final oldest in evictionKeys(_kept, _keptBytes, 20, 32 << 20, (_, data) => data.length)) {
+      _keptBytes -= _kept.remove(oldest)!.length;
     }
   }
 
@@ -336,6 +337,14 @@ class VoiceRecorder extends ChangeNotifier {
 /// A recording's loudness as [count] bars from 0 to 9 (each the loudest moment in its stretch), for its waveform.
 List<int> bars(List<double> loudness, {int count = defaultVoiceBars}) {
   if (loudness.isEmpty) return const [];
+  if (count <= 0) return [];
+  if (coreAvailable) {
+    final input = Float64List(loudness.length + 1)
+      ..[0] = count.toDouble()
+      ..setRange(1, loudness.length + 1, loudness);
+    final peaks = CoreOp.waveform.numbers(input);
+    if (peaks != null) return peaks.toList();
+  }
   final n = math.min(count, loudness.length);
   int bar(int i) {
     final from = i * loudness.length ~/ n;

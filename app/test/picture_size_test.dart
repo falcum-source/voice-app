@@ -130,6 +130,13 @@ void main() {
   test('a GIF', () => expect(pictureSizeOf(base64Decode(_pictures['gif']!)), (37, 21)));
   test('a JPEG', () => expect(pictureSizeOf(base64Decode(_pictures['jpeg']!)), (37, 21)));
   test('a JPEG turned a quarter (Exif)', () => expect(pictureSizeOf(base64Decode(_pictures['jpegTurned']!)), (21, 37)));
+  test('JPEG with Exif beyond the first 4 KiB in an offset view', () {
+    final jpeg = base64Decode(_pictures['jpegTurned']!);
+    final bytes = Uint8List.fromList([
+      0, 0xff, 0xd8, 0xff, 0xe2, 0x10, 0x02, ...Uint8List(4096), ...jpeg.skip(2),
+    ]);
+    expect(pictureSizeOf(Uint8List.sublistView(bytes, 1)), (21, 37));
+  });
   test('a WebP', () => expect(pictureSizeOf(base64Decode(_pictures['webpLossy']!)), (37, 21)));
   test('a lossless WebP', () => expect(pictureSizeOf(base64Decode(_pictures['webpLossless']!)), (37, 21)));
   test('a WebP with see-through parts', () => expect(pictureSizeOf(base64Decode(_pictures['webpAlpha']!)), (37, 21)));

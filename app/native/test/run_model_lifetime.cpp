@@ -8,6 +8,8 @@
 #include <string>
 
 struct Dfn {};
+extern "C" MicCleanupRs* mic_cleanup_new(int) { return nullptr; }
+extern "C" void mic_cleanup_free(MicCleanupRs*) {}
 static std::promise<void> started, resume_load, freed;
 static Dfn model;
 

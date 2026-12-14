@@ -1,5 +1,5 @@
 // Runs Android's copy of the chain (MicChain.java) over the C runner's input: java -cp <out> RunJava < c.txt > java.txt
-import com.falcum.destinova.MicChain;
+import com.destinovacall.app.MicChain;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;

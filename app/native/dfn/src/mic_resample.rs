@@ -48,6 +48,11 @@ fn table(n: usize) -> Option<&'static [Position; FRAME]> {
 pub unsafe extern "C" fn mic_to_48_rs(x: *const f32, n: usize, last: f32, frame: *mut f32) {
     let src = std::slice::from_raw_parts(x, n);
     let dst = &mut *frame.cast::<[f32; FRAME]>();
+    to_48(src, last, dst);
+}
+
+pub(crate) fn to_48(src: &[f32], last: f32, dst: &mut [f32; FRAME]) {
+    let n = src.len();
     let interpolate = |next: usize, weight: f32| {
         let a = if next == 0 { last } else { src[next - 1] };
         let b = src[next.min(n - 1)];
@@ -73,6 +78,11 @@ pub unsafe extern "C" fn mic_to_48_rs(x: *const f32, n: usize, last: f32, frame:
 pub unsafe extern "C" fn mic_from_48_rs(frame: *const f32, x: *mut f32, n: usize) {
     let src = &*frame.cast::<[f32; FRAME]>();
     let dst = std::slice::from_raw_parts_mut(x, n);
+    from_48(src, dst);
+}
+
+pub(crate) fn from_48(src: &[f32; FRAME], dst: &mut [f32]) {
+    let n = dst.len();
     // Accumulate the fractional remainder to reproduce floor(k * 480 / n)
     // at both ends of each interval with only one division per block.
     let width = FRAME / n;

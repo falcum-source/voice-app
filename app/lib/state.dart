@@ -16,6 +16,7 @@ import 'audio_mode.dart';
 import 'api.dart';
 import 'call_activity.dart';
 import 'live.dart';
+import 'memory_trim.dart';
 import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
@@ -23,6 +24,7 @@ import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
 import 'push.dart';
+import 'profile_cards.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
@@ -102,10 +104,15 @@ class AppState extends ChangeNotifier {
       ..openDm = (() => openDm?.id)
       ..onOpen = _openFromNotification
       ..onCallButton = _callButton
+      ..emojiPicture = api.emojiImage
+      ..serverEmoji = ((serverId, code) =>
+          myEmojis.servers.where((s) => s.id == serverId).firstOrNull?.emojis.where((e) => e.code == code).firstOrNull ??
+          (group?.id == serverId ? group?.emoji(code) : null))
       ..pushActive = (() => push.active)
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
+      ..onProfile = profileCards.syncLook
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites
       ..serverFolders = (() => serverLayout.toJson())
@@ -113,6 +120,8 @@ class AppState extends ChangeNotifier {
       ..pinnedDms = (() => pinnedDms)
       ..applyPinnedDms = _applyPinnedDms;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
+    // Being in a voice channel or call shows on the Windows app's taskbar button.
+    voice.addListener(() => alerts.inCall = voice.connected);
   }
 
   /// Sounds, notifications and the unread badge (see alerts.dart).
@@ -167,6 +176,7 @@ class AppState extends ChangeNotifier {
     final state = AppState(prefs, Api(server, token: prefs.getString('token'), device: _deviceId(prefs), prefs: prefs));
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
+    MemoryTrim.trimRequests.addListener(state._trimInactive);
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
     iphoneFixesOn = showIphoneFixes ? (prefs.getStringList('iphoneFixes') ?? const []).toSet() : <String>{};
@@ -218,7 +228,7 @@ class AppState extends ChangeNotifier {
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
     state.channelsWidth = prefs.getDouble('channelsWidth');
-    unawaited(prefs.remove('dmCallHeight')); // was kept between calls before; now each call starts at the standard size
+    if (prefs.containsKey('dmCallHeight')) unawaited(prefs.remove('dmCallHeight'));
     state.voice.inputId = prefs.getString('micDevice');
     state.voice.cameraId = prefs.getString('cameraDevice');
     // How loud each person plays for you, by user id.
@@ -286,9 +296,11 @@ class AppState extends ChangeNotifier {
   void _save() {
     final me = user;
     if (me == null) return;
-    unawaited(_prefs.setString('saved.me', jsonEncode(me.toJson())));
-    unawaited(_prefs.setBool('saved.admin', admin));
-    unawaited(_prefs.setString('saved.groups', jsonEncode([for (final g in groups) g.toJson()])));
+    final profile = jsonEncode(me.toJson());
+    final list = jsonEncode([for (final g in groups) g.toJson()]);
+    if (_prefs.getString('saved.me') != profile) unawaited(_prefs.setString('saved.me', profile));
+    if (_prefs.getBool('saved.admin') != admin) unawaited(_prefs.setBool('saved.admin', admin));
+    if (_prefs.getString('saved.groups') != list) unawaited(_prefs.setString('saved.groups', list));
   }
 
   SharedPreferences get prefs => _prefs;
@@ -334,7 +346,7 @@ class AppState extends ChangeNotifier {
       _watchCalls();
       // Push notifications (iPhone); one tapped while the app was closed opens its chat once the chats are here.
       unawaited(Future.wait([push.set(alerts.notificationsOn), dmsLoaded]).then((_) => push.ready()));
-      await _restoreView().catchError((Object _) => unawaited(_retryGroups()));
+      await _restoreView(dmsLoaded).catchError((Object _) => unawaited(_retryGroups()));
     } on ApiException catch (e) {
       if (e.status == 401) await _forget();
       // Offline: keep the saved sign-in and try again later.
@@ -392,6 +404,7 @@ class AppState extends ChangeNotifier {
 
   /// Whether you're one of Destinova's admins: Settings then has the moderation queue.
   bool admin = false;
+  late final profileCards = ProfileCards(api, () => (user?.id, admin));
 
   /// The shop as it stands for you (see shop_view.dart); null when it doesn't show for you, which is everyone but
   /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
@@ -685,7 +698,8 @@ class AppState extends ChangeNotifier {
   /// The website's "Get the app" bar stays away once closed.
   bool downloadBarClosed = false;
   Timer? _poll;
-  Timer? _friendsPoll;
+  bool _pollGroups = false;
+  bool _pollFriends = false;
 
   bool get signedIn => user != null && api.token != null;
   String get server => api.baseUrl;
@@ -815,22 +829,58 @@ class AppState extends ChangeNotifier {
   /// arrives at once (the server wakes the calls watch for each), so notifications are as quick as before. Polls every
   /// few seconds kept the phone's radio from ever resting.
   static bool get _phoneAway => !kIsWeb && onPhone && !windowActive.value;
-  DateTime _dmsAt = DateTime.fromMillisecondsSinceEpoch(0);
+  // Group and friend lists share one clock. On current servers the live
+  // subscription supplies changes while the phone is away.
+  bool get _needFriends => _pollFriends && (api.lastFriends == null || (!_phoneAway && _friendsOnScreen > 0));
+
+  void _syncListPoll() {
+    if (!signedIn || ((!_pollGroups || _phoneAway) && !_needFriends)) {
+      _poll?.cancel();
+      _poll = null;
+      return;
+    }
+    _poll ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!signedIn) return;
+      if (_pollGroups && !_phoneAway) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
+      if (_needFriends) unawaited(loadFriends(poll: true).catchError((Object _) {}));
+    });
+  }
+
+  void _scheduleDms() {
+    _dmPoll?.cancel();
+    _dmPoll = Timer(_phoneAway ? const Duration(minutes: 1) : const Duration(seconds: 8), () {
+      _dmPoll = null;
+      if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
+    });
+  }
 
   void _backInFront() {
-    if (!windowActive.value || !onPhone || !signedIn) return;
-    if (isIOS && _friendsOnScreen > 0) unawaited(loadFriends(poll: true).catchError((Object _) {}));
+    if (!onPhone || !signedIn) return;
+    _syncListPoll();
+    if (_phoneAway) {
+      if (_dmPoll != null) _scheduleDms();
+      return;
+    }
+    if (_friendsOnScreen > 0) unawaited(loadFriends(poll: true).catchError((Object _) {}));
     unawaited(loadDms(poll: true).catchError((Object _) {}));
-    if (_poll != null) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
+    if (_pollGroups) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
   }
 
   void _stopPolls() {
     _poll?.cancel();
     _poll = null;
-    _friendsPoll?.cancel();
-    _friendsPoll = null;
+    _pollGroups = _pollFriends = false;
     _dmPoll?.cancel();
     _dmPoll = null;
+  }
+
+  @override
+  void dispose() {
+    _stopPolls();
+    windowActive.removeListener(_backInFront);
+    MemoryTrim.trimRequests.removeListener(_trimInactive);
+    live.stop();
+    super.dispose();
   }
 
   Future<void> deleteAccount(String password) async {
@@ -853,6 +903,7 @@ class AppState extends ChangeNotifier {
   /// and banner ([banner]) become yours again. Gives your profile as it is now.
   Future<ProfileLook> useProfileSave(String id, {Uint8List? avatar, Uint8List? banner}) async {
     final look = await api.useProfileSave(id);
+    profileCards.myLook = look;
     Avatars.instance.put(user!.username, avatar);
     if (look.banner case final version? when banner != null) Banners.instance.put(user!.id, version, banner);
     notifyListeners();
@@ -875,7 +926,6 @@ class AppState extends ChangeNotifier {
       status: before.status,
       displayName: now.displayName,
       customStatus: before.customStatus,
-      streak: before.streak,
     );
     _save();
     notifyListeners();
@@ -893,7 +943,6 @@ class AppState extends ChangeNotifier {
       status: before.status,
       displayName: now.displayName,
       customStatus: before.customStatus,
-      streak: before.streak,
     );
     _save();
     notifyListeners();
@@ -970,6 +1019,7 @@ class AppState extends ChangeNotifier {
     if (api.token != session) return;
     settingsSync.stop();
     push.signedOut();
+    profileCards.clear();
     ChatCache.clear();
     api.e2ee.forget();
     admin = false;
@@ -992,7 +1042,6 @@ class AppState extends ChangeNotifier {
     friends = Friends.empty();
     _statuses.clear();
     _customStatuses.clear();
-    _streaks.clear();
     away = false;
     recentEmojis = defaultEmojis;
     // The next account brings its own favourites (and mustn't be given these).
@@ -1008,7 +1057,7 @@ class AppState extends ChangeNotifier {
     Avatars.instance.clear();
     await _prefs.remove('token');
     await _prefs.remove('lastView');
-    for (final key in ['saved.me', 'saved.admin', 'saved.groups']) {
+    for (final key in ['saved.me', 'saved.admin', 'saved.groups', 'saved.sidebar']) {
       await _prefs.remove(key);
     }
     notifyListeners();
@@ -1232,13 +1281,10 @@ class AppState extends ChangeNotifier {
     _save();
     alerts.groupsLoaded(groups);
     if (openChanged) unawaited(reloadGroup(quiet: true).catchError((Object _) {}));
-    if (_seen.isNotEmpty) {
-      final ids = {for (final g in groups) g.id};
-      _seen.removeWhere((id, _) => !ids.contains(id));
-    }
-    unawaited(_prefetchGroups());
+    final joined = {for (final g in groups) g.id};
+    _seen.removeWhere((id, _) => !joined.contains(id));
     final last = _prefs.getString('lastGroup');
-    if (group != null && !groups.any((g) => g.id == group!.id)) {
+    if (group != null && !joined.contains(group!.id)) {
       _unwatchGroup();
       group = null;
       if (chat?.isServer ?? false) closeChannel(notify: false);
@@ -1247,75 +1293,132 @@ class AppState extends ChangeNotifier {
     if (openFirst && group == null && groups.isNotEmpty) {
       await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
     }
+    // Start speculative work after the selected server and its channel.
+    if (api.token == session) unawaited(_prefetchGroups());
   }
 
   /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
   /// Home, or else your last server.
-  Future<void> _restoreView() async {
+  Future<void> _restoreView(Future<void> dmsLoaded) async {
     final last = _prefs.getString('lastView');
     if (last == null || last == 'server') return refreshGroups(openFirst: true);
     showFriends = true;
     notifyListeners();
     await refreshGroups();
     if (!last.startsWith('dm:') || !wideLayout) return;
-    await loadDms().catchError((Object _) {});
+    // Startup already requested the latest DM list while loading the servers.
+    await dmsLoaded;
+    // Keep the retry for a failed initial request or a newly added chat.
+    if (dms.every((d) => d.id != last.substring(3))) await loadDms().catchError((Object _) {});
     final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
     if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
   }
 
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
   final Map<String, Group> _seen = {};
+  static int get _groupLimit => MemoryTrim.constrained ? 3 : (onPhone ? 8 : 24);
+
+  void _trimInactive() {
+    _seen.removeWhere((id, _) => id != group?.id && id != voice.groupId);
+    profileCards.invalidate();
+  }
+
+  // Full server details can include thousands of members. Keep the current
+  // server and voice room's group warm while cycling through recent servers.
+  void _rememberGroup(Group fresh) {
+    _seen.remove(fresh.id);
+    _seen[fresh.id] = fresh;
+    while (_seen.length > _groupLimit) {
+      final oldest = _seen.keys.firstWhere((id) => id != group?.id && id != voice.groupId);
+      _seen.remove(oldest);
+    }
+  }
 
   /// A server of yours, as last loaded (fetched if it hasn't been yet).
   Future<Group> groupFor(String id) async {
     if (group?.id == id) return group!;
-    return _seen[id] ??= await api.group(id);
+    return _seen[id] ?? (await _fetchGroup(id)).$1;
+  }
+
+  // Opening a server, background prefetch and the forward dialog can all
+  // request the same details. Share the request, never across sessions.
+  final _fetchingGroups = <(String?, String), Future<(Group, String, String)>>{};
+
+  Future<(Group, String, String)> _fetchGroup(String id) {
+    final key = (api.token, id);
+    return _fetchingGroups.putIfAbsent(key, () => api.groupWhenChanged(id, '').then((result) {
+      if (api.token == key.$1 && !_seen.containsKey(id) && groups.any((g) => g.id == id)) {
+        _rememberGroup(result.$1);
+      }
+      return result;
+    }).whenComplete(() {
+      _fetchingGroups.remove(key);
+    }));
   }
 
   String? _opening;
   bool _prefetching = false;
 
+  // Preserve only sidebar geometry. Never treat a previous session's channel
+  // names or permissions as authoritative while restoring access.
+  (int, int)? get savedSidebar {
+    if (!starting || showFriends) return null;
+    final id = _prefs.getString('lastGroup');
+    final saved = _prefs.getStringList('saved.sidebar');
+    if (saved == null || saved.length != 3 || saved.first != id || !groups.any((g) => g.id == id)) return null;
+    final channels = int.tryParse(saved[1]);
+    final rooms = int.tryParse(saved[2]);
+    if (channels == null || rooms == null) return null;
+    return (channels.clamp(0, 12), rooms.clamp(0, 6));
+  }
+
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
   Future<void> openGroup(String id) async {
     _opening = id;
     final cached = _seen[id];
-    if (cached != null) {
-      await _show(cached);
-      unawaited(reloadGroup(quiet: true));
-      return;
-    }
-    final fresh = await api.group(id);
-    _seen[id] = fresh;
-    if (_opening != id) return; // another group was picked while this one loaded
-    await _show(fresh);
+    // A cached group shows immediately and LiveWatch refreshes it once.
+    if (cached != null) return _show(cached);
+    final session = api.token;
+    final (fresh, mark, raw) = await _fetchGroup(id);
+    if (_opening != id || api.token != session) return;
+    await _show(fresh, mark: mark, raw: raw);
   }
 
-  Future<void> _show(Group g) async {
+  Future<void> _show(Group g, {String? mark, String? raw}) async {
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
     group = g;
+    _rememberGroup(g);
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
     // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
     if (wideLayout && chat == null && g.channels.isNotEmpty) {
       final last = _prefs.getString('lastChannel.${g.id}');
       openChannel(g.channels.firstWhere((c) => c.id == last, orElse: () => g.channels.first));
+    } else {
+      notifyListeners();
     }
-    notifyListeners();
-    // Not rooms with a people limit: their pass is fetched on joining, when the server can tell whether there's space.
-    unawaited(voice.warmUp(api, g.rooms.where((r) => r.userLimit == 0).map((r) => r.id)));
-    await _prefs.setString('lastGroup', g.id);
-    await _prefs.setString('lastView', 'server');
-    _poll?.cancel();
-    // The other groups' unread dots.
-    _poll = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) {
-        if (!_phoneAway) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
-      },
-    );
-    _watchGroup(g.id);
+    // Prefer occupied rooms. A limited room needs a fresh pass when joining.
+    if (!_phoneAway && !MemoryTrim.constrained) {
+      final joinable = g.rooms.where((r) => r.userLimit == 0 && r.canJoin);
+      final likely = [
+        for (final room in joinable) if (room.inVoice.isNotEmpty) room.id,
+        for (final room in joinable) if (room.inVoice.isEmpty) room.id,
+      ];
+      unawaited(voice.warmUp(api, likely.take(onPhone ? 2 : 4)));
+    }
+    _pollGroups = true;
+    _syncListPoll();
+    _watchGroup(g.id, mark: mark, raw: raw);
+    // Launch both writes before yielding. A later selection must own the poll
+    // and the saved view, even if a platform write takes several frames.
+    final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
+    await Future.wait([
+      if (_prefs.getString('lastGroup') != g.id) _prefs.setString('lastGroup', g.id),
+      if (_prefs.getString('lastView') != 'server') _prefs.setString('lastView', 'server'),
+      if (!listEquals(_prefs.getStringList('saved.sidebar'), sidebar)) _prefs.setStringList('saved.sidebar', sidebar),
+    ]);
   }
 
   /// One waiting request for everything open (see live.dart).
@@ -1325,10 +1428,11 @@ class AppState extends ChangeNotifier {
 
   /// Keeps the open group up to date as things happen: the server answers as soon as someone joins or leaves voice
   /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
-  void _watchGroup(String id) {
+  void _watchGroup(String id, {String? mark, String? raw}) {
     _unwatchGroup();
     _watchedGroup = id;
-    live.follow('group:$id', () async {
+    _groupRaw = raw;
+    live.followFrom('group:$id', mark, () async {
       if (group?.id != id || !signedIn) return null;
       try {
         final (fresh, mark, raw) = await api.groupWhenChanged(id, '');
@@ -1362,26 +1466,23 @@ class AppState extends ChangeNotifier {
     if (_prefetching) return;
     _prefetching = true;
     try {
-      for (final g in [...groups]) {
-        if (_seen.containsKey(g.id) || !signedIn) continue;
+      final session = api.token;
+      final last = _prefs.getString('lastGroup');
+      final order = [
+        for (final g in groups) if (g.id == last) g,
+        for (final g in groups) if (g.id != last && g.mentions > 0) g,
+        for (final g in groups) if (g.id != last && g.mentions == 0) g,
+      ];
+      for (final g in order) {
+        if (!signedIn || session != api.token || _phoneAway || MemoryTrim.constrained || _seen.length >= _groupLimit) break;
+        if (_seen.containsKey(g.id)) continue;
         try {
-          _seen[g.id] = await api.group(g.id);
+          await _fetchGroup(g.id);
         } catch (_) {}
       }
     } finally {
       _prefetching = false;
     }
-  }
-
-  void closeGroup() {
-    _opening = null;
-    _unwatchGroup();
-    _poll?.cancel();
-    final left = group;
-    group = null;
-    closeChannel(notify: false);
-    if (left != null) _leftGroup(left);
-    notifyListeners();
   }
 
   /// A server you've just switched away from: its dot in the server list (which only shows once it's no longer open)
@@ -1422,11 +1523,9 @@ class AppState extends ChangeNotifier {
   Future<void> loadDms({bool poll = false}) async {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
     if (!signedIn) return;
-    _dmPoll ??= Timer.periodic(const Duration(seconds: 8), (_) {
-      if (_phoneAway && DateTime.now().difference(_dmsAt) < const Duration(minutes: 1)) return;
-      if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
-    });
-    _dmsAt = DateTime.now();
+    // A real-time update resets the deadline instead of waking again a
+    // moment later. Background phones have only one timer per idle minute.
+    _scheduleDms();
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
@@ -1478,13 +1577,17 @@ class AppState extends ChangeNotifier {
       final pingsBefore = api.lastPings;
       final callsBefore = api.lastCalls;
       final friendsBefore = api.lastFriends;
+      final session = api.token;
       final (calls, next) = await api.incomingCalls('');
+      if (!signedIn || api.token != session) return null;
+      if (friendsBefore != api.lastFriends) _syncListPoll();
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
       settingsSync.seen(api.lastSettings); // another device moved a server or changed the look: taken on at once
-      if (friendsBefore != null && api.lastFriends != friendsBefore) {
+      final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;
+      if (friendsChanged) {
         unawaited(loadFriends(poll: true).catchError((Object _) {}));
       }
       // While you're in a call, a call to that same conversation isn't shown as ringing.
@@ -1501,7 +1604,9 @@ class AppState extends ChangeNotifier {
         unawaited(loadDms(poll: true).catchError((Object _) {}));
         // A friend's status too: while the friends list shows (or with a server too old to say when your friends
         // change), it catches up at once.
-        if (api.lastFriends == null || _friendsOnScreen > 0) unawaited(loadFriends().catchError((Object _) {}));
+        if (!friendsChanged && (api.lastFriends == null || (!_phoneAway && _friendsOnScreen > 0))) {
+          unawaited(loadFriends(poll: true).catchError((Object _) {}));
+        }
       }
       return next;
     });
@@ -1708,7 +1813,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyGroup(String id, Group fresh) {
-    _seen[id] = fresh;
+    _rememberGroup(fresh);
     if (group?.id == id) group = fresh;
     // A new name or icon shows in the server list too.
     final i = groups.indexWhere((g) => g.id == id);
@@ -1815,6 +1920,7 @@ class AppState extends ChangeNotifier {
     } else {
       await api.unblock(id);
     }
+    profileCards.invalidate();
     await loadBlocked();
     await loadFriends();
   }
@@ -1824,6 +1930,7 @@ class AppState extends ChangeNotifier {
   /// The friends list came on screen (or went): while it shows, it's checked every 15 seconds (for who's online).
   void friendsShown(bool on) {
     _friendsOnScreen = max(0, _friendsOnScreen + (on ? 1 : -1));
+    _syncListPoll();
     if (on && _friendsOnScreen == 1 && signedIn) unawaited(loadFriends(poll: true).catchError((Object _) {}));
   }
 
@@ -1831,12 +1938,8 @@ class AppState extends ChangeNotifier {
   /// so they're only checked every 15 seconds while the friends list is on screen, or with a server too old to say.
   Future<void> loadFriends({bool poll = false}) async {
     if (!signedIn) return; // as in loadDms
-    _friendsPoll ??= Timer.periodic(const Duration(seconds: 15), (_) {
-      // The calls watch still delivers friend changes. Presence can wait until the list is visible.
-      if (isIOS && _phoneAway && api.lastFriends != null) return;
-      if (!signedIn || (_friendsOnScreen == 0 && api.lastFriends != null)) return;
-      unawaited(loadFriends(poll: true).catchError((Object _) {}));
-    });
+    _pollFriends = true;
+    _syncListPoll();
     final session = api.token;
     final (loaded, raw) = await api.friends();
     if (api.token != session) return;
@@ -1856,17 +1959,7 @@ class AppState extends ChangeNotifier {
     for (final u in users) {
       if (u.status case final status?) _statuses[u.id] = status;
       _customStatuses[u.id] = u.customStatus;
-      _streaks[u.id] = u.streak;
     }
-  }
-
-  // The newest talking streak seen for each person (from DMs and friends; a server's member list has its own).
-  final _streaks = <String, int>{};
-
-  /// [userId]'s talking streak (days in a row, from 3 on), the newest seen; 0 when none shows.
-  int streakOf(String userId) {
-    final seen = _streaks[userId] ?? 0;
-    return userId == user?.id ? max(seen, user!.streak) : seen;
   }
 
   /// [user]'s status: the newest one seen anywhere.
@@ -1917,6 +2010,7 @@ class AppState extends ChangeNotifier {
   Future<String> addFriend(String username) async {
     final (fresh, message) = await api.addFriend(username);
     friends = fresh;
+    profileCards.invalidate();
     notifyListeners();
     return message;
   }
@@ -1925,17 +2019,20 @@ class AppState extends ChangeNotifier {
   Future<String> addByFriendLink(String code) async {
     final (fresh, message) = await api.addByFriendLink(code);
     friends = fresh;
+    profileCards.invalidate();
     notifyListeners();
     return message;
   }
 
   Future<void> acceptFriend(String id) async {
     friends = await api.acceptFriend(id);
+    profileCards.invalidate();
     notifyListeners();
   }
 
   Future<void> removeFriend(String id) async {
     friends = await api.removeFriend(id);
+    profileCards.invalidate();
     notifyListeners();
   }
 

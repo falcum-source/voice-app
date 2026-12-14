@@ -1,0 +1,168 @@
+import 'dart:async';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/screen_adaptation.dart';
+import 'package:destinova/voice.dart';
+import 'package:destinova/voice_join.dart';
+import 'package:destinova/voice_pass_cache.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _PassApi extends Api {
+  _PassApi() : super('https://test.invalid', token: 'first');
+
+  final calls = <Completer<VoicePass>>[];
+
+  @override
+  Future<VoicePass> voicePass(String roomId) {
+    final request = Completer<VoicePass>();
+    calls.add(request);
+    return request.future;
+  }
+}
+
+void main() {
+  test('Windows starts the pass before setup and records only phase timings', () async {
+    final api = _PassApi();
+    final events = <String>[];
+    final timing = VoiceJoin(events.add);
+    final take = timing.prepare(() => api.voicePass('private'), overlapStartup: true);
+    expect(api.calls, hasLength(1));
+    api.calls.single.complete(VoicePass('url', 'secret', 'private'));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.last, endsWith('pass ready'));
+    expect((await take()).token, 'secret');
+    expect(api.calls, hasLength(1));
+    timing.remoteMicrophone();
+    timing.remoteMicrophone();
+    expect(events.where((e) => e.contains('subscribed')), hasLength(1));
+    expect(events.join(), isNot(contains('secret')));
+    expect(events.join(), isNot(contains('private')));
+  });
+
+  test('deferred call passes do not ring before setup', () async {
+    final api = _PassApi();
+    final take = VoiceJoin(null).prepare(() => api.voicePass('dm'), overlapStartup: false);
+    expect(api.calls, isEmpty);
+    final result = take();
+    api.calls.single.complete(VoicePass('url', 'token', 'dm'));
+    expect((await result).token, 'token');
+  });
+
+  test('an early failure stays available to the join without an unhandled error', () async {
+    final api = _PassApi();
+    final take = VoiceJoin(null).prepare(() => api.voicePass('a'), overlapStartup: true);
+    api.calls.single.completeError(StateError('offline'));
+    await Future<void>.delayed(Duration.zero);
+    await expectLater(take(), throwsStateError);
+    expect(api.calls, hasLength(1));
+  });
+
+  test('warm-ups and a join share one request and consume the result once', () async {
+    final api = _PassApi();
+    final cache = VoicePassCache();
+    final warm = cache.warm(api, ['a', 'a']);
+    final also = cache.warm(api, ['a']);
+    final joining = cache.take(api, 'a');
+    expect(api.calls.length, 1);
+    api.calls.first.complete(VoicePass('url', 'old', 'a'));
+    expect((await joining).token, 'old');
+    expect(await warm, isNull);
+    expect(await also, isNull);
+    final next = cache.take(api, 'a');
+    expect(api.calls.length, 2);
+    api.calls.last.complete(VoicePass('url', 'new', 'a'));
+    expect((await next).token, 'new');
+  });
+
+  test('joining during a failed warm-up still tries a fresh pass', () async {
+    final api = _PassApi();
+    final cache = VoicePassCache();
+    final warm = cache.warm(api, ['a']);
+    final joining = cache.take(api, 'a');
+    api.calls.first.completeError(StateError('offline'));
+    expect(await warm, isNull);
+    await Future<void>.delayed(Duration.zero); // Let both listeners handle the failed request.
+    expect(api.calls.length, 2);
+    api.calls.last.complete(VoicePass('url', 'retry', 'a'));
+    expect((await joining).token, 'retry');
+  });
+
+  test('failed or invalidated warm-up cannot replace a new pass', () async {
+    final api = _PassApi();
+    final cache = VoicePassCache();
+    final failed = cache.warm(api, ['a']);
+    api.calls.first.completeError(StateError('offline'));
+    expect(await failed, isNull);
+    final old = cache.warm(api, ['a']);
+    cache.drop('a');
+    final newer = cache.warm(api, ['a']);
+    api.calls.last.complete(VoicePass('url', 'active', 'a'));
+    api.calls[1].complete(VoicePass('url', 'invalid', 'a'));
+    expect(await old, isNull);
+    expect((await newer)?.token, 'active');
+    api.token = 'second';
+    final switched = cache.take(api, 'a');
+    expect(api.calls.length, 4);
+    api.calls.last.complete(VoicePass('url', 'switched', 'a'));
+    expect((await switched).token, 'switched');
+  });
+
+  test('only sustained low traffic and FPS reduce automatic desktop FPS', () {
+    final traffic = ScreenTraffic();
+    void sample(int at, {double kbps = 60, int fps = 2, bool free = true}) {
+      traffic.sample(
+        Duration(seconds: at),
+        sent: null,
+        lost: null,
+        fps: fps,
+        kbps: kbps,
+        unconstrained: free,
+      );
+    }
+
+    sample(0);
+    sample(5);
+    sample(10, free: false);
+    sample(15);
+    sample(20);
+    expect(traffic.still, isFalse);
+    sample(25);
+    expect(traffic.fpsCap(60, heat: 0, autoDesktop: true), 30);
+    expect(traffic.fpsCap(60, heat: 0, autoDesktop: false), 60);
+    sample(26, fps: 25);
+    expect(traffic.still, isFalse);
+    sample(30);
+    sample(35);
+    sample(40, kbps: 1000);
+    expect(traffic.still, isFalse);
+  });
+
+  test('thermal limits never increase FPS and recover when cool', () {
+    final traffic = ScreenTraffic();
+    int cap(int state, [int requested = 30]) => traffic.fpsCap(requested, heat: state, autoDesktop: false);
+    expect([cap(1), cap(2), cap(3), cap(3, 10), cap(0)], [30, 24, 15, 10, 30]);
+  });
+
+  test('sustained packet loss limits the sender and reset counters are ignored', () {
+    final traffic = ScreenTraffic();
+    final pressure = ScreenPressure();
+    void sample(int at, int sent, int lost) {
+      final now = Duration(seconds: at);
+      final loss = traffic.sample(now, sent: sent, lost: lost, fps: 60, kbps: 8000, unconstrained: true);
+      pressure.sample(now, const StreamHealth(level: StreamLevel.good, targetFps: 60), 1080, lossy: loss);
+    }
+
+    sample(0, 1000, 100);
+    sample(5, 2000, 200);
+    sample(10, 0, 0);
+    sample(15, 1000, 100);
+    sample(20, 2000, 200);
+    expect(pressure.cap(ScreenLimit.none), ScreenLimit.none);
+    sample(25, 3000, 300);
+    expect(pressure.cap(ScreenLimit.none), ScreenLimit.p720fps60);
+    for (var i = 1; i <= 5; i++) {
+      sample(25 + i * 5, 3000 + i * 1000, 300);
+    }
+    expect(pressure.cap(ScreenLimit.none), ScreenLimit.none);
+  });
+}

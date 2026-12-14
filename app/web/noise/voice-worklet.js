@@ -70,7 +70,7 @@ class MicChain {
     f.b0 = b0 / a0; f.b1 = b1 / a0; f.b2 = b2 / a0; f.a1 = a1 / a0; f.a2 = a2 / a0;
   }
 
-  static settings(settings) {
+  static normalize(settings) {
     const d = MicChain.defaults();
     const n = (v, fallback, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : fallback));
     const s = settings || {};
@@ -91,7 +91,7 @@ class MicChain {
   }
 
   set(settings) {
-    this.s = MicChain.settings(settings);
+    this.s = MicChain.normalize(settings);
     MicChain.setBiquad(this.low, 0, 200, 0.707, this.s.eqLow, this.rate);
     MicChain.setBiquad(this.mid, 1, 2500, 0.9, this.s.eqMid, this.rate);
     MicChain.setBiquad(this.high, 2, 6000, 0.707, this.s.eqHigh, this.rate);
@@ -170,64 +170,45 @@ class MicChain {
   }
 }
 
-// The app compiles this module off the audio thread. Only the current block crosses
-// the boundary. All state, including the limiter look-ahead, stays in Rust.
-class RustChain {
-  constructor(module, rate, settings) {
-    const wasm = this.wasm = new WebAssembly.Instance(module).exports;
-    this.handle = wasm.mic_chain_rs_new(rate, 1, 0);
-    this.address = wasm.mic_web_buffer();
-    this.block = new Float32Array(wasm.memory.buffer, this.address, 128);
-    this.set(settings);
-  }
-
-  set(settings) {
-    const s = MicChain.settings(settings);
-    this.wasm.mic_web_settings(this.handle, s.boost, +!!s.eq, s.eqLow, s.eqMid, s.eqHigh,
-      +!!s.level, s.levelTarget, s.levelMax, s.gate, +!!s.comp, s.compThreshold, s.compRatio);
-  }
-
-  process(input, output) {
-    const block = this.block;
-    if (input.length === block.length) {
-      block.set(input);
-      this.wasm.mic_chain_rs_process(this.handle, this.address, block.length);
-      output.set(block);
-      return;
-    }
-    // Render quanta other than 128. Never write past the fixed WebAssembly buffer.
-    for (let at = 0; at < input.length; at += block.length) {
-      const n = Math.min(input.length - at, block.length);
-      for (let i = 0; i < n; i++) block[i] = input[at + i];
-      this.wasm.mic_chain_rs_process(this.handle, this.address, n);
-      for (let i = 0; i < n; i++) output[at + i] = block[i];
-    }
-  }
-}
-
 if (typeof AudioWorkletProcessor === 'function') {
   class DestinovaVoice extends AudioWorkletProcessor {
     constructor(options) {
       super();
-      const settings = options.processorOptions;
-      if (settings?.rustModule) {
-        try { this.chain = new RustChain(settings.rustModule, sampleRate, settings); }
-        catch (_) { /* WebAssembly unavailable in this worklet. */ }
+      this.rust = globalThis.destinovaAudio?.(options.processorOptions.audioWasm);
+      if (this.rust) {
+        const { wasm, state } = this.rust;
+        const configure = settings => {
+          const s = MicChain.normalize(settings);
+          wasm.settings(state, s.boost, +!!s.eq, s.eqLow, s.eqMid, s.eqHigh, +!!s.level,
+            s.levelTarget, s.levelMax, s.gate, +!!s.comp, s.compThreshold, s.compRatio);
+        };
+        configure(options.processorOptions);
+        this.port.onmessage = event => configure(event.data);
+      } else {
+        this.chain = new MicChain(sampleRate, 1, options.processorOptions);
+        this.port.onmessage = event => this.chain.set(event.data);
       }
-      this.chain ??= new MicChain(sampleRate, 1, settings);
-      this.port.onmessage = event => this.chain.set(event.data);
     }
 
     process(inputs, outputs) {
       const input = inputs[0]?.[0];
       const output = outputs[0]?.[0];
       if (!output) return true;
-      if (input) this.chain.process(input, output);
-      else output.fill(0);
+      if (!input) output.fill(0);
+      else if (!this.rust) this.chain.process(input, output);
+      else {
+        const { wasm, state, samples } = this.rust;
+        for (let at = 0; at < input.length; at += samples.length) {
+          const n = Math.min(input.length - at, samples.length);
+          for (let i = 0; i < n; i++) samples[i] = input[at + i];
+          wasm.voice(state, n);
+          for (let i = 0; i < n; i++) output[at + i] = samples[i];
+        }
+      }
       return true;
     }
   }
   registerProcessor('destinova-voice', DestinovaVoice);
 }
 
-if (typeof module === 'object') module.exports = { MicChain, RustChain };
+if (typeof module === 'object') module.exports = { MicChain };

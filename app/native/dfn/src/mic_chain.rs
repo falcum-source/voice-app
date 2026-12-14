@@ -23,15 +23,12 @@ mod gif_palette;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "mic_resample.rs"]
-mod mic_resample;
+pub(crate) mod mic_resample;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "mic_declick.rs"]
 mod mic_declick;
 
-#[cfg(any(target_os = "ios", target_os = "linux", target_os = "macos"))]
-#[path = "screen_echo.rs"]
-mod screen_echo;
 
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos"))]
 #[path = "screen_audio.rs"]

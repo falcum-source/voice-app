@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 
 import 'api.dart';
 import 'image_resources.dart';
+import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -51,13 +52,11 @@ class Avatars {
     return picture;
   }
 
-  // A batch can finish after the last lookup. Recheck the budget when the bytes actually arrive.
   void _trim(String key) {
-    if (_pictures.length <= _keep && _bytes <= _keepBytes) return;
-    for (final old in _pictures.keys.toList()) {
-      if (_pictures.length <= _keep && _bytes <= _keepBytes) break;
+    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes,
+        (id, p) => id == key || p.shown ? -1 : (p.value?.length ?? 0));
+    for (final old in remove) {
       final p = _pictures[old]!;
-      if (old == key || p.shown) continue;
       _pictures.remove(old);
       p.value = null; // counted out of [_bytes]
       _forget(old);
@@ -272,21 +271,7 @@ Future<Uint8List> emojiPicture(Uint8List bytes) async {
     final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
     if (pixels == null) throw ApiException(0, 'That picture couldn’t be read.');
     final (w, h) = (image.width, image.height);
-    var (left, top, right, bottom) = (w, h, -1, -1);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        if (pixels.getUint8((y * w + x) * 4 + 3) > 8) {
-          if (x < left) left = x;
-          if (x > right) right = x;
-          if (y < top) top = y;
-          if (y > bottom) bottom = y;
-        }
-      }
-    }
-    // All see-through: keep it as it is.
-    final drawn = right < 0
-        ? Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble())
-        : Rect.fromLTRB(left.toDouble(), top.toDouble(), right + 1.0, bottom + 1.0);
+    final drawn = _emojiBounds(pixels, w, h);
     final side = max(drawn.width, drawn.height);
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawImageRect(
@@ -301,4 +286,31 @@ Future<Uint8List> emojiPicture(Uint8List bytes) async {
   } finally {
     image.dispose();
   }
+}
+
+Rect _emojiBounds(ByteData pixels, int w, int h) {
+  if (coreAvailable) {
+    final input = Uint8List(pixels.lengthInBytes + 4);
+    ByteData.sublistView(input).setUint32(0, w, Endian.little);
+    input.setRange(4, input.length, Uint8List.sublistView(pixels));
+    final box = CoreOp.bounds.bytes(input);
+    if (box != null) {
+      return Rect.fromLTRB(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
+    }
+  }
+  var (left, top, right, bottom) = (w, h, -1, -1);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      if (pixels.getUint8((y * w + x) * 4 + 3) > 8) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  // All see-through: keep it as it is.
+  return right < 0
+      ? Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble())
+      : Rect.fromLTRB(left.toDouble(), top.toDouble(), right + 1.0, bottom + 1.0);
 }

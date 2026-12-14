@@ -10,12 +10,11 @@ flutter test --no-pub
 bash native/test/run_rs.sh
 bash native/test/run_android_chain.sh
 bash native/test/run_gif.sh
-bash native/dfn/build-web.sh
-bash native/test/run_web_gif.sh
-node native/test/web_chain.cjs
+bash native/test/core.sh
+node native/test/worklet.cjs
 flutter build web --release --wasm --no-pub
-cmp web/noise/mic-chain.wasm build/web/noise/mic-chain.wasm
-cmp web/gif-palette-v1.wasm build/web/gif-palette-v1.wasm
+cmp web/noise/audio.wasm build/web/noise/audio.wasm
+cmp web/app-core.wasm build/web/app-core.wasm
 ```
 
 - The Rust audio comparison checks generated samples against the fallback
@@ -26,10 +25,7 @@ cmp web/gif-palette-v1.wasm build/web/gif-palette-v1.wasm
   and checks RGBA resizing and palette indices against the locked version
   of package:image.
   Run it when updating that dependency. An equal-distance color tie must
-  resolve to the same entry. The web check runs both JavaScript and
-  WebAssembly builds in Node and simulates a missing palette module.
-  In a browser, export a moving avatar with the module available and
-  blocked. Check that the module loads only when an animation is cropped.
+  resolve to the same entry. Check browser exports with the app core available and blocked.
 - Compare timings on the same machine with other builds stopped. Repeat each
   run and compare medians. A timing for one processing stage measures only
   that stage. For whole-app CPU and memory use a release build on the device.

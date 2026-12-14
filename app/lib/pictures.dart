@@ -6,8 +6,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import 'core/core.dart';
 import 'api.dart';
-import 'image_resources.dart';
 import 'ui/settled.dart';
 
 /// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
@@ -15,11 +15,18 @@ class Pictures {
   Pictures._();
   static final instance = Pictures._();
   static const _keep = 80;
-  // Phones have less memory to spare (and on a phone it all counts against the app): less kept there.
+  // Encoded files have a separate budget from Flutter’s decoded image cache.
   static final _keepBytes =
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android)
       ? 16 << 20
-      : 30 << 20;
+      : !kIsWeb && defaultTargetPlatform == TargetPlatform.windows ? 20 << 20 : 30 << 20;
+
+  // Keep the smaller cap in force for downloads completing after a trim.
+  bool _constrained = false;
+  void setConstrained(bool value) {
+    _constrained = value;
+    if (value) trimBackground();
+  }
 
   final _loaded = <String, Future<Uint8List?>>{};
   final _sizes = <String, int>{};
@@ -43,6 +50,9 @@ class Pictures {
 
   /// Whether the picture [id], once loaded, is a GIF.
   bool isGif(String id) => _gifs.contains(id);
+
+  /// Includes in-flight loads that a preview can join without new network work.
+  bool has(String id) => _loaded.containsKey(id);
 
   Future<Uint8List?> load(Api api, ChatPicture sent) {
     final id = sent.id;
@@ -86,8 +96,24 @@ class Pictures {
 
   /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
   void _trim() {
-    while (_loaded.length > 1 && (_loaded.length > _keep || _bytes > _keepBytes)) {
-      final oldest = _loaded.keys.first;
+    if (_constrained) {
+      trimBackground();
+      return;
+    }
+    if (_loaded.length <= 1 || (_loaded.length <= _keep && _bytes <= _keepBytes)) return;
+    _evict(_keep, _keepBytes, _loaded.keys.last);
+  }
+
+  /// Retain a small warm cache after a long background stay.
+  /// Widgets own their displayed bytes. Pending downloads can still finish.
+  void trimBackground() => _evict(20, 4 << 20, null);
+
+  void _evict(int count, int limit, String? newest) {
+    final remove = evictionKeys(_loaded, _bytes, count, limit, (id, _) {
+      if (id == newest) return -1;
+      return _sizes[id] ?? (newest == null ? -1 : 0);
+    });
+    for (final oldest in remove) {
       _loaded.remove(oldest);
       _gifs.remove(oldest);
       _bytes -= _sizes.remove(oldest) ?? 0;
@@ -98,29 +124,29 @@ class Pictures {
 /// A picture's width and height from its header (PNG, GIF, JPEG, WebP), turned the way a JPEG says it's shown; null
 /// when it can't tell. Read at once, without decoding it, so a picture can take its place before it's drawn.
 (int, int)? pictureSizeOf(Uint8List bytes) {
+  // Fixed-size formats only need a handful of reads. JPEG segments are
+  // variable length, so try a small prefix before walking long metadata.
+  final type = pictureType(bytes);
+  if (type == 'image/jpeg') {
+    final header = CoreOp.picture.bytes(Uint8List.sublistView(bytes, 0, min(bytes.length, 4096)));
+    if (header != null && (header[1] != 0 || bytes.length <= 4096)) return _sized(header[1], header[2]);
+  }
   final data = ByteData.sublistView(bytes);
   final n = bytes.length;
-  switch (pictureType(bytes)) {
+  switch (type) {
     case 'image/png':
       return n < 24 ? null : _sized(data.getUint32(16), data.getUint32(20));
     case 'image/gif':
       return n < 10 ? null : _sized(data.getUint16(6, Endian.little), data.getUint16(8, Endian.little));
     case 'image/webp':
       if (n < 30) return null;
-      final chunk = data.getUint32(12);
-      if (chunk == 0x56503858) {
-        // VP8X
-        int dimension(int offset) => 1 + data.getUint16(offset, Endian.little) + (bytes[offset + 2] << 16);
-        return (dimension(24), dimension(27));
-      }
-      if (chunk == 0x5650384c) {
-        // VP8L
+      final chunk = String.fromCharCodes(bytes, 12, 16);
+      if (chunk == 'VP8X') return _sized((data.getUint32(24, Endian.little) & 0xFFFFFF) + 1, (data.getUint32(26, Endian.little) >> 8) + 1);
+      if (chunk == 'VP8L') {
         final bits = data.getUint32(21, Endian.little);
         return _sized((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
       }
-      if (chunk == 0x56503820) { // VP8
-        return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
-      }
+      if (chunk == 'VP8 ') return _sized(data.getUint16(26, Endian.little) & 0x3FFF, data.getUint16(28, Endian.little) & 0x3FFF);
       return null;
     case 'image/jpeg':
       var turned = false;
@@ -134,7 +160,7 @@ class Pictures {
         }
         final length = data.getUint16(i + 2);
         // Exif (APP1): orientations 5 to 8 are turned a quarter, so width and height swap.
-        if (marker == 0xE1 && data.getUint32(i + 4) == 0x45786966) {
+        if (marker == 0xE1 && String.fromCharCodes(bytes, i + 4, i + 8) == 'Exif') {
           final o = _exifOrientation(data, i + 10, i + 2 + length);
           turned = o != null && o >= 5 && o <= 8;
         }
@@ -172,11 +198,14 @@ String? pictureType(Uint8List bytes) {
   if (bytes.length < 3) return null;
   if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) return 'image/jpeg';
   if (bytes.length < 4) return null;
-  if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47) return 'image/png';
-  if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) return 'image/gif';
-  if (bytes.length >= 12) {
-    final data = ByteData.sublistView(bytes);
-    if (data.getUint32(0) == 0x52494646 && data.getUint32(8) == 0x57454250) return 'image/webp'; // RIFF ... WEBP
+  final header = ByteData.sublistView(bytes);
+  switch (header.getUint32(0)) {
+    case 0x47494638: // GIF8
+      return 'image/gif';
+    case 0x89504e47:
+      return 'image/png';
+    case 0x52494646: // RIFF ... WEBP
+      if (bytes.length >= 12 && header.getUint32(8) == 0x57454250) return 'image/webp';
   }
   return null;
 }
@@ -190,45 +219,34 @@ const _keepAsIs = 2 * 1024 * 1024;
 /// Other kinds the app can open (a BMP, which is how Windows' clipboard hands over a screenshot) are turned into a PNG.
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   final type = pictureType(bytes);
-  final size = type == null ? null : pictureSizeOf(bytes);
-  bool keep(int width, int height) => type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560);
-  OutgoingPicture original(int width, int height) {
+  if (type == null) bytes = _opaqueBmp(bytes);
+  // From its header when it has one: decoding the whole photo just to learn its size took the phone a moment and
+  // tens of MB for nothing.
+  final (width, height) = (type == null ? null : pictureSizeOf(bytes)) ?? await _sizeOf(bytes, unknown: type == null);
+  if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
     if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (20 MB at most).');
-    return OutgoingPicture(bytes, type!, width, height);
+    return OutgoingPicture(bytes, type, width, height);
   }
-
-  if (size != null && keep(size.$1, size.$2)) return original(size.$1, size.$2);
-  final buffer = await ui.ImmutableBuffer.fromUint8List(type == null ? _opaqueBmp(bytes) : bytes);
-  ui.ImageDescriptor? descriptor;
-  try {
-    descriptor = await ui.ImageDescriptor.encoded(buffer);
-    // Flutter web doesn't expose encoded dimensions. Also verify the first
-    // frame before forwarding a recognized file whose header was incomplete.
-    final (width, height) =
-        size ?? (type == null && !kIsWeb ? (descriptor.width, descriptor.height) : await _sizeOf(descriptor));
-    if (type != null && keep(width, height)) return original(width, height);
-    for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
-      final scale = min(1.0, side / max(width, height));
-      final w = max(1, (width * scale).round());
-      final h = max(1, (height * scale).round());
-      final image = await _firstFrame(descriptor, width: w, height: h);
-      try {
-        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-        if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
-      } finally {
-        image.dispose();
-      }
+  for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
+    final scale = min(1.0, side / max(width, height));
+    final w = max(1, (width * scale).round());
+    final h = max(1, (height * scale).round());
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    final codec = await ui.instantiateImageCodecWithSize(
+      buffer,
+      getTargetSize: (_, _) => ui.TargetImageSize(width: w, height: h),
+    );
+    ui.Image? image;
+    try {
+      image = (await codec.getNextFrame()).image;
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+      if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+    } finally {
+      image?.dispose();
+      codec.dispose();
     }
-    throw ApiException(413, 'That picture is too big (20 MB at most).');
-  } on ApiException {
-    rethrow;
-  } catch (_) {
-    if (type == null) throw ApiException(400, 'Choose a PNG, JPEG, WebP, GIF or BMP picture.');
-    throw ApiException(400, 'That picture couldn’t be opened.');
-  } finally {
-    descriptor?.dispose();
-    buffer.dispose();
   }
+  throw ApiException(413, 'That picture is too big (20 MB at most).');
 }
 
 /// A 32-bit BMP (a screenshot from Windows' clipboard) with its unused fourth byte made opaque: Windows leaves it 0,
@@ -247,16 +265,33 @@ Uint8List _opaqueBmp(Uint8List bytes) {
   return copy;
 }
 
-Future<ui.Image> _firstFrame(ui.ImageDescriptor descriptor, {int? width, int? height}) async {
-  final codec = await descriptor.instantiateCodec(targetWidth: width, targetHeight: height);
-  return takeFirstFrame(codec);
-}
-
-Future<(int, int)> _sizeOf(ui.ImageDescriptor descriptor) async {
-  final image = await _firstFrame(descriptor);
+/// A picture's width and height (of its first frame, for a GIF). [unknown]: not a kind the app sends as it is.
+Future<(int, int)> _sizeOf(Uint8List bytes, {bool unknown = false}) async {
   try {
-    return (image.width, image.height);
-  } finally {
-    image.dispose();
+    // Clipboard images must be transcoded anyway. Read the dimensions
+    // without first allocating a full-size copy of the decoded pixels.
+    if (unknown && !kIsWeb) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      ui.ImageDescriptor? descriptor;
+      try {
+        descriptor = await ui.ImageDescriptor.encoded(buffer);
+        return (descriptor.width, descriptor.height);
+      } finally {
+        descriptor?.dispose();
+        buffer.dispose();
+      }
+    }
+    final codec = await ui.instantiateImageCodec(bytes);
+    ui.Image? image;
+    try {
+      image = (await codec.getNextFrame()).image;
+      return (image.width, image.height);
+    } finally {
+      image?.dispose();
+      codec.dispose();
+    }
+  } catch (_) {
+    if (unknown) throw ApiException(400, 'Choose a PNG, JPEG, WebP, GIF or BMP picture.');
+    throw ApiException(400, 'That picture couldn’t be opened.');
   }
 }

@@ -79,3 +79,9 @@ Future<bool> canInstall() async => await _android.invokeMethod<bool>('canInstall
 
 /// Android: opens the setting that allows Destinova to install its updates.
 Future<void> openInstallSettings() => _android.invokeMethod<void>('openInstallSettings');
+
+/// Android: whether the copy from before the app id changed (com.falcum.destinova) is still on the phone.
+Future<bool> oldAppInstalled() async => await _android.invokeMethod<bool>('oldAppInstalled') ?? false;
+
+/// Android: opens that old copy's App info page, where Uninstall is.
+Future<void> openOldApp() => _android.invokeMethod<void>('openOldApp');

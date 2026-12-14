@@ -3,12 +3,12 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { webcrypto, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzip, gzip } from 'node:zlib';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
@@ -29,7 +29,7 @@ import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
 import { levelOf, XP_PER_MESSAGE } from './levels.mjs';
-import { dayKey, talked, shown as shownStreak } from './streaks.mjs';
+import { dayKey, dmTalked, shown as shownStreak } from './streaks.mjs';
 import { createPush } from './push.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
@@ -116,7 +116,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s = 20, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null }) {
-  // The app review accounts (see review-account.mjs): one, or a list (Apple's and Microsoft's).
+  // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
@@ -176,6 +176,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     deleteOldSessions: db.prepare('DELETE FROM sessions WHERE used_at < ?'),
     groupsOf: db.prepare(`SELECT g.id, g.name, g.owner_id, i.updated_at AS icon_at FROM groups g
       JOIN members m ON m.group_id = g.id LEFT JOIN group_icons i ON i.group_id = g.id WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`),
+    // Presence fan-out only needs IDs. Include the viewer in their own DMs as before.
+    presenceServers: db.prepare(`SELECT m.group_id AS id FROM members m JOIN groups g ON g.id = m.group_id
+      WHERE m.user_id = ? AND g.kind = 'server'`),
+    presencePeople: db.prepare(`SELECT friend_id AS id FROM friends WHERE user_id = @me
+      UNION SELECT peer.user_id FROM members mine JOIN groups g ON g.id = mine.group_id
+      JOIN members peer ON peer.group_id = mine.group_id WHERE mine.user_id = @me AND g.kind != 'server'`),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
     groupByCode: db.prepare("SELECT * FROM groups WHERE invite_code = ? AND kind = 'server'"),
     ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
@@ -327,19 +333,30 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const transaction = work => { db.exec('BEGIN'); try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const voiceRoom = roomId => 'room_' + roomId;
   const callRoom = chatId => 'call_' + chatId; // a DM's or group chat's call
-  // Display names by username (only people who chose one), read again whenever a name changes or an account goes.
+  // Whether a LiveKit room is this site's: the live and test sites share one LiveKit, so its list has both sites' rooms.
+  const ourRoom = name => name.startsWith('room_') ? !!q.room.get(name.slice(5))
+    : name.startsWith('call_') ? !!q.group.get(name.slice(5)) : false;
+  // Populate once at startup and replace only the changed handle after each successful write.
   // Name fonts the same way: the font each person's name shows in (only people who chose one; see NAME_FONTS).
   const displayNames = new Map();
   const nameFonts = new Map();
-  const loadDisplayNames = () => {
-    displayNames.clear();
-    nameFonts.clear();
-    for (const u of db.prepare('SELECT username, display_name, name_font FROM users WHERE display_name IS NOT NULL OR name_font IS NOT NULL').all()) {
-      if (u.display_name != null) displayNames.set(u.username, u.display_name);
-      if (u.name_font != null && NAME_FONTS.includes(u.name_font)) nameFonts.set(u.username, u.name_font);
-    }
-  };
-  loadDisplayNames();
+  function forgetName(username) {
+    displayNames.delete(username);
+    nameFonts.delete(username);
+  }
+  function rememberName(u) {
+    if (u.display_name != null) displayNames.set(u.username, u.display_name);
+    if (u.name_font != null && NAME_FONTS.includes(u.name_font)) nameFonts.set(u.username, u.name_font);
+  }
+  for (const u of db.prepare('SELECT username, display_name, name_font FROM users WHERE display_name IS NOT NULL OR name_font IS NOT NULL').iterate()) {
+    rememberName(u);
+  }
+  const nameOfUser = db.prepare('SELECT username, display_name, name_font FROM users WHERE id = ?');
+  function refreshName(previous) {
+    forgetName(previous.username);
+    rememberName(nameOfUser.get(previous.id));
+    presenceChanged(previous.id);
+  }
   const withDisplayNames = value => {
     if (Array.isArray(value)) return value.map(withDisplayNames);
     if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
@@ -365,7 +382,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const seenName = username => displayNames.get(username) ?? shownName(username);
   // (Only ever given to the person themself, so what they're doing is as they see it.)
   const publicUser = user => ({ id: user.id, username: user.username, ...(user.email && { email: user.email }),
-    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withStreak(user.id), ...withActivity(user.id, user.status, user.id) });
+    ...(user.status && { status: user.status }), ...withCustomStatus(user.id), ...withActivity(user.id, user.status, user.id) });
 
   // ---------- Status ----------
   // Someone is online while their app keeps asking the server for things (it always has a wait open, renewed at least
@@ -435,9 +452,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
     const room = q.room.get(live.roomId);
     const group = room && q.group.get(room.group_id);
-    if (!group || !q.member.get(group.id, viewerId) || !seesRoom(room, group, viewerId)) return null;
+    const snapshot = {};
+    if (!group || !q.member.get(group.id, viewerId) || !seesRoom(room, group, viewerId, snapshot)) return null;
     return { server: group.id, serverName: group.name, room: room.id, roomName: room.name,
-      ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }) };
+      ...(!chat.joinsRoom(room, group, viewerId, snapshot) && { canJoin: false }) };
   };
   const streamingOf = (userId, chosen, viewerId) => {
     const live = streams.get(userId);
@@ -523,39 +541,37 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
     return { ...(playing && { activity: playing }), ...(streaming && { streaming }), ...(live.length && { live }) };
   };
-  // ---------- Talking streaks ----------
-  // Days in a row someone has talked (wrote a message or joined a call; see streaks.mjs), read once at the start and
-  // kept up to date here, so member and friend lists don't need another query.
-  const streaks = new Map();
-  for (const u of db.prepare('SELECT id, streak_days, streak_last FROM users WHERE streak_last IS NOT NULL').all()) {
-    streaks.set(u.id, { days: u.streak_days, last: u.streak_last });
+  // ---------- DM streaks ----------
+  // Days in a row both people in a DM talked there (wrote or joined its call; see streaks.mjs), read once at the start
+  // and kept up to date here. Only the two of them see it, on that DM.
+  const dmStreaks = new Map();
+  for (const r of db.prepare('SELECT * FROM dm_streaks').all()) {
+    dmStreaks.set(r.group_id, { days: r.days, last: r.last, waiting: r.waiting, waitingDay: r.waiting_day });
   }
-  const saveStreak = db.prepare('UPDATE users SET streak_days = ?, streak_last = ? WHERE id = ?');
-  const talkedToday = userId => {
-    const today = dayKey(now());
-    const before = streaks.get(userId) ?? { days: 0, last: null };
-    const after = talked(before, today);
-    if (after.last === before.last) return; // already counted today
-    streaks.set(userId, after);
-    saveStreak.run(after.days, after.last, userId);
-    // The flame appears or its number goes up: their servers, friends and DMs see it.
-    if (shownStreak(after, today) !== shownStreak(before, today)) presenceChanged(userId);
+  const saveDmStreak = db.prepare(`INSERT INTO dm_streaks (group_id, days, last, waiting, waiting_day) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(group_id) DO UPDATE SET days = excluded.days, last = excluded.last, waiting = excluded.waiting,
+    waiting_day = excluded.waiting_day`);
+  const dmTalkedToday = (group, userId) => {
+    if (group.kind !== 'dm') return;
+    const before = dmStreaks.get(group.id) ?? { days: 0, last: null };
+    const after = dmTalked(before, userId, dayKey(now()));
+    if (after.last === before.last && after.waiting === before.waiting && after.waitingDay === before.waitingDay) return;
+    dmStreaks.set(group.id, after);
+    saveDmStreak.run(group.id, after.days, after.last, after.waiting, after.waitingDay);
   };
-  // `streak` is only there while it shows (3 days or more in a row); apps from before ignore it.
-  const withStreak = userId => {
-    const days = streaks.has(userId) ? shownStreak(streaks.get(userId), dayKey(now())) : 0;
+  // `streak` on a DM, only while it shows (3 days or more in a row).
+  const withDmStreak = group => {
+    const days = group.kind === 'dm' && dmStreaks.has(group.id) ? shownStreak(dmStreaks.get(group.id), dayKey(now())) : 0;
     return days ? { streak: days } : {};
   };
   // [viewerId]: who it's for (see withActivity).
-  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withStreak(member.id),
+  const withStatus = ({ status, ...member }, viewerId) => ({ ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id),
     ...withActivity(member.id, status, viewerId) });
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
   const presenceChanged = userId => {
-    for (const g of q.groupsOf.all(userId)) groupChanged(g.id);
-    const people = new Set(q.friendsOf.all(userId).map(f => f.id));
-    for (const chat of q.chatsOf.all(userId)) for (const m of q.members.all(chat.id)) people.add(m.id);
-    for (const id of people) dmsChanged(null, id);
+    for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
+    for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
@@ -586,7 +602,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
   const growth = createGrowth({ db, now, tickMs: growthTickMs,
     online: () => { let n = 0; for (const at of lastSeen.values()) if (now() - at <= ONLINE_MS) n++; return n; },
-    inVoice: async () => await liveKit?.inVoice?.() ?? null });
+    inVoice: async () => await liveKit?.inVoice?.(ourRoom) ?? null });
   function seen(userId) {
     growth.seen(userId);
     const was = lastSeen.get(userId);
@@ -606,15 +622,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   function auth(req, _res, next) {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
-    const session = token && q.session.get(hashToken(token));
+    const tokenHash = token && hashToken(token);
+    const session = tokenHash && q.session.get(tokenHash);
     if (!session || now() - session.used_at > SESSION_DAYS * 864e5) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
     if (!user) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
     if (suspended) return next(new ApiError(401, suspended));
-    if (now() - session.used_at > 3600e3) q.touchSession.run(now(), hashToken(token));
+    if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
     req.user = user;
-    req.tokenHash = hashToken(token);
+    req.tokenHash = tokenHash;
     seen(user.id);
     notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
@@ -643,8 +660,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ON CONFLICT(user_id, platform) DO UPDATE SET last_at = excluded.last_at,
         build = coalesce(excluded.build, build), version = coalesce(excluded.version, version)`),
     apps: db.prepare('SELECT platform, last_at, build, version FROM user_platforms WHERE user_id = ? ORDER BY last_at DESC'),
-    groupsWithRoles: db.prepare(`SELECT DISTINCT r.group_id FROM roles r JOIN members m ON m.group_id = r.group_id
-      WHERE m.user_id = ? AND r.platform IS NOT NULL`),
+    // A new platform affects one member only. A new role still needs a full backfill.
+    grantPlatform: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id)
+      SELECT r.id, r.group_id, m.user_id FROM members m JOIN roles r ON r.group_id = m.group_id
+      WHERE m.user_id = ? AND r.platform = ? RETURNING group_id`),
+    grantMember: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id)
+      SELECT r.id, r.group_id, p.user_id FROM roles r JOIN user_platforms p ON p.platform = r.platform
+      WHERE r.group_id = ? AND p.user_id = ?`),
     roles: db.prepare('SELECT * FROM roles WHERE group_id = ? AND platform IS NOT NULL'),
     fill: db.prepare(`INSERT OR IGNORE INTO member_roles (role_id, group_id, user_id) SELECT ?, m.group_id, m.user_id
       FROM members m JOIN user_platforms p ON p.user_id = m.user_id AND p.platform = ? WHERE m.group_id = ?`),
@@ -688,10 +710,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const first = !pq.has.get(userId, platform);
     pq.note.run(userId, platform, now(), build, version);
     if (!first) return;
-    for (const { group_id } of pq.groupsWithRoles.all(userId)) {
-      syncPlatformRoles(group_id);
-      groupChanged(group_id);
-    }
+    for (const { group_id } of pq.grantPlatform.all(userId, platform)) groupChanged(group_id);
   }
   /// Gives each platform role of the server to everyone in it who uses that app (it's never taken away).
   function syncPlatformRoles(groupId) {
@@ -704,6 +723,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // or everyone when the server allows it for all (Server settings, everyoneMentions, off by default). Platform roles
   // are still pinged only by a site admin. Who can't see the channel isn't pinged (see chat.mjs).
   const mentionQ = {
+    everyone: db.prepare('SELECT user_id AS id FROM members WHERE group_id = ?'),
+    here: db.prepare('SELECT u.id, u.status FROM members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?'),
     roles: db.prepare('SELECT id, name, platform, mentionable FROM roles WHERE group_id = ?'),
     everyoneOn: db.prepare('SELECT everyone_mentions FROM server_settings WHERE group_id = ?'),
   };
@@ -721,7 +742,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const ids = new Set();
     if (all && (mentioned(words, 'everyone') || mentioned(words, 'here'))) {
       const here = !mentioned(words, 'everyone');
-      for (const m of q.members.all(group.id)) if (!here || statusOf(m.id, m.status) !== 'offline') ids.add(m.id);
+      for (const m of (here ? mentionQ.here : mentionQ.everyone).all(group.id)) if (!here || statusOf(m.id, m.status) !== 'offline') ids.add(m.id);
       return [...ids];
     }
     const admin = moderation.isAdmin(sender);
@@ -756,7 +777,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
-    onServerMessage: (...a) => earnXp(...a), onTalk: userId => talkedToday(userId), media,
+    onServerMessage: (...a) => earnXp(...a), onTalk: (userId, group) => dmTalkedToday(group, userId), media,
     onMessage: info => pushMessage(info) });
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
@@ -809,11 +830,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   const cleanPerms = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(p => PERMISSIONS.includes(p)))];
+  const powersOf = db.prepare(`SELECT r.position, r.permissions FROM roles r JOIN member_roles m ON m.role_id = r.id
+    WHERE m.group_id = ? AND m.user_id = ?`);
   /// What someone can do in a server, and their place: 0 for the owner, else their highest role's position (lower is higher).
   function powers(group, userId) {
     if (group.owner_id === userId) return { owner: true, perms: new Set(PERMISSIONS), rank: 0 };
-    const roles = db.prepare(`SELECT r.position, r.permissions FROM roles r JOIN member_roles m ON m.role_id = r.id
-      WHERE m.group_id = ? AND m.user_id = ?`).all(group.id, userId);
+    const roles = powersOf.all(group.id, userId);
     const perms = new Set(roles.flatMap(permsOf));
     if (perms.has('admin')) for (const p of PERMISSIONS) perms.add(p);
     return { owner: false, perms, rank: Math.min(Infinity, ...roles.map(r => r.position)) };
@@ -898,8 +920,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const members = q.members.all(group.id);
     const names = new Map(members.map(m => [m.id, m.username]));
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
-    const roomRows = q.rooms.all(group.id).filter(room => seesRoom(room, group, viewerId));
-    const managing = group.kind === 'server' && powers(group, viewerId).perms.has('manage_channels');
+    const roomRows = visibleRooms(group, viewerId);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
     if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
     // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
@@ -911,6 +932,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         inRooms.set(voiceRoom(room.id), room.id === move.roomId ? [...others, id] : others);
       }
     }
+    // Re-read permissions after awaiting LiveKit. Only share a snapshot inside this synchronous response.
+    const mine = powers(group, viewerId);
+    const managing = group.kind === 'server' && mine.perms.has('manage_channels');
+    const snapshot = { manager: managing };
     const rooms = roomRows.map(room => ({
       id: room.id, name: room.name, position: room.position ?? 0, ...(room.category_id && { categoryId: room.category_id }),
       // At most this many people in it at once (only when it has a limit; apps from before ignore it).
@@ -918,7 +943,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // For those who can manage channels: the roles it's private to (null: everyone).
       ...(managing && { viewRoles: chat.viewRolesOf(room, group.id), joinRoles: chat.viewRolesOf(room, group.id, 'join_roles') }),
       // Seen but not for you to join (it's only for some roles): apps show it locked and don't try.
-      ...(!chat.joinsRoom(room, group, viewerId) && { canJoin: false }),
+      ...(!chat.joinsRoom(room, group, viewerId, snapshot) && { canJoin: false }),
       // With how each is doing (microphone off, deafened, sharing their screen), for those who aren't in the room.
       inVoice: inRooms.get(voiceRoom(room.id)).filter(id => names.has(id)).map(id => ({
         id, username: names.get(id),
@@ -926,26 +951,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       })),
     }));
     const isOwner = group.owner_id === viewerId;
-    const mine = powers(group, viewerId);
     const roleIdsOf = new Map();
-    for (const r of rq.memberRoles.all(group.id)) {
-      const roles = roleIdsOf.get(r.user_id);
-      if (roles) roles.push(r.role_id);
-      else roleIdsOf.set(r.user_id, [r.role_id]);
-    }
-    // Read one snapshot after the voice lookup. Single-user actions still
-    // check the current mute when the action is attempted.
-    const muted = new Map();
-    for (const row of mq.active.all(group.id, now())) muted.set(row.user_id, row.until);
-    const levelsOn = Boolean(rq.settings.get(group.id)?.levels_on);
+    for (const r of rq.memberRoles.all(group.id)) roleIdsOf.set(r.user_id, [...(roleIdsOf.get(r.user_id) ?? []), r.role_id]);
+    const settings = rq.settings.get(group.id);
+    const levelsOn = Boolean(settings?.levels_on);
+    const mutes = new Map(mq.active.all(group.id, now()).map(m => [m.user_id, m.until]));
     const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
     const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
-      ...((mine.perms.has('mention_everyone') || Boolean(rq.settings.get(group.id)?.everyone_mentions)) && { canMentionEveryone: true }),
+      ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
       members: members.map(m => {
-        const until = muted.get(m.id);
+        const until = mutes.get(m.id);
         return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
           ...(levelsOn && { level: levelOfMember.get(m.id) ?? 0 }),
           // The name they go by in this server, if they set one (apps from before nicknames ignore it).
@@ -954,7 +972,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
-      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId) || roomRows.some(room => room.category_id === c.id))
+      categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId, snapshot) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
@@ -1125,7 +1143,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Back after leaving: the reward roles for the level they had.
     const level = lq.of.get(group.id, user.id)?.level ?? 0;
     if (level > 0 && rq.settings.get(group.id)?.levels_on) giveLevelRoles(group.id, user.id, level);
-    syncPlatformRoles(group.id);
+    pq.grantMember.run(group.id, user.id);
     const s = settingsJson(group.id);
     if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
   }
@@ -1334,7 +1352,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
 
-  app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); }));
+  app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
     try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
@@ -1381,6 +1399,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
+    // The username can change while the password is being checked.
+    const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
     const servers = q.groupsOf.all(req.user.id);
     const joinedRooms = servers.flatMap(g => q.rooms.all(g.id));
@@ -1390,8 +1410,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
       q.deleteUser.run(req.user.id);
-      loadDisplayNames();
     });
+    forgetName(currentName);
+    growth.removed(req.user.id);
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
     // server is deleted, instead of waiting out their 25-second wait into a "not found".
     for (const g of [...servers, ...chats]) groupChanged(g.id);
@@ -1581,8 +1602,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const username = newHandle(name, tag, me.id);
     if (username !== me.username) {
       q.rename.run(username, me.id);
-      loadDisplayNames();
-      presenceChanged(me.id);
+      refreshName(me);
     }
     return { user: publicUser(q.userById.get(me.id)) };
   }));
@@ -1592,8 +1612,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const me = q.userById.get(req.user.id);
     if (me.email.endsWith('invalid')) fail(403, 'This account’s name can’t be changed.');
     q.setDisplayName.run(validDisplayName(req.body?.displayName), me.id);
-    loadDisplayNames();
-    presenceChanged(me.id);
+    refreshName(me);
     return { user: publicUser(q.userById.get(me.id)) };
   }));
 
@@ -1602,8 +1621,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const font = req.body?.nameFont ?? null;
     if (font !== null && !NAME_FONTS.includes(font)) fail(400, 'Unknown font.');
     q.setNameFont.run(font, req.user.id);
-    loadDisplayNames();
-    presenceChanged(req.user.id);
+    refreshName(req.user);
     return { user: publicUser(q.userById.get(req.user.id)) };
   }));
 
@@ -1678,7 +1696,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
   app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const style = req.body?.style ?? null;
-    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,48}$/.test(style))) fail(400, 'Unknown card style.');
+    if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
     return { profile: profileShape(req.user.id) };
@@ -1825,7 +1843,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
     // request for all of them, and its answers are reused for two seconds).
     const roomsOf = new Map(rows.map(g => [g.id,
-      q.rooms.all(g.id).filter(room => seesRoom(room, { ...g, kind: 'server' }, req.user.id)).map(room => voiceRoom(room.id))]));
+      visibleRooms({ ...g, kind: 'server' }, req.user.id).map(room => voiceRoom(room.id))]));
     const inRooms = await liveKit.occupants([...roomsOf.values()].flat(), { wait: LIST_VOICE_WAIT_MS });
     return {
       groups: rows.map(g => {
@@ -2067,8 +2085,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // rooms until the time is up (at most 28 days).
   const MAX_MUTE_MINUTES = 28 * 24 * 60;
   const mq = {
-    get: db.prepare('SELECT until FROM mutes WHERE group_id = ? AND user_id = ?'),
     active: db.prepare('SELECT user_id, until FROM mutes WHERE group_id = ? AND until > ?'),
+    get: db.prepare('SELECT until FROM mutes WHERE group_id = ? AND user_id = ?'),
     put: db.prepare(`INSERT INTO mutes (group_id, user_id, until) VALUES (?, ?, ?)
       ON CONFLICT(group_id, user_id) DO UPDATE SET until = excluded.until`),
     drop: db.prepare('DELETE FROM mutes WHERE group_id = ? AND user_id = ?'),
@@ -2334,14 +2352,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Profile cards ----------
   const callTimeOf = db.prepare('SELECT ms FROM call_time WHERE user_a = ? AND user_b = ?');
-  const dmCounts = db.prepare(`SELECT msg.user_id, COUNT(*) AS n FROM messages msg JOIN channels c ON c.id = msg.channel_id
-    WHERE c.group_id = ? AND msg.deleted = 0 GROUP BY msg.user_id`);
+  // Start with this DM’s channels so SQLite never scans the sender’s entire history.
+  const dmCounts = db.prepare(`SELECT COUNT(*) AS n FROM channels c CROSS JOIN messages msg ON msg.channel_id = c.id
+    WHERE c.group_id = ? AND msg.user_id = ? AND msg.deleted = 0`);
   const betweenUs = (me, other) => {
     const [a, b] = me < other ? [me, other] : [other, me];
     const dm = q.directWith.get(me, other);
-    const counts = new Map(dm ? dmCounts.all(dm.id).map(r => [r.user_id, r.n]) : []);
+    const count = id => dm ? dmCounts.get(dm.id, id).n : 0;
     return { callTimeTogether: callTimeOf.get(a, b)?.ms ?? 0,
-      dmMessages: { mine: counts.get(me) ?? 0, theirs: counts.get(other) ?? 0 } };
+      dmMessages: { mine: count(me), theirs: count(other) } };
   };
   // Someone's card: shown to people who share a server or chat with them, are friends, or have a request between them.
   app.get('/api/users/:userId', auth, route(req => {
@@ -2353,12 +2372,13 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     // Opened from a server (?server=id) both are in: when they joined it.
     const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
+    const channels = shownChannels(other.id);
     const serverJoinedAt = server ? q.memberSince.get(server, other.id)?.joined_at : undefined;
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at, status: statusOf(other.id, other.status),
-        ...withCustomStatus(other.id), ...withStreak(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
+        ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
-        ...(shownChannels(other.id).length && { channels: shownChannels(other.id) }) },
+        ...(channels.length && { channels }) },
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -2378,8 +2398,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // A DM is between two people; a group chat is a few friends (up to MAX_GROUP_CHAT) in one conversation. Both have one
   // text channel, with the same texting as servers. Whoever starts a group chat owns it and can remove people; anyone
   // in it can rename it and add their friends.
-  const chatTitle = (group, viewerId) => {
-    const others = q.members.all(group.id).filter(m => m.id !== viewerId).map(m => seenName(m.username));
+  const chatTitle = (group, viewerId, members = q.members.all(group.id)) => {
+    const others = members.filter(m => m.id !== viewerId).map(m => seenName(m.username));
     if (group.kind === 'dm') return others[0] ?? 'Deleted account';
     return group.name || others.join(', ') || 'Just you';
   };
@@ -2402,9 +2422,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         const locked = kq.lockedKey.get(group.id, enc, m.id)?.key;
         return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
       };
-      push.tell(q.members.all(group.id).filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
+      const members = q.members.all(group.id);
+      push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)).map(m => ({
         userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat', title, body, target: `dm:${group.id}`, groupId: group.id,
-        ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id) }),
+        ...(group.kind !== 'dm' && { subtitle: chatTitle(group, m.id, members) }),
         sealed: sealed(m), from,
       })));
       return;
@@ -2430,11 +2451,12 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   function dmSummary(group, viewerId, encrypted = false) {
     const channelId = chat.firstChannel(group.id);
+    const members = q.members.all(group.id);
     return {
-      id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId),
-      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: q.members.all(group.id).map(m => withStatus(m, viewerId)),
+      id: group.id, kind: group.kind, name: group.name || null, title: chatTitle(group, viewerId, members),
+      ownerId: group.owner_id, isOwner: group.owner_id === viewerId, members: members.map(m => withStatus(m, viewerId)),
       channelId, unread: chat.channelsFor(group.id, viewerId)[0]?.unread ?? 0,
-      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at,
+      last: chat.lastMessage(channelId, viewerId, encrypted), createdAt: group.created_at, ...withDmStreak(group),
     };
   }
   const memberChat = req => {
@@ -2559,6 +2581,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     chat.changed(chat.firstChannel(group.id));
     // Someone removed (or who left) is out of the chat's call too, so they can't keep listening in.
     await liveKit.removeParticipant(callRoom(group.id), target);
+  }));
+
+  // The owner takes someone out of the group chat's call (they stay in the chat and can join again), like Disconnect
+  // members in a server's voice rooms.
+  app.post('/api/dms/:chatId/members/:userId/disconnect', auth, route(async req => {
+    const group = groupChat(req);
+    const target = req.params.userId;
+    if (target === req.user.id) fail(400, 'Hang up to leave the call yourself.');
+    if (group.owner_id !== req.user.id) fail(403, 'Only the group chat’s owner can disconnect people from its call.');
+    if (!q.member.get(group.id, target)) fail(404, 'They aren’t in this group chat.');
+    await liveKit.removeParticipant(callRoom(group.id), target);
+    liveKit.forget(callRoom(group.id));
   }));
 
   // ---------- End-to-end encryption (DMs and group chats) ----------
@@ -3588,7 +3622,6 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
     growth.joinedVoice(req.user.id);
-    talkedToday(req.user.id); // joining a call counts for their talking streak
     return { url: liveKit.url, token, room: room.name, ...(muted && { muted: true }) };
   }));
 
@@ -3601,6 +3634,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const asked = Date.now();
     const groups = q.groupsOf.all(req.user.id).map(g => [g, q.rooms.all(g.id)]);
     const chats = q.chatsOf.all(req.user.id);
+    const outgoing = chats.map(g => [g.id, ringing.get(g.id)]).filter(([, ring]) => ring?.from.id === req.user.id);
     // Only the rooms that are running can have you in them (one question to LiveKit instead of one for each of your
     // rooms and conversations, every time an app opens).
     const running = await Promise.resolve(liveKit.rooms?.()).then(names => names && new Set(names), () => null);
@@ -3611,7 +3645,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // us of changes itself, it has said so already, and only the rooms just looked at are asked about again).
     await voiceMoved(groups, { fresh: !liveKit.pushing, unknown: false });
     // A call you started and left before anyone answered stops ringing.
-    for (const g of chats) if (ringing.get(g.id)?.from.id === req.user.id) stopRinging(g.id);
+    await Promise.all(outgoing.map(([id, ring]) => stopIfCallerLeft(id, ring)));
     if (chats.some(g => calls.has(g.id))) await checkCalls();
   }));
 
@@ -3709,6 +3743,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const name = event.room?.name;
     // Answered at once (LiveKit sends a room's next message only after this one), and looked into after.
     if (typeof name === 'string' && VOICE_EVENTS.has(event.event)) {
+      if (event.event === 'participant_joined' || event.event === 'participant_left' || event.event === 'room_finished') {
+        alone.reset(name);
+      }
       voicePushed(name).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
     }
   }));
@@ -3716,7 +3753,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
   // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
   const alone = aloneWatch({
-    liveKit, limitMs: aloneMs, now,
+    liveKit, ownsRoom: ourRoom, limitMs: aloneMs, now,
     onRemoved: name => {
       const room = q.room.get(name.slice(voiceRoom('').length));
       if (room) groupChanged(room.group_id);
@@ -3727,7 +3764,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // Time in calls together, for profile cards (see together.mjs).
   const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
     ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
-  const together = togetherWatch({ liveKit, now, add: (a, b, ms) => {
+  const together = togetherWatch({ liveKit, ownsRoom: ourRoom, now, add: (a, b, ms) => {
     try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
   } });
   if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
@@ -3798,7 +3835,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const movedIn = new Map();
   const movedInto = (userId, room) => movedIn.get(userId)?.roomId === room.id;
   const movedJustNow = (userId, room) => movedInto(userId, room) && now() - movedIn.get(userId).at < 60e3;
-  const seesRoom = (room, group, userId) => chat.seesPlace(room, group, userId) || movedInto(userId, room);
+  const seesRoom = (room, group, userId, snapshot) => chat.seesPlace(room, group, userId, snapshot) || movedInto(userId, room);
+  function visibleRooms(group, userId) {
+    const snapshot = {};
+    return q.rooms.all(group.id).filter(room => seesRoom(room, group, userId, snapshot));
+  }
   const inRoomAllowed = (room, group, userId) => chat.joinsRoom(room, group, userId) || movedInto(userId, room);
   // Once a minute: the moves whose minute to go in is over, for people no longer in that room, are forgotten.
   if (liveKit?.occupants) setInterval(async () => {
@@ -3974,6 +4015,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
   }
     const ringChanged = chatId => { for (const m of q.members.all(chatId)) callsChanged(m.id); };
+  // The caller can still be connected on a different device, or have started a new call during cleanup.
+  async function stopIfCallerLeft(chatId, ring) {
+    if (ringing.get(chatId) !== ring) return;
+    const room = callRoom(chatId);
+    liveKit.forget(room);
+    const remaining = (await liveKit.occupants([room])).get(room);
+    if (remaining && !remaining.includes(ring.from.id) && ringing.get(chatId) === ring) stopRinging(chatId);
+  }
   function stopRinging(chatId) {
     const ring = ringing.get(chatId);
     if (!ring) return;
@@ -4006,7 +4055,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     const token = liveKit.joinToken(callRoom(group.id), req.user.id, req.user.username, deviceId(req.body?.device));
     growth.joinedVoice(req.user.id);
-    talkedToday(req.user.id); // joining a call counts for their talking streak
+    dmTalkedToday(group, req.user.id); // joining a DM's call counts for its streak
     return { url: liveKit.url, token, room: chatTitle(group, req.user.id) };
   }));
 
@@ -4039,8 +4088,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const group = memberChat(req);
     const device = deviceId(req.body?.device);
     if (!device) fail(400, 'Missing device.');
-    await liveKit.removeDevice(callRoom(group.id), req.user.id, device, Date.now());
-    liveKit.forget(callRoom(group.id));
+    const room = callRoom(group.id);
+    const ring = ringing.get(group.id);
+    await liveKit.removeDevice(room, req.user.id, device, Date.now());
+    if (ring?.from.id === req.user.id) await stopIfCallerLeft(group.id, ring);
+    else liveKit.forget(room);
     dmsChanged(group.id, null);
     if (calls.has(group.id)) await checkCalls();
   }));
@@ -4079,11 +4131,15 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // Ends the calls that nobody is in anymore (not while it's still ringing someone).
   async function checkCalls() {
-    const ids = [...calls.keys()].filter(id => !ringing.has(id));
+    const pending = new Map([...calls].filter(([id]) => !ringing.has(id)));
+    const ids = [...pending.keys()];
     if (!ids.length) return;
     for (const id of ids) liveKit.forget(callRoom(id));
     const inCalls = await liveKit.occupants(ids.map(callRoom));
-    for (const id of ids) if (!inCalls.get(callRoom(id))?.length) callEnded(id);
+    for (const [id, call] of pending) {
+      // A slow answer about an earlier call must not close its replacement.
+      if (calls.get(id) === call && !ringing.has(id) && inCalls.get(callRoom(id))?.length === 0) callEnded(id);
+    }
   }
 
   app.post('/api/dms/:chatId/call/decline', auth, route(req => {
@@ -4434,18 +4490,24 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const MAX_PERF_REPORTS = 300;
   const MAX_PERF_REPORT_BYTES = 4 * 1024 * 1024;
   const perfKey = ticketsKeyHash ? createHash('sha256').update('destinova performance reports\0').update(ticketsKey).digest() : null;
-  const perfSeal = text => {
+  // zlib and WebCrypto run the expensive work on Node's pool. The stored
+  // format stays IV, authentication tag, ciphertext (WebCrypto appends the tag).
+  const compress = promisify(gzip), decompress = promisify(gunzip);
+  const reportKey = perfKey && webcrypto.subtle.importKey('raw', perfKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  const perfSeal = async text => {
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', perfKey, iv);
-    const sealed = Buffer.concat([cipher.update(gzipSync(Buffer.from(text, 'utf8'))), cipher.final()]);
-    return Buffer.concat([iv, cipher.getAuthTag(), sealed]);
+    const sealed = Buffer.from(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, await reportKey, await compress(text)));
+    return Buffer.concat([iv, sealed.subarray(-16), sealed.subarray(0, -16)]);
   };
-  const perfOpen = data => {
-    const bytes = Buffer.from(data);
-    const decipher = createDecipheriv('aes-256-gcm', perfKey, bytes.subarray(0, 12));
-    decipher.setAuthTag(bytes.subarray(12, 28));
-    return gunzipSync(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])).toString('utf8');
+  const perfOpen = async bytes => {
+    const packed = Buffer.concat([bytes.subarray(28), bytes.subarray(12, 28)]);
+    const clear = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, await reportKey, packed);
+    return decompress(Buffer.from(clear));
   };
+  // Serialize revisions of each report so a slower partial upload cannot
+  // overwrite its final version. Bound outstanding text during bursts.
+  const pendingReports = new Map();
+  let pendingBytes = 0, pendingCount = 0;
   const px = {
     get: db.prepare('SELECT user_id FROM performance_reports WHERE id = ?'),
     upsert: db.prepare(`INSERT INTO performance_reports (id, user_id, created_at, updated_at, platform, app_version, done, size, data)
@@ -4460,18 +4522,36 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   const readPerfBody = (req, res, next) => perfBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'That report is too big to send.') : error));
   const perfText = (value, max) => typeof value === 'string' && value ? value.slice(0, max) : null;
-  app.put('/api/performance-reports/:id', auth, limiter(40, 600e3, req => req.user.id), readPerfBody, route(req => {
+  app.put('/api/performance-reports/:id', auth, limiter(40, 600e3, req => req.user.id), readPerfBody, route(async req => {
     if (!perfKey) fail(404, 'This server doesn’t take performance reports.');
     if (!/^[a-f0-9]{16,64}$/.test(req.params.id)) fail(400, 'That report id isn’t right.');
     const text = typeof req.body === 'string' ? req.body : '';
     if (!text.trim()) fail(400, 'The report is empty.');
-    const owner = px.get.get(req.params.id)?.user_id;
-    if (owner && owner !== req.user.id) fail(404, 'That report was not found.');
-    transaction(() => {
-      px.upsert.run(req.params.id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
-        req.query.done === '1' ? 1 : 0, Buffer.byteLength(text), perfSeal(text));
-      px.trim.run(MAX_PERF_REPORTS);
-    });
+    const id = req.params.id, size = Buffer.byteLength(text);
+    if (pendingBytes + size > 8 * MAX_PERF_REPORT_BYTES || pendingCount >= 64) fail(503, 'Reports are busy. Try again shortly.');
+    pendingBytes += size;
+    pendingCount++;
+    const previous = pendingReports.get(id);
+    const save = async () => {
+      const owner = px.get.get(id)?.user_id;
+      if (owner && owner !== req.user.id) fail(404, 'That report was not found.');
+      const sealed = await perfSeal(text);
+      transaction(() => {
+        const current = px.get.get(id)?.user_id;
+        if (current && current !== req.user.id) fail(404, 'That report was not found.');
+        if (q.session.get(req.tokenHash)?.user_id !== req.user.id) fail(401, 'Please sign in again.');
+        px.upsert.run(id, req.user.id, now(), now(), perfText(req.query.platform, 20), perfText(req.query.version, 40),
+          req.query.done === '1' ? 1 : 0, size, sealed);
+        if (!current) px.trim.run(MAX_PERF_REPORTS);
+      });
+    };
+    const pending = previous ? previous.then(save, save) : save();
+    pendingReports.set(id, pending);
+    try { await pending; } finally {
+      pendingBytes -= size;
+      pendingCount--;
+      if (pendingReports.get(id) === pending) pendingReports.delete(id);
+    }
   }));
   // When the machine's processor stayed busy in the last two weeks, and what was busy then (see busyTimes in
   // machine.mjs), with the same key as the tickets, so it can be looked into afterwards. This site's own server's
@@ -4490,14 +4570,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         report: `/api/admin/performance-reports/${r.id}` })),
     };
   }));
-  app.get('/api/admin/performance-reports/:id', limiter(120, 60e3, req => req.ip), (req, res, next) => {
+  app.get('/api/admin/performance-reports/:id', limiter(120, 60e3, req => req.ip), async (req, res, next) => {
     try {
       ticketsKeyOk(req);
       const row = px.one.get(req.params.id);
       if (!row) fail(404, 'That report is gone.');
       let text;
       try {
-        text = perfOpen(row.data);
+        text = await perfOpen(row.data);
       } catch {
         fail(410, 'That report was saved with another TICKETS_KEY and can’t be read.');
       }
@@ -4585,7 +4665,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
       online,
       active: { day: active(daysAgo(1)), week: active(daysAgo(7)), month: active(daysAgo(30)) },
-      voice: await liveKit.inVoice?.() ?? null,
+      voice: await liveKit.inVoice?.(ourRoom) ?? null,
       // The machine itself (see machine.mjs) and whether the voice server accepts our keys.
       machine: machine?.snapshot() ?? null,
       voiceServer: await liveKit.status?.() ?? null,
@@ -4605,7 +4685,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // The growth charts: online and voice over time, active people, sign-ups, accounts and messages (see growth.mjs).
   app.get('/api/admin/stats/history', auth, route(req => {
     if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
-    return growth.history(String(req.query.range ?? '7d'));
+    return growth.historyAsync(String(req.query.range ?? '7d'));
   }));
 
   // ---------- Your data (GDPR right of access and portability) ----------
@@ -4803,7 +4883,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         : page('Destinova', 'This friend link doesn’t work anymore.'));
     });
     app.get('/download', (_req, res) => res.set('cache-control', 'no-cache').type('html')
-      .send(page('Download Destinova', 'Get Destinova for Windows, Android and iOS: voice chat that doesn’t silence your game.')));
+      .sendFile(existsSync(join(webDir, 'download.html')) ? 'download.html' : 'index.html', { root: webDir }));
     // A download that isn't there (the apps weren't built for this site yet) says so, instead of opening the site.
     app.get('/downloads/{*path}', (_req, res) => res.status(404).type('text')
       .send('This download isn’t available yet. Try again in a few minutes, or ask whoever runs this site.'));

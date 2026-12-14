@@ -6,14 +6,16 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
+import 'core/core.dart';
 import 'api.dart';
 
 class _Followed {
-  _Followed(this.refresh);
+  _Followed(this.refresh, this.mark);
 
   /// Fetches the thing again and gives its new mark (null if it can't be followed now).
   final Future<String?> Function() refresh;
   String? mark;
+  Future<void>? pending;
 }
 
 class LiveWatch {
@@ -32,7 +34,13 @@ class LiveWatch {
   /// Follows [key] ('calls', `group:ID` or `channel:ID`): [refresh] runs now, and again each time it changes on
   /// the server (and at least every 25 seconds, which also catches what isn't announced, like a call left by a crash).
   void follow(String key, Future<String?> Function() refresh) {
-    _followed[key] = _Followed(refresh);
+    followFrom(key, null, refresh);
+  }
+
+  /// A request that opened a server already returned its mark. Start waiting
+  /// from there so we don't immediately fetch the entire server a second time.
+  void followFrom(String key, String? mark, Future<String?> Function() refresh) {
+    _followed[key] = _Followed(refresh, mark);
     _restart();
   }
 
@@ -59,7 +67,9 @@ class LiveWatch {
       // Everything without a current mark is fetched first (all at once).
       await Future.wait([
         for (final entry in _followed.entries.toList())
-          if (entry.value.mark == null) _refresh(entry.key, entry.value),
+          // Switching channels restarts the poll, but the same subscription
+          // can still be fetching its first page (e.g. calls or the server).
+          if (entry.value.mark == null) entry.value.pending ??= _refresh(entry.value),
       ]);
       if (run != _run) return;
       final want = {
@@ -77,14 +87,23 @@ class LiveWatch {
         final marks = await api.live(want, client);
         if (run != _run) return;
         failures = 0;
-        final changed = [
-          for (final key in want.keys)
-            if (marks[key] != want[key]) key,
-        ];
-        // Nothing changed in 25 seconds: everything is fetched again anyway (away on a phone: only the calls).
-        final quiet = away() ? want.keys.where((k) => k == 'calls') : want.keys;
-        for (final key in changed.isEmpty ? quiet : changed) {
-          _followed[key]?.mark = null;
+        // A quiet long poll refreshes everything, or just calls in the background.
+        final keys = want.keys.toList();
+        final background = away();
+        final refresh = CoreOp.refresh.numbers([
+          background ? 1 : 0,
+          for (final key in keys) marks[key] != want[key] ? 1 : (key == 'calls' ? 2 : 0),
+        ]);
+        if (refresh != null) {
+          for (final i in refresh) {
+            _followed[keys[i]]?.mark = null;
+          }
+        } else {
+          final changed = keys.where((key) => marks[key] != want[key]).toList();
+          final quiet = background ? keys.where((k) => k == 'calls') : keys;
+          for (final key in changed.isEmpty ? quiet : changed) {
+            _followed[key]?.mark = null;
+          }
         }
       } on ApiException {
         if (run != _run) return;
@@ -97,10 +116,14 @@ class LiveWatch {
     }
   }
 
-  Future<void> _refresh(String key, _Followed followed) async {
+  Future<void> _refresh(_Followed followed) async {
     try {
-      final mark = await followed.refresh();
-      if (identical(_followed[key], followed)) followed.mark = mark;
-    } catch (_) {}
+      // Replaced subscriptions have their own _Followed instance.
+      followed.mark = await Future.sync(followed.refresh);
+    } catch (_) {
+      followed.mark = null;
+    } finally {
+      followed.pending = null;
+    }
   }
 }

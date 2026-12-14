@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
 import 'api.dart';
+import 'core/pixels.dart';
 import 'desktop.dart';
 import 'state.dart';
 
@@ -326,15 +327,7 @@ bool isEmulator(String path) {
 
 Uint8List? _png((int, int, Uint8List) icon) {
   final (width, height, pixels) = icon;
-  final image = img.Image.fromBytes(
-    width: width,
-    height: height,
-    bytes: pixels.buffer,
-    bytesOffset: pixels.offsetInBytes,
-    numChannels: 4,
-    rowStride: width * 4,
-    order: img.ChannelOrder.bgra,
-  );
+  final image = fromBgra(width, height, pixels);
   for (final side in const [64, 48, 32]) {
     final fit = math.max(image.width, image.height) <= side
         ? image

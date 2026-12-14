@@ -64,8 +64,9 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(checks, 1);
     windowActive.value = true;
+    expect(checks, 2); // Refresh immediately when resuming.
     await tester.pump(const Duration(milliseconds: 500));
-    expect(checks, 2);
+    expect(checks, 3);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -120,21 +121,6 @@ void main() {
     final visible = frame();
     await tester.pump(const Duration(milliseconds: 75));
     expect(frame(), isNot(same(visible)));
-  });
-
-  test('only newest server pages reuse the wire text for comparison', () async {
-    final api = Api('https://example.invalid');
-    var kind = 'server';
-    String response() => jsonEncode({
-      'channel': {'kind': kind, 'name': 'Room'},
-      'messages': [],
-    });
-    await http.runWithClient(() async {
-      expect((await api.messages('a')).serverText, response());
-      expect((await api.messages('a', before: 42)).serverText, isNull);
-      kind = 'dm';
-      expect((await api.messages('b')).serverText, isNull);
-    }, () => MockClient((_) async => http.Response(response(), 200)));
   });
 
   testWidgets('chat saves preserve recency, trimming, typing and sign-out', (tester) async {

@@ -74,7 +74,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
     final name = m.file?.name ?? m.outgoingFile?.name ?? 'file';
     final type = m.file?.type ?? m.outgoingFile?.type ?? 'application/octet-stream';
     final size = m.file?.size ?? m.outgoingFile?.bytes.length ?? 0;
-    final sent = m.file != null;
+    final sent = m.file != null && !m.pending && !m.failed;
     return Container(
       width: 280,
       padding: const EdgeInsets.fromLTRB(10, 9, 6, 9),
@@ -105,26 +105,35 @@ class _ChatFileCardState extends State<ChatFileCard> {
             ),
           ),
           const SizedBox(width: 4),
-          if (!sent)
-            const SizedBox.square(dimension: 36)
-          else if (downloading)
-            const SizedBox.square(
-              dimension: 36,
-              child: Padding(padding: EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2)),
-            )
-          else if (savedAt != null)
-            IconButton(tooltip: 'Open', icon: const Icon(Icons.open_in_new, size: 20), color: accent, onPressed: _open)
-          else
-            IconButton(
-              tooltip: kIsWeb || !_touchDevice
-                  ? 'Download'
-                  : defaultTargetPlatform == TargetPlatform.iOS
-                  ? 'Save to Files'
-                  : 'Open',
-              icon: Icon(kIsWeb || !_touchDevice ? Icons.download : Icons.open_in_new, size: 20),
-              color: accent,
-              onPressed: _download,
-            ),
+          SizedBox.square(
+            dimension: 48,
+            child: !sent
+                ? null
+                : downloading
+                ? const Center(
+                    child: SizedBox.square(
+                      dimension: 36,
+                      child: Padding(padding: EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2)),
+                    ),
+                  )
+                : savedAt != null
+                ? IconButton(
+                    tooltip: 'Open',
+                    icon: const Icon(Icons.open_in_new, size: 20),
+                    color: accent,
+                    onPressed: _open,
+                  )
+                : IconButton(
+                    tooltip: kIsWeb || !_touchDevice
+                        ? 'Download'
+                        : defaultTargetPlatform == TargetPlatform.iOS
+                        ? 'Save to Files'
+                        : 'Open',
+                    icon: Icon(kIsWeb || !_touchDevice ? Icons.download : Icons.open_in_new, size: 20),
+                    color: accent,
+                    onPressed: _download,
+                  ),
+          ),
         ],
       ),
     );

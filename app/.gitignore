@@ -46,7 +46,3 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
-
-# Rust audio and GIF modules (native/dfn/build-web.sh)
-/web/noise/mic-chain.wasm
-/web/gif-palette-v1.wasm

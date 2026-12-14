@@ -17,7 +17,9 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../browser_pictures.dart';
 import '../pictures.dart';
+import '../profile_cards.dart';
 import '../state.dart';
+import '../visible_timer.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
 import 'custom_emoji.dart' show ServerAvatar;
@@ -26,10 +28,11 @@ import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
-import 'role_name.dart' show RoleName, StreakFlame;
+import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
@@ -53,23 +56,40 @@ Future<void> showProfile(
   Rect? above,
 }) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
-  final card = _ProfileCard(state: state, person: person, server: server, groupChat: groupChat);
+  // Begin before the route transition, including when opened from a menu.
+  state.profileCards.prepare(person.id, server?.id);
+  final card = _ProfileCard(
+    state: state,
+    person: person,
+    server: server,
+    groupChat: groupChat,
+    animateSize: !MediaQuery.disableAnimationsOf(context),
+  );
   final next = wide && above != null
       ? await _showAbove<_After>(context, above, card)
       : wide
       ? await showAppDialog<_After>(
           context: context,
-          builder: (context) => Dialog(
-            clipBehavior: Clip.antiAlias,
-            insetPadding: const EdgeInsets.all(24),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 380, maxHeight: 640), child: card),
-          ),
+          builder: (context) {
+            final dialog = Dialog(
+              clipBehavior: Clip.none,
+              insetPadding: const EdgeInsets.all(24),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380, maxHeight: 640),
+                child: RepaintBoundary(child: card),
+              ),
+            );
+            final animation = ModalRoute.of(context)?.animation;
+            if (animation == null || MediaQuery.disableAnimationsOf(context)) return dialog;
+            return surfaceMotion(animation, dialog, fade: false);
+          },
         )
       : await showModalBottomSheet<_After>(
+          sheetAnimationStyle: sheetMotion(context),
           context: context,
           isScrollControlled: true,
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.none,
           shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
@@ -137,49 +157,37 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
   const gap = 6.0, width = 360.0;
   final left = math.max(8.0, math.min(from.left, screen.width - width - 8));
   final bottom = screen.height - from.top + gap;
+  final still = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close',
     barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 200),
-    pageBuilder: (context, _, _) => Stack(
-      children: [
-        Positioned(
-          left: left,
-          bottom: bottom,
-          width: width,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: math.max(200.0, math.min(640.0, screen.height - bottom - 16))),
-            child: Material(
-              // The card paints its own box; this only rounds and shadows it.
-              color: Colors.transparent,
-              clipBehavior: Clip.antiAlias,
-              elevation: 12,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              child: card,
+    transitionDuration: still ? Duration.zero : const Duration(milliseconds: 220),
+    // Keep the barrier and screen-sized positioning layer out of the transform.
+    transitionBuilder: (_, _, _, child) => child,
+    pageBuilder: (context, animation, _) {
+      final panel = RepaintBoundary(
+        child: Material(
+          color: Colors.transparent,
+          clipBehavior: Clip.none,
+          elevation: 12,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: card,
+        ),
+      );
+      return Stack(
+        children: [
+          Positioned(
+            left: left,
+            bottom: bottom,
+            width: width,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: math.max(200.0, math.min(640.0, screen.height - bottom - 16))),
+              child: still ? panel : surfaceMotion(animation, panel, rise: 16, alignment: Alignment.bottomLeft),
             ),
           ),
-        ),
-      ],
-    ),
-    transitionBuilder: (context, animation, _, child) {
-      final grow = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
-      return FadeTransition(
-        opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .6)),
-        child: AnimatedBuilder(
-          animation: grow,
-          builder: (context, child) => Transform.translate(
-            offset: Offset(0, 12 * (1 - grow.value)),
-            child: Transform.scale(
-              alignment: Alignment.bottomLeft,
-              scaleX: .92 + .08 * grow.value,
-              scaleY: .6 + .4 * grow.value,
-              child: child,
-            ),
-          ),
-          child: child,
-        ),
+        ],
       );
     },
   );
@@ -226,6 +234,8 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
       if (pulled > 110 || speed > 700) {
         closing = true;
         Navigator.of(context).maybePop();
+      } else if (MediaQuery.disableAnimationsOf(context)) {
+        setState(() => pulled = 0);
       } else {
         from = pulled;
         back.forward(from: 0);
@@ -237,10 +247,9 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
     onNotification: _scrolled,
-    // Rounded here too: the sheet only rounds its own top, which stays put while the card moves down.
     child: Transform.translate(
       offset: Offset(0, pulled),
-      child: ClipRRect(borderRadius: const BorderRadius.vertical(top: Radius.circular(18)), child: widget.child),
+      child: widget.child,
     ),
   );
 }
@@ -481,7 +490,8 @@ bool canMoveIn(Group server, String me, String personId) =>
     server.outranks(me, personId);
 
 class _ProfileCard extends StatefulWidget {
-  const _ProfileCard({required this.state, required this.person, this.server, this.groupChat});
+  const _ProfileCard({required this.state, required this.person, this.server, this.groupChat, required this.animateSize});
+  final bool animateSize;
   final AppState state;
   final User person;
   final Group? server;
@@ -502,6 +512,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   @override
   void initState() {
     super.initState();
+    profile = state.profileCards.peek(widget.person.id, widget.server?.id);
     _load();
     state.addListener(_changed);
     HardwareKeyboard.instance.addHandler(_pasteKey);
@@ -521,6 +532,23 @@ class _ProfileCardState extends State<_ProfileCard> {
     _message.dispose();
     _messageFocus.dispose();
     super.dispose();
+  }
+
+  // A new server snapshot can change these. Status updates and typing
+  // should not repeatedly scan a large member list.
+  Group? _roleServer;
+  int? _level;
+  Role? _nameRole;
+  List<Role> _visibleRoles = const [];
+
+  void _updateRoles(Group? server) {
+    if (identical(server, _roleServer)) return;
+    _roleServer = server;
+    final member = server?.members.where((m) => m.id == widget.person.id).firstOrNull;
+    final roles = member == null ? const <Role>[] : server!.rolesOf(member);
+    _nameRole = roles.where((r) => !r.plain).firstOrNull;
+    _visibleRoles = roles.where((r) => !r.hidden).toList();
+    _level = server?.levels == true ? member?.level : null;
   }
 
   // Your own card shows the status you just picked.
@@ -644,12 +672,23 @@ class _ProfileCardState extends State<_ProfileCard> {
     return custom == null || custom.expired ? null : custom;
   }
 
-  Future<void> _load() async {
+  int _request = 0;
+  Future<void> _load({bool force = false}) async {
+    final request = ++_request;
     try {
-      final loaded = await state.api.profile(widget.person.id, serverId: widget.server?.id);
-      if (mounted) setState(() => profile = loaded);
+      final loaded = await state.profileCards.load(widget.person.id, widget.server?.id, force: force);
+      if (!mounted || request != _request || identical(loaded, profile)) return;
+      setState(() {
+        profile = loaded;
+        error = null;
+      });
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (!mounted || request != _request) return;
+      if (profile != null && !force && !ProfileCards.denied(e)) return;
+      setState(() {
+        profile = null;
+        error = e.toString();
+      });
     }
   }
 
@@ -658,7 +697,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     setState(() => busy = true);
     try {
       await action();
-      await _load();
+      await _load(force: true);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -673,20 +712,15 @@ class _ProfileCardState extends State<_ProfileCard> {
     // Opened from a server: the nickname they go by there, if any, with their own name under it. The open server's
     // newest copy, so a nickname just changed shows at once.
     final server = state.group?.id == widget.server?.id ? state.group : widget.server;
+    _updateRoles(server);
     final nickname = server?.nicknameOf(person.username);
     final title = nickname ?? person.name;
-    final style = cardStyleOf(p?.look.cardStyle);
-    final banner = ProfileBanner.colorOf(person.username, p?.look);
+    final look = p?.look ?? (isMe ? state.profileCards.myLook : null);
+    final style = cardStyleOf(look?.cardStyle);
+    final banner = ProfileBanner.colorOf(person.username, look);
     _boxColor = style.box(banner);
     _light = style.light(banner);
-    // Holds the keyboard while nothing in the card does, so typed keys reach the message bar.
-    return Focus(
-      autofocus: true,
-      onKeyEvent: _typeIntoMessage,
-      child: StyledCard(
-      style: style,
-      banner: banner,
-      child: Material(
+    final content = Material(
       type: MaterialType.transparency,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -709,7 +743,7 @@ class _ProfileCardState extends State<_ProfileCard> {
               height: bannerHeight + 52,
               child: Stack(
                 children: [
-                  CardEffectOver(child: ProfileBanner(userId: person.id, username: person.username, look: p?.look, height: bannerHeight)),
+                  CardEffectOver(child: ProfileBanner(userId: person.id, username: person.username, look: look, height: bannerHeight)),
                   Positioned(
                     left: 18,
                     top: bannerHeight - 46,
@@ -721,7 +755,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                         child: Avatar(
                           person.username,
                           size: 84,
-                          status: isMe ? state.myStatus : p?.user.status,
+                          status: isMe ? state.myStatus : p?.user.status ?? state.statusOf(person),
                           statusRing: style.top(banner),
                         ),
                       ),
@@ -747,18 +781,16 @@ class _ProfileCardState extends State<_ProfileCard> {
                       Flexible(
                         child: RoleName.of(
                           title,
-                          server?.topRoleOf(person.id),
+                          _nameRole,
                           overflow: TextOverflow.ellipsis,
                           // In the font they picked for their name, if they did.
                           style: nameStyleOf(person.username, const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      // Their talking streak (3 days or more in a row), gone after a day without talking.
-                      if ((p?.user.streak ?? 0) > 0) ...[StreakFlame(p!.user.streak, size: 22), const SizedBox(width: 8)],
                       if (isMe) const _Chip('You'),
-                      if (p?.friend == 'friends') const _Chip('Friend', icon: Icons.check),
-                      if (p?.blocked ?? false) const _Chip('Blocked', color: danger),
+                      if (p == null ? state.friends.has(person.id) : p.friend == 'friends') const _Chip('Friend', icon: Icons.check),
+                      if (p?.blocked ?? state.isBlocked(person.id)) const _Chip('Blocked', color: danger),
                       if (widget.server != null && widget.server!.ownerId == person.id)
                         const _Chip('Owner', icon: Icons.star_rounded),
 
@@ -779,13 +811,14 @@ class _ProfileCardState extends State<_ProfileCard> {
                   // Badges they chose to show: one of Destinova's admins (not a server's), one of the app's testers, a supporter.
                   if (p != null && p.badges.isNotEmpty) ...[
                     const SizedBox(height: 6),
+                    // Small icons only; the badge's name shows on hover (computer) or tap / long press (phone).
                     Wrap(runSpacing: 4, children: [
                       if (p.badges.contains('admin'))
-                        const _Chip('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
+                        const _BadgeIcon('Destinova Admin', icon: Icons.verified_user_rounded, color: adminBadgeColor),
                       if (p.badges.contains('tester'))
-                        const _Chip('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
+                        const _BadgeIcon('Tester', icon: Icons.science_rounded, color: testerBadgeColor),
                       if (p.badges.contains('supporter'))
-                        const _Chip('Supporter', icon: Icons.favorite_rounded, color: supporterBadgeColor),
+                        const _BadgeIcon('Supporter', icon: Icons.favorite_rounded, color: supporterBadgeColor),
                     ]),
                   ],
                   // Their custom status, if they have one.
@@ -796,12 +829,28 @@ class _ProfileCardState extends State<_ProfileCard> {
                   const SizedBox(height: 16),
                   if (error != null)
                     Text(error!, style: const TextStyle(color: danger))
-                  else if (p == null)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 24),
-                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                    )
-                  else ...[
+                  else if (p == null) ...[
+                    if (isMe) ...[_statusPicker(), const SizedBox(height: 12)]
+                    else ...[
+                      Row(children: [
+                        Expanded(child: _placeholder(40)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _placeholder(40)),
+                      ]),
+                      const SizedBox(height: 18),
+                    ],
+                    if (look != null && look.bio.isNotEmpty) ...[
+                      _box([
+                        Text('ABOUT ME', style: _sectionStyle),
+                        const SizedBox(height: 6),
+                        SelectableText(look.bio),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
+                    Semantics(label: 'Loading profile', child: _placeholder(66)),
+                    const SizedBox(height: 12),
+                    _placeholder(88),
+                  ] else ...[
                     if (!isMe) ...[_buttons(p), const SizedBox(height: 18)],
                     // In your call: mute them for you and how loud they are for you.
                     if (!isMe)
@@ -952,8 +1001,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                     ],
                     // Their level in the server they were clicked in, when it has levels on.
-                    if (widget.server?.members.where((m) => m.id == person.id).firstOrNull?.level case final level?
-                        when widget.server!.levels) ...[
+                    if (_level case final level?) ...[
                       const SizedBox(height: 12),
                       _box([
                         Text('LEVEL', style: _sectionStyle),
@@ -968,15 +1016,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                     ],
                     // Their roles in the server they were clicked in (the member list doesn't show them).
-                    if (widget.server?.members.where((m) => m.id == person.id).firstOrNull case final member?
-                        when widget.server!.rolesOf(member).any((r) => !r.hidden)) ...[
+                    if (_visibleRoles.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       _box([
                         Text('ROLES', style: _sectionStyle),
                         const SizedBox(height: 8),
                         Wrap(spacing: 6, runSpacing: 6, children: [
-                          for (final r in widget.server!.rolesOf(member))
-                            if (!r.hidden) RoleChip(r),
+                          for (final role in _visibleRoles) RoleChip(role),
                         ]),
                       ]),
                     ],
@@ -1025,7 +1071,23 @@ class _ProfileCardState extends State<_ProfileCard> {
       if (_canQuickMessage) _messageBar(title),
         ],
       ),
-      ),
+    );
+    // Resize inside the painted frame to keep the bottom edge anchored
+    // while a late profile response adds roles or changes the bio.
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _typeIntoMessage,
+      child: StyledCard(
+        style: style,
+        banner: banner,
+        child: widget.animateSize
+            ? AnimatedSize(
+                alignment: Alignment.topLeft,
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                child: content,
+              )
+            : content,
       ),
     );
   }
@@ -1322,6 +1384,12 @@ class _ProfileCardState extends State<_ProfileCard> {
     ),
   );
 
+  Widget _placeholder(double height) => Container(
+    height: height,
+    width: double.infinity,
+    decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
+  );
+
   Widget _box(List<Widget> children) => Container(
     width: double.infinity,
     padding: const EdgeInsets.all(14),
@@ -1389,6 +1457,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     return Theme(
       data: Theme.of(context),
       child: PopupMenuButton<String>(
+      popUpAnimationStyle: popupMotion(context),
       tooltip: 'More',
       icon: Icon(Icons.more_horiz, color: _ink),
       onSelected: (action) => Navigator.pop(context, _Action(action)),
@@ -1431,6 +1500,34 @@ class _Chip extends StatelessWidget {
         ],
       ),
       style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color ?? CardTone.accentOf(context)),
+    ),
+  );
+}
+
+/// A badge on the card as a small icon, with its name in a tooltip (hover, tap or long press).
+class _BadgeIcon extends StatelessWidget {
+  const _BadgeIcon(this.label, {required this.icon, required this.color});
+  final String label;
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 4),
+    child: Tooltip(
+      message: label,
+      triggerMode: TooltipTriggerMode.tap,
+      waitDuration: const Duration(milliseconds: 150),
+      showDuration: const Duration(seconds: 2),
+      child: Semantics(
+        label: label,
+        child: Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(7)),
+          child: Icon(icon, size: 15, color: color),
+        ),
+      ),
     ),
   );
 }
@@ -1578,17 +1675,17 @@ class _StreamingNow extends StatefulWidget {
 }
 
 class _StreamingNowState extends State<_StreamingNow> {
-  late final Timer _tick;
+  late final VisibleTimer _tick;
 
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+    _tick = VisibleTimer(windowShown, const Duration(seconds: 30), () => setState(() {}), refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    _tick.cancel();
+    _tick.dispose();
     super.dispose();
   }
 
@@ -1664,17 +1761,17 @@ class _Playing extends StatefulWidget {
 }
 
 class _PlayingState extends State<_Playing> {
-  late final Timer _tick;
+  late final VisibleTimer _tick;
 
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+    _tick = VisibleTimer(windowShown, const Duration(seconds: 30), () => setState(() {}), refreshOnResume: true);
   }
 
   @override
   void dispose() {
-    _tick.cancel();
+    _tick.dispose();
     super.dispose();
   }
 

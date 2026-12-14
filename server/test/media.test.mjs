@@ -33,8 +33,8 @@ async function person(username) {
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  // Prepare the fixture before opening HTTP connections. On busy machines
-  // synchronous encoding can outlast the local server's keep-alive timeout.
+  // Generate the fixture before opening HTTP connections. On slow builders
+  // synchronous encoding can outlast the keep-alive timeout.
   // A big, wasteful video: 1440p, nearly lossless, its index at the end.
   const source = join(dir, 'source.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30',

@@ -26,7 +26,7 @@ const fakeLiveKit = {
   async removeDevice(room, identity, device, before) {
     known.delete(room);
     removedDevices.push({ room, identity, device, before });
-    inRoom.get(room)?.delete(identity);
+    if (device !== 'another-device') inRoom.get(room)?.delete(identity);
   },
   setCanPublish: async () => {},
   removeParticipant: async () => {},
@@ -106,8 +106,17 @@ test('a DM call closed before the app was in it is cleared the same way', async 
   connect('call_' + dm.id, ana.id);
   known.clear();
   assert.deepEqual((await api('GET', '/api/dms', { token: ben.token })).body.dms[0].inCall.map(p => p.id), [ana.id]);
+  await api('POST', `/api/dms/${dm.id}/call/joined`, { token: ana.token });
+  const incoming = async () => (await api('GET', '/api/calls', { token: ben.token })).body.calls;
+  assert.equal((await incoming()).length, 1);
+  for (const path of ['/api/voice/leave', `/api/dms/${dm.id}/call/left`]) {
+    const response = await api('POST', path, { token: ana.token, body: { device: 'another-device' } });
+    assert.equal(response.status, 200);
+    assert.equal((await incoming()).length, 1, 'opening another device must not cancel the original call');
+  }
   const before = removedDevices.length;
   assert.equal((await api('POST', `/api/dms/${dm.id}/call/left`, { token: ana.token, body: { device } })).status, 200);
+  assert.deepEqual(await incoming(), [], 'the caller left before the other person answered');
   assert.equal(removedDevices.length, before + 1);
   assert.equal(removedDevices.at(-1).room, 'call_' + dm.id);
   assert.deepEqual((await api('GET', '/api/dms', { token: ben.token })).body.dms[0].inCall, []);

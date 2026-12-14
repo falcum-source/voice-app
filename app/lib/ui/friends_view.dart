@@ -271,6 +271,7 @@ Future<void> addToGroup(BuildContext context, AppState state, User friend) async
 
 Future<void> friendMenu(BuildContext context, AppState state, User friend) async {
   final choice = await showModalBottomSheet<String>(
+    sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
       child: Column(

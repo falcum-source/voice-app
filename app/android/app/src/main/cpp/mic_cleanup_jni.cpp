@@ -7,6 +7,7 @@
 #include "mic_cleanup.h"
 #ifdef DESTINOVA_DFN
 #include "attachment.h"
+#include "app_core.h"
 #endif
 #ifdef DESTINOVA_RUST_CHAIN
 #include "mic_chain_rs.h"
@@ -27,7 +28,7 @@ MicChainRs* Chain() {
 #endif
 }  // namespace
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_set(JNIEnv* env, jclass, jint strength,
                                                                                  jint engine, jstring model_dir) {
   std::string dir;
   if (model_dir != nullptr) {
@@ -40,11 +41,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_set
   Cleanup().Set(strength, engine, dir);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_reset(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_reset(JNIEnv*, jclass) {
   Cleanup().Reset();
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_falcum_destinova_MicCleanupNative_configure(
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_configure(
     JNIEnv*, jclass, jfloat boost, jboolean eq, jfloat low, jfloat mid, jfloat high, jboolean level,
     jfloat target, jfloat max_gain, jfloat gate, jboolean comp, jfloat threshold, jfloat ratio) {
 #ifdef DESTINOVA_RUST_CHAIN
@@ -69,7 +70,7 @@ static jint Process(float* x, jint n, jboolean restart, bool clean) {
   return flags;
 }
 
-extern "C" JNIEXPORT jint JNICALL Java_com_falcum_destinova_MicCleanupNative_processBuffer(
+extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBuffer(
     JNIEnv* env, jclass, jobject buffer, jint offset, jint n, jboolean restart) {
   if (!buffer || offset < 0 || n <= 0 || n > MIC_DENOISE_MAX_BLOCK ||
       env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(offset) + n * 4) return -1;
@@ -78,7 +79,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_falcum_destinova_MicCleanupNative_pro
   return Process(reinterpret_cast<float*>(bytes + offset), n, restart, Cleanup().on());
 }
 
-extern "C" JNIEXPORT jint JNICALL Java_com_falcum_destinova_MicCleanupNative_processBlock(
+extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBlock(
     JNIEnv* env, jclass, jfloatArray block, jint n, jboolean restart) {
   if (!block || n <= 0 || n > MIC_DENOISE_MAX_BLOCK || env->GetArrayLength(block) < n) return 0;
   const bool clean = Cleanup().on();
@@ -97,7 +98,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_falcum_destinova_MicCleanupNative_pro
 
 // The caller serializes access to its direct stereo buffer. Pin only the small
 // microphone block and release it before returning to Java.
-extern "C" JNIEXPORT jdouble JNICALL Java_com_falcum_destinova_MicCleanupNative_mixScreenBlock(
+extern "C" JNIEXPORT jdouble JNICALL Java_com_destinovacall_app_MicCleanupNative_mixScreenBlock(
     JNIEnv* env, jclass, jobject storage, jlong written, jdouble read_at, jfloatArray block, jint n, jint rate) {
 #ifdef DESTINOVA_RUST_CHAIN
   if (!storage || !block || written < 0 || !(read_at >= 0) || n <= 0 || n > 960 || rate <= 0 ||
@@ -115,7 +116,7 @@ extern "C" JNIEXPORT jdouble JNICALL Java_com_falcum_destinova_MicCleanupNative_
 }
 
 // StreamSound hands us one 10 ms block at 48 kHz, padded with silence on underrun.
-extern "C" JNIEXPORT jboolean JNICALL Java_com_falcum_destinova_MicCleanupNative_mixStreamBlock(
+extern "C" JNIEXPORT jboolean JNICALL Java_com_destinovacall_app_MicCleanupNative_mixStreamBlock(
     JNIEnv* env, jclass, jshortArray stereo, jfloatArray mono, jbyteArray output) {
 #ifdef DESTINOVA_RUST_CHAIN
   if (!stereo || !mono || !output || env->GetArrayLength(stereo) != 960 ||

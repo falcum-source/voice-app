@@ -704,9 +704,9 @@ void ApplicationLoopbackCapturer::FeederThread() {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
   int64_t delivered = 0;
-  std::vector<std::shared_ptr<Source>> sources;
   static_assert(kChannelsIn == 2 && max_buffered <= LoopbackBuffer::kCapacity);
 
+  std::vector<std::shared_ptr<Source>> sources;
   while (running_) {
     if (WaitForSingleObject(timer, 40) == WAIT_FAILED) break;
     if (!running_) break;

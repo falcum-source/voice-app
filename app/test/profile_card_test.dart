@@ -1,0 +1,289 @@
+import 'dart:async';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/main.dart';
+import 'package:destinova/profile_cards.dart';
+import 'package:destinova/state.dart';
+import 'package:destinova/ui/card_styles.dart';
+import 'package:destinova/ui/home_screen.dart';
+import 'package:destinova/ui/profile_card.dart';
+import 'package:destinova/ui/theme.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Api extends Api {
+  _Api() : super('http://test', token: 'first');
+  final requests = <Completer<Profile>>[];
+
+  @override
+  Future<Profile> profile(String userId, {String? serverId}) {
+    final request = Completer<Profile>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
+void main() {
+  final friend = User('friend', 'Ari#0001', status: 'online');
+  Profile card(String bio) => Profile(
+    look: ProfileLook(bio: bio),
+    user: friend,
+    joinedAt: DateTime(2023),
+    mutualServers: [],
+    mutualFriends: [],
+    friend: 'friends',
+    blocked: false,
+  );
+
+  test(
+    'profiles share requests and isolate servers, sign-ins and role changes',
+    () async {
+      final api = _Api();
+      var admin = true;
+      final cards = ProfileCards(api, () => ('me', admin));
+      cards.prepare(friend.id, 'server');
+      final first = cards.load(friend.id, 'server');
+      expect(api.requests, hasLength(1));
+      api.requests.single.complete(card('hello'));
+      expect(await first, same(cards.peek(friend.id, 'server')));
+      expect(cards.peek(friend.id, null), isNull);
+      admin = false;
+      expect(cards.peek(friend.id, 'server'), isNull);
+      final old = cards.load(friend.id, null);
+      api.token = 'second';
+      final current = cards.load(friend.id, null);
+      api.requests[1].complete(card('old'));
+      await old;
+      expect(cards.peek(friend.id, null), isNull);
+      api.requests.last.complete(card('current'));
+      expect(await current, same(cards.peek(friend.id, null)));
+      final denied = cards.load(friend.id, null, force: true);
+      api.requests.last.completeError(ApiException(404, 'Gone'));
+      await expectLater(denied, throwsA(isA<ApiException>()));
+      expect(cards.peek(friend.id, null), isNull);
+    },
+  );
+
+  void mockDevices(WidgetTester tester) {
+    for (final name in [
+      'FlutterWebRTC.Method',
+      'FlutterWebRTC.Event',
+      'destinova/audioRoutes',
+      'destinova/desktop',
+    ]) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (call) async => call.method == 'getSources'
+            ? <String, Object>{'sources': <Object>[]}
+            : null,
+      );
+    }
+    SharedPreferences.setMockInitialValues({});
+  }
+
+  testWidgets(
+    'a centered profile stays mounted as data arrives and its menu closes independently',
+    (tester) async {
+      mockDevices(tester);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final api = _Api();
+      final state = AppState(await SharedPreferences.getInstance(), api)
+        ..user = User('me', 'me#0001')
+        ..friends = Friends([friend], [], []);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: buildTheme(),
+            home: const Scaffold(body: Text('open')),
+          ),
+        ),
+      );
+      final context = tester.element(find.text('open'));
+      unawaited(showProfile(context, state, friend));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 45));
+      final panel = find.byType(StyledCard);
+      final element = tester.element(panel);
+      final box = tester.renderObject<RenderBox>(panel);
+      final early = box.localToGlobal(box.size.center(Offset.zero));
+      expect(early.dx, closeTo(600, .1));
+      expect(early.dy, greaterThan(450));
+      api.requests.single.complete(card('Profile ready'));
+      await tester.pumpAndSettle();
+      expect(tester.element(panel), same(element));
+      expect(tester.getCenter(panel).dy, closeTo(450, .1));
+      expect(find.text('Profile ready'), findsOneWidget);
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+      expect(find.text('Block'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Block'), findsNothing);
+      expect(tester.element(panel), same(element));
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  for (final still in [false, true]) {
+    testWidgets(
+      'bottom-left card keeps its anchor and proportions (reduced motion $still)',
+      (tester) async {
+        mockDevices(tester);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1200, 900);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final api = _Api();
+        final state = AppState(await SharedPreferences.getInstance(), api)
+          ..user = User('me', 'me#0001');
+        await tester.pumpWidget(
+          AppScope(
+            state: state,
+            child: MaterialApp(
+              theme: buildTheme(),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: still),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: Stack(
+                  children: [
+                    Positioned(
+                      left: 64,
+                      bottom: 0,
+                      width: 390,
+                      child: UserBar(state),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        final bar = tester.getRect(find.byType(UserBar));
+        final press = await tester.startGesture(
+          bar.topLeft + const Offset(30, 30),
+        );
+        await tester.pump(const Duration(milliseconds: 125));
+        expect(api.requests, hasLength(1));
+        await press.up();
+        await tester.pump();
+        final panel = find.byType(StyledCard, skipOffstage: false);
+        final element = tester.element(panel);
+        double bottom() {
+          final box = tester.renderObject<RenderBox>(panel);
+          final origin = box.localToGlobal(Offset.zero);
+          final corner = box.localToGlobal(box.size.bottomRight(Offset.zero));
+          expect(origin.dx, closeTo(bar.left, .01));
+          expect(
+            (corner.dx - origin.dx) / box.size.width,
+            closeTo((corner.dy - origin.dy) / box.size.height, .0001),
+          );
+          expect(tester.element(panel), same(element));
+          return corner.dy;
+        }
+
+        final target = bar.top - 6;
+        await tester.pump(const Duration(milliseconds: 36));
+        final early = bottom();
+        if (still) {
+          expect(early, closeTo(target, .01));
+        } else {
+          expect(early, greaterThan(target));
+          expect(early, lessThan(target + 16));
+        }
+        api.requests.single.complete(
+          Profile(
+            look: const ProfileLook(bio: 'Updated'),
+            user: state.user!,
+            joinedAt: DateTime(2023),
+            mutualServers: [],
+            mutualFriends: [],
+            friend: null,
+            blocked: false,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(bottom(), lessThanOrEqualTo(early + .01));
+        await tester.pumpAndSettle();
+        expect(bottom(), closeTo(target, .01));
+        expect(find.text('Updated'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+
+        // A settings poll with an unchanged bio should leave the card warm.
+        state.profileCards.syncLook(ProfileLook(bio: 'Updated'));
+        await tester.tapAt(bar.topLeft + const Offset(30, 30));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 65));
+        expect(api.requests, hasLength(1));
+        expect(find.text('Updated'), findsOneWidget);
+        // Interrupt the opening animation by clicking outside the panel.
+        await tester.tapAt(const Offset(1000, 100));
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+        state.profileCards.syncLook(const ProfileLook(bio: 'Changed'));
+        expect(state.profileCards.peek('me', null), isNull);
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+  }
+
+  testWidgets(
+    'first frame shows known details and reopened cards include the bio immediately',
+    (tester) async {
+      mockDevices(tester);
+      final api = _Api();
+      final state = AppState(await SharedPreferences.getInstance(), api)
+        ..user = User('me', 'me#0001')
+        ..friends = Friends([friend], [], []);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: buildTheme(),
+            home: const Scaffold(body: Text('open')),
+          ),
+        ),
+      );
+      final context = tester.element(find.text('open'));
+      unawaited(showProfile(context, state, friend));
+      expect(api.requests, hasLength(1));
+      await tester.pump();
+      expect(
+        find.textContaining('Friend', skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      api.requests.single.complete(card('Hello there'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hello there', skipOffstage: false), findsOneWidget);
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+      unawaited(showProfile(context, state, friend));
+      await tester.pump();
+      expect(find.text('Hello there', skipOffstage: false), findsOneWidget);
+      expect(api.requests, hasLength(1));
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+      state.profileCards.myLook = const ProfileLook(bio: 'Local bio');
+      unawaited(showProfile(context, state, state.user!));
+      await tester.pump();
+      expect(find.text('Local bio', skipOffstage: false), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      api.requests.last.complete(card('done'));
+      await tester.pump();
+    },
+  );
+}

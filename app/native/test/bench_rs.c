@@ -24,5 +24,6 @@ int main(void) {
     const double elapsed = now() - t;
     printf("%s (%s): %.1f ms CPU per minute (%.2f us per 10 ms block)\n", round % 2 ? "Rust" : "C   ",
            round < 2 ? "defaults" : "boost, auto volume, compressor", elapsed * 1e3, elapsed * 1e6 / (n / 480));
+    if (round % 2 && elapsed > 30) return 1;
   }
 }

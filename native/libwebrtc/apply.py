@@ -13,7 +13,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 decoder in place of the library's (which showed shared screens black or at about
 # a frame a second; see wmf_h265_decoder.h).
-for name in ('wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc',
              'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -34,6 +34,7 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h265_factory.h",\n'
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
+             '      "src/win/screen_sharpen.h",\n'
              '      "src/win/wmf_rate_cap.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
              '      "src/win/wmf_h264_factory.h",\n'
@@ -519,6 +520,24 @@ replace_once(capturer,
 replace_once(capturer,
              '  options_.set_detect_updated_region(true);\n',
              '  options_.set_detect_updated_region(false);\n')
+
+# Both desktop capture paths deliver I420 here, before scaling and codec selection.
+replace_once(capturer, '#include "rtc_desktop_capturer_impl.h"\n',
+             '#include "rtc_desktop_capturer_impl.h"\n'
+             '#include <windows.h>\n'
+             '#include "src/win/screen_sharpen.h"\n')
+replace_once(capturer, 'namespace libwebrtc {\n', '''namespace libwebrtc {
+
+static void ApplyScreenFilter(webrtc::I420Buffer* frame) {
+  wchar_t enabled[2] = {};
+  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1 && enabled[0] == L'1') {
+    SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+  }
+}
+''')
+for indent in ('    ', '  '):
+    handoff = '\n' + indent + 'OnFrame(webrtc::VideoFrame(i420_buffer_, 0, webrtc::TimeMillis(),'
+    replace_once(capturer, handoff, '\n' + indent + 'ApplyScreenFilter(i420_buffer_.get());' + handoff)
 
 # Captured frames, as OBS does it:
 # - On a steady clock: the capturer waited a whole frame time *after* each capture, so the time a capture takes came

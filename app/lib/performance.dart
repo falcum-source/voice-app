@@ -234,9 +234,12 @@ class PerformanceRecorder extends ChangeNotifier {
 
   static final instance = PerformanceRecorder._();
 
-  /// Whether reports are sent to us. Not from the App Store iPhone app (only from its test app), so it collects no
-  /// diagnostics; there a report can still be copied or saved.
-  static bool get sends => !(isIOS && !isTestApp);
+  // The live iPhone app keeps recordings local unless this account opts in.
+  static bool get sendsByDefault => !(isIOS && !isTestApp);
+  static String sharingKey(String account) => 'performance.share.$account';
+
+  static bool canSend({required bool optedIn, required String? session, required String? current}) =>
+      optedIn && session != null && session.isNotEmpty && session == current;
 
   /// Readings kept while recording: two hours' worth.
   static const maxSamples = 3600;
@@ -268,6 +271,7 @@ class PerformanceRecorder extends ChangeNotifier {
   // ---------- Sending the report to us ----------
   static const sendEvery = Duration(minutes: 1);
   Api? _api;
+  String? _session;
   Timer? _sendTimer;
   String? _reportId;
   bool _sending = false;
@@ -290,14 +294,18 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   /// Starts recording; with [api], the report is sent to us every minute and when it stops.
-  void start(VoiceController voice, {Api? api}) {
+  void start(VoiceController voice, {Api? api, bool? share}) {
     _voice = voice;
-    _api = api;
-    _reportId = _newId();
+    _api = (share ?? sendsByDefault) ? api : null;
+    _session = _api?.token;
+    final id = _reportId = _newId();
+    voice.onJoinTiming = (phase) {
+      if (recording && _reportId == id) _event(DateTime.now(), phase);
+    };
     sentAt = null;
     sendError = null;
     _sendTimer?.cancel();
-    _sendTimer = api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
+    _sendTimer = _api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
     samples.clear();
     events.clear();
     _lastEncoder.clear();
@@ -334,6 +342,7 @@ class PerformanceRecorder extends ChangeNotifier {
   void stop() {
     if (!recording) return;
     recording = false;
+    _voice?.onJoinTiming = null;
     FrameAsks.on = false;
     recordingStopped = DateTime.now();
     _stopListeningToVoiceLibrary();
@@ -410,8 +419,9 @@ class PerformanceRecorder extends ChangeNotifier {
   /// goes after it, so the last one sent is always the newest.
   Future<void> _send({required bool done}) async {
     final api = _api, voice = _voice, id = _reportId;
-    if (!sends) return;
     if (api == null || voice == null || id == null || samples.isEmpty) return;
+    bool allowed() => _reportId == id && canSend(optedIn: _api != null, session: _session, current: api.token);
+    if (!allowed()) return;
     if (_sending) {
       _sendAgain = true;
       return;
@@ -419,6 +429,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _sending = true;
     try {
       await StreamOut.instance.loadStats();
+      if (!allowed()) return;
       await api.sendPerformanceReport(id, report(voice), done: done, version: appVersion);
       if (_reportId != id) return; // a new recording started meanwhile
       sentAt = DateTime.now();
@@ -1099,9 +1110,15 @@ class PerformanceRecorder extends ChangeNotifier {
   ].join(', ');
 
   static ({double avg, double top})? _stats(Iterable<double?> values) {
-    final got = [for (final v in values) ?v];
-    if (got.isEmpty) return null;
-    return (avg: got.reduce((a, b) => a + b) / got.length, top: got.reduce(max));
+    var sum = 0.0, top = double.negativeInfinity;
+    var count = 0;
+    for (final value in values) {
+      if (value == null) continue;
+      sum += value;
+      top = max(top, value);
+      count++;
+    }
+    return count == 0 ? null : (avg: sum / count, top: top);
   }
 
   static String _avgTop(({double avg, double top})? s) =>
@@ -1199,8 +1216,11 @@ class PerformanceRecorder extends ChangeNotifier {
       (by[placeOf(c)] ??= []).add(s);
     }
     if (by.isEmpty) return;
-    double cost(List<PerfSample> some) => some.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0));
-    final places = by.entries.toList()..sort((a, b) => cost(b.value).compareTo(cost(a.value)));
+    // Compute once per place, outside the sort comparator.
+    final costs = {
+      for (final e in by.entries) e.key: e.value.fold(0.0, (a, s) => a + (s.usage?.cpuOfOneCore ?? 0)),
+    };
+    final places = by.entries.toList()..sort((a, b) => costs[b.key]!.compareTo(costs[a.key]!));
     b.writeln('Where the time went (in front only; busiest first)');
     for (final e in places.take(20)) {
       final some = e.value;
@@ -1258,7 +1278,7 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Look: ${look.glassy ? 'glass (${look.glassStyle})' : 'solid'}, falling snow ${look.snowing ? 'on (${look.snowQuality})' : 'off'}',
     );
-    b.writeln('Sharing settings: ${_shareSettings(voice)}');
+    b.writeln('In-call screen sharing settings: ${_shareSettings(voice)}');
     for (final failed in VoiceController.codecTrouble.entries) {
       final until = VoiceController.codecGone(failed.key) ? '' : ' until you go live again';
       b.writeln('${failed.key == 'av1' ? 'AV1' : 'H.265'} given up on$until: ${failed.value}');
@@ -1487,13 +1507,17 @@ class PerformanceRecorder extends ChangeNotifier {
     // The last stream to Twitch or YouTube from the phone (the screen extension's own readings, every 2 s).
     if (StreamOut.instance.lastStats case final stats? when stats.trim().isNotEmpty) {
       b.writeln();
-      b.writeln('Last stream from the phone (the screen extension: frames in from iOS and sent, time to draw each, '
-          'what was sent, its memory; iOS closes it past about 50 MB)');
+      b.writeln('Last external broadcast from iOS (separate from in-call sharing). RTMP fps counts frames packaged '
+          'for upload. Socket throughput does not measure viewer playback.');
       final lines = stats.trim().split('\n');
-      // Long streams: the start, then every few readings.
+      // Preserve connection failures and stutters even between regular samples.
       final every = (lines.length / 150).ceil().clamp(1, 1000);
+      final incidents = [for (var i = 1; i < lines.length; i++) if (lines[i].contains(' | incident')) i];
+      final stride = max(1, (incidents.length / 120).ceil());
+      final keep = {0, 1, lines.length - 1, for (var i = 0; i < incidents.length; i += stride) incidents[i]};
+      if (incidents.isNotEmpty) keep.add(incidents.last);
       for (var i = 0; i < lines.length; i++) {
-        if (i == 0 || i % every == 0 || i == lines.length - 1) b.writeln('  ${lines[i]}');
+        if (keep.contains(i) || i % every == 0) b.writeln('  ${lines[i]}');
       }
     }
     return b.toString();
