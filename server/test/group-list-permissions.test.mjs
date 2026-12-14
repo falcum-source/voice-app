@@ -52,8 +52,26 @@ test('room grants stay scoped to the viewer and server, badges recheck roles aft
     }
   }
   const first = ['g0','g1','g2','g3'], remaining = ['g0','g2','g3'];
+  async function checkInbox(expected) {
+    const response = await fetch(base+'me/mentions',{headers:{authorization:'Bearer '+token}});
+    assert.equal(response.status,200);
+    const {messages} = await response.json();
+    assert.deepEqual(messages.map(m => m.groupId).sort(),expected);
+    assert.ok(messages.every(m => m.channelName === 'Private' && m.reason === 'mention'));
+  }
   await check(first,first);
+  await checkInbox(first);
   revoke = true;
   await check(first,remaining);
+  await checkInbox(remaining);
   await check(remaining,remaining);
+  // An audit channel is visible to a moderator only if the category allows it.
+  run("UPDATE channels SET kind='audit' WHERE group_id='g4'");
+  run("UPDATE roles SET permissions='kick' WHERE id='role4'");
+  run("UPDATE channels SET view_roles='' WHERE group_id='g4'");
+  await checkInbox(remaining);
+  run("UPDATE categories SET view_roles=NULL WHERE id='cat4'");
+  await checkInbox([...remaining,'g4']);
+  run("UPDATE roles SET permissions='' WHERE id='role4'");
+  await checkInbox(remaining);
 });
