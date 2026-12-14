@@ -157,6 +157,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
     });
     if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
+    // Over https (always, on the real sites): browsers keep to https from then on.
+    if (req.secure) res.set('strict-transport-security', 'max-age=31536000');
     next();
   });
   // How much room tests get in the limits below (they ask far more than a person does, all from one address).
@@ -1812,7 +1814,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   const noAccountPassword = hashPassword(randomBytes(16).toString('hex'));
-  app.post('/api/login', signLimit, route(async req => {
+  // Guesses at one account's password, from however many addresses: 30 in ten minutes.
+  const loginLimit = limiter(Math.round(30 * Math.max(1, attemptsPerMinute / 10)), 600e3,
+    req => 'login:' + String(req.body?.login ?? '').trim().toLowerCase().slice(0, 254));
+  app.post('/api/login', signLimit, loginLimit, route(async req => {
     const login = String(req.body.login ?? '').trim();
     const password = String(req.body.password ?? '');
     let user = login && q.userByLogin.get(login.toLowerCase(), login);

@@ -103,6 +103,9 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox`),
     remove: db.prepare('DELETE FROM push_devices WHERE token = ? AND user_id = ?'),
+    // An account's newest ten devices get its notifications (each one is a request to Apple for every notification).
+    trim: db.prepare(`DELETE FROM push_devices WHERE user_id = ? AND token NOT IN
+      (SELECT token FROM push_devices WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10)`),
     forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
     devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
@@ -135,6 +138,7 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
       const token = String(req.body?.token ?? '').toLowerCase();
       if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
       q.save.run(token, req.user.id, req.tokenHash, req.body?.sandbox === true ? 1 : 0, now());
+      q.trim.run(req.user.id, req.user.id);
       note({ event: 'token saved', user: req.user.username, token: token.slice(-6), sandbox: req.body?.sandbox === true });
       return { ok: true, on: Boolean(sender) };
     }));
