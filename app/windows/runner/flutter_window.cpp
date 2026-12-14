@@ -708,6 +708,29 @@ constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
 constexpr UINT_PTR kCoveredTimer = 0x44434F;
 bool window_covered = false;
 
+// Maximised while the taskbar hides itself: the window's inside stops 2 pixels short of each screen edge where such a
+// taskbar sits. Filling the whole screen, Windows takes it for a full screen window (a game, a video) and the taskbar
+// doesn't come up when the mouse reaches that edge. Only the inside the plugins worked out shrinks; nothing else about
+// the window (styles, frame, glass) changes.
+void LeaveRoomForHiddenTaskbars(RECT* inside) {
+  MONITORINFO screen = {sizeof(MONITORINFO)};
+  HMONITOR on_screen = MonitorFromRect(inside, MONITOR_DEFAULTTONEAREST);
+  if (!on_screen || !GetMonitorInfo(on_screen, &screen)) return;
+  constexpr LONG kTaskbarGap = 2;
+  const RECT& whole = screen.rcMonitor;
+  const UINT sides[] = {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT};
+  for (UINT side : sides) {
+    APPBARDATA taskbar = {sizeof(APPBARDATA)};
+    taskbar.uEdge = side;
+    taskbar.rc = whole;
+    if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &taskbar)) continue;  // no taskbar hiding itself there
+    if (side == ABE_BOTTOM && inside->bottom >= whole.bottom) inside->bottom = whole.bottom - kTaskbarGap;
+    if (side == ABE_TOP && inside->top <= whole.top) inside->top = whole.top + kTaskbarGap;
+    if (side == ABE_LEFT && inside->left <= whole.left) inside->left = whole.left + kTaskbarGap;
+    if (side == ABE_RIGHT && inside->right >= whole.right) inside->right = whole.right - kTaskbarGap;
+  }
+}
+
 // The window's visible bounds: without the invisible resize borders Windows 10 and 11 add around a window.
 RECT VisibleBounds(HWND window) {
   RECT r{};
@@ -819,12 +842,27 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
+  // Queue the restore before plugins can consume the event, but apply it after their window
+  // changes and Windows' activation handling have finished. Use the latest glass settings.
+  constexpr UINT kRestoreGlass = WM_APP + 0x55;
+  if (message == kRestoreGlass) {
+    ReapplyGlass();
+    return 0;
+  }
+  if (glass_.set && (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
+                     message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam))) {
+    PostMessage(hwnd, kRestoreGlass, 0, 0);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
+      if (message == WM_NCCALCSIZE && wparam && IsZoomed(hwnd)) {
+        LeaveRoomForHiddenTaskbars(&reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]);
+      }
       return *result;
     }
   }
@@ -838,12 +876,5 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kTaskbarButtonCreated || (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE)) {
     desktop::TaskbarButtonCreated(hwnd);
   }
-  // Windows can drop the see-through glass (the window shown or brought to the front, Windows' look or transparency
-  // setting changed, the desktop redrawn after sleep or a display change): it goes back on each time.
-  if (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
-      message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam)) {
-    ReapplyGlass();
-  }
-
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }

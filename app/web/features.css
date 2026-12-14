@@ -10,6 +10,8 @@
 .feature { padding: 56px 0; scroll-margin-top: 72px; }
 .feature .wrap { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 56px; align-items: center; }
 .feature:nth-of-type(even) .visual { order: -1; }
+video.howto { display: block; width: 100%; max-width: 520px; margin: 0 auto; aspect-ratio: 1; border-radius: 18px; border: 1px solid var(--line);
+               background: #0d0e11; box-shadow: 0 30px 80px hsla(220,28%,5%,.45); }
 .feature h2 { margin-bottom: 10px; }
 .feature p { color: var(--muted); font-size: 16.5px; margin: 0 0 14px; }
 .how { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-top: 18px; }

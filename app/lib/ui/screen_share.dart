@@ -20,12 +20,14 @@ import '../main.dart' show AppScope;
 import '../page_title.dart' show setPageFullScreen;
 import '../stream_out.dart';
 import '../track_volume.dart' show maxStreamVolume;
+import '../visible_timer.dart';
 import '../voice.dart';
 import '../voice_library.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 import 'voice_view.dart' show CallControls, StreamHealthRow;
 
 /// Starts sharing, after choosing what and how in [GoLiveDialog]. While you're live it opens [showLiveMenu] above the
@@ -190,7 +192,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   List<MediaDevice>? _cameras;
   String? _selected; // a source id or a camera id, depending on [_kind]
   final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
-  Timer? _refresh;
+  VisibleTimer? _refresh;
+  bool _updatingSources = false;
   int _sourceRequest = 0;
 
   @override
@@ -239,7 +242,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   @override
   void dispose() {
-    _refresh?.cancel();
+    _refresh?.dispose();
     for (final s in _subscriptions) {
       unawaited(s.cancel());
     }
@@ -250,7 +253,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   // The previews update every few seconds while the list is open.
   Future<void> _loadSources() async {
-    _refresh?.cancel();
+    _refresh?.dispose();
     final request = ++_sourceRequest;
     final type = _sourceType;
     try {
@@ -266,10 +269,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         // One screen: picked already.
         if (_kind == _ShareKind.screen && list.length == 1) _selected = list.first.id;
       });
-      _refresh = Timer.periodic(
-        const Duration(seconds: 3),
-        (_) => unawaited(desktopCapturer.updateSources(types: [_sourceType]).catchError((_) => false)),
-      );
+      _refresh = VisibleTimer(windowShown, const Duration(seconds: 3), () async {
+        if (_updatingSources || !mounted || request != _sourceRequest) return;
+        _updatingSources = true;
+        try {
+          await desktopCapturer.updateSources(types: [type]);
+        } catch (e) {
+          debugPrint('Refreshing screens and windows: $e');
+        } finally {
+          _updatingSources = false;
+        }
+      }, refreshOnResume: true);
     } catch (e) {
       debugPrint('Screens and windows: $e');
     }
@@ -292,7 +302,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     });
     if (kind == _ShareKind.camera) {
       _sourceRequest++;
-      _refresh?.cancel();
+      _refresh?.dispose();
       _sources.clear();
       unawaited(_loadCameras());
     } else if (!kIsWeb) {

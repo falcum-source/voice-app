@@ -107,6 +107,24 @@
       </div>
     </section>
 
+    <section id="new">
+      <div class="wrap split">
+        <div>
+          <h2>New: stream to Twitch or YouTube</h2>
+          <p class="sub" style="margin-bottom:0">Go live from your phone with your own layout, alerts and camera. On iPhone,
+            save the last few minutes as a replay, or record the whole session.
+            <a href="/features#stream-out" style="color:var(--accent);text-decoration:none;font-weight:600">See how →</a></p>
+          <ul class="checks">
+            <li>Up to 1440p at 60 fps on YouTube</li>
+            <li>Pop-up alerts for follows, subs and donations</li>
+            <li>Replays saved to Photos, with or without streaming</li>
+          </ul>
+        </div>
+        <video class="whatsnew" src="/whats-new.mp4" poster="/whats-new.jpg" muted loop playsinline autoplay
+          aria-label="Destinova 0.1.32: streaming and replays"></video>
+      </div>
+    </section>
+
     <section>
       <div class="wrap split">
         <div>
@@ -181,6 +199,9 @@
     new IntersectionObserver(([entry]) => {
       room.classList.toggle('active', entry.isIntersecting);
     }).observe(room);
+  </script>
+  <script>
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) document.querySelectorAll('video.whatsnew').forEach(v => { v.autoplay = false; v.pause(); });
   </script>
 </body>
 </html>

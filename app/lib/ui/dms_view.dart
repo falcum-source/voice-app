@@ -32,10 +32,11 @@ void openDm(BuildContext context, AppState state, DmChat dm) {
   }
 }
 
-/// The search bar in Home's header: opens the search, as its shortcut does.
+/// The search bar in Home's header: as wide as the room it has. Pressed, it first widens smoothly over the whole
+/// header ([onOpen] runs that), then the search opens growing out of it; closed, it shrinks back.
 class _HomeSearchBar extends StatelessWidget {
-  const _HomeSearchBar(this.state);
-  final AppState state;
+  const _HomeSearchBar(this.onOpen);
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -44,44 +45,34 @@ class _HomeSearchBar extends StatelessWidget {
       final tip = key == null ? 'Search' : 'Search (${key.label})';
       return LayoutBuilder(
         builder: (context, box) {
-          // The search opens right here, growing out of this bar, rather than in the middle as Ctrl+F's does.
-          void open() {
-            final bar = context.findRenderObject();
-            final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
-            unawaited(showMessageSearch(context, state, _isWide(context) ? state.chat : null, from: from));
-          }
-
           if (box.maxWidth < 96) {
-            return IconButton(tooltip: tip, onPressed: open, icon: const Icon(Icons.search));
+            return IconButton(tooltip: tip, onPressed: onOpen, icon: const Icon(Icons.search));
           }
-          return ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 200),
-            child: Tooltip(
-              message: tip,
-              child: Material(
-                color: Colors.black26,
+          return Tooltip(
+            message: tip,
+            child: Material(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
                 borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: open,
-                  child: const SizedBox(
-                    height: 32,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        children: [
-                          Icon(Icons.search, size: 18, color: mutedText),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Search',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: mutedText, fontSize: 13),
-                            ),
+                onTap: onOpen,
+                child: const SizedBox(
+                  height: 32,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.search, size: 18, color: mutedText),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Search',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: mutedText, fontSize: 13),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -91,6 +82,108 @@ class _HomeSearchBar extends StatelessWidget {
         },
       );
     },
+  );
+}
+
+/// Home's header: its title, the search bar and the inbox. While the search is open the bar spans the whole header
+/// (the title and the inbox slide out of its way).
+class _HomeHeader extends StatefulWidget {
+  const _HomeHeader(this.state);
+  final AppState state;
+
+  @override
+  State<_HomeHeader> createState() => _HomeHeaderState();
+}
+
+class _HomeHeaderState extends State<_HomeHeader> with SingleTickerProviderStateMixin {
+  late final _wide = AnimationController(vsync: this, duration: const Duration(milliseconds: 200));
+  late final _t = CurvedAnimation(parent: _wide, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+  final _barKey = GlobalKey();
+  bool _opening = false;
+
+  @override
+  void dispose() {
+    _t.dispose();
+    _wide.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      final still = MediaQuery.disableAnimationsOf(context);
+      if (still) {
+        _wide.value = 1;
+        await WidgetsBinding.instance.endOfFrame;
+      } else {
+        await _wide.forward();
+      }
+      if (!mounted) return;
+      final bar = _barKey.currentContext?.findRenderObject();
+      final from = bar is RenderBox && bar.hasSize ? bar.localToGlobal(Offset.zero) & bar.size : null;
+      // The search opens right here, growing out of this bar, rather than in the middle as Ctrl+F's does.
+      await showMessageSearch(context, widget.state, _isWide(context) ? widget.state.chat : null, from: from);
+      if (!mounted) return;
+      if (still) {
+        _wide.value = 0;
+      } else {
+        await _wide.reverse();
+      }
+    } finally {
+      _opening = false;
+    }
+  }
+
+  /// [child] squeezed to nothing and faded out as the bar widens over it.
+  Widget _giveWay(Widget child, Alignment alignment) => ClipRect(
+    child: Align(
+      alignment: alignment,
+      widthFactor: 1 - _t.value,
+      child: Opacity(opacity: (1 - _t.value).clamp(0, 1).toDouble(), child: child),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _t,
+    builder: (context, _) => Container(
+      height: 56,
+      padding: EdgeInsets.only(left: 16 - 8 * _t.value, right: 8),
+      alignment: Alignment.centerLeft,
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: Colors.black26)),
+      ),
+      child: Row(
+        children: [
+          _giveWay(
+            const Padding(
+              padding: EdgeInsets.only(right: 12),
+              child: Text('Home', maxLines: 1, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            ),
+            Alignment.centerLeft,
+          ),
+          // The search the shortcut (Ctrl+F) and the two-thumb swipe open, for those who'd rather click: a bar as
+          // wide as there's room for, only its icon in a narrow column.
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: KeyedSubtree(key: _barKey, child: _HomeSearchBar(_open)),
+            ),
+          ),
+          // The inbox: messages that tagged you in your servers. No count here: the Home button and the servers
+          // already show them, and two would be too many.
+          _giveWay(
+            IconButton(
+              tooltip: 'Inbox: messages that tagged you',
+              onPressed: () => showInbox(context, widget.state),
+              icon: const Icon(Icons.alternate_email),
+            ),
+            Alignment.centerRight,
+          ),
+        ],
+      ),
+    ),
   );
 }
 
@@ -106,32 +199,7 @@ class HomeSidebar extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          height: 56,
-          padding: const EdgeInsets.only(left: 16, right: 8),
-          alignment: Alignment.centerLeft,
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Colors.black26)),
-          ),
-          child: Row(
-            children: [
-              const Text('Home', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(width: 12),
-              // The search the shortcut (Ctrl+F) and the two-thumb swipe open, for those who'd rather click: a small
-              // bar while there's room, only its icon in a narrow column.
-              Expanded(
-                child: Align(alignment: Alignment.centerRight, child: _HomeSearchBar(state)),
-              ),
-              // The inbox: messages that tagged you in your servers. No count here: the Home button and the servers
-              // already show them, and two would be too many.
-              IconButton(
-                tooltip: 'Inbox: messages that tagged you',
-                onPressed: () => showInbox(context, state),
-                icon: const Icon(Icons.alternate_email),
-              ),
-            ],
-          ),
-        ),
+        _HomeHeader(state),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
           child: Material(

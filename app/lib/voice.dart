@@ -4337,7 +4337,7 @@ class VoiceController extends ChangeNotifier {
 
   /// The iPhone's noise removal engine in use: while the device is hot, the lighter RNNoise (Speed) instead of
   /// either DeepFilterNet model. The saved setting stays as chosen.
-  int get _noiseEngine => DeviceHeat.micEngine(processing.noiseEngine);
+  int get _noiseEngine => _iPhone ? DeviceHeat.micEngine(processing.noiseEngine) : processing.noiseEngine;
 
   /// Who's talking is read from WebRTC's stats: 4 times a second on a PC (the rings stay lit 450 ms between words, so
   /// that's still quick), a bit less on a phone, and once a second while the device is hot.
@@ -4393,15 +4393,15 @@ class VoiceController extends ChangeNotifier {
   /// is checked follow.
   void _heatChanged() {
     final hot = DeviceHeat.hot;
-    if (sharingScreen) unawaited(_applyScreenLimit());
+    if (_iPhone && sharingScreen) unawaited(_applyScreenLimit());
     if (hot == _wasHot) return;
     _wasHot = hot;
     debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
-    if ((_room != null || connecting) && processing.noiseEngine != 1) {
+    if (_iPhone && (_room != null || connecting) && processing.noiseEngine != 1) {
       unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
     }
     if (_room != null) {
-      _applyListening();
+      if (_iPhone) _applyListening();
       if (_levelTimer != null || _phoneLevels != null) _startLevelTimer();
     }
     notifyListeners();
@@ -4494,7 +4494,7 @@ class VoiceController extends ChangeNotifier {
         }
       }
       // The copy of their shared screen you get: the highest is still chosen by the tile's size.
-      final view = DeviceHeat.hot ? StreamView.low : streamViewOf(person.identity);
+      final view = _iPhone && DeviceHeat.hot ? StreamView.low : streamViewOf(person.identity);
       for (final publication in person.videoTrackPublications) {
         if (publication.source == TrackSource.screenShareVideo) unawaited(publication.setVideoQuality(view.quality));
       }

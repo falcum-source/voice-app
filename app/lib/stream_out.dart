@@ -76,7 +76,7 @@ class StreamOut extends ChangeNotifier {
         bitrate = null;
       } else {
         localOnly = next == 'local';
-    if (next == 'live' || localOnly) since ??= DateTime.now();
+        if (next == 'live' || localOnly) since ??= DateTime.now();
         if (map['bitrate'] case final num b) bitrate = b.toInt();
       }
       state = next;
@@ -398,20 +398,34 @@ class StreamOut extends ChangeNotifier {
     _watching = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_check()));
   }
 
+  // Elapsed time has its own visible UI clock. An unchanged extension heartbeat
+  // should not also rebuild every listener on the stream screen.
+  (String, bool, DateTime?, int?, String?, int, bool, int, bool, bool, String?, bool) get _display =>
+      (state, localOnly, since, bitrate, clipStatus, buffered, replayEnabled, replaySeconds,
+       fullRecording, savePhotos, replayStatus, replayFailed);
+
+  Timer? _checking;
+
   Future<void> _check() async {
+    final watch = _watching;
+    if (watch == null || _checking == watch) return;
+    _checking = watch;
     Map<String, Object?>? status;
     try {
       final got = await _channel.invokeMethod<Map<Object?, Object?>>('status');
       if (got != null) status = got.map((k, v) => MapEntry('$k', v));
     } catch (_) {
       return;
+    } finally {
+      if (_checking == watch) _checking = null;
     }
-    if (_watching == null) return;
+    if (watch != _watching) return;
     if (status == null) {
       // Not started (yet): the sheet may have been cancelled. The extension takes a start up to two minutes later.
       if (state == 'starting' && DateTime.now().difference(_armedAt!) > const Duration(seconds: 120)) _ended(null);
       return;
     }
+    final before = _display;
     clipStatus = status['clip'] as String?;
     if (status['replay'] case final Map<Object?, Object?> info) {
       buffered = info['buffered'] as int? ?? 0;
@@ -431,10 +445,8 @@ class StreamOut extends ChangeNotifier {
     localOnly = next == 'local';
     if (next == 'live' || localOnly) since ??= DateTime.now();
     if (status['bitrate'] case final num b) bitrate = b.toInt();
-    if (next != state || next == 'live' || localOnly) {
-      state = next;
-      notifyListeners();
-    }
+    state = next;
+    if (_display != before) notifyListeners();
   }
 
   void _ended(String? why) {
