@@ -1056,18 +1056,22 @@ class _SearchState extends State<_Search> {
     final faint = dark ? Colors.white38 : Colors.black38;
     final screen = MediaQuery.sizeOf(context);
     final wide = screen.width >= 820;
-    final textStyle = TextStyle(fontSize: wide ? 22 : 16, height: 1.25, color: dark ? Colors.white : Colors.black87);
+    // Opened from Home's search bar: its bar is that bar's size (height, icon, words), so it sits right in it.
+    final inBar = widget.from;
+    final textStyle = TextStyle(fontSize: inBar != null ? 13 : (wide ? 22 : 16), height: 1.25, color: dark ? Colors.white : Colors.black87);
     // On a phone it sits on the keyboard (see the end).
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final safe = MediaQuery.paddingOf(context);
 
     // The bar: the magnifier, the words, and the grey fill-in right after them.
-    final bar = Padding(
-      padding: EdgeInsets.symmetric(horizontal: wide ? 14 : 12, vertical: wide ? 10 : 8),
+    final barRow = Padding(
+      padding: inBar != null
+          ? const EdgeInsets.symmetric(horizontal: 10)
+          : EdgeInsets.symmetric(horizontal: wide ? 14 : 12, vertical: wide ? 10 : 8),
       child: Row(
         children: [
-          Icon(Icons.search, size: wide ? 26 : 20, color: faint),
-          const SizedBox(width: 10),
+          Icon(Icons.search, size: inBar != null ? 18 : (wide ? 26 : 20), color: faint),
+          SizedBox(width: inBar != null ? 6 : 10),
           Expanded(
             child: Stack(
               alignment: Alignment.centerLeft,
@@ -1140,6 +1144,7 @@ class _SearchState extends State<_Search> {
         ],
       ),
     );
+    final bar = inBar != null ? SizedBox(height: inBar.height, child: barRow) : barRow;
 
     final scopes = _scopes;
     final chips = SizedBox(
@@ -1240,7 +1245,7 @@ class _SearchState extends State<_Search> {
         ? 'Tip: start with @ to find people, # for channels, * for servers.'
         : null;
 
-    final radius = BorderRadius.circular(wide ? 16 : 14);
+    final radius = BorderRadius.circular(inBar != null ? 10 : (wide ? 16 : 14));
     final box = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
@@ -1296,7 +1301,7 @@ class _SearchState extends State<_Search> {
         ),
       ),
     );
-    if (widget.from case final from?) return _fromBar(box, from, radius.topLeft.x, keyboard, safe, screen, wide);
+    if (inBar != null) return _fromBar(box, inBar, radius.topLeft.x, keyboard, safe, screen, wide);
     if (wide) {
       return SafeArea(
         child: Align(
@@ -1341,7 +1346,8 @@ class _SearchState extends State<_Search> {
   Widget _fromBar(Widget box, Rect from, double radius, double keyboard, EdgeInsets safe, Size screen, bool wide) {
     const gap = 8.0;
     final left = from.left.clamp(gap, math.max(gap, screen.width - 200)).toDouble();
-    final top = math.max(safe.top + 4, from.top - 6);
+    // Right on the bar: its own bar covers that one exactly.
+    final top = math.max(safe.top, from.top);
     final width = math.max(from.width, math.min(wide ? 560.0 : double.infinity, screen.width - left - gap));
     double height;
     if (wide) {
