@@ -10,7 +10,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../stream_alerts.dart';
 import '../stream_out.dart';
-import '../stream_overlay.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
 import 'stream_source_controls.dart';
@@ -41,7 +40,7 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
     out.addListener(_changed);
     unawaited(() async {
       await alerts.load();
-      await StreamOverlay.instance.load();
+      await StreamOut.instance.scene.load();
       if (!mounted) return;
       tokenField.text = alerts.token;
       _changed();
@@ -329,7 +328,7 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
                       ),
                   ],
                 ),
-                if (StreamOverlay.instance.source('alerts') case final item?) SourcePosition(item, kind: event),
+                if (StreamOut.instance.scene.source('alerts') case final item?) SourcePosition(item, kind: event, scene: StreamOut.instance.scene),
                 Row(
                   children: [
                     Text('Shown for ${profile.duration} s'),

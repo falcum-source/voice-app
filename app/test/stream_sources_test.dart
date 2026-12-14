@@ -129,7 +129,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: StreamOverlayEditor()));
-    await tester.pump();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add source'));
     await tester.pumpAndSettle();
     expect(find.text('Edit alerts'), findsNothing);
@@ -141,10 +141,12 @@ void main() {
     expect(find.text('Edit alerts'), findsNothing);
     await tester.tap(find.text('Alerts'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(Slider));
     await tester.drag(find.byType(Slider), const Offset(120, 0));
     await tester.pump();
     final rect = overlay.source('alerts')!.rect(1280, 720);
     expect(rect[0] + rect[2], lessThanOrEqualTo(1280));
+    await tester.ensureVisible(find.text('Remove'));
     await tester.tap(find.text('Remove'));
     await tester.pumpAndSettle();
     expect(overlay.source('alerts'), isNull);

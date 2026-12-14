@@ -60,7 +60,9 @@ class SourceColours extends StatelessWidget {
 }
 
 class SourcePosition extends StatelessWidget {
-  const SourcePosition(this.item, {super.key, this.kind});
+  const SourcePosition(this.item, {super.key, this.kind, this.scene});
+  final StreamOverlay? scene;
+  StreamOverlay get overlay => scene ?? StreamOverlay.instance;
   final AlertKind? kind;
   final OverlayItem item;
   static const labels = [
@@ -77,7 +79,7 @@ class SourcePosition extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([StreamOverlay.instance, StreamAlerts.instance]),
+    listenable: Listenable.merge([overlay, StreamAlerts.instance]),
     builder: (context, _) => Row(
       children: [
         Expanded(
@@ -105,7 +107,7 @@ class SourcePosition extends StatelessWidget {
   );
 
   Widget _target(int index) {
-    final (x, y) = item.placement(index);
+    final (x, y) = item.placement(index, canvasAspect: overlay.aspect);
     final anchor = StreamAlerts.instance.profile(kind).position;
     final selected = anchor != null ? anchor == index : (x - item.x).abs() < .001 && (y - item.y).abs() < .001;
     return IconButton(
@@ -123,7 +125,7 @@ class SourcePosition extends StatelessWidget {
         }
         item.x = x;
         item.y = y;
-        StreamOverlay.instance.save();
+        overlay.save();
       },
     );
   }

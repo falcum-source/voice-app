@@ -142,7 +142,9 @@ void main() {
     final image = find.byType(Image);
     final provider = tester.widget<Image>(image).image as ResizeImage;
     final ratio = MediaQuery.devicePixelRatioOf(tester.element(image));
-    expect(provider.width, (76 * 2 * ratio).ceil());
+    // The preview cache rounds larger widths up into 32-pixel buckets.
+    final required = (76 * 2 * ratio).ceil();
+    expect(provider.width, inInclusiveRange(required, required + 31));
     await tester.pumpWidget(const SizedBox());
   }, variant: phones);
 

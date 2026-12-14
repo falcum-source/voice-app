@@ -400,7 +400,10 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
       case 'web':
         await _addWeb();
       default:
-        setState(() => selected = overlay.addLive(choice));
+        final item = overlay.addLive(choice);
+        _fit(item);
+        setState(() => selected = item);
+        await overlay.save();
     }
   }
 
@@ -585,7 +588,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           ),
         ),
         const SizedBox(height: 8),
-        if (out.on && !out.localOnly) ...[
+        if (out.on && !out.localOnly && identical(overlay, out.scene)) ...[
           FilledButton.icon(
             onPressed: applying || out.state != 'live' ? null : _apply,
             icon: const Icon(Icons.live_tv_rounded),
@@ -603,7 +606,7 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
           spacing: 8,
           runSpacing: 4,
           children: [
-            FilledButton.tonalIcon(
+            if (!StreamOut.instance.dual || !overlay.vertical) FilledButton.tonalIcon(
               onPressed: loadingWeb ? null : _addSource,
               icon: const Icon(Icons.add_rounded),
               label: const Text('Add source'),
@@ -668,10 +671,10 @@ class _StreamLayoutPanelState extends State<StreamLayoutPanel> {
               ),
             ],
           ),
-          if (item.kind == 'chat') ...[const SourceColours(chat: true), SourcePosition(item)],
+          if (item.kind == 'chat') ...[const SourceColours(chat: true), SourcePosition(item, scene: overlay)],
           if (item.kind == 'alerts') ...[
             TextButton.icon(onPressed: _editAlerts, icon: const Icon(Icons.tune_rounded), label: const Text('Edit alerts')),
-            SourcePosition(item),
+            SourcePosition(item, scene: overlay),
           ],
           if (!item.isBox) ...[
             Wrap(

@@ -1255,7 +1255,6 @@ final class StreamOut: NSObject {
     private let voice: StreamVoice
     private let picture: StreamPicture
     private var cameras: [StreamCamera]
-    private let resizes: [CameraResize]
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
     deinit { pressure.cancel() }
     private let clip: ComparisonClip?
@@ -1339,7 +1338,6 @@ final class StreamOut: NSObject {
         var seen = Set<ObjectIdentifier>()
         let insets = picture.cameras + (vertical?.picture.cameras ?? [])
         cameras = insets.map(\.source).filter { seen.insert(ObjectIdentifier($0)).inserted }
-        resizes = insets.map(\.resize).filter { seen.insert(ObjectIdentifier($0)).inserted }
         self.local = local
         clip = recordClip ? ComparisonClip(container: container) : nil
         self.picture = picture
@@ -1360,7 +1358,8 @@ final class StreamOut: NSObject {
         super.init()
         picture.onTrim = { [weak self] in
             self?.vertical?.picture.flushPool()
-            self?.resizes.forEach { $0.clearLayer() }
+            self?.picture.clearCameraLayers()
+            self?.vertical?.picture.clearCameraLayers()
         }
         pressure.setEventHandler { [weak self] in
             self?.picture.requestTrim()
@@ -1801,6 +1800,13 @@ final class StreamPicture {
     }
 
     // Called on the stream queue, like camera stats and shutdown. ReplayKit draws on another thread.
+    func clearCameraLayers() {
+        sceneLock.lock()
+        let current = cameras
+        sceneLock.unlock()
+        current.forEach { $0.resize.clearLayer() }
+    }
+
     func applyScene(_ map: [String: Any], registry: inout CameraInset.Registry) {
         var next: CIImage?
         if let png = map["overlay"] as? Data {

@@ -48,6 +48,8 @@ class OverlayItem {
       : switch (kind) {
           'camera' => 'Webcam',
           'web' => 'Web page',
+          'alerts' => 'Alerts',
+          'chat' => 'Twitch chat',
           'image' => 'Picture',
           _ => text,
         };
@@ -79,12 +81,12 @@ class OverlayItem {
   bool get isLive => kind == 'alerts' || kind == 'chat';
 
   /// Anchor the source in a 3 × 3 grid, leaving a small inset where space permits.
-  (double, double) placement(int index) {
+  (double, double) placement(int index, {double canvasAspect = 16 / 9}) {
     double offset(double free, int step) {
       final margin = math.min(.05, free / 2);
       return [margin, free / 2, free - margin][step];
     }
-    return (offset(math.max(0, 1 - size * aspect * 9 / 16), index % 3), offset(1 - size, index ~/ 3));
+    return (offset(math.max(0, 1 - size * aspect / canvasAspect), index % 3), offset(1 - size, index ~/ 3));
   }
 
   List<int> rect(int width, int height) => [
@@ -168,6 +170,7 @@ class StreamOverlay extends ChangeNotifier {
   StreamScene get active => scenes[_index];
   List<OverlayItem> get items => active.items;
   Future<void>? _loading;
+  bool _loaded = false;
   Directory? _dir;
 
   /// Where the layout's pictures are kept.
@@ -177,7 +180,7 @@ class StreamOverlay extends ChangeNotifier {
     return dir;
   }
 
-  Future<void> load() => _loading ??= _load();
+  Future<void> load() => _loaded ? Future<void>.value() : (_loading ??= _load());
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -215,6 +218,7 @@ class StreamOverlay extends ChangeNotifier {
       if (configured) await prefs.setString(_key, jsonEncode({'active': _index, 'scenes': scenes}));
       await prefs.setBool('$_key.sources', true);
     }
+    _loaded = true;
     notifyListeners();
   }
 

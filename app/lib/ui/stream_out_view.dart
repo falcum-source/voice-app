@@ -156,7 +156,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           }),
         ),
       ),
-      if (out.localOnly)
+      if (out.localOnly && isIOS)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: SegmentedButton<StreamQuality>(
