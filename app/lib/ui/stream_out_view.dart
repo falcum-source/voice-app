@@ -4,7 +4,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../audio_mode.dart' show isIOS;
+import '../audio_mode.dart' show isAndroid, isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
 import '../stream_overlay.dart';
@@ -36,6 +36,8 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
   // Keep the editor mounted when the heartbeat changes only the bitrate or buffer count.
   late final wideEditor = StreamLayoutPanel(key: const ValueKey(false), scene: StreamOverlay.instance);
   late final verticalEditor = StreamLayoutPanel(key: const ValueKey(true), scene: StreamOverlay.portrait);
+  // Back from Android's "Display over other apps" page: whether the clip button may show now.
+  AppLifecycleListener? resumed;
 
   @override
   void initState() {
@@ -51,6 +53,14 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       });
     }
     unawaited(twitch.load());
+    if (isAndroid) {
+      resumed = AppLifecycleListener(onResume: () {
+        if (!out.clipBubble) return;
+        unawaited(out.checkBubble().then((allowed) async {
+          if (allowed && out.on && out.replayEnabled) await out.setClipBubble(true);
+        }));
+      });
+    }
     out.addListener(_changed);
     twitch.addListener(_changed);
     // The time live, every second.
@@ -79,6 +89,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     out.removeListener(_changed);
     twitch.removeListener(_changed);
     clock.dispose();
+    resumed?.dispose();
     elapsed.dispose();
     verticalKey.dispose();
     keyField.dispose();
@@ -197,6 +208,15 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
               ),
           ]),
         ),
+      if (out.replayEnabled && isAndroid)
+        AppSwitchTile(
+          title: const Text('Floating clip button'),
+          subtitle: Text(out.clipBubble && !out.bubbleAllowed
+              ? 'Allow “Display over other apps” for Destinova, then come back.'
+              : 'A small button over your game: tap to save a replay, drag to move. It shows in the video.'),
+          value: out.clipBubble,
+          onChanged: (value) => out.setClipBubble(value),
+        ),
       AppSwitchTile(
         title: const Text('Record the full session'),
         subtitle: Text('Save when capture ends · about ${((bitrate + 128000) * 60 / 8000000).ceil()} MB/min'),
@@ -237,7 +257,8 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
             if (out.replayEnabled && isIOS)
               const Text('Add Save Replay to Control Center on iOS 18 or later, or use the Live Activity. Unsaved footage clears when you stop.'),
             if (out.replayEnabled && !isIOS)
-              const Text('Save a replay from the notification while you play, too. Unsaved footage clears when you stop.'),
+              Text('Save a replay from ${out.clipBubble ? 'the floating button or ' : ''}the notification while you play, too. '
+                  'Unsaved footage clears when you stop.'),
             if (enabled && isIOS) const Text('Return to Destinova to finish saving.'),
             if (isIOS && !AppScope.of(context).noWatermark)
               Text(out.localOnly
