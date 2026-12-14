@@ -155,6 +155,7 @@ class _VoiceViewState extends State<VoiceView> {
             actions: [SizedBox()],
             leading: Icon(Icons.wifi_off),
           ),
+        if (isIOS && !voice.connecting) const BluetoothMicTip(),
         Expanded(
           child: voice.connecting
               ? const Center(child: CircularProgressIndicator())
