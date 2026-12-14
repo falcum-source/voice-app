@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#define DESTINOVA_TEST_MODEL_LOAD
 #include "mic_cleanup.h"
 #include "test/signal.h"
 
@@ -93,8 +94,18 @@ int main(int argc, char** argv) {
       for (int strength = 1; strength <= 3; strength++) {
         MicCleanup cleanup;
         cleanup.Set(strength, engine, "dfn/vendor/DeepFilterNet/models"); // as fetched for the build
-        // As in the apps, DeepFilterNet is ready about half a second in: give it that long before the sound starts.
-        std::this_thread::sleep_for(std::chrono::milliseconds(engine == 1 ? 0 : 1500));
+#ifdef DESTINOVA_DFN
+        // Model compilation can take longer on a busy builder. Wait for the
+        // actual handoff so the entire recording exercises the chosen model.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (engine != 1 && !cleanup.ModelReady() && std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (engine != 1 && !cleanup.ModelReady()) {
+          std::fprintf(stderr, "%s did not load at %d Hz (check model files)\n", engines[engine], rate);
+          return 1;
+        }
+#endif
         std::vector<float> out(in.begin(), in.begin() + len);
         for (int i = 0; i + block <= len; i += block) cleanup.Process(out.data() + i, block);
 #ifdef DESTINOVA_DFN

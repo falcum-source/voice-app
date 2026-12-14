@@ -72,7 +72,7 @@ static jint Process(float* x, jint n, jboolean restart, bool clean) {
 
 extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBuffer(
     JNIEnv* env, jclass, jobject buffer, jint offset, jint n, jboolean restart) {
-  if (!buffer || offset < 0 || n <= 0 || n > MIC_DENOISE_MAX_BLOCK ||
+  if (!buffer || offset < 0 || n <= 0 || n > MicCleanup::kMaxBlock ||
       env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(offset) + n * 4) return -1;
   auto* bytes = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
   if (!bytes || reinterpret_cast<uintptr_t>(bytes + offset) % alignof(float)) return -1;
@@ -81,14 +81,14 @@ extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_pr
 
 extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBlock(
     JNIEnv* env, jclass, jfloatArray block, jint n, jboolean restart) {
-  if (!block || n <= 0 || n > MIC_DENOISE_MAX_BLOCK || env->GetArrayLength(block) < n) return 0;
+  if (!block || n <= 0 || n > MicCleanup::kMaxBlock || env->GetArrayLength(block) < n) return 0;
   const bool clean = Cleanup().on();
 #ifndef DESTINOVA_RUST_CHAIN
   if (!clean) return 0;
 #endif
   // A heap-backed or unaligned buffer still works without pinning the Java
   // heap for the duration of a model load or noise-removal inference.
-  float x[MIC_DENOISE_MAX_BLOCK];
+  float x[MicCleanup::kMaxBlock];
   env->GetFloatArrayRegion(block, 0, n, x);
   if (env->ExceptionCheck()) return 0;
   const int flags = Process(x, n, restart, clean);

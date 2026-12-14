@@ -1,5 +1,6 @@
 // Build with the embedded models: cargo build --release --locked in dfn/, then from native/:
-// cc -O2 test/run_dfn_mic.c dfn/target/release/libdestinova_dfn.a -lpthread -ldl -lm -o /tmp/run_dfn_mic
+// cc -O2 -c rnnoise2_all.c -o /tmp/rnnoise2.o
+// cc -O2 test/run_dfn_mic.c dfn/target/release/libdestinova_dfn.a /tmp/rnnoise2.o -lpthread -ldl -lm -o /tmp/run_dfn_mic
 #include "../dfn/dfn.h"
 #include "signal.h"
 #include <assert.h>

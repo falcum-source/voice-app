@@ -1,5 +1,6 @@
 // Run each loader in its own Linux process so peak RSS includes model setup:
-// c++ -O2 -std=c++17 test/bench_model.cpp dfn/target/release/libdestinova_dfn.a -lpthread -ldl -lm -o /tmp/bench_model
+// cc -O2 -c rnnoise2_all.c -o /tmp/rnnoise2.o
+// c++ -O2 -std=c++17 test/bench_model.cpp dfn/target/release/libdestinova_dfn.a /tmp/rnnoise2.o -lpthread -ldl -lm -o /tmp/bench_model
 // /tmp/bench_model path dfn/vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz
 // /tmp/bench_model memory dfn/vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz
 #include "../dfn/dfn.h"

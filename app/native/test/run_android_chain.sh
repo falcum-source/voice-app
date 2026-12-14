@@ -11,6 +11,10 @@ echo 'package android.util; public class Log { public static int w(String tag, S
 javac -d "$out" "$out/Log.java" "$java_src/MicChain.java" "$java_src/MicCleanupNative.java" "$java_src/ScreenAudioRing.java" test/RunAndroidChain.java test/RunScreenAudio.java
 rustc -O --edition 2021 --crate-type staticlib dfn/src/mic_chain.rs -o "$out/chain.a"
 cc -O2 -fPIC -c rnnoise2_all.c -o "$out/noise.o"
+# The full Rust cleanup build excludes the C fallback headers. Compile it
+# independently so missing declarations also fail on a host without models.
+c++ -std=c++17 -fsyntax-only -DDESTINOVA_DFN -DDESTINOVA_RUST_CHAIN \
+  -I. -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" "$src/cpp/mic_cleanup_jni.cpp"
 for mode in missing fallback rust; do
   if [[ $mode != missing ]]; then
     extra=()

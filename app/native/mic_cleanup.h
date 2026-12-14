@@ -48,6 +48,7 @@
 
 class MicCleanup {
  public:
+  static constexpr int kMaxBlock = 960;  // 10 ms at up to 96 kHz
   MicCleanup() : shared_(std::make_shared<Shared>()) {
 #ifndef DESTINOVA_DFN
     mic_denoise_init(&denoise_);
@@ -82,6 +83,10 @@ class MicCleanup {
   /// What cleans the sound right now, for the performance report: 0 nothing (off), 1 RNNoise, 2 DeepFilterNet 3,
   /// 3 DeepFilterNet's low-latency model then RNNoise. RNNoise while DeepFilterNet's model isn't there yet.
   int Running() const { return running_.load(); }
+
+#if defined(DESTINOVA_DFN) && defined(DESTINOVA_TEST_MODEL_LOAD)
+  bool ModelReady() const { return shared_->ready.load() != nullptr; }
+#endif
 
   static const char* ModelFile(int model) {
     return model == 1 ? "DeepFilterNet3_ll_onnx.tar.gz" : "DeepFilterNet3_onnx.tar.gz";
@@ -168,7 +173,6 @@ class MicCleanup {
   }
 
  private:
-  static constexpr int kMaxBlock = 960;
 #ifndef DESTINOVA_DFN
   enum {
     kDelayBlocks = 2, // held back 20 ms
