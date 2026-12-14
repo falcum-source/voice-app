@@ -1753,6 +1753,7 @@ final class StreamOut: NSObject {
         guard let data = try? Data(contentsOf: levelsFile),
               let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         voice.setLevels(voice: (map["voice"] as? NSNumber)?.floatValue ?? 1, sound: (map["sound"] as? NSNumber)?.floatValue ?? 1)
+        ScreenFrame.flipped = (map["flip"] as? NSNumber)?.boolValue ?? false
     }
 
     /// How the stream ran, every two seconds, for the app's performance report (lib/performance.dart): frames, the
@@ -1855,6 +1856,15 @@ final class StreamOut: NSObject {
 // ReplayKit hands the same frame to both scenes. Resolve orientation once, only
 // after at least one scene accepts the timestamp and obtains an output buffer.
 struct ScreenFrame {
+    /// "Turn the picture around" in the app (stream_levels.json): half a turn on top of ReplayKit's orientation,
+    /// for games that stay on one side while the phone is turned (rotation lock) and come out upside down.
+    private static let flipLock = NSLock()
+    private static var _flipped = false
+    static var flipped: Bool {
+        get { flipLock.lock(); defer { flipLock.unlock() }; return _flipped }
+        set { flipLock.lock(); _flipped = newValue; flipLock.unlock() }
+    }
+
     let sample: CMSampleBuffer
     let time: Double
     init(_ sample: CMSampleBuffer) {
@@ -1870,6 +1880,7 @@ struct ScreenFrame {
            let orientation = CGImagePropertyOrientation(rawValue: raw.uint32Value), orientation != .up {
             image = image.oriented(orientation)
         }
+        if ScreenFrame.flipped { image = image.oriented(.down) }
         oriented = image
         return image
     }

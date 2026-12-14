@@ -121,6 +121,7 @@ class StreamOut extends ChangeNotifier {
   static const _siteKey = 'streamOut.site', _qualityKey = 'streamOut.quality', _micKey = 'streamOut.mic';
   static const _fitKey = 'streamOut.fit', _cleanKey = 'streamOut.clean';
   static const _voiceLevelKey = 'streamOut.voiceLevel', _soundLevelKey = 'streamOut.soundLevel';
+  static const _flipKey = 'streamOut.flip';
   static String _keyKey(StreamSite s) => 'streamOut.key.${s.name}';
   static const _serverKey = 'streamOut.server';
 
@@ -243,6 +244,10 @@ class StreamOut extends ChangeNotifier {
 
   /// Volumes on the stream (iPhone), 0 to 2 (1: as it is): your voice and the phone's own sound.
   double voiceLevel = 1, soundLevel = 1;
+
+  /// iPhone: turn the screen picture around (upside down) on top of the phone's own turning, for when the game
+  /// doesn't turn with the phone (rotation lock) and the stream comes out upside down. Changes live too.
+  bool flip = false;
   final keys = <StreamSite, String>{};
   String server = '';
   bool _loaded = false;
@@ -271,6 +276,7 @@ class StreamOut extends ChangeNotifier {
     clean = prefs.getBool(_cleanKey) ?? true;
     voiceLevel = prefs.getDouble(_voiceLevelKey) ?? 1;
     soundLevel = prefs.getDouble(_soundLevelKey) ?? 1;
+    flip = prefs.getBool(_flipKey) ?? false;
     for (final s in StreamSite.values) {
       keys[s] = prefs.getString(_keyKey(s)) ?? '';
     }
@@ -339,8 +345,15 @@ class StreamOut extends ChangeNotifier {
   Future<void> _sendLevels() async {
     if (!isIOS) return;
     try {
-      await _channel.invokeMethod('levels', {'voice': voiceLevel, 'sound': soundLevel});
+      await _channel.invokeMethod('levels', {'voice': voiceLevel, 'sound': soundLevel, 'flip': flip});
     } catch (_) {}
+  }
+
+  Future<void> setFlip(bool on) async {
+    flip = on;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool(_flipKey, on);
+    await _sendLevels();
   }
 
   Future<void> setClean(bool on) async {

@@ -615,6 +615,13 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
         ]),
         if (isIOS)
           SettingsSection('Picture', [
+            AppSwitchTile(
+              value: out.flip,
+              onChanged: out.setFlip,
+              secondary: const Icon(Icons.screen_rotation_rounded),
+              title: const Text('Turn the picture around'),
+              subtitle: const Text('If your stream shows upside down. Works while live too.'),
+            ),
             if ((out.localOnly || site == StreamSite.youtube) && out.captureQuality == StreamQuality.p1440fps60)
               AppSwitchTile(
                 value: out.motionFilter,
