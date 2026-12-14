@@ -239,10 +239,33 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     return t ? (t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t) : null;
   };
 
+  // Every <name …> tag in a page's head, found by walking it once: a page made to be slow to read (thousands of
+  // "<meta" with no ">") would keep a pattern like /<meta\b[^>]*>/ busy for minutes, with the whole server waiting.
+  function tagsOf(head, lower, name) {
+    const tags = [];
+    const open = '<' + name;
+    for (let at = lower.indexOf(open); at !== -1 && tags.length < 400; at = lower.indexOf(open, at + open.length)) {
+      if (/\w/.test(lower[at + open.length] ?? '')) continue; // <metadata>, <linker>
+      const end = lower.indexOf('>', at);
+      if (end === -1) break;
+      if (end - at <= 4000) tags.push(head.slice(at, end + 1));
+      at = end;
+    }
+    return tags;
+  }
+  function titleOf(head, lower) {
+    const at = lower.indexOf('<title');
+    const start = at === -1 ? -1 : lower.indexOf('>', at);
+    const end = start === -1 ? -1 : lower.indexOf('<', start);
+    if (end === -1 || !lower.startsWith('</title', end)) return undefined;
+    return head.slice(start + 1, Math.min(end, start + 1 + 2000));
+  }
   function readPage(html, base) {
     const head = html.slice(0, (html.search(/<body[\s>]/i) + 1 || html.length + 1) - 1 + 2000);
+    const lower = head.toLowerCase();
     const meta = {};
-    for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
+    const links = tagsOf(head, lower, 'link');
+    for (const tag of tagsOf(head, lower, 'meta')) {
       const attr = name => new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
       const key = (attr('property') ?? attr('name') ?? attr('itemprop'));
       const value = attr('content');
@@ -251,7 +274,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       if (!(k in meta)) meta[k] = value[2] ?? value[3] ?? value[4];
     }
     const link = rel => {
-      for (const [tag] of head.matchAll(/<link\b[^>]*>/gi)) {
+      for (const tag of links) {
         if (!new RegExp(`\\brel\\s*=\\s*["']?[^"'>]*\\b${rel}\\b`, 'i').test(tag)) continue;
         const href = /\bhref\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
         if (href) return decode(href[2] ?? href[3] ?? href[4]);
@@ -259,7 +282,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       return null;
     };
     const absolute = s => { try { return s ? new URL(decode(s), base).href : null; } catch { return null; } };
-    const title = meta['og:title'] ?? meta['twitter:title'] ?? /<title[^>]*>([^<]*)<\/title>/i.exec(head)?.[1];
+    const title = meta['og:title'] ?? meta['twitter:title'] ?? titleOf(head, lower);
     return {
       title: tidy(title, 200),
       description: tidy(meta['og:description'] ?? meta['twitter:description'] ?? meta.description, 350),
@@ -368,14 +391,23 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
 
   // One picture being fetched (and made smaller) once, however many ask for it at the same time.
   const fetching = new Map();
+  const failed = new Map(); // url → until when it isn't tried again
   async function image(url) {
     const own = ownImage(url);
     if (own) return own;
     const cached = images.get(url);
     if (cached) return cached;
+    // One that just failed (gone, too big, not a picture) isn't fetched again for a couple of minutes.
+    if (failed.get(url) > Date.now()) return null;
     let pending = fetching.get(url);
     if (!pending) {
-      pending = fetchImage(url).finally(() => fetching.delete(url));
+      pending = fetchImage(url).then(picture => {
+        if (!picture) {
+          if (failed.size >= 2000) failed.clear();
+          failed.set(url, Date.now() + 120e3);
+        }
+        return picture;
+      }).finally(() => fetching.delete(url));
       fetching.set(url, pending);
     }
     return pending;
@@ -397,7 +429,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     if (bytes.length > IMAGE_BYTES) return null;
     const result = await smaller(type, bytes).catch(() => null) ?? { type, bytes };
     images.set(url, result);
-    imageBytes += bytes.length;
+    imageBytes += result.bytes.length;
     while (imageBytes > 40 * 1024 * 1024 && images.size) {
       const [oldest, old] = images.entries().next().value;
       images.delete(oldest);
@@ -428,7 +460,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     return { type: moving || type !== 'image/jpeg' && type !== 'image/jpg' ? 'image/webp' : 'image/jpeg', bytes: out };
   }
 
-  function routes(app, { auth, route, fail, limit }) {
+  function routes(app, { auth, route, fail, limit, imageLimit = (_req, _res, next) => next() }) {
     app.get('/api/links/preview', auth, limit, route(async req => {
       const url = String(req.query.url ?? '');
       if (!/^https?:\/\//i.test(url) || url.length > 2000) fail(400, 'That isn’t a web address.');
@@ -436,7 +468,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       return { preview: card && { ...card, image: proxied(card.image), icon: proxied(card.icon) } };
     }));
 
-    app.get('/api/links/image', auth, async (req, res, next) => {
+    app.get('/api/links/image', auth, imageLimit, async (req, res, next) => {
       try {
         const url = String(req.query.u ?? '');
         if (!url || String(req.query.s ?? '') !== sign(url)) fail(404, 'That picture is gone.');

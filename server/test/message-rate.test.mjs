@@ -43,6 +43,8 @@ test('rolling message limits apply across sessions, per sender and channel, with
     assert.equal(retry.message.id, first.message.id);
     const blocked = await post(path(id), second.token, content, 429);
     assert.ok(blocked.retryAfter > 0 && blocked.retryAfter <= 10);
+    // Out of the way of the account's own budget over every conversation (the test below), which the next one would hit.
+    db.prepare('UPDATE messages SET created_at = created_at - 61000 WHERE channel_id = ?').run(id);
   }
   await post(path(dm), b.token, { text: 'reply' });
   db.prepare('UPDATE messages SET created_at = ? WHERE channel_id = ?').run(Date.now() - 30000, dm);
@@ -53,4 +55,32 @@ test('rolling message limits apply across sessions, per sender and channel, with
   await post(path(dm), a.token, { text: 'ready' });
   await post('blocks/' + a.user.id, b.token, {});
   await post(path(dm), second.token, { text: 'after block' }, 403);
+});
+
+test('one account cannot get around the limit by spreading messages over many channels', async t => {
+  const db = openDatabase(':memory:');
+  const server = createApp({ db, liveKit: liveKit({}) }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  async function post(path, token, body) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  const a = (await post('signup', null, { username: 'spreader', email: 'spreader@example.com', password: 'password123' })).body;
+  const group = (await post('groups', a.token, { name: 'Many channels' })).body.group;
+  const channels = [group.channels[0].id];
+  for (let i = 0; i < 5; i++) channels.push((await post(`groups/${group.id}/channels`, a.token, { name: 'c' + i })).body.channel.id);
+  // Three in each of six channels: under every channel's own limit (6 in 10 seconds), over the account's (12).
+  const statuses = [];
+  for (let round = 0; round < 3; round++) {
+    for (const id of channels) statuses.push((await post(`channels/${id}/messages`, a.token, { text: 'hi ' + round })).status);
+  }
+  assert.deepEqual(statuses.slice(0, 12), Array(12).fill(200));
+  assert.deepEqual(statuses.slice(12), Array(6).fill(429));
+  // Ten seconds on, the account can write again.
+  db.prepare('UPDATE messages SET created_at = created_at - 11000').run();
+  assert.equal((await post(`channels/${channels[0]}/messages`, a.token, { text: 'again' })).status, 200);
 });
