@@ -145,6 +145,10 @@ class Alerts extends ChangeNotifier {
   Map<String, int>? _tags; // server → its @mentions of you
   Map<String, int>? _updates; // server → its updates channels you follow with an unread update
   Map<String, int>? _unread; // DM or group chat → unread messages
+
+  /// DMs and group chats you marked unread yourself: their count going up next isn't a new message.
+  final Set<String> _markedUnread = {};
+  void markedUnread(String dmId) => _markedUnread.add(dmId);
   int _shownCount = -1;
   bool _shownInCall = false;
   bool _inFront = true;
@@ -566,8 +570,12 @@ class Alerts extends ChangeNotifier {
     }
     final catchUp = _dmsCatchUp && _catchingUp;
     _dmsCatchUp = false;
-    if (before == null || catchUp) return; // just started or back: what was already there isn't new
+    if (before == null || catchUp) {
+      _markedUnread.clear();
+      return; // just started or back: what was already there isn't new
+    }
     for (final d in dms) {
+      if (_markedUnread.remove(d.id)) continue;
       if (isMuted(d.id)) continue;
       if (d.unread > (before[d.id] ?? 0)) {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);

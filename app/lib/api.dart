@@ -4065,6 +4065,10 @@ class Api {
   /// 'dms' (DMs and group chats) marks just those.
   Future<void> readAll({String? only}) => _send('POST', '/api/read-all', {'only': ?only});
   Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
+
+  /// Mark unread: from message [seq] on counts as unread again. Gives how far you've now read.
+  Future<int> markUnread(String channelId, int seq) async =>
+      ((await _send('POST', '/api/channels/$channelId/unread', {'seq': seq}))['readSeq'] as num?)?.toInt() ?? seq - 1;
   Future<void> setTyping(String channelId, bool typing) =>
       _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {

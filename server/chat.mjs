@@ -220,6 +220,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
+    // Mark unread: moves how far you've read back (markRead only ever moves it on).
+    setRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = excluded.seq, at = excluded.at`),
     // Someone joining a server starts with everything already in it read (in a tickets channel, its tickets), so
     // only what's posted after they joined lights up.
     markGroupRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at)
@@ -1598,6 +1601,21 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (group.kind !== 'server') onDmActivity(group.id, req.user.id); // read here: gone from your other devices too
         onRead(group, req.user.id, req.tokenHash);
       }
+    }));
+
+    // Mark unread: everything from message `seq` on counts as unread again (the DM list shows it as new), without a
+    // sound or notification. Only for messages you can see here.
+    app.post('/api/channels/:channelId/unread', auth, route(req => {
+      const { channel, group } = channelFor(req);
+      const latest = q.latestSeq.get(channel.id).seq ?? 0;
+      const seq = Math.trunc(Number(req.body?.seq));
+      if (!(seq >= 1 && seq <= latest)) fail(400, 'That message isn’t here.');
+      const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      if (seq - 1 >= before) return { readSeq: before };
+      q.setRead.run(channel.id, req.user.id, seq - 1, now());
+      bump(channel.id);
+      if (group.kind !== 'server') onDmActivity(group.id, req.user.id);
+      return { readSeq: seq - 1 };
     }));
 
     app.post('/api/channels/:channelId/typing', auth, route(req => {

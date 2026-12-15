@@ -236,6 +236,7 @@ class ChannelChat extends ChangeNotifier {
     _rowIds[saved.id] = (saved.seq, temp.id);
     if (saved.seq > _lastDelivered) _lastDelivered = saved.seq;
     if (saved.seq > _readSent) _readSent = saved.seq;
+    _heldUnread = 0; // sending reads the chat on the server
   }
 
   void _matchSends(List<ChatMessage> incoming) {
@@ -390,15 +391,38 @@ class ChannelChat extends ChangeNotifier {
     if (!fromCache) markRead();
   }
 
+  /// Marked unread: up to this message the chat isn't marked read again while it stays open (only a newer message,
+  /// or opening it again, reads it). 0 when not.
+  int _heldUnread = 0;
+  bool get markedUnread => _heldUnread > 0;
+
+  /// Mark unread from [message] on: the DM list (and the server) count it as unread again, and the "New messages"
+  /// line moves above it.
+  Future<void> markUnread(ChatMessage message) async {
+    if (message.seq <= 0) return;
+    final read = await api.markUnread(channelId, message.seq);
+    if (_closed) return;
+    _heldUnread = _newestSeq;
+    _readSent = read;
+    openedReadSeq = read;
+    _openedNewestSeq = _heldUnread;
+    notifyListeners();
+  }
+
+  int get _newestSeq {
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].seq > 0) return messages[i].seq;
+    }
+    return 0;
+  }
+
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
     if (!visible || _closed) return;
-    var newest = 0;
-    for (var i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].seq > 0) {
-        newest = messages[i].seq;
-        break;
-      }
+    final newest = _newestSeq;
+    if (_heldUnread > 0) {
+      if (newest <= _heldUnread) return;
+      _heldUnread = 0;
     }
     if (newest <= _readSent) return;
     _readSent = newest;

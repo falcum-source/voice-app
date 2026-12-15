@@ -2519,6 +2519,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!message.deleted && (isLoneGifLink(message.text) || _gifPicture(message) != null)) _HoldAction.favouriteGif,
         if (!message.deleted && isGifLink(message.text)) _HoldAction.gifEmoji,
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
+        // DMs and group chats: shows as unread in the DM list again, from this message on.
+        if (!chat.isServer && !message.mine && message.seq > 0) _HoldAction.markUnread,
         if (message.mine && !message.deleted) _HoldAction.edit,
         _HoldAction.delete,
         if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
@@ -2609,6 +2611,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.unpin:
           await chat.setPinned(message, picked == _HoldAction.pin);
           if (mounted) showMessage(context, picked == _HoldAction.pin ? 'Pinned' : 'Unpinned');
+        case _HoldAction.markUnread:
+          await widget.state.markUnread(message);
+          if (mounted) showMessage(context, 'Marked unread');
         case _HoldAction.edit:
           _startEdit(message);
         case _HoldAction.delete:
@@ -6436,6 +6441,7 @@ enum _HoldAction {
   favouriteGif('Favourite GIF', Icons.star_border_rounded),
   gifEmoji('Add as emoji', Icons.add_reaction_outlined),
   pin('Pin', Icons.push_pin_outlined),
+  markUnread('Mark unread', Icons.mark_chat_unread_outlined),
   unpin('Unpin', Icons.push_pin),
   edit('Edit', Icons.edit_outlined),
   delete('Delete', Icons.delete_outline),
