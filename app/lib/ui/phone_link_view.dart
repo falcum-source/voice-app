@@ -105,7 +105,7 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
               const ListTile(
                 leading: Icon(Icons.desktop_windows_outlined),
                 title: Text('Open Destinova on your PC'),
-                subtitle: Text('Then Settings → Your phone. Your PC shows up here.'),
+                subtitle: Text('Sign in with the same account and open Settings → Your phone. Your PC shows up here.'),
               ),
             for (final pc in pcs)
               ListTile(
@@ -148,9 +148,8 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
                 ? 'Connecting to ${link.other?.name ?? 'your phone'}…'
                 : 'Waiting for your phone'),
             subtitle: const Text(
-              'Keep this page open. On your iPhone or iPad, open Destinova → Settings → Connect to PC. '
-              'Choose what to send, then connect to this PC and tap Start Broadcast. '
-              'For audio only, select Audio only or turn off Screen and leave Sound on.',
+              'Keep this page open. On your iPhone or iPad, sign in with the same account and open Settings → Connect to PC. '
+              'Choose what to send, connect to this PC and tap Start Broadcast.',
             ),
           ),
           if (link.state == 'connecting')

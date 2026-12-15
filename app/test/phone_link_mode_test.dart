@@ -4,10 +4,24 @@ import 'package:destinova/phone_link.dart';
 import 'package:destinova/state.dart' show AppState;
 import 'package:destinova/ui/phone_link_view.dart';
 import 'package:destinova/voice.dart' show VoiceController;
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('Connect to PC is available on the supported platforms in live builds', () {
+    final previous = debugDefaultTargetPlatformOverride;
+    try {
+      for (final platform in TargetPlatform.values) {
+        debugDefaultTargetPlatformOverride = platform;
+        expect(PhoneLink.canSend, !kIsWeb && platform == TargetPlatform.iOS);
+        expect(PhoneLink.canShow, !kIsWeb && platform == TargetPlatform.windows);
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = previous;
+    }
+  });
+
   testWidgets('audio only disables video and the mode stays locked during a broadcast', (tester) async {
     final link = PhoneLink.instance;
     addTearDown(() {

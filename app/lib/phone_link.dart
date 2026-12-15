@@ -9,8 +9,6 @@
 //    pictures) and the sound (plain samples). Over a cable the PC reaches it through Apple's device service, which
 //    the Apple Devices app (or iTunes) puts on the PC.
 //  * The PC (phone_link_io.dart): tries the cable first, then each Wi-Fi address, and shows what comes in.
-//
-// Only in test apps for now. Android comes next (its screen and sound need their own capture code).
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -23,7 +21,6 @@ import 'audio_mode.dart' show isIOS;
 import 'desktop.dart';
 import 'image_resources.dart';
 import 'phone_link_stub.dart' if (dart.library.io) 'phone_link_io.dart';
-import 'ui/theme.dart' show isTestApp;
 
 export 'phone_link_stub.dart' if (dart.library.io) 'phone_link_io.dart' show linkSoundOutputs;
 
@@ -52,11 +49,11 @@ class PhoneLink extends ChangeNotifier {
   PhoneLink._();
   static final instance = PhoneLink._();
 
-  /// The phone that sends: the iPhone app. Android isn't there yet.
-  static bool get canSend => isTestApp && isIOS;
+  /// ReplayKit sends the screen and app audio on iPhone and iPad.
+  static bool get canSend => isIOS;
 
   /// The PC that shows it: the Windows app.
-  static bool get canShow => isTestApp && Desktop.available;
+  static bool get canShow => Desktop.available;
 
   static const port = 47823;
   static const _stream = MethodChannel('destinova/stream');
