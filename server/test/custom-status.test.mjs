@@ -297,9 +297,12 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
   const [cool, fan] = [await person('coolcool', at), await person('fanfanfan', at)];
   await api('POST', '/api/friends', { at, token: cool.token, body: { username: fan.username } });
   await api('POST', `/api/friends/${cool.id}/accept`, { at, token: fan.token });
-  const card = async () => (await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.live;
+  // The streams' pictures (addresses on this server) are kept aside in `pictures`, checked on their own below.
+  const pictures = [];
+  const plain = live => live?.map(({ picture, ...rest }) => { pictures.push(picture); return rest; });
+  const card = async () => plain((await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.live);
   const onCard = async () => (await api('GET', `/api/users/${cool.id}`, { at, token: fan.token })).body.user.channels;
-  const inFriends = async () => (await api('GET', '/api/friends', { at, token: fan.token })).body.friends.find(f => f.id === cool.id).live;
+  const inFriends = async () => plain((await api('GET', '/api/friends', { at, token: fan.token })).body.friends.find(f => f.id === cool.id).live);
   const until = async check => { for (let i = 0; i < 100 && !await check(); i++) await new Promise(r => setTimeout(r, 20)); };
 
   // Typed as a link or a name: kept tidy. Something that isn't a channel is refused.
@@ -341,6 +344,10 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
   sites['youtube:@CoolStreamer'] = { live: true, url: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'what the fuck is this' };
   await until(async () => (await card())?.length === 2);
   assert.deepEqual((await card())[1], { on: 'youtube', channel: '@CoolStreamer', url: 'https://www.youtube.com/watch?v=abcdefghijk' });
+  // Each comes with the stream's picture there, fetched through this server.
+  const [onTwitch, onYoutube] = pictures.slice(-2).map(p => new URL(p, 'http://x').searchParams.get('u'));
+  assert.match(onTwitch, /^https:\/\/static-cdn\.jtvnw\.net\/previews-ttv\/live_user_coolstreamer-440x248\.jpg\?t=\d+$/);
+  assert.match(onYoutube, /^https:\/\/i\.ytimg\.com\/vi\/abcdefghijk\/maxresdefault_live\.jpg\?t=\d+$/);
 
   // Not live any more: gone. A site that can't be read for a moment: what was known stays; for longer: gone too.
   sites['twitch:coolstreamer'] = { live: false };

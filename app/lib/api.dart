@@ -268,7 +268,7 @@ class Listening {
 
 /// A stream outside Destinova that's live right now, on a channel someone linked: on Twitch or YouTube, with its link.
 class LiveStream {
-  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.game, this.since});
+  const LiveStream(this.on, this.url, {this.channel = '', this.title, this.game, this.since, this.picture});
 
   /// 'twitch' or 'youtube'.
   final String on;
@@ -283,6 +283,10 @@ class LiveStream {
   final String? title;
   final String? game;
   final DateTime? since;
+
+  /// The stream's picture (its thumbnail there), as a path on the server like a link card's; null when there's none
+  /// (an older server).
+  final String? picture;
 
   String get site => on == 'twitch' ? 'Twitch' : 'YouTube';
 
@@ -303,6 +307,9 @@ class LiveStream {
               title: l['title'] is String ? l['title'] as String : null,
               game: l['game'] is String ? l['game'] as String : null,
               since: l['since'] is num ? DateTime.fromMillisecondsSinceEpoch((l['since'] as num).toInt()) : null,
+              picture: l['picture'] is String && (l['picture'] as String).startsWith('/api/links/image?')
+                  ? l['picture'] as String
+                  : null,
             ),
   ];
 
@@ -313,6 +320,7 @@ class LiveStream {
     'title': ?title,
     'game': ?game,
     if (since != null) 'since': since!.millisecondsSinceEpoch,
+    'picture': ?picture,
   };
 }
 

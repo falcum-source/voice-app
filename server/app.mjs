@@ -589,8 +589,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!channels || statusOf(userId, chosen) === 'offline') return [];
     return STREAM_SITES.flatMap(on => {
       const live = channels[on] && liveState.get(`${userId}:${on}`)?.live;
-      return live ? [{ on, channel: channels[on], ...live }] : [];
+      const picture = live && links.proxied?.(livePicture(on, channels[on], live.url));
+      return live ? [{ on, channel: channels[on], ...live, ...(picture && { picture }) }] : [];
     });
+  };
+  // The stream's picture as the site shows it now (its thumbnail), to fetch through this server like a link card's.
+  // The address changes every five minutes, so the copy kept here doesn't stay on an old moment of the stream.
+  const livePicture = (on, channel, url) => {
+    const moment = Math.floor(now() / 300e3);
+    if (on === 'twitch') return `https://static-cdn.jtvnw.net/previews-ttv/live_user_${encodeURIComponent(channel.toLowerCase())}-440x248.jpg?t=${moment}`;
+    const id = /[?&]v=([A-Za-z0-9_-]{11})$/.exec(url)?.[1];
+    return id ? `https://i.ytimg.com/vi/${id}/maxresdefault_live.jpg?t=${moment}` : null;
   };
   async function checkLive(userId, on) {
     const channel = linked.get(userId)?.[on];

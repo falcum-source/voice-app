@@ -28,6 +28,7 @@ import 'dialogs.dart';
 import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
+import 'link_card.dart' show LinkPicture;
 import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
@@ -917,7 +918,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        _LiveOutside(live),
+                        _LiveOutside(live, api: state.api),
                       ]),
                       const SizedBox(height: 12),
                     ],
@@ -1581,26 +1582,34 @@ const _youtubeColor = Color(0xFFFF0033);
 /// A stream that's live on Twitch or YouTube: its title, the channel and (when the site says) for how long, with
 /// Watch, which opens it in the browser (or that site's app).
 class _LiveOutside extends StatelessWidget {
-  const _LiveOutside(this.live);
+  const _LiveOutside(this.live, {required this.api});
   final LiveStream live;
+  final Api api;
+
+  void _open() => launchUrl(Uri.parse(live.url), mode: LaunchMode.externalApplication);
 
   @override
   Widget build(BuildContext context) {
     final color = live.on == 'twitch' ? _twitchColor : _youtubeColor;
+    final icon = live.on == 'twitch' ? Icons.live_tv_rounded : Icons.smart_display_rounded;
+    final picture = live.picture;
     final under = [
       if (live.channelName.isNotEmpty) live.channelName,
       ?live.game,
       if (live.since case final since?) _forHowLong(since),
     ];
-    return Row(
+    final row = Row(
       children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(color: color.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
-          child: Icon(live.on == 'twitch' ? Icons.live_tv_rounded : Icons.smart_display_rounded, color: color, size: 24),
-        ),
-        const SizedBox(width: 12),
+        // Without the stream's picture (an older server): the site's icon in its place.
+        if (picture == null) ...[
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(color: color.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
+            child: Icon(icon, color: color, size: 24),
+          ),
+          const SizedBox(width: 12),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1624,7 +1633,7 @@ class _LiveOutside extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: 8),
           child: FilledButton.icon(
-            onPressed: () => launchUrl(Uri.parse(live.url), mode: LaunchMode.externalApplication),
+            onPressed: _open,
             icon: const Icon(Icons.open_in_new_rounded, size: 16),
             label: const Text('Watch'),
             style: FilledButton.styleFrom(
@@ -1633,6 +1642,42 @@ class _LiveOutside extends StatelessWidget {
             ),
           ),
         ),
+      ],
+    );
+    if (picture == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // The stream as it looks now; a tap opens it, like Watch. Behind it (while it loads, or if the site has
+        // none): the site's icon.
+        Semantics(
+          button: true,
+          label: 'Watch on ${live.site}',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: _open,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: color.withValues(alpha: .18),
+                        child: Icon(icon, color: color, size: 40),
+                      ),
+                      LinkPicture(api: api, path: picture),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        row,
       ],
     );
   }

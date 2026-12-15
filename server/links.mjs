@@ -424,9 +424,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   async function fetchImage(url) {
     let { res } = await safeFetch(url, 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5');
     // Not every YouTube video has the full-size thumbnail; the smaller one always exists.
-    if (res.status === 404 && /^https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/maxresdefault\.jpg$/.test(url)) {
+    // (A live stream's, `_live`, see livePicture in app.mjs: its smaller one is the same shape.)
+    if (res.status === 404 && /^https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/maxresdefault(?:\.jpg|_live\.jpg\?t=\d+)$/.test(url)) {
       await res.body?.cancel();
-      ({ res } = await safeFetch(url.replace('maxresdefault', 'hqdefault'), 'image/*'));
+      ({ res } = await safeFetch(url.replace('maxresdefault_live', 'mqdefault_live').replace('maxresdefault', 'hqdefault'), 'image/*'));
     }
     const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (!res.ok || !/^image\/(png|jpeg|jpg|gif|webp|x-icon|vnd\.microsoft\.icon)$/.test(type)) {
