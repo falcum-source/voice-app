@@ -937,6 +937,8 @@ jobs:
         run: ../.github/add-ffmpeg.ps1
       # The package's identity is the one Partner Center reserved for Destinova (Product management → Product
       # identity). Its version must go up with every upload and end in .0: 0.1.<run number>.0.
+      # --protocol-activation: destinova:// links (the site's "Open in app" on invite and friend pages) open the Store
+      # copy too, as installer.iss's registry keys do for the normal one; Windows hands the link over as the argument.
       - name: Make the Store package
         shell: pwsh
         run: |
@@ -946,6 +948,7 @@ jobs:
             --identity-name "Destinova.Destinova" --publisher "CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2" `
             --version "0.1.${{ github.run_number }}.0" --logo-path assets\icon\icon.png `
             --capabilities "internetClient,microphone,webcam" --languages en-us `
+            --protocol-activation destinova `
             --output-path build\store --output-name Destinova
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
