@@ -776,6 +776,10 @@ export function openDatabase(dataDir) {
   db.exec('CREATE TABLE IF NOT EXISTS everyone_joined (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
   // The everyone server whose levels were turned on at start (once, so its owners can still turn them off).
   db.exec('CREATE TABLE IF NOT EXISTS everyone_levels (code TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+  // Both also remember the server itself, so changing its invite link doesn't lose it (or put everyone in again).
+  for (const table of ['everyone_joined', 'everyone_levels']) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'group_id')) db.exec(`ALTER TABLE ${table} ADD COLUMN group_id TEXT`);
+  }
 
   // Stands in for people who deleted their account: their messages stay (as Discord's do), shown as from
   // "Deleted user". Nobody can sign in as it (no password), find it (the space isn't allowed in usernames) or add it.

@@ -5908,9 +5908,17 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // With autoJoinInvite (AUTO_JOIN_INVITE, an invite code or link), everyone is put in that server: new accounts as
   // they're made, and everyone already here once (the first time the server starts with that invite), without a
   // welcome message each. Whoever leaves stays out; whoever is banned from it isn't put back.
-  function joinEveryoneServer(userId, { welcome = false } = {}) {
+  // The server is found by its invite code, or, once its link has been changed, by the server remembered the last time.
+  function everyoneServer() {
     const code = autoJoinInvite && codeOf(autoJoinInvite);
-    const group = code && q.groupByCode.get(code);
+    if (!code) return null;
+    const byCode = q.groupByCode.get(code);
+    if (byCode) return byCode;
+    const last = db.prepare('SELECT group_id FROM everyone_joined WHERE group_id IS NOT NULL ORDER BY at DESC LIMIT 1').get();
+    return last ? db.prepare("SELECT * FROM groups WHERE id = ? AND kind = 'server'").get(last.group_id) ?? null : null;
+  }
+  function joinEveryoneServer(userId, { welcome = false } = {}) {
+    const group = everyoneServer();
     if (!group || userId === 'deleted' || q.banned.get(group.id, userId)) return null;
     if (!q.insertMember.run(group.id, userId, now()).changes) return null;
     if (!welcome) chat.markGroupRead(group.id, userId);
@@ -5923,22 +5931,37 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
   {
     const code = autoJoinInvite && codeOf(autoJoinInvite);
-    const group = code && q.groupByCode.get(code);
-    if (group && !db.prepare('SELECT 1 FROM everyone_joined WHERE code = ?').get(code)) {
+    const group = everyoneServer();
+    // Records from before the server was remembered: one whose code still leads to a server is that server; one whose
+    // code leads nowhere was this server before its link was changed (so its people aren't all put back in).
+    if (group) {
+      transaction(() => {
+        for (const table of ['everyone_joined', 'everyone_levels']) {
+          for (const row of db.prepare(`SELECT code FROM ${table} WHERE group_id IS NULL`).all()) {
+            const owner = q.groupByCode.get(row.code);
+            const known = db.prepare(`SELECT 1 FROM ${table} WHERE group_id = ?`).get(group.id);
+            const id = owner ? owner.id : known ? null : group.id;
+            if (id) db.prepare(`UPDATE ${table} SET group_id = ? WHERE code = ?`).run(id, row.code);
+          }
+        }
+      });
+    }
+    const done = table => db.prepare(`SELECT 1 FROM ${table} WHERE group_id = ? OR code = ?`).get(group.id, code);
+    if (group && !done('everyone_joined')) {
       transaction(() => {
         for (const { id } of db.prepare('SELECT id FROM users').all()) joinEveryoneServer(id);
-        db.prepare('INSERT INTO everyone_joined (code, at) VALUES (?, ?)').run(code, now());
+        db.prepare('INSERT OR REPLACE INTO everyone_joined (code, at, group_id) VALUES (?, ?, ?)').run(code, now(), group.id);
       });
       syncPlatformRoles(group.id);
       groupChanged(group.id);
     }
-    // Levels are on in that server: turned on once, the first time the server starts with that invite, so its owners
+  // Levels are on in that server: turned on once, the first time the server starts with that invite, so its owners
     // can still turn them off afterwards.
-    if (group && !db.prepare('SELECT 1 FROM everyone_levels WHERE code = ?').get(code)) {
+    if (group && !done('everyone_levels')) {
       transaction(() => {
         db.prepare(`INSERT INTO server_settings (group_id, levels_on) VALUES (?, 1)
           ON CONFLICT(group_id) DO UPDATE SET levels_on = 1`).run(group.id);
-        db.prepare('INSERT INTO everyone_levels (code, at) VALUES (?, ?)').run(code, now());
+        db.prepare('INSERT OR REPLACE INTO everyone_levels (code, at, group_id) VALUES (?, ?, ?)').run(code, now(), group.id);
       });
       groupChanged(group.id);
     }

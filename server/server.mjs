@@ -76,7 +76,7 @@ const app = createApp({
   scanner,
   updateNotes: readUpdateNotes,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
-  autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DN4BPG92',
+  autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DESTINOVA',
   // The accounts app reviewers sign in with (Apple's, Microsoft's, Google's), the only ones made without an email (see
   // review-account.mjs).
   reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, GOOGLE_REVIEW_ACCOUNT],

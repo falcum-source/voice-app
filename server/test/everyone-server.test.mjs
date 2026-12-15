@@ -64,3 +64,34 @@ test('levels are turned on in the invite’s server once, and stay off if its ow
   assert.equal(await levelsOn(), false);
   s.stop();
 });
+
+test('changing the server’s invite link keeps putting new people in, without putting back those who left', async () => {
+  const db = openDatabase(':memory:');
+  let s = await start(db, null);
+  const owner = await s.person('cowner');
+  const left = await s.person('cleft');
+  const group = (await s.api('POST', '/api/groups', { token: owner.token, body: { name: 'Everyone' } })).body.group;
+  s.stop();
+
+  // Recorded the old way (by code only), as servers did before the server itself was remembered.
+  s = await start(db, group.inviteCode);
+  db.prepare('UPDATE everyone_joined SET group_id = NULL').run();
+  db.prepare('UPDATE everyone_levels SET group_id = NULL').run();
+  await s.api('POST', `/api/groups/${group.id}/leave`, { token: left.token });
+  s.stop();
+
+  db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?').run('NEWLINK', group.id);
+  s = await start(db, 'https://destinovacall.com/invite/NEWLINK');
+  const members = async () => (await s.api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.members.map(m => shownName(m.user?.username ?? m.username)).sort();
+  assert.deepEqual(await members(), ['cowner']);
+  await s.person('cnew');
+  assert.deepEqual(await members(), ['cnew', 'cowner']);
+  s.stop();
+
+  // The link changed again without the setting following: the remembered server is still used.
+  db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?').run('OTHERLINK', group.id);
+  s = await start(db, 'NEWLINK');
+  await s.person('clater');
+  assert.deepEqual(await members(), ['clater', 'cnew', 'cowner']);
+  s.stop();
+});
