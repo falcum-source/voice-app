@@ -5408,6 +5408,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       next(error);
     }
   }
+  app.get('/api/admin/guess', limiter(30, 60e3, req => req.ip), route(req => {
+    ticketsKeyOk(req);
+    return { channels: chat.guessChannels() };
+  }));
   // A ticket's or reply's pictures and videos, as addresses to fetch them from with the same key (below).
   const ticketPictureLinks = value => {
     try {

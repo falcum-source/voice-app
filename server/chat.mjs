@@ -2429,6 +2429,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (found.channel.kind !== 'guess') fail(400, `#${found.channel.name} isn’t a guess-the-rank channel.`);
     return found;
   }
+  // Every guess-the-rank channel, for bringing clips in with the site's key (app.mjs): where it is, its ranks (a
+  // clip's rank is an index in them) and its server's owner.
+  gq.channels = db.prepare(`SELECT c.id, c.name, c.guess_settings, g.name AS server, u.username AS owner,
+      (SELECT COUNT(*) FROM guess_clips x WHERE x.channel_id = c.id) AS clips
+    FROM channels c JOIN groups g ON g.id = c.group_id LEFT JOIN users u ON u.id = g.owner_id WHERE c.kind = 'guess'`);
+  const guessChannels = () => gq.channels.all().map(c => ({
+    id: c.id, name: c.name, server: c.server, owner: c.owner, clips: c.clips, ranks: guessSettings(c).ranks }));
   const managesGuesses = (group, userId) => can(group, userId, 'manage_messages') || can(group, userId, 'manage_channels');
   function clipFor(req, { send = false } = {}) {
     const clip = gq.one.get(req.user.id, req.params.clipId);
@@ -2681,5 +2688,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus };
+  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus, guessChannels };
 }

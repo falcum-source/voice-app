@@ -152,6 +152,9 @@ test('guess the rank: clips brought in with the site key, as an account that can
   assert.equal((await send(videos.replace('gclips', 'gadmin2'), KEY, MP4, 'application/octet-stream')).status >= 400, true);
   assert.equal((await send(`/api/admin/guess/${general}/videos?as=gclips`, KEY, MP4, 'application/octet-stream')).status, 400);
 
+  const listed = await (await fetch(base + '/api/admin/guess', { headers: { authorization: 'Bearer ' + KEY } })).json();
+  assert.deepEqual(listed.channels.find(c => c.id === channel).ranks.slice(0, 2), ['Iron', 'Bronze']);
+  assert.equal((await fetch(base + '/api/admin/guess')).status, 401);
   const up = await send(videos, KEY, MP4, 'application/octet-stream');
   assert.equal(up.status, 200);
   const videoId = (await up.json()).video.id;

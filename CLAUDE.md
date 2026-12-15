@@ -142,6 +142,7 @@ The user relies on it and it has broken before. When changing anything near it:
   `open`; `reply` optional, short and plain). It shows as from the server's owner. Only for tickets the user OK'd.
 
 ## Clips into guess the rank (when the user asks, e.g. clips from their Discord server)
+- The channels (id, server, ranks): `curl -s https://<site>/api/admin/guess`.
 - With the same key as the tickets, as an account that can post in that channel (`as`: `name%231234`, or only the name
   while one person has it): upload `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/videos?as=<name>&width=1280&height=720'
   -H 'content-type: application/octet-stream' --data-binary @clip.mp4` (gives `video.id`), then
