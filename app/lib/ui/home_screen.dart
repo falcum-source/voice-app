@@ -2847,6 +2847,34 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
                 style: TextStyle(color: mutedText, fontSize: 12),
               ),
             ),
+          // Why someone without the chosen roles still gets in: a role given to everyone who joins, or one that
+          // can manage channels (or is admin), which always can.
+          if ([
+                for (final role in roles)
+                  if (chosen.contains(role.id) && role.auto) role.name,
+              ]
+              case final autos when autos.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '${autos.join(', ')} ${autos.length == 1 ? 'is' : 'are'} given to everyone who joins, so everyone can.',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
+          if ([
+                for (final role in roles)
+                  if (!chosen.contains(role.id) &&
+                      (role.permissions.contains('admin') || role.permissions.contains('manage_channels')))
+                    role.name,
+              ]
+              case final managers when managers.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '${managers.join(', ')} can manage channels, so ${managers.length == 1 ? 'it' : 'they'} can too.',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
         ],
       ],
     );
