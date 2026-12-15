@@ -29,10 +29,9 @@ final class ScreenSound {
   private static final int RATE = 48000;
   private volatile ScreenAudioRing active;
   private AudioRecord record;
-  private Thread thread;
 
   /** Starts recording the shared screen's sound; false where it can't (older Android, no projection, no permission). */
-  boolean start(Context context) {
+  synchronized boolean start(Context context) {
     stop();
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
     return startRecording(context);
@@ -66,49 +65,65 @@ final class ScreenSound {
         made.release();
         return false;
       }
-      record = made;
-      made.startRecording();
-      final ScreenAudioRing session = new ScreenAudioRing();
-      active = session;
-      thread = new Thread(() -> readLoop(made, session), "ScreenSound");
-      thread.setPriority(Thread.MAX_PRIORITY);
-      thread.start();
+      startReader(made);
       return true;
     } catch (Exception e) {
       Log.w(TAG, "Couldn't record the screen's sound", e);
-      stop();
       return false;
     }
   }
 
-  void stop() {
+  synchronized void startReader(AudioRecord made) {
+    record = made;
+    try {
+      made.startRecording();
+      final ScreenAudioRing session = new ScreenAudioRing();
+      active = session;
+      final Thread thread = new Thread(() -> readLoop(made, session), "ScreenSound");
+      thread.setPriority(Thread.MAX_PRIORITY);
+      thread.start();
+    } catch (RuntimeException e) {
+      // The reader never started, so it cannot release the recorder for us.
+      finish(made);
+      throw e;
+    }
+  }
+
+  synchronized void stop() {
     active = null;
     final AudioRecord r = record;
     record = null;
     if (r != null) {
       try {
-        r.stop(); // unblock read before joining the capture thread
+        r.stop(); // Ask read() to return. Only the reader can tell when it is safe to release.
       } catch (Exception ignored) {
       }
     }
-    final Thread t = thread;
-    thread = null;
-    if (t != null) {
-      try {
-        t.join(500);
-      } catch (InterruptedException ignored) {
-        Thread.currentThread().interrupt();
+  }
+
+  private void finish(AudioRecord source) {
+    synchronized (this) {
+      // A previous share can finish after the next one has started.
+      if (record == source) {
+        active = null;
+        record = null;
       }
     }
-    if (r != null) r.release();
+    source.release();
   }
 
   private void readLoop(AudioRecord source, ScreenAudioRing session) {
-    final short[] buffer = new short[RATE / 100 * 2];
-    while (active == session) {
-      final int n = source.read(buffer, 0, buffer.length);
-      if (n < 0) break;
-      if (n > 0) session.write(buffer, n);
+    try {
+      final short[] buffer = new short[RATE / 100 * 2];
+      while (active == session) {
+        final int n = source.read(buffer, 0, buffer.length);
+        if (n < 0) break;
+        if (n > 0) session.write(buffer, n);
+      }
+    } catch (IllegalStateException e) {
+      Log.w(TAG, "Screen audio capture ended", e);
+    } finally {
+      finish(source);
     }
   }
 

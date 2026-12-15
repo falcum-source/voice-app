@@ -109,6 +109,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MicChainPlugin.stop()
         mobileDisplay?.close()
         mobileDisplay = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -438,11 +439,22 @@ object CrashRecorder {
                     trace = written.substringAfter('\n')
                     traceUsed = true
                 } else if (exit.reason == ApplicationExitInfo.REASON_ANR) {
-                    trace = exit.traceInputStream?.use { String(it.readBytes(), Charsets.UTF_8) }
+                    trace = runCatching {
+                        exit.traceInputStream?.bufferedReader()?.use { reader ->
+                            val buffer = CharArray(TRACE_LIMIT)
+                            var count = 0
+                            while (count < buffer.size) {
+                                val n = reader.read(buffer, count, buffer.size - count)
+                                if (n <= 0) break
+                                count += n
+                            }
+                            if (count > 0) String(buffer, 0, count) else null
+                        }
+                    }.getOrNull()
                 } else if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // A "tombstone" (a binary record): the readable parts are the error, libraries and functions.
-                    trace = exit.traceInputStream?.use { readableParts(it.readBytes()) }
+                    // Android may have removed the trace since listing the exits. Keep the report either way.
+                    trace = runCatching { exit.traceInputStream?.use(NativeCrash::read) }.getOrNull()
                 }
                 reports.add(
                     mapOf(
@@ -452,7 +464,7 @@ object CrashRecorder {
                             exit.description,
                             "process ${exit.processName}",
                             importanceName(exit.importance),
-                            "memory ${exit.pss / 1024} MB",
+                            if (exit.pss >= 1024) "memory ${exit.pss / 1024} MB" else null,
                         ).joinToString(", "),
                         "trace" to trace?.take(TRACE_LIMIT),
                     )
@@ -487,23 +499,5 @@ object CrashRecorder {
         importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "on screen"
         importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "in the background with voice"
         else -> "in the background"
-    }
-
-    // The runs of readable text in a binary record, one per line.
-    private fun readableParts(bytes: ByteArray): String {
-        val out = StringBuilder()
-        val run = StringBuilder()
-        for (b in bytes) {
-            val c = b.toInt() and 0xff
-            if (c in 32..126) {
-                run.append(c.toChar())
-            } else {
-                if (run.length >= 4) out.append(run).append('\n')
-                run.setLength(0)
-                if (out.length > TRACE_LIMIT) break
-            }
-        }
-        if (run.length >= 4) out.append(run)
-        return out.toString()
     }
 }

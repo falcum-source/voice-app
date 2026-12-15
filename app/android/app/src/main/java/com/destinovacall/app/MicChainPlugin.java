@@ -83,6 +83,15 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     });
   }
 
+  // Dart's async hang-up may not finish before Flutter tears down WebRTC.
+  static void stop() {
+    shared.screenSound.stop();
+    if (shared.attachedTo != null) {
+      shared.attachedTo.capturePostProcessing.removeProcessor(shared);
+      shared.attachedTo = null;
+    }
+  }
+
   private static float num(Map<String, Object> map, String key, float fallback) {
     final Object v = map.get(key);
     return v instanceof Number ? ((Number) v).floatValue() : fallback;
