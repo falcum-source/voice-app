@@ -600,3 +600,112 @@ replace_once(os.path.join(lib, 'src', 'internal', 'custom_audio_transport_impl.c
              '  const size_t send_num_channels = 1;\n')
 
 print('Hardware H.264, lighter screen capture and a steady microphone added to', lib)
+
+# Separate trial DLL. Keep the usual build byte-for-byte unchanged.
+if '--radeon' in sys.argv[2:]:
+    win = os.path.join(lib, 'src', 'win')
+    shutil.copy2(os.path.join(here, 'src', 'wmf_radeon.h'), win)
+    replace_once(os.path.join(lib, 'BUILD.gn'), '      "src/win/wmf_rate_cap.h",\n',
+                 '      "src/win/wmf_rate_cap.h",\n      "src/win/wmf_radeon.h",\n')
+    for codec in ('h264', 'av1', 'h265'):
+        base = os.path.join(win, f'wmf_{codec}_encoder')
+        cc = base + '.cc'
+        replace_once(cc, '#include <wmcodecdsp.h>\n',
+                     '#include <wmcodecdsp.h>\n#include "src/win/wmf_radeon.h"\n')
+        hevc = codec == 'h265'
+        member = 'mft_name_' if hevc else 'name_'
+        field = f'  std::string {member};\n'
+        replace_once(base + '.h', field, field + '  bool amd_encoder_ = false;\n')
+        if hevc:
+            replace_once(cc, '  mft_count_ = count;\n',
+                         '  destinova::PreferAmdEncoder(activate, count);\n  mft_count_ = count;\n')
+            replace_once(cc, '  mft_name_ = "encoder";\n',
+                         '  amd_encoder_ = destinova::IsAmdEncoder(activate[pick]);\n  mft_name_ = "encoder";\n')
+            anchor = '      api->SetValue(&CODECAPI_AVLowLatencyMode, &var);\n'
+        else:
+            anchor = '  return S_OK;\n}\n\nstd::string FriendlyName'
+            replace_once(cc, anchor, '  destinova::PreferAmdEncoder(*activate, *count);\n' + anchor)
+            anchor = '  name_ = FriendlyName(activate[0]);\n'
+            replace_once(cc, anchor, anchor + '  amd_encoder_ = destinova::IsAmdEncoder(activate[0]);\n')
+            anchor = '  SetCodecBool(api.Get(), CODECAPI_AVLowLatencyMode, true);\n'
+        indent = '      ' if hevc else '  '
+        replace_once(cc, anchor, anchor +
+                     indent + 'if (amd_encoder_) {\n' +
+                     indent + '  const bool accepted = destinova::RequestRealtime(api.Get());\n' +
+                     indent + f'  {member} += accepted ? " AMD real-time" : " AMD default";\n' +
+                     indent + '}\n')
+    print('Radeon trial enabled for H.264, H.265 and AV1')
+
+    # HEVC on the Radeon trial: write directly to the sample owned by the
+    # transform. Its lifetime can extend beyond ProcessInput on async devices.
+    def section(start, end, replacement):
+        with open(h265_encoder, encoding='utf-8') as f:
+            text = f.read()
+        if text.count(start) != 1:
+            sys.exit('Expected one HEVC section starting with ' + start)
+        begin = text.index(start)
+        replace_once(h265_encoder, text[begin:text.index(end, begin)], replacement)
+
+    shutil.copy2(os.path.join(here, 'src', 'radeon_hevc.h'), win)
+    replace_once(os.path.join(lib, 'BUILD.gn'), '      "src/win/wmf_radeon.h",\n',
+                 '      "src/win/wmf_radeon.h",\n      "src/win/radeon_hevc.h",\n')
+    replace_once(h265_encoder, '#include "api/video/encoded_image.h"\n',
+                 '#include "api/video/encoded_image.h"\n#include "api/video/i420_buffer.h"\n'
+                 '#include "src/win/radeon_hevc.h"\n')
+    replace_once(os.path.join(win, 'wmf_h265_encoder.h'),
+                 '  std::vector<uint8_t> nv12_buffer_;\n', '')
+    section('  // Pre-allocate NV12', '  pending_input_requests_', '')
+    section('  int y_stride = i420_buffer->StrideY();', '  // Create MF sample', """  if (!i420_buffer || width_ <= 0 || height_ <= 0 ||
+      (width_ & 1) || (height_ & 1)) return E_INVALIDARG;
+  const uint64_t pixels = static_cast<uint64_t>(width_) * height_;
+  if (pixels > UINT32_MAX / 3 * 2) return E_INVALIDARG;
+  const DWORD nv12_size = static_cast<DWORD>(pixels * 3 / 2);
+  if (i420_buffer->width() != width_ || i420_buffer->height() != height_) {
+    auto scaled = I420Buffer::Create(width_, height_);
+    scaled->ScaleFrom(*i420_buffer);
+    i420_buffer = scaled;
+  }
+
+""")
+    section('  memcpy(buffer_data, nv12_buffer_', '  hr = buffer->SetCurrentLength', """  const int converted = libyuv::I420ToNV12(
+      i420_buffer->DataY(), i420_buffer->StrideY(),
+      i420_buffer->DataU(), i420_buffer->StrideU(),
+      i420_buffer->DataV(), i420_buffer->StrideV(),
+      buffer_data, width_, buffer_data + pixels, width_, width_, height_);
+  hr = buffer->Unlock();
+  if (FAILED(hr)) return hr;
+  if (converted != 0) return E_FAIL;
+
+""")
+    section('    // Determine frame type by scanning NALUs', '        params_state_ = 1;', """    const auto units = destinova::ScanHevc(data, data_length, vps_, sps_, pps_);
+    const bool is_keyframe = units.key;
+    const uint8_t* payload = data;
+    size_t payload_size = data_length;
+    {
+      if (is_keyframe && units.vps && units.sps && units.pps) {
+""")
+    section('            bool h_vps = false', '            if (SUCCEEDED(current->GetBlob(', '')
+    section('              keep_sets(header.data()', '            }', """              const auto sets = destinova::ScanHevc(
+                  header.data(), header.size(), vps_, sps_, pps_);
+              from_header = sets.vps || sets.sps || sets.pps;
+""")
+    # Release the transform's events and samples even on failed locks, empty
+    # output or a failed conversion. Caller-supplied samples are already owned.
+    anchor = '  hr = encoder_->ProcessOutput(0, 1, &output_data, &status);\n'
+    replace_once(h265_encoder, anchor, anchor + """  if (output_data.pEvents) output_data.pEvents->Release();
+  if (provides_samples) output_sample.Attach(output_data.pSample);
+""")
+    with open(h265_encoder, encoding='utf-8') as f:
+        text = f.read()
+    begin = text.index('  if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)', text.index(anchor))
+    end = text.index('  result_buffer->Unlock();', begin)
+    block = text[begin:end]
+    replace_once(h265_encoder, block, block.replace(
+        '    if (output_data.pEvents) output_data.pEvents->Release();\n', ''))
+    section('  if (provides_samples && output_data.pSample)', '  return S_OK;', '')
+    # Keep the asynchronous pump and the synchronous retry path intact.
+    with open(h265_encoder, encoding='utf-8') as f:
+        generated = f.read()
+    for method in ('Encode', 'EncodeAsync', 'PumpEvent', 'ProcessInput', 'ProcessOutput', 'SetRates'):
+        if generated.count('WmfH265Encoder::' + method + '(') != 1:
+            sys.exit('Missing or duplicated HEVC method: ' + method)

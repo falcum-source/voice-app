@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'The release it goes to. webrtc-win-h264 is the one the apps use (from main only). Another, e.g. webrtc-win-h264-next, is for trying changes from a branch: a test build takes it with build.yml''s "webrtc" input'
+        description: 'The release it goes to. webrtc-win-h264 is the one the apps use (from main only). webrtc-win-radeon prefers AMD. Another tag is for trying changes from a branch: a test build takes it with build.yml''s "webrtc" input'
         type: string
         default: webrtc-win-h264
       test:
@@ -53,8 +53,21 @@ jobs:
         with: { repository: webrtc-sdk/webrtc-build, ref: '${{ env.WEBRTC_BUILD_REF }}', path: webrtc-build }
       - uses: actions/checkout@v5
         with: { repository: webrtc-sdk/libwebrtc, ref: '${{ env.LIBWEBRTC_COMMIT }}', path: libwebrtc }
-      - name: Add the hardware H.264 encoder
-        run: python destinova/native/libwebrtc/apply.py libwebrtc
+      - name: Check HEVC key frames and parameter sets
+        if: env.RELEASE_TAG == 'webrtc-win-radeon'
+        shell: pwsh
+        run: |
+          g++ -std=c++17 -Wall -Werror destinova/native/libwebrtc/tests/radeon_hevc_test.cc -o check-hevc.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\check-hevc.exe
+      - name: Configure Windows hardware encoders
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -eq 'webrtc-win-radeon') {
+            python destinova/native/libwebrtc/apply.py libwebrtc --radeon
+          } else {
+            python destinova/native/libwebrtc/apply.py libwebrtc
+          }
       - name: Build
         # C:\ as webrtc-build does: the D:\ work drive is too small for a WebRTC checkout.
         working-directory: webrtc-build
@@ -70,6 +83,10 @@ jobs:
           notes="libwebrtc.dll for the Windows app: webrtc-sdk $WEBRTC_BUILD_REF plus hardware H.264 (native/libwebrtc), built from ${GITHUB_SHA::7}. Used by build.yml; not an app release."
           # "To test:" is what test apps show for this library (add-webrtc-trial.ps1); kept from the last build unless given.
           test="$TEST_NOTE"
+          if [ "$RELEASE_TAG" = webrtc-win-radeon ]; then
+            notes="Radeon trial for Windows built from ${GITHUB_SHA::7}. Prefers AMD hardware for H.264, H.265 and AV1 where supported."
+            test="${test:-Compare 1080p60 sharing on Radeon with the usual library. Check game FPS and stream FPS.}"
+          fi
           if [ -z "$test" ]; then
             test=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null | sed -n 's/^To test: //p' | head -1)
           fi
