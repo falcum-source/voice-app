@@ -192,6 +192,12 @@ export function openDatabase(dataDir) {
     db.exec("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'");
   }
   db.exec(`CREATE INDEX IF NOT EXISTS groups_by_kind ON groups(kind)`);
+  // A server's custom invite link (set by a site admin), kept beside its usual invite code: both lead to the server, so
+  // setting one doesn't break links already shared, and a new random link doesn't drop the custom one.
+  if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'custom_code')) {
+    db.exec('ALTER TABLE groups ADD COLUMN custom_code TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS groups_by_custom_code ON groups(custom_code) WHERE custom_code IS NOT NULL');
   // The status people choose for themselves: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (show as offline).
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
