@@ -33,7 +33,7 @@ the retired key again.
 ## Live API updates
 
 The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go
-straight through. Backend releases wait for both sites to have no open LiveKit rooms or active TCP relays.
+straight through. Backend releases wait for both sites to have no open LiveKit rooms or active TCP relays, for at most 30 minutes.
 Changes to `db.mjs`, npm dependencies or picture models need compatibility review. Check other migrations
 and in-memory state before publishing since two API processes can overlap briefly against one SQLite database.
 
@@ -59,7 +59,8 @@ exact release; it then goes out like any backend update, once voice is idle:
 node /usr/local/lib/destinova/rolling-live.mjs approve
 ```
 
-To put a waiting backend update out without waiting for voice to be empty (LiveKit keeps running, so calls carry
+A backend update waits for empty voice at most 30 minutes from when the updater first saw it, then goes anyway.
+To put a waiting backend update out at once (LiveKit keeps running, so calls carry
 on; apps may reconnect for a moment). Run it under the same lock as the timer:
 
 ```sh

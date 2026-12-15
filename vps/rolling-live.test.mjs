@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile } from './rolling-live.mjs';
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, voiceWaitOver, VOICE_WAIT_MS } from './rolling-live.mjs';
 
 test('retry limited to the tested releases and original primary', () => {
   const old = '58196939b331f92a1a821231095de7a543327565';
@@ -52,6 +52,11 @@ test('a review release goes out only once that exact revision is approved', () =
   assert.ok(reviewCleared('review', rev, approved));
   assert.ok(!reviewCleared('review', other, approved));
   assert.ok(!reviewCleared('review', '../x', () => true));
+});
+test('busy voice holds an update back for a limited time only', () => {
+  assert.ok(!voiceWaitOver(1000, 1000 + VOICE_WAIT_MS - 1));
+  assert.ok(voiceWaitOver(1000, 1000 + VOICE_WAIT_MS));
+  assert.ok(!voiceWaitOver(NaN, Date.now()));
 });
 test('standby binds only on loopback, refuses an unknown startup contract', () => {
   const source = readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8');

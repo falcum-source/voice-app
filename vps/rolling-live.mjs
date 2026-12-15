@@ -200,8 +200,17 @@ export async function switchBackend(ops) {
 
 // `now`: the owner chose not to wait for voice to be empty. LiveKit itself isn't restarted, so calls carry on;
 // apps may reconnect to the API and voice signalling for a moment when the proxy is refreshed.
+// Without it, a release waits for empty voice at most VOICE_WAIT_MS from when this updater first saw it, then goes
+// anyway, so a busy server can still be updated.
 let skipVoiceWait = false;
 const voiceReady = () => skipVoiceWait || voiceIdle();
+export const VOICE_WAIT_MS = 30 * 60e3;
+export const voiceWaitOver = (firstSeen, now) => Number.isFinite(firstSeen) && now - firstSeen >= VOICE_WAIT_MS;
+function waitedLongEnough(to) {
+  const file = journal + '/waiting-' + to;
+  if (!existsSync(file)) { mkdirSync(journal, { recursive:true, mode:0o755 }); atomic(file, String(Date.now()) + '\n'); }
+  return voiceWaitOver(Number(read(file).trim()), Date.now());
+}
 async function rollout(from, to) {
   const id = to.slice(0,12);
   const before = pid(service);
@@ -369,7 +378,12 @@ async function update(retry = false) {
     log('active ' + to.slice(0,12) + ', static update');
   }
   else {
-    check(voiceReady(), 'voice active or idle status unknown, deferring backend update (to go now anyway: node ' + installed + ' now)');
+    if (!voiceReady()) {
+      check(waitedLongEnough(to), 'voice active or idle status unknown, deferring backend update (goes anyway '
+        + VOICE_WAIT_MS / 60e3 + ' min after it was first seen; to go now: node ' + installed + ' now)');
+      log('voice still busy after ' + VOICE_WAIT_MS / 60e3 + ' min, updating anyway (calls carry on)');
+      skipVoiceWait = true;
+    }
     try { await rollout(from,to); }
     catch (error) {
       atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
@@ -377,6 +391,7 @@ async function update(retry = false) {
     }
   }
   if (retry) rmSync(journal+'/failed-'+to, {force:true});
+  rmSync(journal+'/waiting-'+to, {force:true});
 }
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
