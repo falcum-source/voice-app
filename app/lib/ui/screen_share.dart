@@ -23,6 +23,7 @@ import '../track_volume.dart' show maxStreamVolume;
 import '../visible_timer.dart';
 import '../voice.dart';
 import '../voice_library.dart';
+import 'pc_pip.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
 import 'stream_stats.dart';
@@ -1695,6 +1696,12 @@ class _CallDockState extends State<CallDock> {
   );
 
   // One of the bar's own buttons (Close, full screen): round like the call's, the same on the right and at the bottom.
+  // The small window above everything: this full view closes, so the app is as it was when you come back.
+  void _pictureInPicture() {
+    (widget.onClose ?? () => Navigator.maybePop(context))();
+    unawaited(PcPip.enter());
+  }
+
   Widget _barButton(IconData icon, String label, VoidCallback onTap) => Tooltip(
     message: label,
     child: Material(
@@ -1905,6 +1912,10 @@ class _CallDockState extends State<CallDock> {
                 const SizedBox(height: 10),
                 _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
               ],
+              if (PcPip.available) ...[
+                const SizedBox(height: 10),
+                _barButton(Icons.picture_in_picture_alt_rounded, 'Picture in picture', _pictureInPicture),
+              ],
               const SizedBox(height: 10),
               _who(vertical: true),
               if (stream != null) ...[
@@ -1963,6 +1974,10 @@ class _CallDockState extends State<CallDock> {
                   const SizedBox(width: 16),
                   _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
                 ],
+                if (PcPip.available) ...[
+                  const SizedBox(width: 16),
+                  _barButton(Icons.picture_in_picture_alt_rounded, 'Picture in picture', _pictureInPicture),
+                ],
               ],
             );
           },
@@ -2000,6 +2015,10 @@ class _CallDockState extends State<CallDock> {
                   if (widget.onFullScreen != null) ...[
                     const SizedBox(width: 12),
                     _barButton(Icons.fullscreen_rounded, 'Full screen', widget.onFullScreen!),
+                  ],
+                  if (PcPip.available) ...[
+                    const SizedBox(width: 12),
+                    _barButton(Icons.picture_in_picture_alt_rounded, 'Picture in picture', _pictureInPicture),
                   ],
                 ],
               ),

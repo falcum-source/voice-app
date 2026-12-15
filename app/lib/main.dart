@@ -26,6 +26,7 @@ import 'updater.dart';
 import 'voice_library.dart';
 import 'web_address.dart';
 import 'webrtc_library.dart';
+import 'ui/pc_pip.dart';
 import 'ui/alone_popup.dart';
 import 'ui/app_logo.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
@@ -421,7 +422,7 @@ class DestinovaApp extends StatelessWidget {
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
         builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
-            ? WindowFrame(child: _withCalls(child!))
+            ? PcPipHost(state, child: WindowFrame(child: _withCalls(child!)))
             : ListenableBuilder(
                 listenable: state,
                 builder: (context, _) => OverlayHost(child: Column(

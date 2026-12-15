@@ -1,6 +1,8 @@
 // The stream you watch, small and floating, while you look around elsewhere (other channels, chats, settings). Drag
 // it anywhere; tap it to go back to the call; × stops watching. On a computer its top left corner resizes it (keeping
 // the stream's shape; double-click the corner for the usual size), and the size is remembered.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:livekit_client/livekit_client.dart' show AdaptiveStreamPixelDensity, VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
 import '../state.dart';
+import 'pc_pip.dart';
 import 'snowfall.dart' show SnowShield;
 import 'screen_share.dart' show LiveBadge, screensOnView;
 import '../audio_mode.dart' show isPhone;
@@ -54,13 +57,13 @@ class _MiniPlayerState extends State<MiniPlayer> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.state.voice, screensOnView]),
+    listenable: Listenable.merge([widget.state.voice, screensOnView, PcPip.on]),
     builder: (context, _) {
       final voice = widget.state.voice;
       final watched = voice.connected && screensOnView.value == 0
           ? voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList()
           : const <Never>[];
-      if (watched.isEmpty) return const SizedBox.shrink();
+      if (watched.isEmpty || PcPip.on.value) return const SizedBox.shrink();
       final index = isPhone
           ? watched.indexWhere((s) => s.id == voice.preferredScreen)
           : _shown % watched.length;
@@ -233,6 +236,12 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                         setState(() => _shown = (watched.indexOf(screen) + 1) % watched.length);
                                         voice.preferScreen(watched[_shown].id);
                                       },
+                                    ),
+                                  if (PcPip.available)
+                                    _Button(
+                                      Icons.picture_in_picture_alt_rounded,
+                                      'Picture in picture (stays above other windows)',
+                                      () => unawaited(PcPip.enter()),
                                     ),
                                   _Button(Icons.open_in_full_rounded, 'Back to the call', widget.onOpen),
                                   _Button(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),
