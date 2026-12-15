@@ -2802,119 +2802,236 @@ class _ChannelAccessDialogState extends State<_ChannelAccessDialog> {
   late Set<String>? see = widget.channel.viewRoles?.toSet();
   late Set<String>? send = widget.channel.sendRoles?.toSet();
 
-  Widget _part(String title, String everyone, Set<String>? chosen, void Function(Set<String>?) change) {
+  /// Roles that always see and write here: admin, or allowed to manage channels.
+  bool _manages(Role role) => role.permissions.contains('admin') || role.permissions.contains('manage_channels');
+
+  /// One of the two choices of a part (everyone, or only some roles), as a big row you tap.
+  Widget _choice(IconData icon, String title, String detail, bool selected, VoidCallback onTap) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected ? accent.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.04),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: selected ? accent : lineColor, width: selected ? 1.5 : 1),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Icon(icon, color: selected ? accent : mutedText),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                      const SizedBox(height: 2),
+                      Text(detail, style: const TextStyle(color: mutedText, fontSize: 12.5)),
+                    ],
+                  ),
+                ),
+                Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                    color: selected ? accent : mutedText),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// A role you can tick, with what's special about it underneath.
+  Widget _roleRow(Role role, Set<String> chosen, void Function(Set<String>?) change, {required bool seeing}) {
+    final manager = _manages(role);
+    final blind = !seeing && see != null && !see!.contains(role.id) && !manager;
+    final ticked = manager || chosen.contains(role.id);
+    final String? note = manager
+        ? 'Always can: it can manage channels'
+        : blind
+        ? 'Can’t see this channel, so can’t write in it'
+        : (seeing && ticked && role.auto)
+        ? 'Given to everyone who joins, so everyone will see it'
+        : null;
+    final warn = seeing && ticked && role.auto && !manager;
+    return CheckboxListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      controlAffinity: ListTileControlAffinity.leading,
+      value: ticked,
+      onChanged: manager || blind ? null : (on) => change({...chosen.where((id) => id != role.id), if (on == true) role.id}),
+      title: Row(
+        children: [
+          CircleAvatar(backgroundColor: roleColor(role.color), radius: 6),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              role.name,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, color: blind ? mutedText : null),
+            ),
+          ),
+        ],
+      ),
+      subtitle: note == null
+          ? null
+          : Text(note, style: TextStyle(fontSize: 12, color: warn ? Colors.orangeAccent : mutedText)),
+    );
+  }
+
+  Widget _part({
+    required IconData icon,
+    required String title,
+    required String everyone,
+    required String everyoneDetail,
+    required String someDetail,
+    required Set<String>? chosen,
+    required void Function(Set<String>?) change,
+    required bool seeing,
+  }) {
     final roles = widget.group.roles;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-        const SizedBox(height: 6),
-        SegmentedButton<bool>(
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(value: false, label: Text(everyone)),
-            const ButtonSegment(value: true, label: Text('Only some roles')),
+        Row(
+          children: [
+            Icon(icon, size: 20),
+            const SizedBox(width: 8),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           ],
-          selected: {chosen != null},
-          onSelectionChanged: (v) => change(v.first ? (chosen ?? <String>{}) : null),
         ),
+        const SizedBox(height: 10),
+        _choice(Icons.public, everyone, everyoneDetail, chosen == null, () => change(null)),
+        _choice(Icons.lock_outline, 'Only some roles', someDetail, chosen != null, () => change(chosen ?? <String>{})),
         if (chosen != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 4),
           if (roles.isEmpty)
             const Text(
               'This server has no roles yet. Make them in Server settings → Roles.',
               style: TextStyle(color: mutedText),
             )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final role in roles)
-                  FilterChip(
-                    label: Text(role.name),
-                    avatar: CircleAvatar(backgroundColor: roleColor(role.color), radius: 6),
-                    selected: chosen.contains(role.id),
-                    onSelected: (on) => change({...chosen.where((id) => id != role.id), if (on) role.id}),
-                  ),
-              ],
-            ),
-          if (roles.isNotEmpty && chosen.isEmpty)
+          else ...[
             const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text(
-                'No role chosen: only the people below can.',
-                style: TextStyle(color: mutedText, fontSize: 12),
-              ),
+              padding: EdgeInsets.only(left: 4, bottom: 2),
+              child: Text('Tick the roles that can:', style: TextStyle(color: mutedText, fontSize: 13)),
             ),
-          // Why someone without the chosen roles still gets in: a role given to everyone who joins, or one that
-          // can manage channels (or is admin), which always can.
-          if ([
-                for (final role in roles)
-                  if (chosen.contains(role.id) && role.auto) role.name,
-              ]
-              case final autos when autos.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                '${autos.join(', ')} ${autos.length == 1 ? 'is' : 'are'} given to everyone who joins, so everyone can.',
-                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+            for (final role in roles) _roleRow(role, chosen, change, seeing: seeing),
+            if (chosen.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(left: 4, top: 4),
+                child: Text(
+                  'No role ticked: only the owner, admins and people who can manage channels can.',
+                  style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                ),
               ),
-            ),
-          if ([
-                for (final role in roles)
-                  if (!chosen.contains(role.id) &&
-                      (role.permissions.contains('admin') || role.permissions.contains('manage_channels')))
-                    role.name,
-              ]
-              case final managers when managers.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                '${managers.join(', ')} can manage channels, so ${managers.length == 1 ? 'it' : 'they'} can too.',
-                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
-              ),
-            ),
+          ],
         ],
       ],
     );
   }
 
+  String _names(Set<String>? ids) {
+    if (ids == null) return 'everyone';
+    final names = [
+      for (final role in widget.group.roles)
+        if (ids.contains(role.id) && !_manages(role)) role.name,
+    ];
+    final managers = [
+      for (final role in widget.group.roles)
+        if (_manages(role)) role.name,
+    ];
+    final always = managers.isEmpty
+        ? ''
+        : ' (and ${managers.join(', ')}: ${managers.length == 1 ? 'it manages' : 'they manage'} channels)';
+    return (names.isEmpty ? 'only the owner and admins' : names.join(', ')) + always;
+  }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text('#${widget.channel.name}'),
-    content: SizedBox(
-      width: 460,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _part('Who can see this channel', 'Everyone', see, (v) => setState(() => see = v)),
-            const SizedBox(height: 20),
-            _part('Who can send messages', 'Everyone who sees it', send, (v) => setState(() => send = v)),
-            const SizedBox(height: 16),
-            if (categoryIn(widget.group, widget.channel.categoryId) case final inside? when inside.viewRoles != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  'It’s in ${inside.name}, which is private: only people who can see that category see it.',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
+  Widget build(BuildContext context) {
+    final category = categoryIn(widget.group, widget.channel.categoryId);
+    return AlertDialog(
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('#${widget.channel.name}'),
+          const SizedBox(height: 4),
+          const Text('Who can see and write here', style: TextStyle(color: mutedText, fontSize: 14)),
+        ],
+      ),
+      content: SizedBox(
+        width: 500,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _part(
+                icon: Icons.visibility_outlined,
+                title: 'Who can see this channel',
+                everyone: 'Everyone in the server',
+                everyoneDetail: 'Anyone who joins can see it and read its messages.',
+                someDetail: 'Hidden from everyone else: they won’t see it in the list.',
+                chosen: see,
+                change: (v) => setState(() => see = v),
+                seeing: true,
+              ),
+              const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Divider(height: 1)),
+              _part(
+                icon: Icons.edit_outlined,
+                title: 'Who can send messages',
+                everyone: 'Everyone who can see it',
+                everyoneDetail: 'Anyone who sees the channel can write in it.',
+                someDetail: 'Others can read it but can’t write.',
+                chosen: send,
+                change: (v) => setState(() => send = v),
+                seeing: false,
+              ),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: lineColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('In short', style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Text('Sees it: ${_names(see)}'),
+                    const SizedBox(height: 2),
+                    Text('Writes in it: ${send == null ? (see == null ? 'everyone' : 'everyone who sees it') : _names(send)}'),
+                    if (category?.viewRoles != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'It’s in ${category!.name}, which is private: only people who can see that category see it.',
+                        style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    const Text(
+                      'The owner, admins and people who can manage channels can always see and write here.',
+                      style: TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                  ],
                 ),
               ),
-            const Text(
-              'The server’s owner, admins and people who can manage channels can always see and write here.',
-              style: TextStyle(color: mutedText, fontSize: 12),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: () => Navigator.pop(context, (see?.toList(), send?.toList())), child: const Text('Save')),
-    ],
-  );
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, (see?.toList(), send?.toList())), child: const Text('Save')),
+      ],
+    );
+  }
 }
 
 /// Someone being dragged from one voice room to another (on a PC, by people who can move them).
