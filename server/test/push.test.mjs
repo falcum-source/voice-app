@@ -18,8 +18,9 @@ const fakeApns = {
 };
 
 let server, base;
+const db = openDatabase(':memory:');
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, apns: fakeApns }).listen(0);
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, apns: fakeApns }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -241,18 +242,33 @@ test('encrypted messages go along scrambled, for the iPhone to open itself', asy
   // The server can't read it: "New message", with the scrambled words and Ben's copy of the key for his iPhone.
   sent.length = 0;
   const cipher = b64(60);
-  await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher, enc: 1 } });
+  await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher, enc: 1, previewCipher: b64(40) } });
   await settle();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].payload.aps.alert.body, 'New message');
   assert.equal(sent[0].payload.aps['mutable-content'], 1);
   assert.deepEqual(sent[0].payload.e, { c: dm.id, v: 1, m: cipher, k: lockedFor(ben.id) });
 
-  // Too long for a push: just "New message".
+  // The actual payload still fits even beyond the old 3000 character cutoff.
   sent.length = 0;
   await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ana.token, body: { cipher: b64(2400), enc: 1 } });
   await settle();
-  assert.equal(sent[0].payload.e, undefined);
+  assert.equal(sent[0].payload.e.m, b64(2400));
+  assert.ok(Buffer.byteLength(JSON.stringify(sent[0].payload)) <= 4096);
+
+  for (const previewCipher of [b64(1200), undefined, 'invalid']) {
+    sent.length = 0;
+    const result = await api('POST', `/api/channels/${dm.channelId}/messages`,
+      { token: ana.token, body: { cipher: b64(6000), enc: 1, previewCipher } });
+    assert.equal(result.status, 200);
+    await settle();
+    const payload = sent[0].payload;
+    assert.equal(payload.aps.alert.body, 'New message');
+    assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 4096);
+    if (previewCipher === b64(1200)) {
+      assert.deepEqual(payload.e, { c: dm.id, v: 1, m: previewCipher, k: lockedFor(ben.id) });
+    } else assert.equal(payload.e, undefined);
+  }
 
   // Unencrypted words are in the push as they are.
   sent.length = 0;
@@ -385,4 +401,16 @@ test('one mention reaches both devices, excludes similar handles and current non
   await say(owner, group.channels[0].id, '@PUSH_one. @push_one @pushout');
   await settle();
   assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(41), tokenFor(42)]);
+});
+
+test('expired sign-ins stop receiving notifications before the next login cleanup', async () => {
+  const [a, b] = [await person('notifyfrom'), await person('notifyexpired')];
+  await befriend(a, b);
+  await api('POST', '/api/me/push', { token: b.token, body: { token: tokenFor(73) } });
+  const dm = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.id] } })).body.dm;
+  db.prepare('UPDATE sessions SET used_at = 0 WHERE user_id = ?').run(b.id);
+  sent.length = 0;
+  assert.equal((await say(a, dm.channelId, 'After expiry')).status, 200);
+  await settle();
+  assert.equal(sent.length, 0);
 });

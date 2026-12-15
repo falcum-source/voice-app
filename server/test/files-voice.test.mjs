@@ -54,7 +54,7 @@ test('recordings are told apart by their first bytes', () => {
   assert.equal(audioType(Buffer.from('just some words here')), undefined);
 });
 
-test('files: any kind, kept with their name and type, only ever downloaded', async () => {
+test('files: documents are kept with their name and type, only ever downloaded', async () => {
   const ana = await person('fileana');
   const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Docs' } })).body.group;
   const general = group.channels[0].id;
@@ -62,6 +62,9 @@ test('files: any kind, kept with their name and type, only ever downloaded', asy
 
   assert.equal((await upload(ana, path, Buffer.alloc(0))).status, 400);
   const bytes = Buffer.concat([Buffer.from('%PDF-1.7\n'), randomBytes(3000)]);
+  assert.equal((await upload(ana, path.replace('.pdf', '.EXE'), bytes)).status, 400);
+  assert.equal((await upload(ana, path, Buffer.from('MZ'))).status, 400);
+  assert.equal((await upload(ana, path, Buffer.alloc(25 * 1024 * 1024 + 1))).status, 413);
   const uploaded = await upload(ana, path, bytes);
   assert.equal(uploaded.status, 200);
   const { file } = await uploaded.json();

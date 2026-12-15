@@ -4,6 +4,8 @@ Voice chat for gamers that **doesn't silence your game**. Join a voice room with
 game's own sound keeps playing at full volume, which is what Parallel used to do. It runs on Android, iPhone,
 Windows and in any browser, and they can all talk to each other.
 
+See [Security and rollout](SECURITY.md) for two-factor sign-in, store review credentials, backups and iPhone preview checks.
+
 ## How it works
 
 | Part | Folder | What it does |

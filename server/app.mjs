@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
+import { authenticators } from './security.mjs';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
@@ -55,7 +56,6 @@ export const NAME_FONTS = ['bangers', 'bebas', 'caveat', 'cinzel', 'comfortaa', 
 const CODE_MINUTES = 15;
 const CODE_ATTEMPTS = 5;
 const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
-const codeMatches = (code, hash) => timingSafeEqual(Buffer.from(hashToken(String(code ?? '').replace(/\D/g, ''))), Buffer.from(hash));
 
 class ApiError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -150,9 +150,17 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
-  const reviewAccounts = [reviewAccount].flat().filter(Boolean);
+  const stores = [reviewAccount].flat().filter(Boolean);
+  const reviewAccounts = stores.filter(a => a.password);
+  // The runtime supplies a persistent key. Isolated in-memory tests use a random key.
+  const factors = authenticators({ db, key: securityKey, fail, alert: securityAlert });
+  const codeHash = (email, purpose, code) => createHmac('sha256', securityKey)
+    .update(JSON.stringify([purpose, email, code])).digest('hex');
+  const codeMatches = (email, purpose, code, hash) => typeof code === 'string' && /^[0-9 ]{6,12}$/.test(code)
+    && timingSafeEqual(Buffer.from(codeHash(email, purpose, code.replaceAll(' ', ''))), Buffer.from(hash));
   const app = express();
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -164,7 +172,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       'x-frame-options': 'SAMEORIGIN',
       'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
     });
-    if (/^\/api(?:\/|$)/i.test(req.path)) res.set('cache-control', 'no-store');
+    if (/^\/api(?:\/|$)/i.test(req.path)) res.set({
+      'cache-control': 'no-store',
+      'x-frame-options': 'DENY',
+      'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    });
     // Over https (always, on the real sites): browsers keep to https from then on.
     if (req.secure) res.set('strict-transport-security', 'max-age=31536000');
     next();
@@ -201,8 +213,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (key === 'toString' || key === 'valueOf') delete value[key]; else withoutOdd(value[key], depth + 1);
     }
   };
+  app.use('/api/admin', limiter(240 * loose, 60e3));
   app.use(express.json({ limit: '32kb' }));
   app.use((req, _res, next) => {
+    if (Array.isArray(req.body)) return next(new ApiError(400, 'Send a JSON object.'));
     try { withoutOdd(req.body); } catch (error) { return next(error); }
     next();
   });
@@ -950,6 +964,10 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const suspended = moderation.suspension(user);
     if (suspended) return next(new ApiError(401, suspended));
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
+    if (requireAdminFactor && moderation.isAdmin(user) && !factors.enabled(user.id)
+        && !/^\/api\/(?:me(?:\/(?:2fa(?:\/(?:start|confirm))?|keys|chat-keys))?|logout)\/?$/i.test(req.path)) {
+      return next(new ApiError(403, 'Set up two-factor sign-in in Your account to continue as an admin.'));
+    }
     req.user = user;
     req.tokenHash = tokenHash;
     const over = overBudget(req, res);
@@ -959,7 +977,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     next();
   }
 
-  pieces.routes(app, { auth, route, fail });
+  pieces.routes(app, { auth, route, fail, limiter });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
   const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
   push.routes(app, { auth, route, limiter });
@@ -1672,6 +1690,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Accounts ----------
   const signLimit = limiter(attemptsPerMinute, 60e3);
+  const factorLimit = limiter(8, 5 * 60e3, req => req.user.id);
   // Looking up what an invite or friend link leads to (each card in a chat asks once).
   const lookupLimit = limiter(120, 60e3, req => req.user.id);
 
@@ -1707,12 +1726,14 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // to mobile data, IPv6 to IPv4) between asking and typing the code.
   const signupFrom = new Map();
   const validEmail = value => {
+    if (typeof value !== 'string') fail(400, 'Enter a valid email address.');
     const email = text(value, { min: 3, max: 254, name: 'Email' }).toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email address.');
+    if (!/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(email) || /@(review\.invalid|guest\.test)$/.test(email)) fail(400, 'Enter a valid email address.');
     return email;
   };
   // A name: what people see (2–24 letters, numbers, dots and underscores; the same name can belong to several people).
   const validName = value => {
+    if (typeof value !== 'string') fail(400, 'Enter a valid name.');
     const name = text(value, { min: 2, max: 24, name: 'Name' });
     if (!/^[A-Za-z0-9_.]+$/.test(name)) fail(400, 'Names can use letters, numbers, dots and underscores.');
     return name;
@@ -1722,7 +1743,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     handleFor(db, name, keepTag, selfId) ?? fail(409, 'Too many people have that name. Try another one.');
   const likeName = name => name.replace(/[\\%_]/g, '\\$&') + '#____';
   const validPassword = value => {
-    const password = String(value ?? '');
+    const password = typeof value === 'string' ? value : '';
     if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
     return password;
   };
@@ -1748,7 +1769,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     }
     if (!mayMail('signup')) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
     const code = newCode();
-    q.putPending.run(email, username, await hashPassword(password), hashToken(code), now() + CODE_MINUTES * 60e3, termsAt);
+    q.putPending.run(email, username, await hashPassword(password), codeHash(email, 'signup', code), now() + CODE_MINUTES * 60e3, termsAt);
     for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
     const before = signupFrom.get(email);
     const from = addressKey(req.ip);
@@ -1762,20 +1783,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t try to sign up, you can ignore this email.`,
       }));
     } catch (error) {
-      console.error('Sign-up email failed:', error.message);
+      console.error('Sign-up email failed:', error.code);
       fail(502, 'We couldn’t send the email. Check the address and try again.');
     }
     return { verify: true, email };
   }));
 
   app.post('/api/signup/verify', signLimit, signupGuessLimit, route(async req => {
-    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const email = validEmail(req.body.email);
     const pending = q.pending.get(email);
     const from = signupFrom.get(email);
     if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS || (from?.mixed && from.from !== addressKey(req.ip))) {
       fail(400, 'That code has expired. Go back and send a new one.');
     }
-    if (!codeMatches(req.body.code, pending.code_hash)) {
+    if (!codeMatches(email, 'signup', req.body.code, pending.code_hash)) {
       q.pendingTry.run(email);
       fail(400, 'That code isn’t right.');
     }
@@ -1799,26 +1820,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     // (Over what the server sends in an hour: the same answer, no email, and the code they may have stays good.)
     if (user && mayMail('reset')) {
       const code = newCode();
-      q.putReset.run(user.id, hashToken(code), now() + CODE_MINUTES * 60e3);
+      q.putReset.run(user.id, codeHash(email, 'reset', code), now() + CODE_MINUTES * 60e3);
       // SMTP latency should not reveal whether the address has an account.
       void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
-      })).catch(error => console.error('Reset email failed:', error.message));
+      })).catch(error => console.error('Reset email failed:', error.code));
     }
     return { sent: true };
   }));
 
   app.post('/api/password/reset', signLimit, resetGuessLimit, route(async req => {
-    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const email = validEmail(req.body.email);
     const user = email && q.userByEmail.get(email);
     const reset = user && q.reset.get(user.id);
     if (!reset || reset.expires_at < now() || reset.attempts >= CODE_ATTEMPTS) fail(400, 'That code has expired. Ask for a new one.');
-    if (!codeMatches(req.body.code, reset.code_hash)) {
+    if (!codeMatches(email, 'reset', req.body.code, reset.code_hash)) {
       q.resetTry.run(user.id);
       fail(400, 'That code isn’t right.');
     }
     const password = validPassword(req.body.password);
+    if (factors.enabled(user.id) && !req.body.factor) fail(428, 'Enter your authenticator code or recovery code.');
     const hashed = await hashPassword(password);
     transaction(() => {
       // Hashing yielded to other requests. Only consume the original, still-valid code once.
@@ -1827,6 +1849,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
           current.expires_at < now() || current.attempts >= CODE_ATTEMPTS) {
         fail(400, 'That code has expired. Ask for a new one.');
       }
+      factors.verify(user.id, req.body.factor);
       q.setPassword.run(hashed, user.id);
       q.dropReset.run(user.id);
       // The encryption key was locked with the old password, so it can't be opened anymore: the app makes a new one,
@@ -1835,6 +1858,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       outbound.recover(user.id);
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
+    securityAlert('password_reset', user.id);
     return { token: startSession(user.id), user: publicUser(user) };
   }));
 
@@ -1842,19 +1866,21 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // account without making one here. The live site checks the name and password; if they're right, the same account
   // (name, email and password) is made here. Nobody else's account comes over, and nothing else does: servers,
   // friends and messages stay separate.
-  async function accountFromLive(login, password) {
+  async function accountFromLive(login, password, factor) {
     let answer;
     try {
       const source = new URL(accountsFrom);
       if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
           ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password, factor }),
         signal: AbortSignal.timeout(8000),
       });
+      if (response.status === 428) fail(428, 'Enter your live account’s authenticator code.');
       if (!response.ok) return null;
       answer = await response.json();
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
       return null;
     }
     // The sign-in the live site just made isn't needed.
@@ -1867,6 +1893,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (!adminEmails.includes(email.toLowerCase())) {
       fail(403, 'Only the admin’s live account works on this test site. Make a new account here instead.');
     }
+    const hashed = await hashPassword(password);
     if (q.userByEmail.get(email.toLowerCase())) {
       fail(409, 'This test site already has an account with that email. Sign in with that one.');
     }
@@ -1874,7 +1901,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const [name, tag] = [shownName(username), /#(\d{4})$/.exec(username)?.[1] ?? null];
     if (!/^[A-Za-z0-9_.]{2,24}$/.test(name)) return null;
     const id = randomUUID();
-    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), await hashPassword(password), now(), now());
+    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), hashed, now(), now());
     return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
   }
 
@@ -1897,8 +1924,11 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // able to keep you from signing in.
   const loginLimitAll = limiter(Math.round(300 * Math.max(1, attemptsPerMinute / 10)), 600e3, loginKey);
   app.post('/api/login', signLimit, loginLimit, loginLimitAll, route(async req => {
-    const login = String(req.body.login ?? '').trim();
-    const password = String(req.body.password ?? '');
+    const { password, factor } = req.body;
+    const login = typeof req.body.login === 'string' ? req.body.login.trim() : '';
+    if (!login || login.length > 254 || typeof password !== 'string' || !password || password.length > 200) {
+      fail(401, 'Wrong email/username or password.');
+    }
     let user = login && q.userByLogin.get(login.toLowerCase(), login);
     // Only the name (without #tag) works too, while only one person has it.
     if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(login)) {
@@ -1906,7 +1936,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (named.length === 1) user = named[0];
       else if (named.length > 1) fail(401, `More than one person is called ${login}. Sign in with your email, or your name with its # number (like ${login}#1234).`);
     }
-    if (!user && login && password && accountsFrom) user = await accountFromLive(login, password);
+    if (!user && accountsFrom) user = await accountFromLive(login, password, factor);
     // The same work whether or not there is such an account, so the time it takes doesn't say which.
     if (!user) await checkPassword(password, await noAccountPassword);
     const ok = user && await checkPassword(password, user.password);
@@ -1916,12 +1946,49 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     user = current;
     const suspended = moderation.suspension(user);
     if (suspended) fail(403, suspended);
-    transaction(() => outbound.recover(user.id));
+    transaction(() => {
+      factors.verify(user.id, factor);
+      outbound.recover(user.id);
+    });
     q.deleteOldSessions.run(sessionCutoff());
     // At most 50 sign-ins an account: the ones longest unused go (nobody has that many devices; a script might).
     q.trimSessions.run(user.id, user.id);
-    if (reviewAccounts.some(a => user.username.toLowerCase() === a.username.toLowerCase())) noteReviewLogin(req);
+    if (reviewAccounts.some(a => user.email === a.email)) noteReviewLogin(req);
     return { token: startSession(user.id), user: publicUser(user) };
+  }));
+
+  const clearOtherSessions = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?');
+  async function reauthenticate(req) {
+    const id = req.user.id;
+    const stored = q.passwordOf.get(id)?.password;
+    if (!stored || typeof req.body.password !== 'string' || req.body.password.length > 200
+        || !await checkPassword(req.body.password, stored) || q.passwordOf.get(id)?.password !== stored
+        || q.session.get(req.tokenHash, sessionCutoff())?.user_id !== id) fail(403, 'Check your password and try again.');
+  }
+  app.get('/api/me/2fa', auth, route(req => ({ enabled: factors.enabled(req.user.id) })));
+  app.post('/api/me/2fa/start', auth, signLimit, factorLimit, route(async req => {
+    if (/@(review\.invalid|guest\.test)$/i.test(req.user.email)) fail(403, 'Use a personal account for two-factor sign-in.');
+    await reauthenticate(req);
+    return factors.begin(req.user.id, req.tokenHash);
+  }));
+  app.post('/api/me/2fa/confirm', auth, signLimit, factorLimit, route(req => {
+    transaction(() => {
+      factors.confirm(req.user.id, req.tokenHash, req.body.factor);
+      clearOtherSessions.run(req.user.id, req.tokenHash);
+    });
+    securityAlert('factor_enabled', req.user.id);
+    return { enabled: true };
+  }));
+  app.post('/api/me/2fa/disable', auth, signLimit, factorLimit, route(async req => {
+    await reauthenticate(req);
+    transaction(() => {
+      if (!factors.enabled(req.user.id)) fail(409, 'Two-factor sign-in is already off.');
+      factors.verify(req.user.id, req.body.factor, req.tokenHash);
+      factors.disable(req.user.id);
+      clearOtherSessions.run(req.user.id, req.tokenHash);
+    });
+    securityAlert('factor_disabled', req.user.id);
+    return { enabled: false };
   }));
 
   // Join as a guest (the test site only, `guests`): no email and no code, only a name. The app makes up the password
@@ -1993,6 +2060,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
     if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
+    factors.verify(req.user.id, req.body.factor);
     // The username can change while the password is being checked.
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
@@ -3186,7 +3254,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
   // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
   // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
-  function pushMessage({ group, channel, sender, words, enc, media, pinged = null, tagged = new Set() }) {
+  function pushMessage({ group, channel, sender, words, enc, preview, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
@@ -3196,9 +3264,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
       const sealed = m => {
-        if (!enc || words.length > 3000) return null;
+        if (!enc) return null;
         const locked = kq.lockedKey.get(group.id, enc, m.id)?.key;
-        return locked ? { c: group.id, v: enc, m: words, k: locked } : null;
+        return locked ? { c: group.id, v: enc, m: preview ?? words, k: locked } : null;
       };
       const members = q.members.all(group.id);
       push.tell(members.filter(m => m.id !== sender.id && !blockedEither(m.id, sender.id) && !requestFor(group, m.id)
@@ -5917,7 +5985,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
   }
 
-  app.use((error, _req, res, _next) => {
+  app.use((error, req, res, _next) => {
+    if (/^\/api\/admin\//i.test(req.path) && [401, 403].includes(error.status)) securityAlert('admin_denied', req.user?.id);
+    if (error.status === 429) securityAlert('rate_limited', req.user?.id);
     if (error instanceof ApiError) return res.status(error.status).json({ ...error.extra, error: error.message });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request was not valid JSON.' });
@@ -5925,7 +5995,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     if (error instanceof URIError) return res.status(400).json({ error: 'That address isn’t valid.' });
     // What the body reader refuses (an unknown encoding or character set, a broken gzip).
     if (error.expose && error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: 'The request wasn’t valid.' });
-    console.error(error);
+    console.error('Unhandled server error', req.method, req.route?.path, error.name);
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });
   // The newest update's notes go into the updates channels that don't have them yet. Given as a function (server.mjs),
@@ -6010,14 +6080,19 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     db.prepare('DELETE FROM review_logins WHERE id <= (SELECT id FROM review_logins ORDER BY id DESC LIMIT 1 OFFSET 100)').run();
   }
   // Each made once, without an email code, if neither its name nor its email is taken.
-  for (const account of reviewAccounts) {
+  for (const account of stores) {
     // Already made: it takes the password given here (a changed hash is a changed password; see review-account.mjs).
     const made = q.userByEmail.get(account.email);
     if (made) {
-      if (made.password !== account.password) q.setPassword.run(account.password, made.id);
+      const password = account.password || 'disabled';
+      if (made.password !== password) transaction(() => {
+        q.setPassword.run(password, made.id);
+        q.deleteSessionsOf.run(made.id);
+        q.dropReset.run(made.id);
+      });
       continue;
     }
-    if (q.userByName.get(account.username)) continue;
+    if (!account.password || q.userByName.get(account.username)) continue;
     // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
     const id = randomUUID();
     q.insertUser.run(id, account.email, account.username, account.password, now(), now());

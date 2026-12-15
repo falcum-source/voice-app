@@ -55,6 +55,20 @@ void main() {
     expect(await DeviceSecrets.read('e2ee.key'), isNull);
   });
 
+  test('startup leaves the notification key available until sign-out', () async {
+    final response = Completer<Map<String, dynamic>>();
+    encryption.send = (method, path, [body]) => response.future;
+    final start = encryption.start();
+    expect(await DeviceSecrets.read('e2ee.key'), record);
+    response.complete({
+      'key': {'publicKey': public},
+    });
+    await start;
+    expect(await DeviceSecrets.read('e2ee.key'), record);
+    encryption.forget();
+    expect(await DeviceSecrets.read('e2ee.key'), isNull);
+  });
+
   test('late startup cannot restore a signed-out key', () async {
     final response = Completer<Map<String, dynamic>>();
     encryption.send = (method, path, [body]) => response.future;
