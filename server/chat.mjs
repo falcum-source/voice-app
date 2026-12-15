@@ -5,6 +5,7 @@
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
@@ -2386,8 +2387,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM guess_clips WHERE channel_id = ?'),
     // The newest clip others can see (one still having its kill feed taken out isn't read yet).
     newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ? AND feed IS NULL'),
-    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked, feed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked, feed, fingerprint)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    fingerprints: db.prepare('SELECT number, fingerprint FROM guess_clips WHERE channel_id = ? AND fingerprint IS NOT NULL'),
+    noFingerprint: db.prepare('SELECT id, video FROM guess_clips WHERE fingerprint IS NULL ORDER BY created_at DESC LIMIT 2000'),
+    setFingerprint: db.prepare('UPDATE guess_clips SET fingerprint = ? WHERE id = ? AND fingerprint IS NULL'),
     setFeed: db.prepare('UPDATE guess_clips SET feed = ? WHERE id = ?'),
     pendingFeeds: db.prepare("SELECT id, video, channel_id FROM guess_clips WHERE feed = 'pending'"),
     guess: db.prepare('INSERT OR IGNORE INTO guess_guesses (clip_id, user_id, rank, created_at) VALUES (?, ?, ?, ?)'),
@@ -2457,6 +2461,22 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const group = q.channel.get(channelId)?.group_id;
       if (group) groupChanged(group);
     }, error => console.error(`Clip ${clipId}'s kill feed:`, error.message));
+  }
+  // The same clip twice in a channel (also made smaller or re-encoded: see media.mjs sameClip) isn't taken.
+  async function fingerprintOf(video, channelId) {
+    const print = media?.fingerprint ? await media.fingerprint(video).catch(() => null) : null;
+    const twin = print && gq.fingerprints.all(channelId).find(clip => sameClip(clip.fingerprint, print));
+    if (twin) fail(409, `That clip is already here (clip #${twin.number}). Post another one.`);
+    return print;
+  }
+  // Clips from before fingerprints (or posted while theirs couldn't be made) get one, a while after the server starts.
+  if (media?.fingerprint) {
+    setTimeout(async () => {
+      for (const clip of gq.noFingerprint.all()) {
+        const print = await media.fingerprint(clip.video).catch(() => null);
+        if (print) gq.setFingerprint.run(print, clip.id);
+      }
+    }, 60e3).unref?.();
   }
   if (media?.hidesKillFeed) {
     setTimeout(() => {
@@ -2529,6 +2549,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         allowedWords(group, note, null, req.user.id, channel.id);
         allowedLinks(group, req.user.id, note, null);
       }
+      const print = await fingerprintOf(video, channel.id);
       let player = null;
       if (req.imported) {
         // Brought in with the site's key: the rank is as the clip's own post said, not checked with Critical Ops.
@@ -2542,14 +2563,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           const best = player.highest != null && player.highest !== player.current ? ` (highest this season: ${settings.ranks[player.highest]})` : '';
           fail(400, `Critical Ops says ${player.name} is ${current}${best}. Choose that rank.`);
         }
-        // The video may have been taken by someone else meanwhile (the lookup waited): check it again.
-        if (q.pictureInfo.get(video)?.attached) fail(404, 'The clip didn’t upload. Try adding it again.');
       }
+      // The video may have been taken by someone else meanwhile (the lookups waited): check it again.
+      if (q.pictureInfo.get(video)?.attached) fail(404, 'The clip didn’t upload. Try adding it again.');
       const id = randomUUID();
       const at = now();
       const write = () => {
         gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
-          player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null);
+          player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print);
         q.attachPicture.run(video);
         q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
       };

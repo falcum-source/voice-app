@@ -2,7 +2,7 @@
 // others only see the clip once that's done.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,4 +82,37 @@ test('a clip’s kill feed is taken out where it shows; others see the clip once
   assert.ok(brightness(done, 1.5, feed) < 140, 'the kill feed is gone');
   // The rest of the clip is as it was.
   assert.ok(brightness(done, 0.3, { x: 100, y: 400, w: 200, h: 100 }) < 80);
+});
+
+test('the same clip isn’t taken twice in a channel, also made smaller; another clip is', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  // Not execFileSync: the server is in this process, and a long wait would leave its connections half closed.
+  const make = async (name, source, extra = []) => {
+    const file = join(dir, name);
+    await new Promise((resolve, reject) => execFile('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...source, ...extra,
+      '-pix_fmt', 'yuv420p', file], error => (error ? reject(error) : resolve())));
+    return readFileSync(file);
+  };
+  const first = await make('one.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-t', '4'], ['-c:v', 'libx264', '-crf', '18']);
+  // The same clip as someone else would send it: smaller and squeezed harder.
+  const smaller = await make('one-small.mp4', ['-i', join(dir, 'one.mp4')], ['-vf', 'scale=640:360', '-c:v', 'libx264', '-crf', '34']);
+  const other = await make('two.mp4', ['-f', 'lavfi', '-i', 'mandelbrot=size=1280x720:rate=30', '-t', '4'], ['-c:v', 'libx264', '-crf', '18']);
+
+  const [admin, ben] = [await person('fadmin2'), await person('fben2')];
+  const owner = (await api('POST', '/api/login', { body: { login: 'fadmin@example.com', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Twice' } })).body.group;
+  for (const who of [admin, ben]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'guess', kind: 'guess' } })).body.channel.id;
+  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: owner.token, body: { checkCops: false } });
+  const post = async (who, bytes) => {
+    const uploaded = await fetch(`${base}/api/channels/${channel}/videos?width=1280&height=720`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'video/mp4' }, body: bytes,
+    });
+    return api('POST', `/api/channels/${channel}/guess`, { token: who.token, body: { videoId: (await uploaded.json()).video.id, rank: 2 } });
+  };
+  assert.equal((await post(ben, first)).status, 200);
+  const again = await post(admin, smaller);
+  assert.equal(again.status, 409);
+  assert.match(again.body.error, /already here \(clip #1\)/);
+  assert.equal((await post(ben, first)).status, 409);
+  assert.equal((await post(admin, other)).status, 200);
 });
