@@ -8,6 +8,28 @@ GitHub Actions publishes `deploy-test` from `main` and `deploy` for releases. Th
 The live host has a systemd override for [rolling API updates](rolling-live.mjs). The test site still uses
 the updater in `setup.sh`. A push to `main` does not replace the live updater or release a production build.
 
+## Ticket credentials
+
+The managed sites use `/var/lib/destinova/live` and `/var/lib/destinova/test`. Each generates its own
+private `.ticket-keys` directory on first startup with ticket access enabled. Only `tickets.key` is a
+bearer credential. Provision it privately in the corresponding host's network secret. The live reader
+uses `DESTINOVA_LIVE_KEY` and the test reader uses `DESTINOVA_TEST_KEY`. Never copy one to both hosts.
+
+The separate `reports.key` stays on the server. Keep an access-controlled backup of the keys separate
+from the database. A database backup alone cannot restore access to reports. Do not delete the key
+directory, publish it, or put it under the web root. The live and test processes share a Unix account.
+
+On these two sites the legacy `TICKETS_KEY` setting enables the feature and derives a decryption-only
+fallback for old reports. It cannot authorize API requests. Two minutes after startup the primary
+process attempts to re-encrypt old reports, checking each replacement before an atomic update.
+Keep the legacy setting available for recovery of older backups. Clearing it disables ticket access.
+Other installations retain their existing environment-based credentials.
+
+The health endpoint's `X-Destinova-Ticket-Auth: site-v2` marker indicates the managed site keys loaded.
+It contains no secret material. When rolling back application changes, retain the credential module
+and its wiring in both `server.mjs` and `app.mjs`. An older release without that wiring could accept
+the retired key again.
+
 ## Live API updates
 
 The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go

@@ -7,8 +7,8 @@ in the last day. Pass an ISO date as the first argument to change the cutoff.
 Set `PERF_AUTHOR` to an exact account name to limit which reports are fetched.
 
 Allow HTTPS to the selected host in the published environment. Use the existing
-proxy that adds bearer authorization, or bind the server's existing TICKETS_KEY
-as a network secret scoped to that host only.
+proxy that adds bearer authorization, or bind the site's current ticket bearer
+as a network secret scoped to that host only. See [VPS ticket credentials](../vps/README.md#ticket-credentials).
 
 | Site | Host | Network secret variable |
 | --- | --- | --- |
@@ -17,5 +17,5 @@ as a network secret scoped to that host only.
 
 The reader adds the Bearer prefix. Keep these credentials in the secure
 environment settings. They also grant ticket administration access.
-Never paste keys into chat or commit them. Rotating a key makes older
-recordings unreadable.
+Never paste keys into chat or commit them. The VPS uses separate keys for
+report encryption. Only the ticket bearer belongs in the reader.
