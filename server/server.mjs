@@ -10,6 +10,7 @@ import { createCops } from './cops.mjs';
 import { createSpotify } from './spotify.mjs';
 import { createLiveChannels } from './live-channels.mjs';
 import { createApp } from './app.mjs';
+import { ticketSettings } from './ticket-secrets.mjs';
 import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
 import { machineStats } from './machine.mjs';
@@ -91,7 +92,7 @@ const app = createApp({
   // https://<site>/spotify-auth as a redirect URI; see spotify.mjs). Without them, linking Spotify says it isn't set up.
   spotify: createSpotify({ clientId: env.SPOTIFY_CLIENT_ID?.trim() || null, clientSecret: env.SPOTIFY_CLIENT_SECRET?.trim() || null }),
   // Lets Claude read the tickets (GET /api/admin/tickets with this key); off without it.
-  ticketsKey: env.TICKETS_KEY?.trim() || null,
+  ...ticketSettings(dataDir, env.TICKETS_KEY),
   // Signing in with Streamlabs on the phone (the app's alerts): the secret of Destinova's Streamlabs app.
   streamlabs: env.STREAMLABS_CLIENT_SECRET?.trim()
     ? { clientId: env.STREAMLABS_CLIENT_ID?.trim() || undefined, secret: env.STREAMLABS_CLIENT_SECRET.trim() }
@@ -132,6 +133,13 @@ for (const name of ['app.mjs', 'chat.mjs', 'media.mjs', 'scanner.mjs']) {
 app.locals.backendId = backend.digest('hex').slice(0, 16);
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
+  // Wait for the primary to settle. The rollout bridge must never rewrite
+  // saved reports in case a failed activation returns to the previous API.
+  if (app.locals.rekeyReports && (port === 8080 || port === 8081)) {
+    setTimeout(() => app.locals.rekeyReports()
+      .then(count => console.log('Performance reports re-encrypted:', count))
+      .catch(() => console.error('Report re-encryption deferred until next start')), 120000).unref();
+  }
   console.log(`Destinova server on http://localhost:${port}`);
   console.log(apns ? 'iPhone push notifications are on.'
     : 'iPhone push notifications are off: APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_FILE (or APNS_KEY) are not all set.');

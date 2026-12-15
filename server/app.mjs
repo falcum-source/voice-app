@@ -3,7 +3,8 @@
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
 import express from 'express';
-import { webcrypto, createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { installerRoute } from './installer.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -149,7 +150,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+export function createApp({ db, liveKit, mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const reviewAccounts = [reviewAccount].flat().filter(Boolean);
   const app = express();
@@ -5367,9 +5368,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   }
 
   // ---------- Tickets, for Claude ----------
-  // Every ticket in every tickets channel, with its replies, read with the key in TICKETS_KEY (Authorization: Bearer
+  // Every ticket in every tickets channel, with its replies, read with the site ticket key (Authorization: Bearer
   // <key>) instead of an account, so Claude can read what people ask for when the owner says to. Read only: it changes
-  // nothing (except the status route below). Without TICKETS_KEY (or with one shorter than 24 characters) it isn't there.
+  // nothing (except the status route below). Without a key (or with one shorter than 24 characters) it isn't there.
   // ?status=open,in_progress keeps those (default: all).
   const ticketsKeyHash = typeof ticketsKey === 'string' && ticketsKey.length >= 24 ? createHash('sha256').update(ticketsKey).digest() : null;
   const tx = {
@@ -5449,25 +5450,16 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   // ---------- Performance reports, for Claude ----------
   // While someone records in Settings → Performance, the app sends the report every minute and once more when they
   // stop (PUT, with an id the app made, so each send replaces the one before). Kept compressed and encrypted with
-  // AES-256-GCM under a key made from TICKETS_KEY, so the database alone doesn't show them; read back as plain text
+  // AES-256-GCM under the report encryption key, so the database alone doesn't show them; read back as plain text
   // with that key (like the tickets). Without TICKETS_KEY they aren't taken (404) and the app says so.
   const MAX_PERF_REPORTS = 300;
   const MAX_PERF_REPORT_BYTES = 4 * 1024 * 1024;
-  const perfKey = ticketsKeyHash ? createHash('sha256').update('destinova performance reports\0').update(ticketsKey).digest() : null;
-  // zlib and WebCrypto run the expensive work on Node's pool. The stored
-  // format stays IV, authentication tag, ciphertext (WebCrypto appends the tag).
+  const perfKey = ticketsKeyHash && (reportEncryptionKey ?? reportKeyFor(ticketsKey));
+  const cipher = perfKey && reportCipher(perfKey, previousReportKey);
   const compress = promisify(gzip), decompress = promisify(gunzip);
-  const reportKey = perfKey && webcrypto.subtle.importKey('raw', perfKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
-  const perfSeal = async text => {
-    const iv = randomBytes(12);
-    const sealed = Buffer.from(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, await reportKey, await compress(text)));
-    return Buffer.concat([iv, sealed.subarray(-16), sealed.subarray(0, -16)]);
-  };
-  const perfOpen = async bytes => {
-    const packed = Buffer.concat([bytes.subarray(28), bytes.subarray(12, 28)]);
-    const clear = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, await reportKey, packed);
-    return decompress(Buffer.from(clear));
-  };
+  const perfSeal = async text => cipher.seal(await compress(text));
+  const perfOpen = async bytes => decompress(await cipher.open(bytes));
+  if (previousReportKey && cipher) app.locals.rekeyReports = () => cipher.migrate(db);
   // Serialize revisions of each report so a slower partial upload cannot
   // overwrite its final version. Bound outstanding text during bursts.
   const pendingReports = new Map();
@@ -5547,7 +5539,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       try {
         text = await perfOpen(row.data);
       } catch {
-        fail(410, 'That report was saved with another TICKETS_KEY and can’t be read.');
+        fail(410, 'That report could not be decrypted.');
       }
       res.set({ 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
       res.end(text);
@@ -5735,6 +5727,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   app.get('/api/health', async (_req, res) => {
     if (app.locals.backendId) res.set('X-Destinova-Backend', app.locals.backendId);
+    if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
