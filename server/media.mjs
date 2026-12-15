@@ -302,7 +302,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   // Critical Ops lists kills at the top right ("[clan] Name  weapon  [clan] Name"), up to five lines under each
   // other, and the names would give the player (and so the rank) away. While lines are on screen that corner is
   // filled in from around it; the rest of the clip is left as it is. Found by its white text and weapon icons. All on this machine.
-  const FEED = { x: 'iw-min(iw,0.78*ih)', w: 'min(iw,0.78*ih)', y: '0.16*ih', h: '0.18*ih' };
+  // The game lays its screen out by the width, so on a narrower picture (4:3, a tablet) the feed sits higher up than on
+  // a wide phone's: the corner starts at 16% of the height or 8.5% of the width down, whichever is higher up.
+  const FEED = { x: 'iw-min(iw,0.78*ih)', w: 'min(iw,0.78*ih)', y: 'min(0.16*ih,0.085*iw)', h: '(0.34*ih-min(0.16*ih,0.085*iw))' };
   const feedCrop = `crop=w='trunc(${FEED.w}/2)*2':h='trunc(${FEED.h}/2)*2':x='${FEED.x}':y='${FEED.y}'`;
   const FEED_FPS = 6, FEED_W = 208, FEED_H = 48;
   /** When the kill feed shows, as [from, to] seconds (padded, close ones joined); null when the video can't be read. */
@@ -363,8 +365,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const side = `trunc(min(${long},max(iw,ih))/2)*2`;
     const when = spans.map(([a, b]) => `between(t,${a.toFixed(2)},${b.toFixed(2)})`).join('+');
     const even = n => Math.max(2, Math.floor(n / 2) * 2);
-    const w = even(Math.min(W - 4, 0.78 * H)), h = even(Math.min(H - 4, 0.18 * H));
-    const x = Math.max(2, W - w - 2), y = Math.max(2, Math.round(0.16 * H));
+    const y = Math.max(2, Math.round(Math.min(0.16 * H, 0.085 * W)));
+    const w = even(Math.min(W - 4, 0.78 * H)), h = even(Math.min(H - 4, 0.34 * H - y));
+    const x = Math.max(2, W - w - 2);
     const radius = Math.max(1, Math.min(12, Math.floor(h / 8)));
     return [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-sn', '-dn', '-map_metadata', '-1',

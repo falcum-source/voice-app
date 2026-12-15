@@ -149,6 +149,7 @@ The user relies on it and it has broken before. When changing anything near it:
   `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/clips' -H 'content-type: application/json'
   -d '{"videoId":"…","rank":3,"ign":"Name","note":""}'` (`rank`: index in the channel's ranks, lowest 0). The rank isn't
   checked with Critical Ops. Only guess-the-rank channels; test site first, and only clips the user OK'd.
+  Taking one back out (only clips brought in): `curl -s -X DELETE https://<site>/api/admin/guess/<channel id>/clips/<clip id>`.
 
 ## Performance reports (when the user says testing is done, e.g. "check the performance reports")
 - While someone records in Settings → Performance, the app sends the report every minute and when they stop. The

@@ -2602,6 +2602,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       };
       app.post('/api/admin/guess/:channelId/videos', adminAs, guessOnly, takeVideo);
       app.post('/api/admin/guess/:channelId/clips', adminAs, guessOnly, postClip);
+      // Taking one of those back out (e.g. to bring it in again after a fix): only a clip that was brought in.
+      app.delete('/api/admin/guess/:channelId/clips/:clipId', adminAs, guessOnly, route(req => {
+        const clip = gq.one.get(req.user.id, req.params.clipId);
+        if (!clip || clip.channel_id !== req.params.channelId || !clip.imported) fail(404, 'That clip is gone, or wasn’t brought in.');
+        transaction(() => {
+          q.dropPicture.run(clip.video);
+          gq.remove.run(clip.id);
+        });
+        bump(clip.channel_id);
+        return { removed: clip.number };
+      }));
     }
 
     // Your guess for a clip: { rank }. One each, not on your own clip; gives the clip with its answer.

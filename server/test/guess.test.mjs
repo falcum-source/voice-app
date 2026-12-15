@@ -181,4 +181,13 @@ test('guess the rank: clips brought in with the site key, as an account that can
   assert.equal(second.status, 200);
   const id2 = (await second.json()).clip.id;
   assert.equal((await api('PUT', `/api/guess-clips/${id2}/guess`, { token: owner.token, body: { rank: 1 } })).body.clip.author.username, 'Clips');
+
+  // One that was brought in can be taken out again with the key; someone's own clip can't.
+  const gone = await fetch(`${base}/api/admin/guess/${channel}/clips/${id2}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + KEY } });
+  assert.equal(gone.status, 200);
+  assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: fan.token })).body.clips.length, 1);
+  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: owner.token, body: { checkCops: false } });
+  const own = await api('POST', `/api/channels/${channel}/guess`, { token: fan.token, body: { videoId: await uploadVideo(channel, fan.token), rank: 0 } });
+  assert.equal(own.status, 200);
+  assert.equal((await fetch(`${base}/api/admin/guess/${channel}/clips/${own.body.clip.id}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + KEY } })).status, 404);
 });
