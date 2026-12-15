@@ -54,7 +54,7 @@ export function bucketsFor(range, at) {
     return days.flatMap(day => {
       const start = startOf(day), end = startOf(dayAfter(day));
       return [0, 6, 12, 18].map(h => ({ from: start + h * HOUR, to: h === 18 ? end : start + (h + 6) * HOUR, days: null }));
-    });
+    }).filter(b => b.from <= at); // today's later slots haven't started: no empty bars ending at 18:00
   }
   const size = range === '365d' ? 7 : 1;
   const out = [];

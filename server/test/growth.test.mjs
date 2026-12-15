@@ -15,7 +15,8 @@ test('chart stretches follow Belgian days, also over a clock change', () => {
   assert.equal(hours.length, 24);
   assert.equal(hours.at(-1).to, Date.parse('2026-12-12T16:00:00Z'));
   const week = bucketsFor('7d', at);
-  assert.equal(week.length, 28);
+  assert.equal(week.length, 27); // 16:30 in Belgium: today's 18:00 slot hasn't started
+  assert.equal(week.at(-1).from, Date.parse('2026-12-12T11:00:00Z'));
   assert.equal(week[0].from, Date.parse('2026-12-05T23:00:00Z'));
   const month = bucketsFor('30d', at);
   assert.equal(month.length, 30);
@@ -85,7 +86,8 @@ test('only admins see the history', async () => {
     assert.equal((await get(other, '7d')).status, 403);
     for (const [range, points] of [['24h', 24], ['7d', 28], ['30d', 30], ['90d', 90], ['365d', 52]]) {
       const h = await (await get(boss, range)).json();
-      assert.equal(h.points.length, points, range);
+      if (range === '7d') assert.ok(h.points.length >= 25 && h.points.length <= 28, range); // today's slots so far
+      else assert.equal(h.points.length, points, range);
       assert.equal(h.summary.now.signups, 2, range);
     }
     const h = await (await get(boss, '30d')).json();
