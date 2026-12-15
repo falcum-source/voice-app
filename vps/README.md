@@ -51,6 +51,16 @@ systemctl is-active destinova@live destinova-roll-bridge livekit caddy
 journalctl -u destinova-update.service -n 40 --no-pager -o cat
 ```
 
+A release that changes `db.mjs` stops with "needs compatibility review" until it's approved. Once the schema
+change is checked as safe while old and new copies overlap (e.g. only a new nullable column or table), approve that
+exact release; it then goes out like any backend update, once voice is idle:
+
+```sh
+node /usr/local/lib/destinova/rolling-live.mjs approve
+```
+
+Dependency (`package.json`) and model changes can't be approved this way: the rollout runs no `npm install`.
+
 In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary
 is healthy. Avoid running the old live updater by hand since that bypasses draining. The install and
 retry commands in this copy are pinned to the original rollout revisions. Review the host, units, port

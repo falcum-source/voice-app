@@ -297,6 +297,27 @@ async function install() {
 
 const original = '58196939b331f92a1a821231095de7a543327565';
 const tested = ['8c4c2e57d8cdc8412d1b93080e94cb7f67e0e45f','e907301d5531cdb8283e1598081b65de2e8c4f7c'];
+// A release that changes the schema goes out only once someone has reviewed it and run
+// `node rolling-live.mjs approve`, which records that exact revision. Then it goes like any backend update
+// (waiting for voice to be idle). A newer release needs its own approval.
+export const approvalFile = to => journal + '/reviewed-' + to;
+export function reviewCleared(type, to, exists = existsSync) {
+  return type !== 'review' || (/^[0-9a-f]{40}$/.test(to) && exists(approvalFile(to)));
+}
+async function approve() {
+  validateHost();
+  git('fetch','-q','--depth','1','origin','deploy');
+  const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
+  check(from !== to, 'already active ' + to.slice(0,12));
+  const names = git('diff','--name-only','-z',from,to).split('\0').filter(Boolean);
+  const flagged = names.filter(p => classify([p]) === 'review');
+  check(flagged.length, 'release ' + to.slice(0,12) + ' needs no approval');
+  // The rollout runs no npm install and links the old models: only a schema change can be approved here.
+  check(flagged.every(p => p === 'db.mjs'), 'dependency or model change, update by hand: ' + flagged.join(' '));
+  mkdirSync(journal, { recursive:true, mode:0o755 });
+  atomic(approvalFile(to), 'Reviewed ' + new Date().toISOString() + ': db.mjs\n');
+  log('approved ' + to.slice(0,12) + ' (db.mjs); it goes out on the next check once voice is idle');
+}
 export function retryAllowed(from, to) {
   return tested.includes(to) && (from === original || (tested.includes(from) && tested.indexOf(from) <= tested.indexOf(to)));
 }
@@ -335,7 +356,8 @@ async function update(retry = false) {
   }
   validateHost();
   const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
-  check(type !== 'review', 'schema, model or dependency update needs compatibility review');
+  check(reviewCleared(type, to), 'schema, model or dependency update needs compatibility review, then: node '
+    + installed + ' approve (release ' + to.slice(0,12) + ')');
   check(retry || !existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
   await healthy(8080,'',true);
   if (type === 'static') {
@@ -357,7 +379,8 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     if (process.argv[2] === 'install') await install();
     else if (process.argv[2] === 'update') await update();
     else if (process.argv[2] === 'retry') await update(true);
-    else throw Error('expected install, retry or update');
+    else if (process.argv[2] === 'approve') await approve();
+    else throw Error('expected install, retry, update or approve');
   } catch (e) {
     console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);
     process.exitCode = 1;

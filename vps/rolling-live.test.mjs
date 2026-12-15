@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed } from './rolling-live.mjs';
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile } from './rolling-live.mjs';
 
 test('retry limited to the tested releases and original primary', () => {
   const old = '58196939b331f92a1a821231095de7a543327565';
@@ -43,6 +43,15 @@ test('models, schema and dependencies require review, web releases stay static',
     assert.equal(classify(['app.mjs',file]), 'review');
   assert.equal(classify(['web/main.dart.mjs','web/downloads/latest.json','version.json']), 'static');
   assert.equal(classify(['web/index.html','chat.mjs']), 'backend');
+});
+test('a review release goes out only once that exact revision is approved', () => {
+  const rev = 'a'.repeat(40), other = 'b'.repeat(40);
+  const approved = p => p === approvalFile(rev);
+  assert.ok(reviewCleared('backend', rev, () => false) && reviewCleared('static', rev, () => false));
+  assert.ok(!reviewCleared('review', rev, () => false));
+  assert.ok(reviewCleared('review', rev, approved));
+  assert.ok(!reviewCleared('review', other, approved));
+  assert.ok(!reviewCleared('review', '../x', () => true));
 });
 test('standby binds only on loopback, refuses an unknown startup contract', () => {
   const source = readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8');
