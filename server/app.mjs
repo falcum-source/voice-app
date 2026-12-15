@@ -247,7 +247,9 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       UNION SELECT peer.user_id FROM members mine JOIN groups g ON g.id = mine.group_id
       JOIN members peer ON peer.group_id = mine.group_id WHERE mine.user_id = @me AND g.kind != 'server'`),
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
-    groupByCode: db.prepare("SELECT * FROM groups WHERE invite_code = ? AND kind = 'server'"),
+    groupByCode: db.prepare("SELECT * FROM groups WHERE (invite_code = ?1 OR custom_code = ?1) AND kind = 'server'"),
+    codeTaken: db.prepare('SELECT id FROM groups WHERE invite_code = ?1 OR custom_code = ?1'),
+    setCustomInvite: db.prepare('UPDATE groups SET custom_code = ? WHERE id = ?'),
     ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
     insertGroup: db.prepare("INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, 'server')"),
     insertChat: db.prepare('INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -1319,7 +1321,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const mutes = new Map(mq.active.all(group.id, now()).map(m => [m.user_id, m.until]));
     const levelOfMember = levelsOn ? new Map(lq.levels.all(group.id).map(r => [r.user_id, r.level])) : null;
     const nicknameOf = new Map(q.nicknames.all(group.id).map(r => [r.user_id, r.nickname]));
-    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.invite_code, rooms,
+    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.custom_code ?? group.invite_code, rooms,
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
@@ -2729,7 +2731,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const iconAt = eq.iconAt.get(group.id)?.updated_at;
     const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
     const members = q.members.all(group.id);
-    return { invite: { code: group.invite_code, groupId: group.id, name: group.name, members: members.length,
+    return { invite: { code: group.custom_code ?? group.invite_code, groupId: group.id, name: group.name, members: members.length,
       online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
       button: inviteButtonOf(rq.settings.get(group.id)),
       joined: Boolean(q.member.get(group.id, req.user.id)),
@@ -2780,16 +2782,18 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       if (!moderation.isAdmin(req.user)) fail(403, 'Custom invite links are for admins only for now.');
       const code = codeOf(req.body.code);
       if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
-      if (code === group.invite_code) return { inviteCode: code };
-      const taken = db.prepare('SELECT id FROM groups WHERE invite_code = ?').get(code);
-      if (taken) fail(409, 'That link is already taken.');
-      q.setInvite.run(code, group.id);
+      // Kept beside the server's usual link, which goes on working; an existing link is never taken over.
+      if (code === group.custom_code) return { inviteCode: code };
+      if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
+      q.setCustomInvite.run(code, group.id);
       audit(group, req, `set the invite link to ${code}`);
       groupChanged(group.id);
       return { inviteCode: code };
     }
     const group = allowedGroup(req, 'manage_server');
-    const code = inviteCode();
+    // A new random link replaces the old random one only: a custom link stays, and a code in use is never reused.
+    let code = inviteCode();
+    while (q.codeTaken.get(code)) code = inviteCode();
     q.setInvite.run(code, group.id);
     return { inviteCode: code };
   }));
@@ -5891,7 +5895,7 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
       // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
       // button) where the server can draw it, else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
-      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.invite_code)}`;
+      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.custom_code ?? group.invite_code)}`;
       const image = group && (canDrawCards()
         ? `${base}/card?v=${drawCard(group).version}`
         : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);

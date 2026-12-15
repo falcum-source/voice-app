@@ -47,7 +47,16 @@ test('only admins set a custom invite link, and it works like any other', async 
   assert.equal((await api('POST', path, { token: boss.token })).status, 403);
   assert.equal((await api('POST', path, custom)).body.inviteCode, 'HERSERVER');
   assert.equal((await api('GET', '/api/invites/herserver', { token: ben.token })).body.invite.groupId, hers.id);
-  assert.equal((await api('GET', `/api/invites/${original}`, { token: ben.token })).status, 404);
+  // The link already shared still works next to the custom one.
+  assert.equal((await api('GET', `/api/invites/${original}`, { token: ben.token })).body.invite.groupId, hers.id);
+  // A new random link from the owner replaces only the random one: the custom link stays.
+  const fresh = (await api('POST', path, { token: ana.token })).body.inviteCode;
+  assert.notEqual(fresh, original);
+  assert.equal((await api('GET', '/api/invites/herserver', { token: ben.token })).body.invite.groupId, hers.id);
+  assert.equal((await api('GET', `/api/groups/${hers.id}`, { token: ana.token })).body.group.inviteCode, 'HERSERVER');
+  // A custom link can't take over another server's existing link.
+  const mineCode = (await api('GET', `/api/groups/${mine.id}`, { token: boss.token })).body.group.inviteCode;
+  assert.equal((await api('POST', path, { token: boss.token, body: { code: mineCode } })).status, 409);
 
   // Too short, then a good one (any case, dashes dropped).
   assert.equal((await api('POST', `/api/groups/${mine.id}/invite`, { token: boss.token, body: { code: 'ab' } })).status, 400);
