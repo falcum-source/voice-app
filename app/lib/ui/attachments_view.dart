@@ -378,9 +378,10 @@ class _MicButtonState extends State<MicButton> {
       height: 42,
       width: 42,
       child: IconButton.filled(
-        tooltip: _touchDevice ? 'Hold to record a voice message' : 'Record a voice message',
+        // A tooltip would compete with the recording gesture for the same long press.
+        tooltip: _touchDevice ? null : 'Record a voice message',
         style: IconButton.styleFrom(backgroundColor: accent, foregroundColor: accentInk),
-        icon: const Icon(Icons.mic, size: 22),
+        icon: Icon(Icons.mic, size: 22, semanticLabel: _touchDevice ? 'Hold to record a voice message' : null),
         onPressed: _touchDevice
             ? () => showMessage(context, 'Hold the mic to record, and let go to send.')
             : widget.onStart,
