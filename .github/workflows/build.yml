@@ -532,10 +532,17 @@ jobs:
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
-      - run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      - name: Use Dart data streams on 32-bit Android
+        run: |
+          flutter pub get
+          if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+      - run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
         env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
       - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
+      - name: Check packaged LiveKit data streams
+        if: hashFiles('app/android/verify_livekit_arm.py') != ''
+        run: python3 android/verify_livekit_arm.py build/Destinova.apk
       # The signing key's SHA-256 fingerprint goes out next to the APK (the site's downloads/): the site vouches for the
       # app with it, so invite and friend links open the app on Android (/.well-known/assetlinks.json, see
       # server/app-links.mjs). Not a secret: anyone can read it from the APK.
@@ -1033,9 +1040,16 @@ jobs:
         run: |
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - run: flutter build appbundle --release --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
+      - name: Use Dart data streams on 32-bit Android
+        run: |
+          flutter pub get
+          if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+      - run: flutter build appbundle --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
         env: { ORG_GRADLE_PROJECT_testApp: 'false' }
       - run: cp build/app/outputs/bundle/release/app-release.aab build/Destinova.aab
+      - name: Check packaged LiveKit data streams
+        if: hashFiles('app/android/verify_livekit_arm.py') != ''
+        run: python3 android/verify_livekit_arm.py build/Destinova.aab
       # Play's checks, seen here first: the Android version it's made for (Play wants a recent one), the permissions,
       # and that every native library works with 16 KB memory pages (required by Play for new apps and updates).
       - name: Check the bundle
