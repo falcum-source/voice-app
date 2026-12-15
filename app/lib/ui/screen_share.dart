@@ -160,7 +160,10 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   late ScreenQuality _picked = _live ? widget.voice.liveScreenQuality : widget.voice.screenQuality;
 
   /// The chosen window's size, checked when it's picked (see [_checkWindow]).
-  ({String id, double short})? _window;
+  ({String id, double short, bool needsAdmin})? _window;
+
+  /// The chosen window's app runs as administrator and this app doesn't: Windows shows nothing of it.
+  bool get _windowNeedsAdmin => _kind == _ShareKind.window && _window?.id == _selected && _window?.needsAdmin == true;
 
   double? get _heightLimit => widget.voice.canUpscaleScreen && _kind != _ShareKind.camera ? null : _screenHeight;
 
@@ -187,7 +190,9 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     if (kIsWeb || _kind != _ShareKind.window || id == null) return;
     final size = await Desktop.windowSize(id);
     if (!mounted || size == null || id != _selected) return;
-    setState(() => _window = (id: id, short: math.min(size.width, size.height).toDouble()));
+    setState(
+      () => _window = (id: id, short: math.min(size.width, size.height).toDouble(), needsAdmin: size.needsAdmin),
+    );
   }
 
   ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _heightLimit);
@@ -347,7 +352,12 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
 
   Future<void> _goLive() async {
     // A window's size is known before it goes out, so its quality is locked to fit it.
-    if (_kind == _ShareKind.window && _window?.id != _selected) await _checkWindow();
+    if (_kind == _ShareKind.window && _window?.id != _selected) {
+      await _checkWindow();
+      // A window Windows won't let us share (see [_windowNeedsAdmin]): the dialog stays, now saying so. Going live
+      // once more tries anyway.
+      if (mounted && _windowNeedsAdmin) return;
+    }
     if (!mounted) return;
     final choice = _choice;
     if (choice != null) Navigator.pop(context, choice);
@@ -488,6 +498,14 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             if (_limitNote() case final note?) ...[
               const SizedBox(height: 6),
               Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
+            ],
+            if (_windowNeedsAdmin) ...[
+              const SizedBox(height: 6),
+              Text(
+                'This app runs as administrator, so Windows won’t let $appName share its window. Share your whole '
+                'screen instead, or turn on “Run $appName as administrator” in Settings → App settings.',
+                style: const TextStyle(color: danger, fontSize: 12),
+              ),
             ],
             if (_kind != _ShareKind.camera) ...[
               const SizedBox(height: 8),

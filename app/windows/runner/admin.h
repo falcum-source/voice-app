@@ -20,6 +20,11 @@ bool Elevated();
 // Control on). With a standard account Windows would run the app as another user, with none of this user's settings.
 bool CanElevate();
 
+// Whether |window|'s app runs as administrator while this copy doesn't. Windows then doesn't let this app capture that
+// window (sharing it shows nothing), only the whole screen. An app Windows won't even tell us about (a game's
+// anti-cheat can close it off) counts too. Only reads.
+bool WindowNeedsAdmin(HWND window);
+
 // The setting.
 bool Wanted();
 bool SetWanted(bool on);

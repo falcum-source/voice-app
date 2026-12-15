@@ -614,6 +614,8 @@ bool FlutterWindow::OnCreate() {
             result->Success(flutter::EncodableValue(flutter::EncodableList{
                 flutter::EncodableValue(static_cast<int>(bounds.right - bounds.left)),
                 flutter::EncodableValue(static_cast<int>(bounds.bottom - bounds.top)),
+                // Its app runs as administrator and this one doesn't: Windows won't let its window be shared.
+                flutter::EncodableValue(admin::WindowNeedsAdmin(window)),
             }));
           } else {
             result->Success();

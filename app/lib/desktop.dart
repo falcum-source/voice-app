@@ -74,12 +74,17 @@ class Desktop {
   }
 
   /// The size in pixels of the window a window source ([id], from the screen sharing list) shares; null when unknown.
-  static Future<({int width, int height})?> windowSize(String id) async {
+  /// [needsAdmin]: its app runs as administrator and this one doesn't, so Windows won't let its window be shared.
+  static Future<({int width, int height, bool needsAdmin})?> windowSize(String id) async {
     final handle = int.tryParse(id);
     if (handle == null) return null;
     final size = await _call<List<Object?>>('windowSize', {'id': handle});
     if (size == null || size.length < 2) return null;
-    return (width: (size[0] as num).toInt(), height: (size[1] as num).toInt());
+    return (
+      width: (size[0] as num).toInt(),
+      height: (size[1] as num).toInt(),
+      needsAdmin: size.length > 2 && size[2] == true,
+    );
   }
 
   /// Shows [count] in a red dot on the taskbar button (none for 0). [inCall]: you're in a voice channel or call,

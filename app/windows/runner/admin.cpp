@@ -42,6 +42,29 @@ bool CanElevate() {
          (type == static_cast<DWORD>(TokenElevationTypeLimited) || type == static_cast<DWORD>(TokenElevationTypeFull));
 }
 
+bool WindowNeedsAdmin(HWND window) {
+  if (Elevated()) return false;
+  DWORD process_id = 0;
+  if (!window || !GetWindowThreadProcessId(window, &process_id) || process_id == 0 ||
+      process_id == GetCurrentProcessId()) {
+    return false;
+  }
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+  if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
+  HANDLE token = nullptr;
+  bool needs = false;
+  if (OpenProcessToken(process, TOKEN_QUERY, &token)) {
+    DWORD elevated = 0;  // TOKEN_ELEVATION
+    DWORD size = 0;
+    needs = GetTokenInformation(token, TokenElevation, &elevated, sizeof(elevated), &size) && elevated != 0;
+    CloseHandle(token);
+  } else {
+    needs = GetLastError() == ERROR_ACCESS_DENIED;
+  }
+  CloseHandle(process);
+  return needs;
+}
+
 bool Wanted() {
   DWORD on = 0;
   DWORD size = sizeof(on);
