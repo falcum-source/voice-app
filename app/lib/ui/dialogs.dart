@@ -45,7 +45,7 @@ Future<String?> askText(
     context: context,
     builder: (context) {
       void done() {
-        final value = field.text.trim();
+        final value = obscure ? field.text : field.text.trim();
         if (value.isNotEmpty || allowEmpty) Navigator.pop(context, value);
       }
 
