@@ -227,3 +227,25 @@ test('Closing a DM hides it until something new; deleting it clears it for you o
   const hal = await person('ola');
   assert.equal((await api('POST', `/api/dms/${dm.id}/delete`, { token: hal.token })).status, 404);
 });
+
+test('Mark unread puts a read DM back in the list as unread', async () => {
+  const [ivy, jon, kit] = [await person('ivyunread'), await person('jonunread'), await person('kitunread')];
+  await befriend(ivy, jon);
+  const dm = (await api('POST', '/api/dms', { token: ivy.token, body: { userIds: [jon.id] } })).body.dm;
+  for (const text of ['a', 'b', 'c']) await api('POST', `/api/channels/${dm.channelId}/messages`, { token: ivy.token, body: { text } });
+  const messages = (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: jon.token })).body.messages;
+  await api('POST', `/api/channels/${dm.channelId}/read`, { token: jon.token, body: {} });
+  const unread = async () => (await api('GET', '/api/dms', { token: jon.token })).body.dms.find(d => d.id === dm.id).unread;
+  assert.equal(await unread(), 0);
+
+  // From the second message on: two unread again.
+  const b = messages.find(m => m.text === 'b');
+  assert.deepEqual((await api('POST', `/api/channels/${dm.channelId}/unread`, { token: jon.token, body: { seq: b.seq } })).body,
+    { readSeq: b.seq - 1 });
+  assert.equal(await unread(), 2);
+  // Reading it again clears it; a message that isn't there, or a chat you're not in, is refused.
+  await api('POST', `/api/channels/${dm.channelId}/read`, { token: jon.token, body: {} });
+  assert.equal(await unread(), 0);
+  assert.equal((await api('POST', `/api/channels/${dm.channelId}/unread`, { token: jon.token, body: { seq: 99 } })).status, 400);
+  assert.notEqual((await api('POST', `/api/channels/${dm.channelId}/unread`, { token: kit.token, body: { seq: b.seq } })).status, 200);
+});

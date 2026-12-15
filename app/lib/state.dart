@@ -747,7 +747,23 @@ class AppState extends ChangeNotifier {
     if (group != null) await reloadGroup(quiet: true);
   }
 
-  int get dmUnread => dms.fold(0, (n, d) => n + (d.channelId == chat?.channelId ? 0 : d.unread));
+  int get dmUnread => dms.fold(0, (n, d) => n + (_readingNow(d.channelId) ? 0 : d.unread));
+
+  /// The open chat, unless you marked it unread (then it counts as unread in the lists while still open).
+  bool _readingNow(String channelId) => channelId == chat?.channelId && !chat!.markedUnread;
+  bool readingNow(String channelId) => _readingNow(channelId);
+
+  /// Mark unread from [message] on in the open DM or group chat: it shows as unread in the DM list, without a sound.
+  Future<void> markUnread(ChatMessage message) async {
+    final open = chat;
+    if (open == null) return;
+    final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
+    if (dm != null) alerts.markedUnread(dm.id);
+    await open.markUnread(message);
+    _dmReadTicket.remove(open.channelId);
+    notifyListeners();
+    await loadDms();
+  }
   Timer? _dmPoll;
 
   /// True while the Friends page is open instead of a group (PC/tablet layout).
@@ -1945,7 +1961,7 @@ class AppState extends ChangeNotifier {
     if (open == null) return;
     // What arrived while you were looking is read: the server hears it now (not only at the chat's next page)...
     open.markRead();
-    final seen = open.visible;
+    final seen = open.visible && !open.markedUnread;
     open.dispose();
     if (!open.isServer) {
       // ...and the DM's count in the list goes at once instead of flashing until the list's next check.

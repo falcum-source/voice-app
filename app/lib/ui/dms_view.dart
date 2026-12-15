@@ -464,7 +464,7 @@ class DmTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final open = state.chat?.channelId == dm.channelId;
-    final unread = open ? 0 : dm.unread;
+    final unread = state.readingNow(dm.channelId) ? 0 : dm.unread;
     final me = state.user?.id ?? '';
     final from = dm.lastText == null
         ? ''

@@ -911,6 +911,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     'POST /api/phone-link': each(300, 60e3), 'POST /api/phone-link/left': each(30, 60e3),
     'POST /api/messages/:messageId/pin': each(10, 60e3), 'POST /api/messages/:messageId/react': each(30, 10e3),
     'POST /api/channels/:channelId/typing': each(20, 10e3), 'POST /api/channels/:channelId/read': each(120, 60e3),
+    'POST /api/channels/:channelId/unread': each(30, 60e3),
     'POST /api/read-all': each(12, 60e3), 'PUT /api/channels/:channelId/follow': each(30, 60e3),
     'PATCH /api/messages/:messageId': edits, 'DELETE /api/messages/:messageId': each(60, 60e3),
     'PUT /api/messages/:messageId/vote': edits, 'POST /api/messages/:messageId/poll/end': edits,

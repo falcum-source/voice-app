@@ -1330,7 +1330,7 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
 
   void _sync({bool animate = true}) {
     final state = widget.state;
-    final now = state.dms.where((d) => d.unread > 0 && d.channelId != state.chat?.channelId).toList();
+    final now = state.dms.where((d) => d.unread > 0 && !state.readingNow(d.channelId)).toList();
     final ids = {for (final d in now) d.id};
     for (final s in _shown) {
       if (ids.contains(s.dm.id) || s.leaving) continue;
