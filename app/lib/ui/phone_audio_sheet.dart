@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../audio_mode.dart';
 import '../phone_audio.dart';
 import 'theme.dart';
 
@@ -163,7 +162,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               _option(
                 icon: Icons.auto_awesome_rounded,
                 title: 'Automatic',
-                subtitle: 'The headset’s microphone when there is one (Bluetooth too), otherwise the phone’s',
+                subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
                 picked: !inputListed,
                 onTap: () => _do(() => audio.setInput(null)),
               ),
@@ -211,43 +210,6 @@ class PhoneAudioTiles extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// iPhone, in the call: "Automatic" uses a Bluetooth headset's microphone, which puts the headset in call quality.
-/// Says so, with a button for the phone's microphone (full sound again). Closed, it stays away until the app is opened
-/// again.
-class BluetoothMicTip extends StatelessWidget {
-  const BluetoothMicTip({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final audio = PhoneAudio.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([audio, iphoneGameAudio]),
-      builder: (context, _) {
-        if (!audio.bluetoothMicByAutomatic || audio.bluetoothTipClosed) return const SizedBox.shrink();
-        return MaterialBanner(
-          leading: const Icon(Icons.bluetooth_audio_rounded),
-          content: const Text(PhoneAudio.bluetoothMicTip),
-          actions: [
-            TextButton(onPressed: audio.closeBluetoothTip, child: const Text('Keep it')),
-            TextButton(
-              onPressed: () async {
-                try {
-                  if (!await audio.usePhoneMic() && context.mounted) {
-                    showMessage(context, 'The phone’s microphone isn’t listed right now.');
-                  }
-                } catch (e) {
-                  if (context.mounted) showError(context, e);
-                }
-              },
-              child: const Text('Use phone mic'),
-            ),
-          ],
-        );
-      },
     );
   }
 }
