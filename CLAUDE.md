@@ -141,6 +141,14 @@ The user relies on it and it has broken before. When changing anything near it:
   -d '{"status":"done","reply":"Added in 0.1.12."}'` (`id` from the list; status `done`, `closed`, `in_progress` or
   `open`; `reply` optional, short and plain). It shows as from the server's owner. Only for tickets the user OK'd.
 
+## Clips into guess the rank (when the user asks, e.g. clips from their Discord server)
+- With the same key as the tickets, as an account that can post in that channel (`as`: `name%231234`, or only the name
+  while one person has it): upload `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/videos?as=<name>&width=1280&height=720'
+  -H 'content-type: application/octet-stream' --data-binary @clip.mp4` (gives `video.id`), then
+  `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/clips?as=<name>' -H 'content-type: application/json'
+  -d '{"videoId":"…","rank":3,"ign":"Name","note":""}'` (`rank`: index in the channel's ranks, lowest 0). The rank isn't
+  checked with Critical Ops. Only guess-the-rank channels; test site first, and only clips the user OK'd.
+
 ## Performance reports (when the user says testing is done, e.g. "check the performance reports")
 - While someone records in Settings → Performance, the app sends the report every minute and when they stop. The
   VPS keeps it gzipped and AES-256-GCM encrypted with a separate site-specific report key. The server

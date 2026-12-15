@@ -1158,7 +1158,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
 
   // ---------- Routes ----------
-  function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw }) {
+  function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw, adminAs = null }) {
     // Whether you get a notification for each update posted in an updates channel.
     app.put('/api/channels/:channelId/follow', auth, route(req => {
       const { channel, group } = channelFor(req);
@@ -1407,7 +1407,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // (the app's guess when it can't tell). Sending a message with the returned id then shows it in the chat. It's
     // written straight to a file (see media.mjs), and an unencrypted one is then made smaller there. An unencrypted one
     // is checked for sexual content from a few of its frames first (see moderation.mjs).
-    app.post('/api/channels/:channelId/videos', auth, pictureLimit, route(async req => {
+    const takeVideo = route(async req => {
       const { channel, group } = channelFor(req, req.params.channelId, { send: true });
       mayUpload(group, req.user.id, { video: true });
       const enc = req.query.enc == null ? null : encVersion(req.query.enc, group);
@@ -1437,7 +1437,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         media.compressLater(id);
       }
       return { video: pictureShape(id) };
-    }));
+    });
+    app.post('/api/channels/:channelId/videos', auth, pictureLimit, takeVideo);
 
     // Any file to send (up to 25 MB), like a picture: its raw bytes, with its name as ?name= and what it is as ?type=
     // (both from the app). In an encrypted chat the bytes come scrambled and the name too (as the words are: base64);
@@ -1788,7 +1789,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     })));
 
     ticketRoutes(app, { auth, route, sendLimit });
-    guessRoutes(app, { auth, route, sendLimit });
+    guessRoutes(app, { auth, route, sendLimit, adminAs, takeVideo });
     pollRoutes(app, { auth, route, sendLimit });
   }
 
@@ -2456,7 +2457,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }, 30e3).unref?.();
   }
 
-  function guessRoutes(app, { auth, route, sendLimit }) {
+  function guessRoutes(app, { auth, route, sendLimit, adminAs, takeVideo }) {
     // The channel's clips (newest first), the leaderboard, and what you may do.
     app.get('/api/channels/:channelId/guess', auth, route(req => {
       const { channel, group } = guessChannel(req, req.params.channelId);
@@ -2506,7 +2507,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     // A clip to guess: { videoId (uploaded to this channel first), rank (index in the ranks), note?, ign }. With the
     // Critical Ops check on, ign (the in-game name) is needed and the rank has to be that player's current or highest.
-    app.post('/api/channels/:channelId/guess', auth, sendLimit, route(async req => {
+    const postClip = route(async req => {
       const { channel, group } = guessChannel(req, req.params.channelId, { send: true });
       mayWriteIn(group, req.user.id);
       const settings = guessSettings(channel);
@@ -2522,7 +2523,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         allowedLinks(group, req.user.id, note, null);
       }
       let player = null;
-      if (settings.checkCops) {
+      if (req.imported) {
+        // Brought in with the site's key: the rank is as the clip's own post said, not checked with Critical Ops.
+        const ign = String(req.body?.ign ?? '').trim().replace(/^@/, '').slice(0, 40);
+        if (ign) player = { name: ign, id: null, unchecked: true };
+      } else if (settings.checkCops) {
         player = await copsRanks(req.body?.ign, settings);
         if (player.current == null && player.highest == null) fail(400, `${player.name} has no rank yet this season.`);
         if (rank !== player.current && rank !== player.highest) {
@@ -2535,17 +2540,37 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       }
       const id = randomUUID();
       const at = now();
-      outbound.send(req, group, channel, note, () => {
+      const write = () => {
         gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
-          player?.name ?? null, player?.id ?? null, player ? 1 : 0, media?.hidesKillFeed ? 'pending' : null);
+          player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null);
         q.attachPicture.run(video);
         q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
-      });
+      };
+      // An import has no sign-in of its own for the sending guard to check.
+      if (req.imported) transaction(write);
+      else outbound.send(req, group, channel, note, write);
       bump(channel.id);
       groupChanged(group.id);
       if (media?.hidesKillFeed) hideFeed(id, video, channel.id);
       return { clip: clipShape(gq.one.get(req.user.id, id), settings, req.user.id) };
-    }));
+    });
+    app.post('/api/channels/:channelId/guess', auth, sendLimit, postClip);
+
+    // Bringing clips in from elsewhere (e.g. the owner's Discord server) with the site's key instead of a sign-in:
+    // the same two steps, as the account named in ?as= (it has to be able to post in the channel). Only into a
+    // guess-the-rank channel. The rank isn't checked with Critical Ops (see postClip).
+    if (adminAs) {
+      const guessOnly = (req, res, next) => {
+        try {
+          guessChannel(req, req.params.channelId, { send: true });
+          next();
+        } catch (error) {
+          next(error);
+        }
+      };
+      app.post('/api/admin/guess/:channelId/videos', adminAs, guessOnly, takeVideo);
+      app.post('/api/admin/guess/:channelId/clips', adminAs, guessOnly, postClip);
+    }
 
     // Your guess for a clip: { rank }. One each, not on your own clip; gives the clip with its answer.
     app.put('/api/guess-clips/:clipId/guess', auth, sendLimit, route(req => {

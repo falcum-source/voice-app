@@ -14,10 +14,11 @@ const fetchImpl = async url => /usernames=player123/i.test(url)
   : { ok: false, status: 404, text: async () => JSON.stringify({ error: 'user_not_found' }) };
 const cops = createCops({ apiKey: 'cops_' + 'a'.repeat(48), fetchImpl, log: { warn() {}, error() {} } });
 
+const KEY = 'k'.repeat(32);
 let server, base;
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['gadmin@example.com'], cops }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['gadmin@example.com'], cops, ticketsKey: KEY }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -130,4 +131,41 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal((await api('DELETE', `/api/guess-clips/${clip.id}`, { token: ben.token })).status, 200);
   assert.equal((await fetch(`${base}/api/pictures/${video}`, { headers: { authorization: 'Bearer ' + ben.token } })).status, 404);
   assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: ben.token })).body.clips.length, 0);
+});
+
+test('guess the rank: clips brought in with the site key, as an account that can post there', async () => {
+  const [admin, bot, fan] = [await person('gadmin2'), await person('gclips'), await person('gfan')];
+  // Only Destinova's admins make the channel: the first test's admin signs in again for it.
+  const owner = (await api('POST', '/api/login', { body: { login: 'gadmin@example.com', password: 'password123' } })).body;
+  const mine = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Clips' } })).body.group;
+  for (const who of [bot, fan]) await api('POST', '/api/groups/join', { token: who.token, body: { code: mine.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${mine.id}/channels`, { token: owner.token, body: { name: 'guess', kind: 'guess' } })).body.channel.id;
+  const general = (await api('GET', `/api/groups/${mine.id}`, { token: owner.token })).body.group?.channels?.find(c => c.kind === 'text')?.id;
+
+  const send = (path, key, body, type = 'application/json') => fetch(base + path, {
+    method: 'POST', headers: { 'content-type': type, ...(key && { authorization: 'Bearer ' + key }) }, body });
+  const videos = `/api/admin/guess/${channel}/videos?as=gclips&width=1280&height=720`;
+  assert.equal((await send(videos, 'wrong'.repeat(8), MP4, 'application/octet-stream')).status, 401);
+  assert.equal((await send(videos, null, MP4, 'application/octet-stream')).status, 401);
+  assert.equal((await send(videos.replace('gclips', 'nobody'), KEY, MP4, 'application/octet-stream')).status, 404);
+  // Someone who isn't in the server can't be posted as, and only a guess-the-rank channel takes them.
+  assert.equal((await send(videos.replace('gclips', 'gadmin2'), KEY, MP4, 'application/octet-stream')).status >= 400, true);
+  assert.equal((await send(`/api/admin/guess/${general}/videos?as=gclips`, KEY, MP4, 'application/octet-stream')).status, 400);
+
+  const up = await send(videos, KEY, MP4, 'application/octet-stream');
+  assert.equal(up.status, 200);
+  const videoId = (await up.json()).video.id;
+  // Diamond (5), although Critical Ops says Player123 is Gold: an import isn't checked.
+  const posted = await send(`/api/admin/guess/${channel}/clips?as=gclips`, KEY, JSON.stringify({ videoId, rank: 5, ign: 'Player123', note: 'From Discord' }));
+  assert.equal(posted.status, 200);
+  const clip = (await posted.json()).clip;
+  assert.equal(clip.rank, 5);
+  assert.equal(clip.checked, undefined);
+
+  const seen = (await api('GET', `/api/channels/${channel}/guess`, { token: fan.token })).body.clips;
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].rank, undefined);
+  const guessed = await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: fan.token, body: { rank: 5 } });
+  assert.equal(guessed.body.clip.rank, 5);
+  assert.equal(shownName(guessed.body.clip.author.username), 'gclips');
 });

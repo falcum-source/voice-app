@@ -5153,7 +5153,8 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
 
   // ---------- Text channels ----------
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s ?? 20, 10e3, req => req.user.id),
-    pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw });
+    pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw,
+    adminAs: [limiter(120, 60e3, req => req.ip), adminAs] });
 
   // ---------- Link cards under messages (see links.mjs) ----------
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id),
@@ -5386,6 +5387,27 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
     const given = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1] ?? '';
     if (!timingSafeEqual(createHash('sha256').update(given).digest(), ticketsKeyHash)) fail(401, 'Wrong key.');
   };
+  // Acting as one account with that key instead of a sign-in (?as=<username>): only for bringing clips into a
+  // guess-the-rank channel when the owner says to (chat.mjs guessRoutes).
+  function adminAs(req, res, next) {
+    try {
+      ticketsKeyOk(req);
+      // The whole name (name#1234), or only the name while one person has it.
+      const name = String(req.query.as ?? '');
+      let found = q.userByUsername.get(name);
+      if (!found && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
+        const named = q.usersNamed.all(likeName(name));
+        if (named.length === 1) found = named[0];
+      }
+      const user = found && q.userById.get(found.id);
+      if (!user) fail(404, 'There’s no account with that name to post as.');
+      req.user = user;
+      req.imported = true;
+      next();
+    } catch (error) {
+      next(error);
+    }
+  }
   // A ticket's or reply's pictures and videos, as addresses to fetch them from with the same key (below).
   const ticketPictureLinks = value => {
     try {
