@@ -143,10 +143,10 @@ The user relies on it and it has broken before. When changing anything near it:
 
 ## Clips into guess the rank (when the user asks, e.g. clips from their Discord server)
 - The channels (id, server, ranks): `curl -s https://<site>/api/admin/guess`.
-- With the same key as the tickets, as an account that can post in that channel (`as`: `name%231234`, or only the name
-  while one person has it): upload `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/videos?as=<name>&width=1280&height=720'
+- With the same key as the tickets. The clips show as the server's own ("post them under the server, not an account",
+  the user, Dec 2026): leave `as` out (they're kept under the server's owner; everyone can guess them). Upload `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/videos?width=1280&height=720'
   -H 'content-type: application/octet-stream' --data-binary @clip.mp4` (gives `video.id`), then
-  `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/clips?as=<name>' -H 'content-type: application/json'
+  `curl -s -X POST 'https://<site>/api/admin/guess/<channel id>/clips' -H 'content-type: application/json'
   -d '{"videoId":"…","rank":3,"ign":"Name","note":""}'` (`rank`: index in the channel's ranks, lowest 0). The rank isn't
   checked with Critical Ops. Only guess-the-rank channels; test site first, and only clips the user OK'd.
 

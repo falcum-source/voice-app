@@ -162,13 +162,23 @@ test('guess the rank: clips brought in with the site key, as an account that can
   const posted = await send(`/api/admin/guess/${channel}/clips?as=gclips`, KEY, JSON.stringify({ videoId, rank: 5, ign: 'Player123', note: 'From Discord' }));
   assert.equal(posted.status, 200);
   const clip = (await posted.json()).clip;
-  assert.equal(clip.rank, 5);
-  assert.equal(clip.checked, undefined);
+  assert.equal(clip.rank, undefined);
 
   const seen = (await api('GET', `/api/channels/${channel}/guess`, { token: fan.token })).body.clips;
   assert.equal(seen.length, 1);
   assert.equal(seen[0].rank, undefined);
   const guessed = await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: fan.token, body: { rank: 5 } });
   assert.equal(guessed.body.clip.rank, 5);
-  assert.equal(shownName(guessed.body.clip.author.username), 'gclips');
+  // It's the server's clip: shown under the server's name, and whoever it's kept under can guess it too.
+  assert.deepEqual(guessed.body.clip.author, { id: '', username: 'Clips' });
+  const bots = (await api('GET', `/api/channels/${channel}/guess`, { token: bot.token })).body.clips[0];
+  assert.equal(bots.mine, false);
+  assert.equal((await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: bot.token, body: { rank: 4 } })).status, 200);
+
+  // Without ?as= it's kept under the server's owner, who sees it as new and can guess it.
+  const up2 = await send(`/api/admin/guess/${channel}/videos?width=1280&height=720`, KEY, MP4, 'application/octet-stream');
+  const second = await send(`/api/admin/guess/${channel}/clips`, KEY, JSON.stringify({ videoId: (await up2.json()).video.id, rank: 1 }));
+  assert.equal(second.status, 200);
+  const id2 = (await second.json()).clip.id;
+  assert.equal((await api('PUT', `/api/guess-clips/${id2}/guess`, { token: owner.token, body: { rank: 1 } })).body.clip.author.username, 'Clips');
 });

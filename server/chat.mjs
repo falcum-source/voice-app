@@ -123,9 +123,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND t.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = t.user_id) LIMIT @cap))
       -- A guess-the-rank channel: clips others posted since you last looked.
-      + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND g.user_id != @me
+      + (SELECT COUNT(*) FROM (SELECT 1 FROM guess_clips g WHERE c.kind = 'guess' AND g.channel_id = c.id AND (g.user_id != @me OR g.imported = 1)
         AND g.feed IS NULL AND g.number > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id) LIMIT @cap)) AS n,
+        AND (g.imported = 1 OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id)) LIMIT @cap)) AS n,
       c.kind, c.ticket_settings`;
   // Uploads not sent yet, by who made them: for the limit on them below (few rows: sent ones aren't in it).
   db.exec('CREATE INDEX IF NOT EXISTS pictures_unsent ON pictures(user_id, created_at) WHERE attached = 0');
@@ -2374,21 +2374,21 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     };
   }
   const gq = {
-    list: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
+    list: db.prepare(`SELECT g.*, u.username, (SELECT gr.name FROM channels ch JOIN groups gr ON gr.id = ch.group_id WHERE ch.id = g.channel_id) AS server_name, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
         (SELECT rank FROM guess_guesses x WHERE x.clip_id = g.id AND x.user_id = @me) AS my_guess
       FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.channel_id = @channel
         AND (g.feed IS NULL OR g.user_id = @me)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id)
+        AND (g.imported = 1 OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = g.user_id))
       ORDER BY g.number DESC LIMIT 500`),
-    one: db.prepare(`SELECT g.*, u.username, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
+    one: db.prepare(`SELECT g.*, u.username, (SELECT gr.name FROM channels ch JOIN groups gr ON gr.id = ch.group_id WHERE ch.id = g.channel_id) AS server_name, (SELECT COUNT(*) FROM guess_guesses x WHERE x.clip_id = g.id) AS guesses,
         (SELECT rank FROM guess_guesses x WHERE x.clip_id = g.id AND x.user_id = ?) AS my_guess
       FROM guess_clips g JOIN users u ON u.id = g.user_id WHERE g.id = ?`),
     spread: db.prepare('SELECT rank, COUNT(*) AS n FROM guess_guesses WHERE clip_id = ? GROUP BY rank'),
     next: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM guess_clips WHERE channel_id = ?'),
     // The newest clip others can see (one still having its kill feed taken out isn't read yet).
     newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM guess_clips WHERE channel_id = ? AND feed IS NULL'),
-    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked, feed, fingerprint)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insert: db.prepare(`INSERT INTO guess_clips (id, channel_id, user_id, number, video, rank, note, created_at, ign, player_id, checked, feed, fingerprint, imported)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     fingerprints: db.prepare('SELECT number, fingerprint FROM guess_clips WHERE channel_id = ? AND fingerprint IS NOT NULL'),
     noFingerprint: db.prepare('SELECT id, video FROM guess_clips WHERE fingerprint IS NULL ORDER BY created_at DESC LIMIT 2000'),
     setFingerprint: db.prepare('UPDATE guess_clips SET fingerprint = ? WHERE id = ? AND fingerprint IS NULL'),
@@ -2405,8 +2405,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       WHERE g.channel_id = ? GROUP BY x.user_id ORDER BY points DESC, exact DESC, guesses ASC LIMIT 50`),
   };
   // A clip as the app shows it. Its rank (the answer) and how everyone guessed only once you've guessed, or for your own.
+  // A clip brought in with the site's key (imported) is the server's, nobody's own: everyone can guess it, and it
+  // shows the server's name as who posted it.
   function clipShape(row, settings, userId) {
-    const mine = row.user_id === userId;
+    const mine = !row.imported && row.user_id === userId;
     const revealed = mine || row.my_guess != null;
     let spread = null;
     if (revealed) {
@@ -2417,7 +2419,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // Who posted it only once the rank is out: it would give the rank away. Apps from before 0.1.35 show
       // "by <name>", so they get a stand-in name (they need the fields).
       id: row.id, number: row.number,
-      author: revealed ? { id: row.user_id, username: row.username } : { id: '', username: 'Someone' },
+      author: !revealed ? { id: '', username: 'Someone' } : row.imported ? { id: '', username: row.server_name ?? 'Destinova' }
+        : { id: row.user_id, username: row.username },
       createdAt: row.created_at,
       video: pictureShape(row.video), note: row.note, guesses: row.guesses ?? 0, mine,
       ...(row.my_guess != null && { myGuess: row.my_guess }),
@@ -2570,9 +2573,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const at = now();
       const write = () => {
         gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
-          player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print);
+          player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print, req.imported ? 1 : 0);
         q.attachPicture.run(video);
-        q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
+        if (!req.imported) q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
       };
       // An import has no sign-in of its own for the sending guard to check.
       if (req.imported) transaction(write);
@@ -2585,8 +2588,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.post('/api/channels/:channelId/guess', auth, sendLimit, postClip);
 
     // Bringing clips in from elsewhere (e.g. the owner's Discord server) with the site's key instead of a sign-in:
-    // the same two steps, as the account named in ?as= (it has to be able to post in the channel). Only into a
-    // guess-the-rank channel. The rank isn't checked with Critical Ops (see postClip).
+    // the same two steps. They're kept under the server's owner (or the account named in ?as=, which has to be able to
+    // post in the channel) but shown as the server's own (see clipShape). Only into a guess-the-rank channel. The rank
+    // isn't checked with Critical Ops (see postClip).
     if (adminAs) {
       const guessOnly = (req, res, next) => {
         try {
@@ -2603,7 +2607,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Your guess for a clip: { rank }. One each, not on your own clip; gives the clip with its answer.
     app.put('/api/guess-clips/:clipId/guess', auth, sendLimit, route(req => {
       const { clip, channel, group } = clipFor(req);
-      if (clip.user_id === req.user.id) fail(400, 'That’s your own clip.');
+      if (!clip.imported && clip.user_id === req.user.id) fail(400, 'That’s your own clip.');
       notMuted(group, req.user.id);
       const settings = guessSettings(channel);
       gq.guess.run(clip.id, req.user.id, rankIn(settings, req.body?.rank), now());
@@ -2613,7 +2617,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     app.delete('/api/guess-clips/:clipId', auth, route(req => {
       const { clip, channel, group } = clipFor(req);
-      const mine = clip.user_id === req.user.id;
+      const mine = !clip.imported && clip.user_id === req.user.id;
       if (!mine && !managesGuesses(group, req.user.id)) fail(403, 'Only the person who posted it, or a moderator, can delete it.');
       transaction(() => {
         q.dropPicture.run(clip.video);

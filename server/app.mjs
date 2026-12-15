@@ -5389,18 +5389,20 @@ export function createApp({ db, liveKit, mail = { ready: false }, links = create
   };
   // Acting as one account with that key instead of a sign-in (?as=<username>): only for bringing clips into a
   // guess-the-rank channel when the owner says to (chat.mjs guessRoutes).
+  const ownerOfChannel = db.prepare('SELECT g.owner_id AS id FROM channels c JOIN groups g ON g.id = c.group_id WHERE c.id = ?');
   function adminAs(req, res, next) {
     try {
       ticketsKeyOk(req);
       // The whole name (name#1234), or only the name while one person has it.
       const name = String(req.query.as ?? '');
-      let found = q.userByUsername.get(name);
+      // Nobody named: the owner of the channel's server.
+      let found = name ? q.userByUsername.get(name) : ownerOfChannel.get(String(req.params.channelId ?? ''));
       if (!found && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
         const named = q.usersNamed.all(likeName(name));
         if (named.length === 1) found = named[0];
       }
       const user = found && q.userById.get(found.id);
-      if (!user) fail(404, 'There’s no account with that name to post as.');
+      if (!user) fail(404, name ? 'There’s no account with that name to post as.' : 'That channel is gone.');
       req.user = user;
       req.imported = true;
       next();

@@ -939,9 +939,11 @@ export function openDatabase(dataDir) {
   // rank was checked with the API (checked 1): then the rank is the player's real one, not just what they said.
   // feed: 'pending' while the kill feed (the names) is being taken out of its video, 'failed' when it couldn't be;
   // others only see the clip once it's done (null).
+  // imported: brought in with the site's key (e.g. from the owner's Discord server): the server's clip, nobody's own.
   // fingerprint: what the clip looks like (media.mjs), so the same clip isn't posted twice in a channel; NULL when it
   // couldn't be made (no ffmpeg) or for a clip from before, until the server makes it.
-  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0'], ['feed', 'TEXT'], ['fingerprint', 'TEXT']]) {
+  for (const [column, type] of [['ign', 'TEXT'], ['player_id', 'TEXT'], ['checked', 'INTEGER NOT NULL DEFAULT 0'], ['feed', 'TEXT'], ['fingerprint', 'TEXT'],
+    ['imported', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!db.prepare('PRAGMA table_info(guess_clips)').all().some(c => c.name === column)) {
       db.exec(`ALTER TABLE guess_clips ADD COLUMN ${column} ${type}`);
     }
