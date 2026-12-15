@@ -32,6 +32,29 @@ const STEPS = [
   { after: 30 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
 ];
 
+/**
+ * Whether two fingerprints (createMedia's fingerprint) are of the same clip: about as long (within a second), and their
+ * frames alike (of 64 bits, 12 or fewer differ on average; different clips differ in about 28, the same clip re-encoded
+ * in under 7). Frames that are one flat colour (a fade, a black screen) say nothing and are left out.
+ */
+export function sameClip(a, b) {
+  const parse = value => {
+    const [length, hashes] = String(value ?? '').split(':');
+    return { length: Number(length), hashes: (hashes ?? '').split(',').filter(x => /^[0-9a-f]{16}$/.test(x)).map(x => BigInt('0x' + x)) };
+  };
+  const [x, y] = [parse(a), parse(b)];
+  if (!x.hashes.length || x.hashes.length !== y.hashes.length || !(Math.abs(x.length - y.length) <= 1)) return false;
+  const ones = n => { let count = 0; for (; n; n >>= 1n) count += Number(n & 1n); return count; };
+  const flat = n => ones(n) < 4 || ones(n) > 60;
+  let compared = 0, differing = 0;
+  x.hashes.forEach((hash, i) => {
+    if (flat(hash) || flat(y.hashes[i])) return;
+    compared++;
+    differing += ones(hash ^ y.hashes[i]);
+  });
+  return compared >= 3 && differing / compared <= 12;
+}
+
 export function createMedia({ db, dir, fail, now = Date.now, compress = false, ffmpeg = 'ffmpeg', log = console }) {
   dir = resolve(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -446,6 +469,32 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return shots;
   }
 
+  // ---------- Fingerprints, for spotting the same clip sent twice ----------
+  /**
+   * Video `id`'s fingerprint: how long it is and what five frames spread through it look like (each as 64 bits: which of
+   * its neighbouring patches is the brighter, in a 9×8 grey miniature). The same clip made smaller, re-encoded or with
+   * its kill feed taken out gives nearly the same one (see sameClip). null when ffmpeg isn't here or can't read it.
+   */
+  async function fingerprint(id, count = 5) {
+    const row = q.row.get(id);
+    if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return null;
+    const input = pathOf(row.file);
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+    const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
+    const length = h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
+    if (!(length > 0.5)) return null;
+    const hashes = [];
+    for (let i = 0; i < count; i++) {
+      const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', (length * (i + 0.5) / count).toFixed(2),
+        '-i', input, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], 20e3);
+      if (out?.length !== 72) return null;
+      let bits = 0n;
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) bits = (bits << 1n) | (out[r * 9 + c] > out[r * 9 + c + 1] ? 1n : 0n);
+      hashes.push(bits.toString(16).padStart(16, '0'));
+    }
+    return `${length.toFixed(2)}:${hashes.join(',')}`;
+  }
+
   // ---------- First frames ----------
   /**
    * Keeps video `id`'s first frame (a JPEG, 640 on the long side) as its poster, shown in the chat before it plays.
@@ -526,5 +575,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, opened, send, frames, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }
