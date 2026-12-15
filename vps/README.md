@@ -59,6 +59,13 @@ exact release; it then goes out like any backend update, once voice is idle:
 node /usr/local/lib/destinova/rolling-live.mjs approve
 ```
 
+To put a waiting backend update out without waiting for voice to be empty (LiveKit keeps running, so calls carry
+on; apps may reconnect for a moment). Run it under the same lock as the timer:
+
+```sh
+flock /run/destinova-rollout.lock node /usr/local/lib/destinova/rolling-live.mjs now
+```
+
 Dependency (`package.json`) and model changes can't be approved this way: the rollout runs no `npm install`.
 
 In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary

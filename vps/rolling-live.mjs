@@ -198,6 +198,10 @@ export async function switchBackend(ops) {
   await ops.finish();
 }
 
+// `now`: the owner chose not to wait for voice to be empty. LiveKit itself isn't restarted, so calls carry on;
+// apps may reconnect to the API and voice signalling for a moment when the proxy is refreshed.
+let skipVoiceWait = false;
+const voiceReady = () => skipVoiceWait || voiceIdle();
 async function rollout(from, to) {
   const id = to.slice(0,12);
   const before = pid(service);
@@ -222,7 +226,7 @@ async function rollout(from, to) {
     drain: async () => {
       await drain(8080, checkBridge, 90, async () => {
         log('checking voice before refreshing persistent proxy connections');
-        await refreshPool(voiceIdle, checkBridge);
+        await refreshPool(voiceReady, checkBridge);
         log('proxy refreshed with unchanged settings');
       });
       check(pid(service) === before && !connections(8080), 'old API changed or acquired a connection');
@@ -365,7 +369,7 @@ async function update(retry = false) {
     log('active ' + to.slice(0,12) + ', static update');
   }
   else {
-    check(voiceIdle(), 'voice active or idle status unknown, deferring backend update');
+    check(voiceReady(), 'voice active or idle status unknown, deferring backend update (to go now anyway: node ' + installed + ' now)');
     try { await rollout(from,to); }
     catch (error) {
       atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
@@ -380,7 +384,8 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     else if (process.argv[2] === 'update') await update();
     else if (process.argv[2] === 'retry') await update(true);
     else if (process.argv[2] === 'approve') await approve();
-    else throw Error('expected install, retry, update or approve');
+    else if (process.argv[2] === 'now') { skipVoiceWait = true; await update(); }
+    else throw Error('expected install, retry, update, approve or now');
   } catch (e) {
     console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);
     process.exitCode = 1;
