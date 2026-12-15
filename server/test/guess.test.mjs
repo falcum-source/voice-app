@@ -92,7 +92,8 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(list.clips[0].ign, undefined); // the name would give the rank away
   assert.equal(list.clips[0].checked, true);
   assert.equal(list.clips[0].note, 'Bind, attack');
-  assert.equal(shownName(list.clips[0].author.username), 'gben');
+  assert.equal(list.clips[0].author.username, 'Someone'); // who posted it would give the rank away too
+  assert.equal(list.clips[0].author.id, '');
   assert.equal((await api('GET', `/api/groups/${group.id}`, { token: cy.token })).body.group.channels.find(c => c.id === channel).unread, 0);
 
   // One guess each, not on your own clip, and not from outside the server.
@@ -103,6 +104,7 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(guessed.myGuess, 3);
   assert.equal(guessed.spread[3], 1);
   assert.equal(guessed.ign, 'Player123');
+  assert.equal(shownName(guessed.author.username), 'gben'); // and who posted it
   const again = (await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: cy.token, body: { rank: 0 } })).body.clip;
   assert.equal(again.myGuess, 3);
   const adminGuess = (await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: admin.token, body: { rank: 4 } })).body.clip;

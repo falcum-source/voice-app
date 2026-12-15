@@ -2409,7 +2409,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       for (const { rank, n } of gq.spread.all(row.id)) if (rank >= 0 && rank < spread.length) spread[rank] = n;
     }
     return {
-      id: row.id, number: row.number, author: { id: row.user_id, username: row.username }, createdAt: row.created_at,
+      // Who posted it only once the rank is out: it would give the rank away. Apps from before 0.1.35 show
+      // "by <name>", so they get a stand-in name (they need the fields).
+      id: row.id, number: row.number,
+      author: revealed ? { id: row.user_id, username: row.username } : { id: '', username: 'Someone' },
+      createdAt: row.created_at,
       video: pictureShape(row.video), note: row.note, guesses: row.guesses ?? 0, mine,
       ...(row.my_guess != null && { myGuess: row.my_guess }),
       // Checked with Critical Ops. The player's name only once the rank is out (it would give the rank away).
