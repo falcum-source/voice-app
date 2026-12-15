@@ -4222,59 +4222,116 @@ class _UpdatePost extends StatefulWidget {
   State<_UpdatePost> createState() => _UpdatePostState();
 }
 
+/// How an update post's text is read (for tests).
+@visibleForTesting
+List<({String kind, String text, List<String> details})> updatePostParts(String text) =>
+    _UpdatePostState.read(text.split('\n'));
+
 class _UpdatePostState extends State<_UpdatePost> {
-  bool _showFixes = false;
+  // Which points are pulled down (by their place in the post).
+  final _open = <int>{};
 
   static final _heading = RegExp(r'^#+\s*');
-  static final _point = RegExp(r'^\s*[-*] ');
+  static final _point = RegExp(r'^[-*] ');
+  static final _indented = RegExp(r'^\s+\S');
+  static final _detailStart = RegExp(r'^\s+(?:[-*] )?');
 
-  /// A "## Fixed" (or "Fixes", "Bug fixes") heading.
-  static bool _isFixes(String heading) => RegExp(r'^(bug\s*)?fix', caseSensitive: false).hasMatch(heading.trim());
+  /// Added in green, To test in amber, the rest (Fixed, Removed) in the accent colour.
+  static Color _headingColor(String heading) {
+    final h = heading.trim().toLowerCase();
+    if (h.startsWith('add') || h.startsWith('new')) return const Color(0xFF7EE0A1);
+    if (h.contains('test')) return const Color(0xFFFFD27A);
+    return accent;
+  }
 
-  Widget _line(String line) {
-    if (line.trim().isEmpty) return const SizedBox(height: 6);
-    if (line.startsWith('#')) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 6, bottom: 2),
-        child: Text(line.replaceFirst(_heading, ''), style: TextStyle(fontWeight: FontWeight.w700, color: accent)),
-      );
+  /// The post's lines after its title: headings, main points with the extra information written under them
+  /// (indented lines in the notes), and anything else as it is.
+  @visibleForTesting
+  static List<({String kind, String text, List<String> details})> read(List<String> lines) {
+    final out = <({String kind, String text, List<String> details})>[];
+    for (final line in lines.skip(1)) {
+      if (line.startsWith('#')) {
+        out.add((kind: 'heading', text: line.replaceFirst(_heading, ''), details: const []));
+      } else if (_point.hasMatch(line)) {
+        out.add((kind: 'point', text: line.replaceFirst(_point, ''), details: <String>[]));
+      } else if (_indented.hasMatch(line) && out.isNotEmpty && out.last.kind == 'point') {
+        out.last.details.add(line.replaceFirst(_detailStart, ''));
+      } else {
+        out.add((kind: line.trim().isEmpty ? 'gap' : 'text', text: line, details: const []));
+      }
     }
-    if (_point.hasMatch(line)) {
-      return Padding(
-        padding: EdgeInsets.only(left: line.startsWith(' ') ? 22 : 6, top: 2),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('•  ', style: TextStyle(color: mutedText)),
-            Expanded(child: Text(line.replaceFirst(_point, ''))),
-          ],
+    return out;
+  }
+
+  Widget _pointRow(int index, String text, List<String> details) {
+    final open = _open.contains(index);
+    final row = Padding(
+      padding: const EdgeInsets.only(left: 6, top: 3, bottom: 1),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('•  ', style: TextStyle(color: mutedText)),
+          Expanded(child: Text(text)),
+          if (details.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: AnimatedRotation(
+                turns: open ? .5 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: Icon(Icons.expand_more_rounded, size: 20, color: open ? accent : mutedText),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (details.isEmpty) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          button: true,
+          expanded: open,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => open ? _open.remove(index) : _open.add(index)),
+              child: row,
+            ),
+          ),
         ),
-      );
-    }
-    return Padding(padding: const EdgeInsets.only(top: 2), child: Text(line));
+        MotionSize(
+          alignment: Alignment.topLeft,
+          child: !open
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(left: 22, right: 26, bottom: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final detail in details)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(detail, style: const TextStyle(fontSize: 13, color: mutedText)),
+                        ),
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final lines = widget.message.text.split('\n');
     final at = widget.message.at;
-    // The lines before the fixes, the fixes, and what comes after them (the next heading on).
-    final before = <String>[], fixes = <String>[], after = <String>[];
-    var section = before;
-    for (final line in lines.skip(1)) {
-      if (line.startsWith('#')) {
-        if (_isFixes(line.replaceFirst(_heading, ''))) {
-          section = fixes;
-          continue;
-        }
-        if (section == fixes) section = after;
-      }
-      section.add(line);
-    }
-    while (fixes.isNotEmpty && fixes.last.trim().isEmpty) {
-      fixes.removeLast();
-    }
-    final fixCount = fixes.where(_point.hasMatch).length;
+    final parts = read(lines);
+    final withMore = [
+      for (var i = 0; i < parts.length; i++)
+        if (parts[i].details.isNotEmpty) i,
+    ];
+    final allOpen = withMore.isNotEmpty && withMore.every(_open.contains);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Align(
@@ -4303,32 +4360,28 @@ class _UpdatePostState extends State<_UpdatePost> {
                       Text('${at.day}/${at.month}/${at.year}', style: const TextStyle(fontSize: 11, color: mutedText)),
                     ],
                   ),
-                  for (final line in before) _line(line),
-                  if (fixes.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, bottom: 2),
-                      child: OutlinedButton.icon(
-                        onPressed: () => setState(() => _showFixes = !_showFixes),
-                        icon: MotionIcon(_showFixes ? Icons.expand_less_rounded : Icons.build_circle_outlined, size: 18),
-                        label: Text(
-                          _showFixes ? 'Hide bug fixes' : 'Bug fixes${fixCount > 0 ? ' ($fixCount)' : ''}',
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: accent,
-                          side: BorderSide(color: accent.withValues(alpha: .45)),
-                          visualDensity: VisualDensity.compact,
+                  for (var i = 0; i < parts.length; i++)
+                    switch (parts[i].kind) {
+                      'heading' => Padding(
+                        padding: const EdgeInsets.only(top: 8, bottom: 2),
+                        child: Text(
+                          parts[i].text,
+                          style: TextStyle(fontWeight: FontWeight.w700, color: _headingColor(parts[i].text)),
                         ),
                       ),
-                    ),
-                    MotionSize(
-                      alignment: Alignment.topLeft,
-                      child: !_showFixes ? null : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [for (final line in fixes) _line(line)],
+                      'point' => _pointRow(i, parts[i].text, parts[i].details),
+                      'gap' => const SizedBox(height: 6),
+                      _ => Padding(padding: const EdgeInsets.only(top: 2), child: Text(parts[i].text)),
+                    },
+                  if (withMore.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => setState(() => allOpen ? _open.clear() : _open.addAll(withMore)),
+                        style: TextButton.styleFrom(foregroundColor: accent, visualDensity: VisualDensity.compact),
+                        child: Text(allOpen ? 'Hide all details' : 'Show all details'),
                       ),
                     ),
-                  ],
-                  for (final line in after) _line(line),
                 ],
               ),
             ),

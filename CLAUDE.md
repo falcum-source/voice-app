@@ -107,6 +107,9 @@ The user relies on it and it has broken before. When changing anything near it:
   theirs as `x-app-build`), so nobody hears of an update they can't install yet. The website's post reaches everyone. Test site: on pushes to `main` and test
   app builds; live site: when the user releases. Keep this per-platform posting. Format: `## Added`, `## Fixed`,
   `## Removed`, `## To test`, with `- ` points.
+  **Main points only, with a pull-down per point** (the user wants this since Dec 15, 2026): each `- ` point is one
+  short main point; extra information goes on lines indented by two spaces right under it, which the apps show when
+  the point is opened (`_UpdatePost` in app/lib/ui/chat_view.dart). Points without more to say have no such lines.
 - Keep the notes short (the user finds long ones too much): one short line per point, no explaining how a feature
   works, small things grouped into one line, and `## To test` only for the main new features (about five points).
 - When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
