@@ -31,6 +31,11 @@ Future<void> unpackReceiver(File zip, Directory destination) async {
   if (!await receiverBinary(destination).exists()) throw const FormatException('Receiver missing.');
 }
 
+// Kept apart from installReceiver: a closure made there would carry the progress
+// callback (and the settings page behind it) into the isolate, which refuses it.
+Future<void> _unpackInBackground(String zip, String destination) =>
+    Isolate.run(() => unpackReceiver(File(zip), Directory(destination)));
+
 Future<void> installReceiver(Directory dir, void Function(double) progress) async {
   await dir.parent.create(recursive: true);
   final temp = await dir.parent.createTemp('download-');
@@ -56,7 +61,7 @@ Future<void> installReceiver(Directory dir, void Function(double) progress) asyn
           return bytes;
         })
         .pipe(zip.openWrite());
-    await Isolate.run(() => unpackReceiver(zip, unpacked));
+    await _unpackInBackground(zip.path, unpacked.path);
     await unpacked.rename(dir.path);
   } finally {
     client.close(force: true);
