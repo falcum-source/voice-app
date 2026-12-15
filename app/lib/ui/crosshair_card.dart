@@ -98,11 +98,13 @@ class _CrosshairPainter extends CustomPainter {
     final centre = size.center(Offset.zero);
     // On screen each slider step is the crosshair size (27%: 0.27) of a pixel. Drawn 3 times bigger, or smaller if
     // it wouldn't fit.
-    final reach = ((c.arms ? c.gap + c.length + c.outline : 0) + (c.dot ? c.dotSize / 2 + c.dotOutline : 0)) * c.size;
+    // The gap slider is the whole opening between two facing arms, so each arm starts half of it from the centre.
+    final armReach = c.arms ? c.gap / 2 + c.length + c.outline : 0;
+    final reach = (armReach + (c.dot ? c.dotSize / 2 + c.dotOutline : 0)) * c.size;
     final zoom = reach <= 0 ? 3.0 : (size.shortestSide * .45 / reach).clamp(.2, 3.0);
     final step = c.size * zoom;
     if (c.arms && c.length > 0 && c.thickness > 0) {
-      final t = c.thickness * step, gap = c.gap * step, length = c.length * step, outline = c.outline * step;
+      final t = c.thickness * step, gap = c.gap / 2 * step, length = c.length * step, outline = c.outline * step;
       final arms = [
         Rect.fromLTRB(centre.dx - t / 2, centre.dy - gap - length, centre.dx + t / 2, centre.dy - gap),
         Rect.fromLTRB(centre.dx - t / 2, centre.dy + gap, centre.dx + t / 2, centre.dy + gap + length),
