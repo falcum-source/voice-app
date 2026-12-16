@@ -434,19 +434,14 @@ class _AuthScreenState extends State<AuthScreen> {
                       },
                       if (needsFactor) ...[
                         const SizedBox(height: 12),
-                        TextField(
+                        PasswordField(
+                          key: const ValueKey('factor'),
                           controller: factor,
                           focusNode: _factorFocus,
                           readOnly: busy,
-                          obscureText: true,
-                          autocorrect: false,
-                          enableSuggestions: false,
                           autofillHints: const [AutofillHints.oneTimeCode],
-                          decoration: const InputDecoration(
-                            labelText: 'Authenticator or recovery code',
-                            helperText: 'Using your recovery code turns off 2FA. Set it up again in Privacy & Security.',
-                            helperMaxLines: 5,
-                          ),
+                          label: 'Authenticator or recovery code',
+                          helperText: 'Using your recovery code turns off 2FA. Set it up again in Privacy & Security.',
                           onSubmitted: (_) => submit(),
                         ),
                       ],

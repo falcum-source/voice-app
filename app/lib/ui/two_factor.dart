@@ -78,6 +78,7 @@ class _TwoFactorTileState extends State<TwoFactorTile> {
           label: 'Authenticator or recovery code',
           action: 'Turn off',
           obscure: true,
+          autofillHints: const [AutofillHints.oneTimeCode],
         );
         if (factor == null || !mounted || changed()) return;
         setState(() => requesting = true);

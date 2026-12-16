@@ -511,8 +511,14 @@ class AccountSettings extends StatelessWidget {
         await state.deleteAccount(password);
       } on ApiException catch (e) {
         if (e.status != 428 || !context.mounted) rethrow;
-        final factor = await askText(context, title: 'Two-factor sign-in', label: 'Authenticator or recovery code',
-            action: 'Delete account', obscure: true);
+        final factor = await askText(
+          context,
+          title: 'Two-factor sign-in',
+          label: 'Authenticator or recovery code',
+          action: 'Delete account',
+          obscure: true,
+          autofillHints: const [AutofillHints.oneTimeCode],
+        );
         if (factor == null) return;
         await state.deleteAccount(password, factor: factor.trim());
       }

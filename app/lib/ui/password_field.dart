@@ -10,6 +10,7 @@ class PasswordField extends StatefulWidget {
     this.label = 'Password',
     this.autofillHints,
     this.autofocus = false,
+    this.focusNode,
     this.readOnly = false,
     this.helperText,
     this.onSubmitted,
@@ -19,6 +20,7 @@ class PasswordField extends StatefulWidget {
   final String label;
   final Iterable<String>? autofillHints;
   final bool autofocus;
+  final FocusNode? focusNode;
   final bool readOnly;
   final String? helperText;
   final ValueChanged<String>? onSubmitted;
@@ -29,6 +31,7 @@ class PasswordField extends StatefulWidget {
 
 class _PasswordFieldState extends State<PasswordField> {
   bool hidden = true;
+  bool get isCode => widget.autofillHints?.contains(AutofillHints.oneTimeCode) ?? false;
 
   @override
   Widget build(BuildContext context) => TextField(
@@ -40,13 +43,14 @@ class _PasswordFieldState extends State<PasswordField> {
     smartDashesType: SmartDashesType.disabled,
     smartQuotesType: SmartQuotesType.disabled,
     autofocus: widget.autofocus,
+    focusNode: widget.focusNode,
     autofillHints: widget.autofillHints,
     decoration: InputDecoration(
       labelText: widget.label,
       helperText: widget.helperText,
-      helperMaxLines: 3,
+      helperMaxLines: isCode ? 6 : 3,
       suffixIcon: IconButton(
-        tooltip: hidden ? 'Show password' : 'Hide password',
+        tooltip: isCode ? (hidden ? 'Show code' : 'Hide code') : (hidden ? 'Show password' : 'Hide password'),
         icon: MotionIcon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
         onPressed: () => setState(() => hidden = !hidden),
       ),

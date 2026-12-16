@@ -110,7 +110,14 @@ void main() {
     await tester.pumpWidget(
       AppScope(
         state: state,
-        child: MaterialApp(theme: buildTheme(), home: const SettingsScreen()),
+        child: MaterialApp(
+          theme: buildTheme(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: const SettingsScreen(),
+        ),
       ),
     );
     Future<void> tap(String label) async {
@@ -147,6 +154,10 @@ void main() {
     await enter(password);
     await tap('Continue');
     FilledButton confirm() => tester.widget(find.widgetWithText(FilledButton, 'Turn on'));
+    if (defaultTargetPlatform != TargetPlatform.windows) {
+      tester.view.viewInsets = const FakeViewPadding(bottom: 230);
+      await tester.pumpAndSettle();
+    }
     await enter('123456');
     expect(confirm().onPressed, isNull);
     await tap('I saved my recovery code');
@@ -159,6 +170,8 @@ void main() {
     expect(api.enabled, isFalse);
     await enter('023456');
     await tap('Turn on');
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
     expect(api.attempts, ['123456', '023456']);
     expect(api.enabled, isTrue);
     expect(find.text('On · Tap to turn off'), findsOneWidget);
@@ -169,6 +182,7 @@ void main() {
     await tap(option);
     await enter(password);
     await tap('Continue');
+    expect(find.byTooltip('Show code'), findsOneWidget);
     await enter('654321');
     await tap('Turn off');
     expect(api.enabled, isFalse);

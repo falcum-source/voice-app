@@ -38,6 +38,7 @@ Future<String?> askText(
   String initial = '',
   bool capitalize = false,
   bool obscure = false,
+  Iterable<String>? autofillHints,
   bool allowEmpty = false,
 }) {
   final field = TextEditingController(text: initial);
@@ -56,10 +57,17 @@ Future<String?> askText(
         insetPadding: const EdgeInsets.all(16),
         title: Text(title),
         content: obscure
-            ? PasswordField(controller: field, label: label, autofocus: true, onSubmitted: (_) => done())
+            ? PasswordField(
+                controller: field,
+                label: label,
+                autofocus: true,
+                autofillHints: autofillHints,
+                onSubmitted: (_) => done(),
+              )
             : TextField(
                 controller: field,
                 autofocus: true,
+                autofillHints: autofillHints,
                 textCapitalization: capitalize ? TextCapitalization.characters : TextCapitalization.sentences,
                 decoration: InputDecoration(labelText: label),
                 onSubmitted: (_) => done(),

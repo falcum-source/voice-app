@@ -120,6 +120,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(second, findsOneWidget);
     expect(tester.widget<TextField>(second).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<TextField>(second).obscureText, isTrue);
+    expect(tester.widget<TextField>(second).autofillHints, contains(AutofillHints.oneTimeCode));
+    final reveal = find.byTooltip('Show code');
+    await tester.ensureVisible(reveal);
+    await tester.pumpAndSettle();
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(second).obscureText, isFalse);
+    expect(tester.widget<TextField>(_field('Password')).obscureText, isTrue);
     await _tap(tester, 'Sign in');
     expect(state.signs.length, 2);
     await tester.enterText(second, ' 003521 ');
