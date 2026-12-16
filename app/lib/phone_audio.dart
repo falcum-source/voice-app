@@ -9,8 +9,6 @@
 //    choosing its microphone (iOS sends the sound there too), and Apple's own list (AirPlay, Bluetooth). Game audio
 //    mode stays as it is: it follows whether headphones are what sound plays on (audio_mode.dart), so picking the
 //    speaker turns it into a normal call, as taking the headphones off does.
-//    "Automatic" uses the headset's microphone when there is one, a Bluetooth headset's too; that puts the headset on
-//    its call profile (call-quality sound), so the call shows a tip to switch to the phone's microphone for full sound.
 // Choices last until the app is closed, and are made again each time you join voice.
 // LiveKit marks its audio-session controls experimental.
 // ignore_for_file: experimental_member_use
@@ -112,15 +110,6 @@ class PhoneAudio extends ChangeNotifier {
       // can move it), the chosen one or, after a choice, "Automatic"'s pick.
       if (isAndroid && _inVoice && (input != null || _inputChosen)) await _applyInput();
       await _refreshNow();
-      // iPhone, "Automatic": a Bluetooth headset connected or gone, its microphone is used or not.
-      if (isIOS && _inVoice && input == null && iphoneMicAutomatic) {
-        final bluetooth = await iphoneSoundOnBluetooth();
-        if (_inVoice && input == null && iphoneMicAutomatic && bluetooth != iphoneBluetoothMic) {
-          await setIphoneBluetoothMic(bluetooth);
-          await _applyInput();
-          await _refreshNow();
-        }
-      }
       notifyListeners();
     });
   }
@@ -140,7 +129,7 @@ class PhoneAudio extends ChangeNotifier {
     if (!_inVoice) return;
     try {
       if (output != null || isIOS) await _applyOutput();
-      if (input != null || _inputChosen || (isIOS && iphoneBluetoothMic)) await _applyInput();
+      if (input != null || _inputChosen) await _applyInput();
     } catch (e) {
       debugPrint('Audio devices: $e');
     }
@@ -155,7 +144,7 @@ class PhoneAudio extends ChangeNotifier {
   /// iPhone: the mode changed (headphones in or out): the chosen microphone is set again.
   Future<void> modeChanged() async {
     if (!isIOS || !_inVoice) return;
-    if (input != null || iphoneBluetoothMic) await _applyInput();
+    if (input != null) await _applyInput();
   }
 
   /// What there is to choose from now.
@@ -196,11 +185,7 @@ class PhoneAudio extends ChangeNotifier {
     notifyListeners();
     if (isIOS) {
       // A Bluetooth headset's microphone needs the headset on its call profile in game audio mode (audio_mode.dart).
-      // "Automatic" uses it whenever sound plays on a Bluetooth headset.
-      iphoneMicAutomatic = device == null;
-      final bluetooth = device == null
-          ? await iphoneSoundOnBluetooth()
-          : device.kind == PhoneAudioKind.bluetooth;
+      final bluetooth = device?.kind == PhoneAudioKind.bluetooth;
       if (_inVoice) {
         await setIphoneBluetoothMic(bluetooth);
       } else {
@@ -217,31 +202,6 @@ class PhoneAudio extends ChangeNotifier {
         if (headset != null && choices.canChooseOutput) await setOutput(headset);
       }
     }
-  }
-
-  /// iPhone: "Automatic" is using a Bluetooth headset's microphone in game audio mode, so the headset plays
-  /// call-quality sound ([bluetoothMicTip]).
-  bool get bluetoothMicByAutomatic =>
-      isIOS && input == null && iphoneMicAutomatic && iphoneBluetoothMic && iphoneGameAudio.value;
-
-  static const bluetoothMicTip =
-      'Your Bluetooth headset’s microphone is used, which puts the headset in call quality. For full sound, choose '
-      'Phone microphone.';
-
-  /// The tip under [bluetoothMicByAutomatic] was closed (until the app is opened again).
-  bool bluetoothTipClosed = false;
-
-  void closeBluetoothTip() {
-    bluetoothTipClosed = true;
-    notifyListeners();
-  }
-
-  /// Uses the phone's own microphone (full sound on a Bluetooth headset). False if there's none listed.
-  Future<bool> usePhoneMic() async {
-    final phone = (await load()).inputs.where((d) => d.kind == PhoneAudioKind.builtin).firstOrNull;
-    if (phone == null) return false;
-    await setInput(phone);
-    return true;
   }
 
   /// iPhone: opens Apple's own list of where sound can play. False if it couldn't be opened.
@@ -320,12 +280,6 @@ class PhoneAudio extends ChangeNotifier {
         if (id != null) await rtc.Helper.selectAudioInput(id);
       } else if (isIOS) {
         var chosen = input;
-        // "Automatic" with a Bluetooth headset: its microphone (the first one iOS lists).
-        final auto = chosen == null && iphoneMicAutomatic && iphoneBluetoothMic;
-        if (auto) {
-          final name = (await load()).now?.name ?? '';
-          chosen = PhoneAudioDevice(id: '$_bluetoothMicId$name', name: name, kind: PhoneAudioKind.bluetooth);
-        }
         if (chosen != null && chosen.id.startsWith(_bluetoothMicId)) {
           // The headset's microphone appears once it's on its call profile: wait for iOS to list it.
           final name = chosen.name;
@@ -337,16 +291,7 @@ class PhoneAudio extends ChangeNotifier {
                 .toList();
             found = listed.where((d) => d.name == name).firstOrNull ?? listed.firstOrNull;
           }
-          if (found == null) {
-            // "Automatic", and no microphone on it (a Bluetooth speaker): back to full sound and the phone's.
-            if (auto && input == null && iphoneMicAutomatic) {
-              iphoneBluetoothHasNoMic(name);
-              await setIphoneBluetoothMic(false);
-              await _iphone.invokeMethod<bool>('setInput');
-              notifyListeners();
-            }
-            return;
-          }
+          if (found == null) return;
           // Still the one chosen: it's that microphone now.
           if (input?.id == chosen.id) input = found;
           chosen = found;
@@ -485,10 +430,8 @@ class PhoneAudio extends ChangeNotifier {
         PhoneAudioDevice(id: '$_bluetoothMicId${music.name}', name: music.name, kind: PhoneAudioKind.bluetooth),
       );
       inputNote =
-          'Using your AirPods or headset’s microphone makes voice a call, as in other voice apps: the headset plays '
-          'call-quality sound and iOS may turn your game down a little.';
-    } else if (bluetoothMicByAutomatic) {
-      inputNote = bluetoothMicTip;
+          'Using your AirPods or headset’s microphone makes voice a call, as in other voice apps: iOS may turn '
+          'your game down a little.';
     }
     return PhoneAudioChoices(
       outputs: outputs,

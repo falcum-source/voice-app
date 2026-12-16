@@ -1,7 +1,7 @@
 // Opens an encrypted DM or group chat message in its push notification, so it shows the words instead of
 // "New message". iOS runs this for a push the server marks `mutable-content`, before showing it. The server can't read
 // the message; it sends it scrambled (`e.m`) with the conversation's key locked for you (`e.k`), and this opens both
-// with your private key, from the device-only Keychain while unlocked.
+// with your private key, from the device-only Keychain after first unlock.
 // The same steps as lib/e2ee.dart: X25519 + HKDF-SHA256 for the key, AES-256-GCM bound to the conversation for the words.
 // Anything that doesn't open leaves the push as the server sent it.
 //
@@ -117,6 +117,7 @@ class NotificationService: UNNotificationServiceExtension {
     else { return nil }
     do {
       let me = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: mine)
+      guard me.publicKey.rawRepresentation == myPublic else { return nil }
       let oneTime = Data(locked.prefix(32))
       let secret = try me.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: oneTime))
       let lock = secret.hkdfDerivedSymmetricKey(
@@ -126,6 +127,7 @@ class NotificationService: UNNotificationServiceExtension {
         AES.GCM.SealedBox(combined: message), using: SymmetricKey(data: chatKey),
         authenticating: Data("destinova:\(chat)".utf8))
       guard let text = String(data: opened, encoding: .utf8) else { return nil }
+      if text.hasPrefix("\u{2063}") { return nil } // older clients' attachment fallback
       let plain = tidy(text)
       if plain.isEmpty { return nil }  // only a picture or video: the server's "📷 Sent an image" stays
       return isGifLink(plain) ? "📷 Sent a GIF" : plain

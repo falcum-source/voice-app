@@ -937,6 +937,8 @@ jobs:
         run: ../.github/add-ffmpeg.ps1
       # The package's identity is the one Partner Center reserved for Destinova (Product management → Product
       # identity). Its version must go up with every upload and end in .0: 0.1.<run number>.0.
+      # --protocol-activation: destinova:// links (the site's "Open in app" on invite and friend pages) open the Store
+      # copy too, as installer.iss's registry keys do for the normal one; Windows hands the link over as the argument.
       - name: Make the Store package
         shell: pwsh
         run: |
@@ -946,6 +948,7 @@ jobs:
             --identity-name "Destinova.Destinova" --publisher "CN=7A845180-9764-443C-8AE7-4A9DECDE5BF2" `
             --version "0.1.${{ github.run_number }}.0" --logo-path assets\icon\icon.png `
             --capabilities "internetClient,microphone,webcam" --languages en-us `
+            --protocol-activation destinova `
             --output-path build\store --output-name Destinova
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
@@ -1162,7 +1165,7 @@ jobs:
     # To add the iPhone's update post to the deploy branch once the build is uploaded.
     permissions: { contents: write }
     defaults: { run: { working-directory: app } }
-    env:
+    env: &ios-env
       # The App Store Connect API key (App Store Connect → Users and Access → Integrations → App Store Connect API,
       # role Admin) and the Apple team, as repository secrets. Without them the iPhone app is only checked.
       ASC_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
@@ -1172,7 +1175,8 @@ jobs:
       # "ios_live": the live server and the normal app, like a release (see the Version step for the code it builds).
       API_URL: ${{ (inputs.release || inputs.ios_live) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
       TEST_APP: ${{ (inputs.release || inputs.ios_live) && 'false' || 'true' }}
-    steps:
+    # The paid Mac (ios-paid) runs these same steps.
+    steps: &ios-steps
       # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
       - name: Claim the build
         id: claim
@@ -1466,3 +1470,46 @@ jobs:
       - name: Remove the Apple key
         if: ${{ always() && steps.claim.outputs.won == 'true' && (always()) }}
         run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+  # Paid fallback: when none of the free Macs started the iPhone build (GitHub drops a job that gets no Mac after about
+  # 15 minutes, as on Dec 14, 2026), build it on a paid one instead. Off until the repository variable IOS_PAID_MAC names
+  # a paid macOS runner (e.g. macos-latest-xlarge, a GitHub larger runner: needs the repository in an organisation on the
+  # Team plan, billed per minute even for public repositories). A free Mac that built it, or one whose build failed,
+  # leaves the run's claim tag, so the paid Mac isn't used then. A job that never got a Mac costs nothing.
+  ios-fallback:
+    name: ios (no free Mac? use the paid one)
+    needs: ios
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.ios && vars.IOS_PAID_MAC != '' && needs.ios.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - name: Did a free Mac take the build?
+        id: check
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          tag="ios-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "A free Mac took the iPhone build: the paid Mac isn't needed."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No free Mac started the iPhone build: building it on the paid Mac (${{ vars.IOS_PAID_MAC }})."
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "No free Mac started the iPhone build, so it's built on the paid Mac (${{ vars.IOS_PAID_MAC }})." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  ios-paid:
+    needs: ios-fallback
+    # Not when the run itself was cancelled (only then is cancelled() true).
+    if: ${{ !cancelled() && needs.ios-fallback.outputs.needed == 'true' }}
+    strategy:
+      matrix:
+        mac: ['${{ vars.IOS_PAID_MAC }}']
+    name: ios (${{ matrix.mac }}, paid)
+    runs-on: ${{ matrix.mac }}
+    # Paid per minute: a hanging build stops sooner than on the free Macs.
+    timeout-minutes: 60
+    permissions: { contents: write }
+    defaults: { run: { working-directory: app } }
+    env: *ios-env
+    steps: *ios-steps
