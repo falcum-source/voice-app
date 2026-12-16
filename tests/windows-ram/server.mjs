@@ -1,0 +1,10 @@
+import {createApp} from './app.mjs';
+import {openDatabase} from './db.mjs';
+import {liveKit} from './livekit.mjs';
+const webDir = new URL('../app/native/dfn/vendor/DeepFilterNet', import.meta.url);
+import {fileURLToPath} from 'node:url';
+import express from 'express';
+const server = express();
+server.use('/dfn', express.static(fileURLToPath(new URL(webDir.href + '/models'))));
+server.use(createApp({db:openDatabase(':memory:'), liveKit:liveKit({url:'ws://127.0.0.1:7880',apiKey:'devkey',apiSecret:'secret'}),guests:true,attemptsPerMinute:1000,messagesPer10s:500,legal:{email:'test@example.com'}}));
+server.listen(8098,'127.0.0.1');

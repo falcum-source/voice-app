@@ -1,0 +1,111 @@
+name: Windows memory check
+on:
+  push:
+    branches: ['codex/windows-memory-checks']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['ecf690cc60f978f855e0bd78c4c3f993f4cf3750', '9878964f24a4ecfb5aec1889150c829c55933a5e']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+          sparse-checkout: tests/windows-ram
+          persist-credentials: false
+      - name: Configure Flutter
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-fund --no-audit
+        working-directory: server
+      - name: Prepare the desktop application
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ../.github/use-webrtc-h264.ps1
+          ../.github/use-own-screen-sound.ps1
+          ../.github/shorter-screen-sound-delay.ps1
+          ../.github/lighter-video-drawing.ps1
+          ../.github/whole-game-share.ps1
+      - uses: actions/cache/restore@v4
+        with:
+          path: app/build/windows
+          key: benchmark-windows-build-${{ github.run_id }}
+          restore-keys: windows-build-3.50.2-${{ hashFiles('app/pubspec.lock') }}-
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-windows-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
+      - name: Build native audio
+        shell: bash
+        working-directory: app
+        run: |
+          native/dfn/build-apps.sh windows
+          echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
+      - name: Add a local-only workload to the temporary copy
+        run: |
+          Copy-Item probe/tests/windows-ram/server.mjs server/memory-test.mjs
+          $path = "app/lib/main.dart"
+          $main = Get-Content -Raw $path
+          $header = "import 'dart:io' as ramio; import 'app_usage.dart' as ramstats;"
+          $main = $main.Replace("  unawaited(CrashReports.check", "  unawaited(profileWindowsMemory(state)); unawaited(CrashReports.check")
+          $probe = Get-Content -Raw probe/tests/windows-ram/profile.dart.in
+          ($header + [System.Environment]::NewLine + $main + [System.Environment]::NewLine + $probe) | Set-Content -Encoding utf8 $path
+          Copy-Item app/test_app/icon_rounded.png app/assets/icon/icon_rounded.png -Force
+      - name: Compile the release-mode app
+        working-directory: app
+        run: flutter build windows --release --dart-define=API_URL=http://127.0.0.1:8098 --dart-define=TEST_APP=true
+      - name: Exercise chat and voice on loopback
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'app/build/windows/x64/runner/Release'
+          $lk = Join-Path $env:RUNNER_TEMP 'livekit.zip'
+          Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.14.0/livekit_1.14.0_windows_amd64.zip' -OutFile $lk
+          if ((Get-FileHash $lk).Hash -ne '9cb9013805b0f44dc03407661a966880decc49b360c62d140357ab6b09842d1e') {throw 'LiveKit checksum mismatch'}
+          Expand-Archive -Path $lk -DestinationPath "$env:RUNNER_TEMP/lk"
+          $livekit = Get-ChildItem "$env:RUNNER_TEMP/lk" -Recurse -Filter livekit-server.exe | Select-Object -First 1
+          $voice = Start-Process $livekit.FullName -ArgumentList '--dev','--bind','127.0.0.1','--node-ip','127.0.0.1','--rtc.enable_loopback_candidate' -PassThru -RedirectStandardError "$env:RUNNER_TEMP/lk.log" -RedirectStandardOutput "$env:RUNNER_TEMP/lk-out.log"
+          $api = Start-Process node -ArgumentList 'server/memory-test.mjs' -PassThru -RedirectStandardError "$env:RUNNER_TEMP/node.log"
+          Start-Sleep 4
+          if ($api.HasExited) { Get-Content "$env:RUNNER_TEMP/node.log" -Tail 10; throw 'Local server stopped' }
+          if ($voice.HasExited) { throw 'Local call server stopped' }
+          $env:RAM_OUTPUT = Join-Path $env:RUNNER_TEMP 'private-memory.log'
+          $process = Start-Process "$dir/destinova.exe" -WorkingDirectory (Resolve-Path $dir) -PassThru
+          $maxCommit = 0.0
+          $maxWorking = 0.0
+          try {
+            for ($n = 0; $n -lt 600; $n++) {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+              if ($process.HasExited) {break}
+              $maxCommit = [math]::Max($maxCommit, [double]($process.PrivateMemorySize64/1MB))
+              $maxWorking = [math]::Max($maxWorking, [double]($process.WorkingSet64/1MB))
+              if ((Test-Path $env:RAM_OUTPUT) -and ((Get-Content $env:RAM_OUTPUT -Tail 1) -match '^(DONE|FAIL)')) {break}
+            }
+            Write-Host "Peak commit $maxCommit MiB, total working set $maxWorking MiB"
+            Get-Content $env:RAM_OUTPUT
+            if ((Get-Content $env:RAM_OUTPUT -Tail 1) -ne 'DONE') {throw 'Did not reach last measurement'}
+          } finally {
+            $process,$voice,$api | Where-Object { !$_.HasExited } | Stop-Process
+          }
+
