@@ -1,5 +1,52 @@
 import 'dart:math';
 
+import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCRtpSender;
+
+/// Updates the encodings of one live sender, ordered smallest to largest.
+/// Only the largest copy follows the room's bitrate cap.
+Future<bool> applyScreenLimits(
+  RTCRtpSender sender, {
+  required List<double> scales,
+  required int fps,
+  required int bitrate,
+}) async {
+  final params = sender.parameters;
+  final layers = params.encodings;
+  if (layers == null || layers.isEmpty || layers.length != scales.length) return false;
+  var changed = layers.last.maxBitrate != bitrate;
+  for (var i = 0; i < layers.length; i++) {
+    final e = layers[i];
+    if ((e.scaleResolutionDownBy ?? 1) != scales[i] || e.maxFramerate != fps) changed = true;
+  }
+  if (!changed) return false;
+  // flutter_webrtc keeps this mutable object as the native sender's current
+  // parameters even when the platform rejects them. Restore only our changes
+  // so the next check retries them and preserves LiveKit's active flags.
+  final before = [for (final e in layers) (scale: e.scaleResolutionDownBy, fps: e.maxFramerate)];
+  final oldRate = layers.last.maxBitrate;
+  for (var i = 0; i < layers.length; i++) {
+    layers[i]
+      ..scaleResolutionDownBy = scales[i]
+      ..maxFramerate = fps;
+  }
+  layers.last.maxBitrate = bitrate;
+  params.encodings = [...layers];
+  var accepted = false;
+  try {
+    accepted = await sender.setParameters(params);
+    return accepted;
+  } finally {
+    if (!accepted) {
+      for (var i = 0; i < layers.length; i++) {
+        final e = layers[i];
+        if (e.scaleResolutionDownBy == scales[i]) e.scaleResolutionDownBy = before[i].scale;
+        if (e.maxFramerate == fps) e.maxFramerate = before[i].fps;
+      }
+      if (layers.last.maxBitrate == bitrate) layers.last.maxBitrate = oldRate;
+    }
+  }
+}
+
 /// WebRTC reports cumulative counters, which can reset when the encoder
 /// restarts. Ignore tiny samples, counter resets and missing receiver reports.
 class ScreenTraffic {

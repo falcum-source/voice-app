@@ -3517,24 +3517,8 @@ class VoiceController extends ChangeNotifier {
             ? max(scale, max(1.0, source.short / (shared.height * base.scale / base.smaller[i])))
             : (encodings[i].scaleResolutionDownBy ?? 1),
     ];
-    var changed = (top.scaleResolutionDownBy ?? 1) != scale || top.maxFramerate != fps || top.maxBitrate != kbps;
-    for (var i = 0; i < smaller.length; i++) {
-      if ((encodings[i].scaleResolutionDownBy ?? 1) != smaller[i] || encodings[i].maxFramerate != fps) changed = true;
-    }
-    if (changed) {
-      final params = sender.parameters;
-      final all = params.encodings!;
-      for (var i = 0; i < smaller.length; i++) {
-        all[i]
-          ..scaleResolutionDownBy = smaller[i]
-          ..maxFramerate = fps;
-      }
-      all.last
-        ..scaleResolutionDownBy = scale
-        ..maxFramerate = fps
-        ..maxBitrate = kbps;
-      params.encodings = [...all];
-      await sender.setParameters(params);
+    final changed = await applyScreenLimits(sender, scales: [...smaller, scale], fps: fps, bitrate: kbps);
+    if (changed && !reconnecting && identical(transceiver, _limitedTransceiver)) {
       _limitChanged = DateTime.now();
       notifyListeners();
     }

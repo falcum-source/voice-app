@@ -6,6 +6,25 @@ import 'package:destinova/voice.dart';
 import 'package:destinova/voice_join.dart';
 import 'package:destinova/voice_pass_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCRtpEncoding, RTCRtpParameters, RTCRtpSender;
+
+// The native plugin caches the attempted parameters before it hears back.
+class _ScreenSender extends Fake implements RTCRtpSender {
+  @override
+  RTCRtpParameters parameters = RTCRtpParameters(encodings: [
+    RTCRtpEncoding(rid: 'q', scaleResolutionDownBy: 3, maxFramerate: 30, maxBitrate: 800000),
+    RTCRtpEncoding(rid: 'f', scaleResolutionDownBy: 1.5, maxFramerate: 30, maxBitrate: 5000000),
+  ]);
+  final attempted = <int?>[];
+  Future<bool> Function() reply = () async => true;
+
+  @override
+  Future<bool> setParameters(RTCRtpParameters params) {
+    parameters = params;
+    attempted.add(params.encodings!.last.maxBitrate);
+    return reply();
+  }
+}
 
 class _PassApi extends Api {
   _PassApi() : super('https://test.invalid', token: 'first');
@@ -21,6 +40,40 @@ class _PassApi extends Api {
 }
 
 void main() {
+  test('a rejected 1080p60 recovery is retried and accepted limits are left alone', () async {
+    final sender = _ScreenSender();
+    Future<bool> recover() => applyScreenLimits(sender, scales: [3, 1], fps: 60, bitrate: 12000000);
+    sender.reply = () async => false;
+    expect(await recover(), isFalse);
+    sender.reply = () async => true;
+    expect(await recover(), isTrue);
+    expect(await recover(), isFalse);
+    expect(sender.attempted, [12000000, 12000000]);
+    final layers = sender.parameters.encodings!;
+    expect(layers.first.maxBitrate, 800000);
+    expect(layers.last.scaleResolutionDownBy, 1);
+    expect(layers.every((e) => e.maxFramerate == 60), isTrue);
+  });
+
+  test('a failed sender call restores the old limits without undoing viewer changes', () async {
+    final sender = _ScreenSender();
+    sender.reply = () async {
+      sender.parameters.encodings!.first.active = false;
+      throw StateError('renegotiating');
+    };
+    await expectLater(applyScreenLimits(sender, scales: [4, 2], fps: 24, bitrate: 3000000), throwsStateError);
+    final layers = sender.parameters.encodings!;
+    expect(layers.first.active, isFalse);
+    expect(layers.first.scaleResolutionDownBy, 3);
+    expect(layers.last.scaleResolutionDownBy, 1.5);
+    expect(layers.last.maxFramerate, 30);
+    expect(layers.last.maxBitrate, 5000000);
+    sender.reply = () async => true;
+    expect(await applyScreenLimits(sender, scales: [4, 2], fps: 24, bitrate: 3000000), isTrue);
+    expect(sender.attempted, [3000000, 3000000]);
+    expect(sender.parameters.encodings!.first.active, isFalse);
+  });
+
   test('Windows starts the pass before setup and records only phase timings', () async {
     final api = _PassApi();
     final events = <String>[];
