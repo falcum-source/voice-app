@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['ecf690cc60f978f855e0bd78c4c3f993f4cf3750', '9878964f24a4ecfb5aec1889150c829c55933a5e']
+        version: ['9878964f24a4ecfb5aec1889150c829c55933a5e']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,8 +67,8 @@ jobs:
           Copy-Item probe/tests/windows-ram/server.mjs server/memory-test.mjs
           $path = "app/lib/main.dart"
           $main = Get-Content -Raw $path
-          $header = "import 'dart:io' as ramio; import 'app_usage.dart' as ramstats;"
-          $main = $main.Replace("  unawaited(CrashReports.check", "  unawaited(profileWindowsMemory(state)); unawaited(CrashReports.check")
+          $header = "import 'dart:io' as ramio; import 'app_usage.dart' as ramstats; import 'package:window_manager/window_manager.dart' show windowManager; import 'ui/settings_screen.dart' as settings; import 'ui/custom_emoji.dart' show iconPictures; import 'ui/small_picture.dart' show smallPicture; import 'noise_models.dart' show fetchNoiseModel;"
+          $main = $main.Replace("  unawaited(CrashReports.check", "  unawaited(profileWindowsMemory(state, app)); unawaited(CrashReports.check")
           $probe = Get-Content -Raw probe/tests/windows-ram/profile.dart.in
           ($header + [System.Environment]::NewLine + $main + [System.Environment]::NewLine + $probe) | Set-Content -Encoding utf8 $path
           Copy-Item app/test_app/icon_rounded.png app/assets/icon/icon_rounded.png -Force
@@ -94,7 +94,7 @@ jobs:
           $maxCommit = 0.0
           $maxWorking = 0.0
           try {
-            for ($n = 0; $n -lt 600; $n++) {
+            for ($n = 0; $n -lt 1200; $n++) {
               Start-Sleep -Milliseconds 250
               $process.Refresh()
               if ($process.HasExited) {break}

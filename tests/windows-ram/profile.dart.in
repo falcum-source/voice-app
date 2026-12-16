@@ -1,5 +1,5 @@
 // Called only by the standalone Windows memory test with a local synthetic server.
-Future<void> profileWindowsMemory(AppState state) async {
+Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
   final output = ramio.File(ramio.Platform.environment['RAM_OUTPUT']!);
   void write(String line) => output.writeAsStringSync('$line\n', mode: ramio.FileMode.append, flush: true);
   final elapsed = Stopwatch()..start();
@@ -8,13 +8,13 @@ Future<void> profileWindowsMemory(AppState state) async {
     await wait(ms);
     final u = await ramstats.readAppUsage();
     final d = await ramstats.readUsageDetail();
-    final screens = WidgetsBinding.instance.platformDispatcher.views.map((v) => v.physicalSize);
+    final screens = WidgetsBinding.instance.platformDispatcher.views.map((v) => '${v.physicalSize.width.round()}x${v.physicalSize.height.round()}');
     String mb(double? n) => n?.toStringAsFixed(1) ?? '-';
     write('${elapsed.elapsedMilliseconds} $label: private=${mb(u?.privateRamMb)} commit=${mb(u?.memoryMb)} '
         'working=${mb(d?.workingSetMb)} heaps=${mb(d?.heapsMb)} used=${mb(d?.heapsUsedMb)} '
         'blocks=${mb(d?.bigBlocksMb)} graphics=${mb(u?.gpuMemoryMb)} threads=${d?.threadCount} '
         'voice=${VoiceLibrary.loaded} window=$screens cache=${GraphicsCache.limit} '
-        'pictures=${PaintingBinding.instance.imageCache.currentSizeBytes}');
+        'pictures=${PaintingBinding.instance.imageCache.currentSizeBytes} engine=${state.voice.processing.noiseEngine} big=${d?.bigBlocksDetail}');
   }
   try {
     if (builtInServer != 'http://127.0.0.1:8098' || state.api.baseUrl != builtInServer) throw StateError('Expected local server');
@@ -31,6 +31,22 @@ Future<void> profileWindowsMemory(AppState state) async {
     final g = state.group!;
     state.openChannel(g.channels.first);
     await point('chat');
+    final nav = app._navigator.currentState!;
+    Future<void> size(double w, double h, String label) async {
+      await windowManager.setSize(Size(w, h));
+      await point(label, 1800);
+    }
+    Future<void> showPage(Widget widget, String label) async {
+      final back = nav.push(MaterialPageRoute<void>(builder: (_) => widget));
+      await point(label, 1550);
+      nav.pop();
+      await back;
+      await wait(680);
+    }
+    await size(1920,1080,'hd');
+    await showPage(const settings.SettingsScreen(),'settings');
+    await showPage(const settings.AppearanceSettings(),'appearance');
+    await point('back');
     for (int i = 0; i < 36; ++i) {
       await state.chat!.send('Message $i for **text and emoji** — hello 👋');
       await wait(60);
@@ -43,7 +59,10 @@ Future<void> profileWindowsMemory(AppState state) async {
       await wait(165);
     }
     await point('switches');
+    await point('paused-switches', 4500);
     final room = g.rooms.first;
+    write('model installed: ${await fetchNoiseModel(2) != null}');
+    await point('cached-model', 3200);
     state.hoverVoice(room.id,true,()=>true);
     await point('hover', 3000);
     state.hoverVoice(room.id,false,()=>true);
@@ -62,6 +81,36 @@ Future<void> profileWindowsMemory(AppState state) async {
       await point('left-$round', 3000);
     }
     await point('settled', 8000);
+    await showPage(const settings.VoiceSettings(),'voice-settings');
+    await point('post-voice');
+    // Simulate native processing setup independently of a hardware microphone on the runner.
+    await setAppMicCleanup(2, 2);
+    await point('mic-filter', 4000);
+    await state.voice.leave();
+    await point('closed-filter', 7200);
+    await size(2560,1440,'qhd');
+    await showPage(const settings.SettingsScreen(),'qhd-settings');
+    await size(3840,2160,'4k');
+    await showPage(const settings.SettingsScreen(),'4k-settings');
+    await size(1920,1080,'hd-restored');
+    await point('hd-quiet', 5200);
+    final png = (await rootBundle.load('assets/icon/icon.png')).buffer.asUint8List();
+    for(var batch=0;batch<6;batch++) {
+      final icons = <Uint8List>[];
+      for(var i=0;i<32;i++) {
+        final n=batch*32+i;
+        final img = await iconPictures.load('mem-$n', () async => Uint8List(1<<20)..fillRange(0,1<<20,n+1)..setRange(0,png.length,png));
+        icons.add(img!);
+      }
+      await showPage(Scaffold(body: Wrap(children: [
+        for(final img in icons) Image(image:smallPicture(nav.context,img,40), width:40, height:40)
+      ])), 'icons-$batch');
+    }
+    await point('past-icons',4200);
+    iconPictures.clear();
+    await point('clear-icons',3200);
+    PaintingBinding.instance.imageCache.clear();
+    await point('clear-flutter',4200);
     await state.signOut();
     await point('signed-out', 3000);
     write('DONE');
