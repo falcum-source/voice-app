@@ -699,8 +699,8 @@ class VoiceSettings extends StatelessWidget {
                     children: [
                       Text(
                         '${state.voice.screenQuality.hint} '
-                        'About ${state.voice.uploadMbpsFor(state.voice.screenQuality)} Mbit/s upload. '
-                        'Viewers with slower internet get a smaller copy. Changes take effect the next time you share.',
+                        '${state.voice.uploadHint(state.voice.screenQuality)} '
+                        'Changes take effect the next time you share.',
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<ScreenQuality>(

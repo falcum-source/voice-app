@@ -977,14 +977,16 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(width: 110, child: Text(label, style: const TextStyle(color: mutedText))),
-            Expanded(child: Text(value)),
+            Expanded(flex: 3, child: Text(label, style: const TextStyle(color: mutedText))),
+            const SizedBox(width: 10),
+            Expanded(flex: 5, child: Text(value)),
           ],
         ),
       );
       final h = health;
       final sending = h != null && h.level != StreamLevel.waiting;
       return AlertDialog(
+        scrollable: true,
         title: Row(
           children: [
             Icon(Icons.circle, size: 14, color: _streamColor(h?.level)),
@@ -1002,6 +1004,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 const Text('The first check comes a few seconds after you go live.', style: TextStyle(color: mutedText)),
               if (sending) ...[
                 line('Picture', '${h.width ?? '?'}x${h.height ?? '?'}'),
+                if (h.codec case final codec?) line('Video codec', codec),
                 line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
                 if (h.kbps != null)
                   line('Bitrate', '${_mbps(h.kbps!)} now${h.targetKbps == null ? '' : ', limit ${_mbps(h.targetKbps!.toDouble())}'}'),
@@ -1018,15 +1021,20 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                   switch (h.heldBack) {
                     'upload' => 'Your upload',
                     'computer' => 'Your computer',
-                    _ => 'Nothing',
+                    _ => 'No limit reported',
                   },
                 ),
+                if (h.encoderTotals case final counts?)
+                  line(
+                    'Encoder totals',
+                    '${counts.reductions} rate ${counts.reductions == 1 ? 'reduction' : 'reductions'}, '
+                    '${counts.skipped} ${counts.skipped == 1 ? 'frame' : 'frames'} skipped',
+                  ),
               ],
               if (h?.advice case final advice?) ...[const SizedBox(height: 12), Text(advice)],
               const SizedBox(height: 12),
               const Text(
-                'The bitrate goes up with movement on screen; a still screen needs less. '
-                'Checked every 5 seconds, from the copy your viewers get the most of.',
+                'Movement needs more bitrate than a still picture. The stream is checked every 5 seconds.',
                 style: TextStyle(color: mutedText, fontSize: 12),
               ),
             ],

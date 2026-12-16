@@ -1111,8 +1111,8 @@ class PerformanceRecorder extends ChangeNotifier {
       q.label,
       if (Desktop.available) 'full picture preset ${q.kbps} kbit/s',
       if (lowered != null) 'sent at $lowered (the call\'s limit or the shared picture\'s size)',
-      const bool.fromEnvironment('TEST_APP') && VoiceController.testCodec != ScreenCodec.auto
-          ? 'codec ${VoiceController.testCodec.label} (picked by the tester)'
+      voice.screenCodec != ScreenCodec.auto
+          ? 'preferred codec ${voice.screenCodec.label}'
           : 'codec chosen by the app',
       if (Desktop.available) 'sharpening ${!voice.sharpenScreen ? "off" : voice.gentleSharpen ? "gentle" : "on"}',
       if (voice.sharingFrom != null) 'from ${voice.sharingFrom}',

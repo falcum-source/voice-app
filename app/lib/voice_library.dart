@@ -36,9 +36,9 @@ class VoiceLibrary {
       } catch (e) {
         debugPrint('Voice library: $e');
       }
-      _started = true;
       startedAt = DateTime.now();
       await startAudioEngine(gameAudio: gameAudio);
+      _started = true;
       for (final run in List.of(_waiting)) {
         try {
           run();
@@ -47,7 +47,7 @@ class VoiceLibrary {
         }
       }
       _waiting.clear();
-    }();
+    }().whenComplete(() => _starting = null);
   }
 
   /// Runs [run] once the voice library is there (now if it is), without starting it.

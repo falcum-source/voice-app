@@ -25,9 +25,6 @@ import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
 import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
-// What a shared screen's copies send (from LocalVideoTrack.getSenderStats); not exported by the package.
-// ignore: implementation_imports
-import 'package:livekit_client/src/stats/stats.dart' show VideoSenderStats;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -43,6 +40,7 @@ import 'mic_publication.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
 import 'screen_adaptation.dart';
+import 'screen_sender_stats.dart';
 import 'screen_sound_room.dart';
 import 'shared_window.dart';
 import 'sounds.dart';
@@ -131,21 +129,25 @@ enum StreamView {
   final VideoQuality quality;
 }
 
-/// The codec a tester shares their screen in (test Windows apps only; see VoiceController.testCodec). Everyone else
-/// gets [auto]: the app chooses.
+/// Windows screen sharing preference. The sender and every viewer must
+/// support the chosen codec. H.264 remains the compatibility fallback.
 enum ScreenCodec {
-  auto(
-    'Automatic',
-    'The app chooses: AV1 when your graphics card makes it and everyone watching plays it, else H.265 the same way, '
-        'else H.264',
-  ),
-  av1('AV1', 'Made on the graphics card (RTX 40, RX 7000, Arc or newer)'),
-  h265('H.265', 'Made on the graphics card; stays H.265 when it fails, so the test shows it'),
-  h264('H.264', 'Plays everywhere');
+  auto('Automatic', 'Tries AV1, then H.265 and H.264 as people join or leave.'),
+  av1('AV1', 'Uses AV1 when your graphics card and all viewers support it. Otherwise uses H.264.'),
+  h265('H.265', 'Uses H.265 when your graphics card and all viewers support it. Otherwise uses H.264.'),
+  h264('H.264', 'Widely supported. Can send smaller copies to viewers with slower connections.');
 
   const ScreenCodec(this.label, this.note);
   final String label;
   final String note;
+
+  /// Hardware codecs to try before falling back to the standard encoder.
+  List<String> get preferred => switch (this) {
+    auto => const ['av1', 'h265'],
+    av1 => const ['av1'],
+    h265 => const ['h265'],
+    h264 => const [],
+  };
 }
 
 /// What was agreed for a shared screen you watch (see VoiceController.streamArrival).
@@ -201,6 +203,8 @@ class StreamHealth {
     this.width,
     this.height,
     this.onGraphicsCard,
+    this.codec,
+    this.encoderTotals,
     this.heldBack,
   });
 
@@ -214,6 +218,38 @@ class StreamHealth {
   final int? width;
   final int? height;
   final bool? onGraphicsCard;
+  final String? codec;
+  final ({int reductions, int skipped})? encoderTotals;
+
+  /// Report the format measured by WebRTC, which can differ from the
+  /// preference while a less capable viewer is watching.
+  static String? sentCodec(String? mimeType, String? encoder) {
+    final name = mimeType?.split(';').first.trim().toLowerCase();
+    return switch (name) {
+      'video/av1' || 'video/av1x' => 'AV1',
+      'video/h265' || 'video/hevc' => 'H.265',
+      'video/h264' => 'H.264',
+      'video/vp8' => 'VP8',
+      'video/vp9' => 'VP9',
+      _ => switch (encoder?.toUpperCase()) {
+        final s? when s.contains('WMF_AV1') => 'AV1',
+        final s? when s.contains('WMF_H265') => 'H.265',
+        final s? when s.contains('WMF_H264') || s.contains('OPENH264') => 'H.264',
+        _ => null,
+      },
+    };
+  }
+
+  // WmfRateCap::Note exposes cumulative counters in the Windows encoder name.
+  static final _rateNote = RegExp(r'turned down (\d+) times, (\d+) frames left out');
+
+  static ({int reductions, int skipped})? rateCounts(String? encoder) {
+    if (encoder == null) return null;
+    final match = _rateNote.firstMatch(encoder);
+    if (match == null) return null;
+    final reductions = int.tryParse(match[1]!), skipped = int.tryParse(match[2]!);
+    return reductions == null || skipped == null ? null : (reductions: reductions, skipped: skipped);
+  }
 
   /// 'upload' or 'computer' when WebRTC says one is holding it back.
   final String? heldBack;
@@ -557,7 +593,7 @@ class WebMicOptions extends AudioCaptureOptions {
 
 /// The key that's held to talk in push to talk: a Windows key code in the Windows app (it's heard there even while a
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
-/// How sharp and smooth your shared screen goes out. Higher needs a faster upload (see [VoiceController.uploadMbpsFor]).
+/// How sharp and smooth your shared screen goes out. Higher needs a faster upload (see [VoiceController.uploadHint]).
 enum ScreenQuality {
   p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
   p1080fps60('1080p, 60 fps', 'Smooth and sharp.', 1920, 1080, 60, 12000),
@@ -957,7 +993,9 @@ class VoiceController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       screenQuality = ScreenQuality.values.asNameMap()[prefs.getString('screenQuality')] ?? screenQuality;
       if (canTestSingleConnection) singleConnection = prefs.getBool('testSingleConnection') ?? false;
-      if (_testApp) testCodec = ScreenCodec.values.asNameMap()[prefs.getString('testScreenCodec')] ?? ScreenCodec.auto;
+      if (Desktop.available) {
+        _screenPreference = ScreenCodec.values.asNameMap()[prefs.getString(_codecKey)] ?? ScreenCodec.auto;
+      }
       final noAv1 = prefs.getString('screenAv1None');
       if (noAv1 != null && noAv1 == _av1NoneKey) {
         _codecFailed.add('av1');
@@ -2570,42 +2608,40 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  int uploadMbpsFor(ScreenQuality quality) =>
-      ((quality.kbps + quality.copyKbps.fold(0, (a, k) => a + k)) / 1000).round();
+  /// AV1 and H.265 normally send just the full picture on Windows.
+  /// H.264 can send smaller copies when viewers need them.
+  String uploadHint(ScreenQuality quality, {ScreenLimit limit = ScreenLimit.none}) {
+    final full = limit.capKbps(quality.kbps) ~/ 1000;
+    final extra = quality.copyKbps.fold(0, (a, k) => a + k) / 1000;
+    return 'Up to $full Mbit/s for the full picture. '
+        '${Desktop.available ? 'Smaller H.264 copies' : 'Smaller copies'} can add up to $extra Mbit/s.';
+  }
 
   static const _testApp = bool.fromEnvironment('TEST_APP');
 
-  /// The codec a tester picked in Go live (test apps only; saved on this device). Everyone else: [ScreenCodec.auto].
-  static ScreenCodec testCodec = ScreenCodec.auto;
+  static const _codecKey = _testApp ? 'testScreenCodec' : 'screenCodec';
+  ScreenCodec _screenPreference = ScreenCodec.auto;
+  ScreenCodec get screenCodec => Desktop.available ? _screenPreference : ScreenCodec.auto;
 
-  Future<void> setTestCodec(ScreenCodec codec) async {
-    testCodec = codec;
+  Future<void> setScreenCodec(ScreenCodec codec) async {
+    if (!Desktop.available || codec == _screenPreference) return;
+    _screenPreference = codec;
     notifyListeners();
     try {
-      await (await SharedPreferences.getInstance()).setString('testScreenCodec', codec.name);
+      await (await SharedPreferences.getInstance()).setString(_codecKey, codec.name);
     } catch (e) {
-      debugPrint('Saving the test codec: $e');
+      debugPrint('Saving the screen codec: $e');
     }
   }
 
-  /// The codecs better than H.264 a shared screen may go out in (the Windows app), best first: the best one this
-  /// computer's graphics card makes, the voice server takes and everyone watching plays, and H.264 otherwise. Only one
-  /// stream ever goes out: while someone watches who can't play it, the screen is shared in a codec they all play
-  /// instead (see [_checkScreenCodec]). Automatic: AV1, else H.265 (e.g. someone watching can't play AV1, like the
-  /// iPhone, which plays H.265 on its video hardware and AV1 only on the processor, or a graphics card without an AV1
-  /// encoder), else H.264. The usual Windows library (webrtc-win-h265-playback) encodes and plays all three. Testers
-  /// can pick one in Go live ([testCodec]).
-  static List<String> get _autoCodecs => switch (_testApp ? testCodec : ScreenCodec.auto) {
-    ScreenCodec.av1 => const ['av1'],
-    ScreenCodec.h265 => const ['h265'],
-    ScreenCodec.h264 => const [],
-    ScreenCodec.auto => const ['av1', 'h265'],
-  };
+  /// Send one compatible format at a time. Re-evaluate the preference
+  /// whenever the set of viewers changes (see [_checkScreenCodec]).
+  List<String> get _autoCodecs => screenCodec.preferred;
 
   /// A tester's H.265 share that fails stays H.265 (kept for the stream statistics and report) instead of switching
   /// to another codec, so the test shows the failure.
   /// Not when H.265 is only Automatic's fallback after AV1: that one falls back to H.264 as usual.
-  static bool get _holdH265 => _testApp && _autoCodecs.firstOrNull == 'h265';
+  bool get _holdH265 => _testApp && screenCodec == ScreenCodec.h265;
 
   /// Whether the WebRTC library this start uses sends an H.265 share's 720p and 360p copies too (one hardware encoder
   /// per copy). Only the trial library webrtc-win-h265-copies so far; the usual one makes a single H.265 copy, and
@@ -2701,15 +2737,16 @@ class VoiceController extends ChangeNotifier {
     if (_codecSwitch != null && _codecSwitchDown == down) return;
     _codecSwitch?.cancel();
     _codecSwitchDown = down;
+    final change = _shareChangeId;
     _codecSwitch = Timer(down ? const Duration(milliseconds: 300) : const Duration(seconds: 20), () async {
       _codecSwitch = null;
       final now = _room?.localParticipant;
       final source = _liveSource;
-      if (now == null || source == null || _liveCodec != live) return;
+      if (now == null || now != local || source == null || _liveCodec != live || change != _shareChangeId) return;
       if (source.sourceId == null && source.cameraId == null) return;
       try {
         final next = await _betterCodec(now) ?? 'h264';
-        if (reconnecting || next == live || _liveCodec != live) return;
+        if (reconnecting || next == live || _liveCodec != live || change != _shareChangeId || _room?.localParticipant != local) return;
         debugPrint('Screen: sharing again in ${_codecName(next)} (was ${_codecName(live)}): who watches changed');
         await setScreenShare(
           true,
@@ -2908,8 +2945,8 @@ class VoiceController extends ChangeNotifier {
   // Each copy's bytes sent at the check before, for the bitrate since (by rid).
   final _healthBytes = <String, ({num bytes, num at})>{};
 
-  void _judgeStream(List<VideoSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
-    final samples = <(VideoSenderStats, double)>[];
+  void _judgeStream(List<ScreenSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
+    final samples = <(ScreenSenderStats, double)>[];
     for (final s in stats) {
       final key = s.rid ?? '';
       final bytes = s.bytesSent;
@@ -2960,6 +2997,8 @@ class VoiceController extends ChangeNotifier {
         width: best.frameWidth?.toInt(),
         height: best.frameHeight?.toInt(),
         onGraphicsCard: onGraphicsCard(best.encoderImplementation),
+        codec: StreamHealth.sentCodec(best.mimeType, best.encoderImplementation),
+        encoderTotals: StreamHealth.rateCounts(best.encoderImplementation),
         heldBack: heldBack,
       );
     }
@@ -3237,7 +3276,9 @@ class VoiceController extends ChangeNotifier {
   /// capture more (it asks nobody), and the Windows app shares the same screen, window or camera again at the new
   /// quality (viewers see it pause for a moment). Not on phones (see [choosesWhatToShare]).
   Future<void> setLiveScreenQuality(ScreenQuality quality) async {
+    final session = shareSession;
     if (quality != screenQuality) await setScreenQuality(quality);
+    if (session != shareSession) return;
     if (!choosesWhatToShare || !sharingScreen || _changingLiveQuality || quality == _liveQuality) return;
     _changingLiveQuality = true;
     try {
@@ -3257,6 +3298,7 @@ class VoiceController extends ChangeNotifier {
         }
         try {
           await track?.mediaStreamTrack.applyConstraints(quality.params.toMediaConstraintsMap());
+          if (session != shareSession) return;
           _capturedQuality = quality;
         } catch (e) {
           // It keeps sending what it captures.
@@ -3273,6 +3315,7 @@ class VoiceController extends ChangeNotifier {
         );
         return;
       }
+      if (session != shareSession) return;
       _pressure.reset();
       _traffic.reset();
       _liveQuality = quality;
@@ -3384,7 +3427,7 @@ class VoiceController extends ChangeNotifier {
       try {
         final topScale = top.scaleResolutionDownBy ?? 1;
         final changed = _limitChanged;
-        final stats = await track.getSenderStats();
+        final stats = ScreenSenderStats.read(await sender.getStats());
         if (reconnecting || changed != _limitChanged || !identical(transceiver, _limitedTransceiver)) return;
         _judgeStream(stats, encodings, top.maxFramerate ?? _sharedAt.fps);
         for (final s in stats) {
@@ -3504,6 +3547,11 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A picker opened in another call, or before the stream was stopped,
+  /// must never start sharing in the current call.
+  (int, int, bool) get shareSession => (_joins, _shareChangeId, sharingScreen);
+  int _shareChangeId = 0;
+
   /// What you share when you go live, chosen in the call (see GoLiveDialog): a screen or window ([sourceId] on
   /// Windows; on the website the browser asks), or a camera or capture card ([cameraId]) sent like a shared screen,
   /// so people watch it the same way.
@@ -3548,15 +3596,25 @@ class VoiceController extends ChangeNotifier {
     }
     // One change at a time: a second change while the first is still capturing or publishing (another quality, the
     // Go live dialog, the share button) would otherwise publish a second screen next to the first.
+    // Invalidate old encoder and viewer callbacks before awaiting anything.
+    // They must never republish a source after Stop or another selection.
+    final change = ++_shareChangeId;
+    bool current() => _room?.localParticipant == local && change == _shareChangeId;
+    _codecSwitch?.cancel();
+    _codecSwitch = null;
+    _encoderCheck?.cancel();
+    _encoderCheck = null;
+    _liveCodec = null;
+    _watchSharedWindow(null);
     final previous = _screenShareChange;
     final done = Completer<void>();
     _screenShareChange = done.future;
     await previous;
     try {
-      if (_room?.localParticipant != local) return;
+      if (_room?.localParticipant != local || (on && !current())) return;
       if (!on) _endOwnStreamNow();
-      _watchSharedWindow(null);
       await _unpublishOwnScreens(local);
+      if (_room?.localParticipant != local || (on && !current())) return;
       if (!on) {
         sharingFrom = null;
         _forgetLiveQuality();
@@ -3574,6 +3632,7 @@ class VoiceController extends ChangeNotifier {
       }
       final q = screenQuality;
       await _setUpscale(_upscaleFor(q, screenLimitIfLive, camera: cameraId != null), starting: true);
+      if (!current()) return;
       // Probe Windows hardware while awaiting capture. Recheck viewer support
       // at publish time, since viewers may change during the picker.
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows && _autoCodecs.isNotEmpty) {
@@ -3584,9 +3643,13 @@ class VoiceController extends ChangeNotifier {
       if (isAndroid) {
         // Android's "Start recording or casting?" prompt first; capturing may only start once the screen sharing
         // service runs (ScreenShareService.kt). Each share asks again (Android 14 and newer allow one use per yes).
-        if (!await rtc.Helper.requestCapturePermission()) return;
+        if (!await rtc.Helper.requestCapturePermission() || !current()) return;
         if (await _screenService.invokeMethod<bool>('start') != true) throw StateError('screen sharing service');
         try {
+          if (!current()) {
+            await _stopScreenService();
+            return;
+          }
           track = await LocalVideoTrack.createScreenShareTrack(
             const ScreenShareCaptureOptions(maxFrameRate: 30, params: _phoneScreen),
           );
@@ -3609,16 +3672,16 @@ class VoiceController extends ChangeNotifier {
         );
       }
       try {
-        if (_room?.localParticipant != local) throw StateError('Left while starting screen capture');
+        if (!current()) throw StateError('Screen capture cancelled');
         final better = await _betterCodec(local);
         final sendCodec = better ?? await _screenCodec();
+        if (!current()) throw StateError('Screen codec selection cancelled');
         screenOnGraphicsCard = null;
         final sharedFps = isAndroid ? 30 : q.fps;
         if (!isPhone) {
           _liveQuality = _capturedQuality = q;
           _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
         }
-        if (_room?.localParticipant != local) throw StateError('Left while selecting screen codec');
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
@@ -3665,7 +3728,7 @@ class VoiceController extends ChangeNotifier {
             degradationPreference: isPhone ? DegradationPreference.maintainFramerate : DegradationPreference.maintainResolution,
           ),
         );
-        if (_room?.localParticipant != local) throw StateError('Left while publishing screen');
+        if (!current()) throw StateError('Screen publication cancelled');
         if (sound != null) {
           if (sound.mediaStreamTrack.id case final id?) (_screenSoundIds[local] ??= <String>{}).add(id);
           try {
@@ -3676,7 +3739,7 @@ class VoiceController extends ChangeNotifier {
             await sound.stop();
           }
         }
-        if (_room?.localParticipant != local) throw StateError('Left while publishing screen sound');
+        if (!current()) throw StateError('Screen sound publication cancelled');
         sharingFrom = label;
         if (window && sourceId != null && cameraId == null) _watchSharedWindow(sourceId);
         if (better != null) {

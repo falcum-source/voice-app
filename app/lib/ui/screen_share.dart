@@ -52,9 +52,11 @@ Future<void> toggleScreenShare(BuildContext context, VoiceController voice) asyn
 /// The menu on the streaming button while you're live, opening upwards from the button ([context] is the
 /// button's): stop streaming, or change the stream's settings ([GoLiveDialog], open on what you share now).
 Future<void> showLiveMenu(BuildContext context, VoiceController voice) async {
+  final session = voice.shareSession;
   final picked = await pickFromLiveMenu(context);
+  if (!context.mounted || session != voice.shareSession) return;
   if (picked == 'stop') return voice.setScreenShare(false);
-  if (picked == 'settings' && context.mounted) await chooseAndShare(context, voice);
+  if (picked == 'settings') await chooseAndShare(context, voice);
 }
 
 /// [showLiveMenu]'s menu itself: 'stop', 'settings', or null when it's closed without picking.
@@ -93,17 +95,27 @@ Future<String?> pickFromLiveMenu(BuildContext context) {
 /// watching.
 Future<void> chooseAndShare(BuildContext context, VoiceController voice) async {
   final state = AppScope.of(context);
+  final session = voice.shareSession;
+  final source = voice.liveSource;
+  bool current() => context.mounted && session == voice.shareSession && source == voice.liveSource;
   unawaited(state.refreshScreenAdmin());
   final choice = await showAppDialog<ShareChoice>(
     context: context,
     builder: (_) => ListenableBuilder(listenable: state, builder: (_, _) => GoLiveDialog(voice)),
   );
-  if (choice == null) return;
+  if (choice == null || !current()) return;
   if (choice.sharpen case final on?) await voice.setSharpenScreen(on);
+  if (!current()) return;
+  final codec = choice.codec;
+  final codecChanged = codec != null && codec != voice.screenCodec;
+  if (codecChanged) await voice.setScreenCodec(codec);
+  if (!current()) return;
   final live = voice.liveSource;
   if (!kIsWeb &&
+      !codecChanged &&
       live != null &&
       live.sourceId == choice.sourceId &&
+      live.window == choice.window &&
       live.cameraId == choice.cameraId &&
       (choice.sound == null || choice.sound == voice.shareScreenSound)) {
     return voice.setLiveScreenQuality(choice.quality);
@@ -130,6 +142,7 @@ class ShareChoice {
     required this.quality,
     this.sound,
     this.sharpen,
+    this.codec,
   });
   final String? sourceId;
   /// Whether [sourceId] is an app's window (closing the app ends the stream).
@@ -137,6 +150,7 @@ class ShareChoice {
   /// Whether the screen's sound goes too (null for a camera, which has none).
   final bool? sound;
   final bool? sharpen;
+  final ScreenCodec? codec;
   final String? cameraId;
   final String label;
   final ScreenQuality quality;
@@ -184,21 +198,41 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     return ' Goes out at ${h.round()}p, the size of ${_kind == _ShareKind.window ? 'this window' : 'your screen'}.';
   }
 
-  /// Reads the chosen window's size, so the quality locks to fit it.
-  Future<void> _checkWindow() async {
+  int _windowCheck = 0;
+
+  /// Read the chosen window's size. A later selection or tab change
+  /// cancels a pending Go live, even if the new tab picks a screen for us.
+  Future<bool> _checkWindow() async {
     final id = _selected;
-    if (kIsWeb || _kind != _ShareKind.window || id == null) return;
+    if (kIsWeb || _kind != _ShareKind.window || id == null) return false;
+    final request = _sourceRequest, check = ++_windowCheck;
     final size = await Desktop.windowSize(id);
-    if (!mounted || size == null || id != _selected) return;
-    setState(
-      () => _window = (id: id, short: math.min(size.width, size.height).toDouble(), needsAdmin: size.needsAdmin),
-    );
+    if (!mounted ||
+        request != _sourceRequest ||
+        check != _windowCheck ||
+        _kind != _ShareKind.window ||
+        id != _selected) {
+      return false;
+    }
+    if (size != null) {
+      setState(
+        () => _window = (id: id, short: math.min(size.width, size.height).toDouble(), needsAdmin: size.needsAdmin),
+      );
+    }
+    return true;
   }
 
   ScreenQuality get _quality => VoiceController.fitting(_members1440(context) ? _picked : _below1440(_picked), _heightLimit);
   late bool _sound = widget.voice.shareScreenSound;
   late bool _sharpen = widget.voice.sharpenScreen;
-  bool _canBetter = false;
+  late ScreenCodec _codec = widget.voice.screenCodec;
+  bool get _showCodec => Desktop.available && (_canAv1 || _canH265 || _codec != ScreenCodec.auto);
+  bool _supports(ScreenCodec codec) => switch (codec) {
+    ScreenCodec.av1 => _canAv1,
+    ScreenCodec.h265 => _canH265,
+    _ => true,
+  };
+
   bool _canAv1 = false;
   bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
@@ -209,6 +243,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   VisibleTimer? _refresh;
   bool _updatingSources = false;
   int _sourceRequest = 0;
+  bool _loadingSources = true;
+  bool _loadFailed = false;
 
   @override
   void initState() {
@@ -222,8 +258,17 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       VoiceLibrary.whenLoaded(() {
         if (!mounted) return;
         _subscriptions
-          ..add(desktopCapturer.onAdded.stream.listen((s) => changed(_sources[s.id] = s)))
-          ..add(desktopCapturer.onRemoved.stream.listen((s) => changed(_sources.remove(s.id) ?? s)))
+          ..add(desktopCapturer.onAdded.stream.listen((s) {
+            if (_kind != _ShareKind.camera && s.type == _sourceType) changed(_sources[s.id] = s);
+          }))
+          ..add(desktopCapturer.onRemoved.stream.listen((s) {
+            if (_kind == _ShareKind.camera || s.type != _sourceType) return;
+            if (_selected == s.id) {
+              _selected = null;
+              _window = null;
+            }
+            changed(_sources.remove(s.id) ?? s);
+          }))
           ..add(desktopCapturer.onThumbnailChanged.stream.listen(changed))
           ..add(desktopCapturer.onNameChanged.stream.listen(changed));
       });
@@ -248,8 +293,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       if (!mounted) return;
       setState(() {
         _canH265 = h265;
-        _canAv1 = av1;
-        _canBetter = h265 || av1;
+        _canAv1 = av1 && !VoiceController.codecGone('av1');
       });
     }());
   }
@@ -277,11 +321,13 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       // A late answer from the previous tab must not install a second periodic timer.
       if (!mounted || request != _sourceRequest) return;
       setState(() {
+        _loadingSources = false;
         _sources
           ..clear()
-          ..addEntries(list.map((s) => MapEntry(s.id, s)));
-        // One screen: picked already.
-        if (_kind == _ShareKind.screen && list.length == 1) _selected = list.first.id;
+          ..addEntries(list.where((s) => s.type == type).map((s) => MapEntry(s.id, s)));
+        // One screen: picked already. A closed source is never substituted
+        // while changing a live stream's settings.
+        if (_kind == _ShareKind.screen && _selected == null && _sources.length == 1) _selected = _sources.keys.first;
       });
       _refresh = VisibleTimer(windowShown, const Duration(seconds: 3), () async {
         if (_updatingSources || !mounted || request != _sourceRequest) return;
@@ -296,32 +342,55 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       }, refreshOnResume: true);
     } catch (e) {
       debugPrint('Screens and windows: $e');
+      _showLoadError(request);
     }
   }
 
   Future<void> _loadCameras() async {
-    final list = await widget.voice.cameras();
-    if (!mounted) return;
+    final request = ++_sourceRequest;
+    try {
+      final list = await widget.voice.cameras();
+      if (!mounted || request != _sourceRequest || _kind != _ShareKind.camera) return;
+      setState(() {
+        _cameras = list;
+        _loadingSources = false;
+        if (list.length == 1) _selected = list.first.deviceId;
+      });
+    } catch (e) {
+      debugPrint('Cameras: $e');
+      _showLoadError(request);
+    }
+  }
+
+  void _showLoadError(int request) {
+    if (!mounted || request != _sourceRequest) return;
     setState(() {
-      _cameras = list;
-      if (list.length == 1) _selected = list.first.deviceId;
+      _loadingSources = false;
+      _loadFailed = true;
     });
   }
 
-  void _setKind(_ShareKind kind) {
-    if (kind == _kind) return;
+  void _readSelection() {
+    _refresh?.dispose();
     setState(() {
-      _kind = kind;
-      _selected = null;
-    });
-    if (kind == _ShareKind.camera) {
-      _sourceRequest++;
-      _refresh?.dispose();
+      _loadingSources = true;
+      _loadFailed = false;
+      _cameras = null;
       _sources.clear();
+      _selected = null;
+      _window = null;
+    });
+    if (_kind == _ShareKind.camera) {
       unawaited(_loadCameras());
     } else if (!kIsWeb) {
       unawaited(_loadSources());
     }
+  }
+
+  void _setKind(_ShareKind kind) {
+    if (kind == _kind) return;
+    _kind = kind;
+    _readSelection();
   }
 
   ShareChoice? get _choice {
@@ -331,6 +400,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         if (camera == null) return null;
         return ShareChoice(
           cameraId: camera.deviceId,
+          codec: _showCodec ? _codec : null,
           label: camera.label.isEmpty ? 'Camera' : camera.label,
           quality: _quality,
         );
@@ -338,7 +408,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       case _ShareKind.window:
         if (kIsWeb) return ShareChoice(label: 'your screen', quality: _quality, sound: _sound);
         final source = _sources[_selected];
-        if (source == null) return null;
+        if (source == null || source.type != _sourceType) return null;
         return ShareChoice(
           sourceId: source.id,
           window: _kind == _ShareKind.window,
@@ -346,6 +416,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
           quality: _quality,
           sound: _sound,
           sharpen: Desktop.available ? _sharpen : null,
+          codec: _showCodec ? _codec : null,
         );
     }
   }
@@ -353,12 +424,12 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   Future<void> _goLive() async {
     // A window's size is known before it goes out, so its quality is locked to fit it.
     if (_kind == _ShareKind.window && _window?.id != _selected) {
-      await _checkWindow();
+      if (!await _checkWindow()) return;
       // A window Windows won't let us share (see [_windowNeedsAdmin]): the dialog stays, now saying so. Going live
       // once more tries anyway.
-      if (mounted && _windowNeedsAdmin) return;
+      if (_windowNeedsAdmin) return;
     }
-    if (!mounted) return;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final choice = _choice;
     if (choice != null) Navigator.pop(context, choice);
   }
@@ -398,6 +469,50 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               ],
             ),
             const SizedBox(height: 8),
+            Expanded(child: LayoutBuilder(builder: _options)),
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  icon: MotionIcon(_live ? Icons.check_rounded : Icons.sensors_rounded),
+                  label: Text(_live ? 'Apply' : 'Go live'),
+                  onPressed: _choice == null ? null : _goLive,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  // The sources and options scroll together when the window is short.
+  // Keep the action buttons visible even with larger Windows text.
+  Widget _options(BuildContext context, BoxConstraints size) {
+    final narrow = size.maxWidth < 480 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final previewHeight = (size.maxHeight - (_showCodec ? 340 : 260)).clamp(150.0, 300.0);
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (narrow)
+            DropdownBox<_ShareKind>(
+              value: _kind,
+              isExpanded: true,
+              items: [
+                DropdownMenuItem(value: _ShareKind.screen, child: Text(kIsWeb ? 'Screen or window' : 'Screens')),
+                if (!kIsWeb) const DropdownMenuItem(value: _ShareKind.window, child: Text('Windows')),
+                const DropdownMenuItem(value: _ShareKind.camera, child: Text('Camera')),
+              ],
+              onChanged: (kind) {
+                if (kind != null) _setKind(kind);
+              },
+            )
+          else
             SegmentedButton<_ShareKind>(
               showSelectedIcon: false,
               segments: [
@@ -412,12 +527,28 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               selected: {_kind},
               onSelectionChanged: (picked) => _setKind(picked.first),
             ),
-            const SizedBox(height: 14),
-            // Shorter when the window is small, so the options below always fit.
-            Flexible(child: SizedBox(height: 300, child: _what())),
-            const SizedBox(height: 16),
-            const Text('Quality', style: TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
+          const SizedBox(height: 14),
+          SizedBox(height: previewHeight, child: _what()),
+          const SizedBox(height: 16),
+          const Text('Quality', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          if (narrow)
+            DropdownBox<ScreenQuality>(
+              isExpanded: true,
+              value: _quality,
+              items: [
+                for (final q in ScreenQuality.values)
+                  DropdownMenuItem(
+                    value: q,
+                    enabled: !VoiceController.tallerThan(q, _heightLimit) && !_lockedFor(context, q),
+                    child: Text(q.label, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (q) {
+                if (q != null) setState(() => _picked = q);
+              },
+            )
+          else
             SegmentedButton<ScreenQuality>(
               showSelectedIcon: false,
               segments: [
@@ -437,141 +568,141 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
               selected: {_quality},
               onSelectionChanged: (picked) => setState(() => _picked = picked.first),
             ),
-            const SizedBox(height: 6),
+          const SizedBox(height: 6),
+          Text(
+            '${_quality.hint} ${widget.voice.uploadHint(_quality, limit: widget.voice.screenLimitIfLive)}'
+            '${_sizeNote()}',
+            style: const TextStyle(color: mutedText, fontSize: 12),
+          ),
+          if (_showCodec) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('Video codec', style: TextStyle(fontWeight: FontWeight.w600)),
+                DropdownBox<ScreenCodec>(
+                  value: _codec,
+                  items: [
+                    for (final c in ScreenCodec.values)
+                      if (c == _codec || _supports(c))
+                        DropdownMenuItem<ScreenCodec>(value: c, enabled: _supports(c), child: Text(c.label)),
+                  ],
+                  onChanged: (c) {
+                    if (c != null) setState(() => _codec = c);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
             Text(
-              '${_quality.hint} About ${widget.voice.uploadMbpsFor(_quality)} Mbit/s upload. '
-              'Viewers with slower internet get a smaller copy.'
-              '${_sizeNote()}',
+              !_supports(_codec)
+                  ? 'This codec is unavailable here. Choose Automatic to use the best available format.'
+                  : isTestApp && _codec == ScreenCodec.h265
+                  ? 'This test build keeps H.265 selected if the encoder fails. Choose Automatic to allow fallback.'
+                  : _codec.note,
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
-            if (_canBetter) ...[
-              const SizedBox(height: 10),
-              if (isTestApp) ...[
-                // Testers only (test apps): pick the codec, to compare them.
-                Row(
-                  children: [
-                    const Text('Codec (testers)', style: TextStyle(fontWeight: FontWeight.w600)),
-                    const SizedBox(width: 12),
-                    DropdownBox<ScreenCodec>(
-                      value: VoiceController.testCodec,
-                      items: [
-                        for (final c in ScreenCodec.values)
-                          if (c == VoiceController.testCodec ||
-                              c == ScreenCodec.auto ||
-                              c == ScreenCodec.h264 ||
-                              (c == ScreenCodec.av1 && _canAv1) ||
-                              (c == ScreenCodec.h265 && _canH265))
-                            DropdownMenuItem<ScreenCodec>(value: c, child: Text(c.label)),
-                      ],
-                      onChanged: (c) async {
-                        if (c == null) return;
-                        await widget.voice.setTestCodec(c);
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                  ],
+            for (final failed in VoiceController.codecTrouble.entries)
+              if (failed.key != 'h264')
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    VoiceController.codecGone(failed.key)
+                        ? '${failed.key == 'av1' ? 'AV1' : 'H.265'} is unavailable on this computer. ${failed.value}'
+                        : '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start last time. '
+                              'Going live tries it again. ${failed.value}',
+                    style: const TextStyle(color: mutedText, fontSize: 12),
+                  ),
                 ),
-                const SizedBox(height: 4),
-              ],
-              Text(
-                isTestApp && VoiceController.testCodec != ScreenCodec.auto
-                    ? '${VoiceController.testCodec.note}. Check the codec in the stream statistics on both computers.'
-                    : 'The codec is chosen for you: AV1 when your graphics card makes it and everyone watching plays it, '
-                          'else H.265 the same way, H.264 otherwise. It follows who watches while '
-                          'you’re live.',
-                style: const TextStyle(color: mutedText, fontSize: 12),
-              ),
-              for (final failed in VoiceController.codecTrouble.entries)
-                if (failed.key != 'h264')
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      VoiceController.codecGone(failed.key)
-                          ? '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start on this computer, so it’s left '
-                                'out. Why: ${failed.value}'
-                          : '${failed.key == 'av1' ? 'AV1' : 'H.265'} didn’t start last time; going live tries it '
-                                'again. Why: ${failed.value}',
+          ],
+          if (_limitNote() case final note?) ...[
+            const SizedBox(height: 6),
+            Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
+          ],
+          if (_windowNeedsAdmin) ...[
+            const SizedBox(height: 6),
+            Text(
+              'This app runs as administrator, so Windows won’t let $appName share its window. Share your whole '
+              'screen instead, or turn on “Run $appName as administrator” in Settings → App settings.',
+              style: const TextStyle(color: danger, fontSize: 12),
+            ),
+          ],
+          if (_kind != _ShareKind.camera) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    value: _sound,
+                    onChanged: (on) => setState(() => _sound = on ?? true),
+                    title: const Text('Share sound'),
+                    subtitle: Text(
+                      kIsWeb
+                          ? 'Your browser may also ask whether to share the sound.'
+                          : _kind == _ShareKind.window
+                          ? "The window's own sound."
+                          : 'Everything you hear except this app.',
                       style: const TextStyle(color: mutedText, fontSize: 12),
                     ),
                   ),
-            ],
-            if (_limitNote() case final note?) ...[
-              const SizedBox(height: 6),
-              Text(note, style: const TextStyle(color: mutedText, fontSize: 12)),
-            ],
-            if (_windowNeedsAdmin) ...[
-              const SizedBox(height: 6),
-              Text(
-                'This app runs as administrator, so Windows won’t let $appName share its window. Share your whole '
-                'screen instead, or turn on “Run $appName as administrator” in Settings → App settings.',
-                style: const TextStyle(color: danger, fontSize: 12),
-              ),
-            ],
-            if (_kind != _ShareKind.camera) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
+                ),
+                if (Desktop.available && isTestApp)
                   Expanded(
                     child: CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
                       dense: true,
-                      value: _sound,
-                      onChanged: (on) => setState(() => _sound = on ?? true),
-                      title: const Text('Share sound'),
-                      subtitle: Text(
-                        kIsWeb
-                            ? 'Your browser may also ask whether to share the sound.'
-                            : _kind == _ShareKind.window
-                            ? "The window's own sound."
-                            : 'Everything you hear except this app.',
-                        style: const TextStyle(color: mutedText, fontSize: 12),
-                      ),
+                      value: _sharpen,
+                      onChanged: (on) => setState(() => _sharpen = on ?? false),
+                      title: const Text('Sharpen shared screens'),
+                      subtitle: const Text('Clearer edges, extra CPU use.', style: TextStyle(color: mutedText, fontSize: 12)),
                     ),
                   ),
-                  if (Desktop.available && isTestApp)
-                    Expanded(
-                      child: CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        dense: true,
-                        value: _sharpen,
-                        onChanged: (on) => setState(() => _sharpen = on ?? false),
-                        title: const Text('Sharpen shared screens'),
-                        subtitle: const Text('Clearer edges, extra CPU use.', style: TextStyle(color: mutedText, fontSize: 12)),
-                      ),
-                    ),
-                ],
-              ),
-            ] else
-              const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  icon: MotionIcon(_live ? Icons.check_rounded : Icons.sensors_rounded),
-                  label: Text(_live ? 'Apply' : 'Go live'),
-                  onPressed: _choice == null ? null : _goLive,
-                ),
               ],
             ),
-          ],
-        ),
+          ] else
+            const SizedBox(height: 16),
+        ],
+      ),
+    );
+  }
+
+  Widget _noDevices(String empty) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _loadFailed ? 'Couldn’t load the list of ${_kind == _ShareKind.camera ? 'cameras' : 'screens and windows'}.' : empty,
+            style: const TextStyle(color: mutedText),
+            textAlign: TextAlign.center,
+          ),
+          TextButton.icon(
+            onPressed: _readSelection,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Refresh list'),
+          ),
+        ],
       ),
     ),
   );
 
   // The list to pick from.
   Widget _what() {
+    if (_loadingSources && (!kIsWeb || _kind == _ShareKind.camera)) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (_kind == _ShareKind.camera) {
       final cameras = _cameras;
-      if (cameras == null) return const Center(child: CircularProgressIndicator());
-      if (cameras.isEmpty) {
-        return const Center(child: Text('No cameras or capture cards found.', style: TextStyle(color: mutedText)));
-      }
+      if (cameras == null || cameras.isEmpty) return _noDevices('No cameras or capture cards found.');
       return ListView(
+        primary: false,
         children: [
           for (final c in cameras)
             ListTile(
@@ -600,8 +731,11 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       );
     }
     final sources = _sources.values.where((s) => s.type == _sourceType).toList();
-    if (sources.isEmpty) return const Center(child: CircularProgressIndicator());
+    if (sources.isEmpty) {
+      return _noDevices(_kind == _ShareKind.window ? 'No windows available to share.' : 'No screens available to share.');
+    }
     return GridView.extent(
+      primary: false,
       maxCrossAxisExtent: _kind == _ShareKind.screen ? 340 : 230,
       mainAxisSpacing: 10,
       crossAxisSpacing: 10,
@@ -871,7 +1005,7 @@ class _LiveQualityButton extends StatelessWidget {
                       ? 'For members'
                       : VoiceController.tallerThan(q, source)
                       ? 'Bigger than what you share'
-                      : '~${voice.uploadMbpsFor(q)} Mbit/s',
+                      : 'Up to ${voice.screenLimit.capKbps(q.kbps) ~/ 1000} Mbit/s',
                   style: hint,
                 ),
               ],
