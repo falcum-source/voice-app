@@ -13,6 +13,7 @@ import '../api.dart';
 import '../browser_pictures.dart';
 import '../pictures.dart';
 import 'picture_full.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 import 'video_view.dart';
 
@@ -388,14 +389,24 @@ class _ThumbState extends State<_Thumb> {
         future: _bytes,
         builder: (context, snapshot) {
           final bytes = snapshot.data;
+          Widget preview(Uint8List data) {
+            final scale = MediaQuery.devicePixelRatioOf(context) * 2;
+            return Image(
+              image: sizedPreview(
+                data,
+                width: ((widget.width ?? widget.size) * scale).ceil(),
+                height: (widget.size * scale).ceil(),
+              ),
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+            );
+          }
+
           if (widget.video) {
             return Stack(
               fit: StackFit.expand,
               children: [
-                if (bytes != null)
-                  Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                else
-                  const ColoredBox(color: Colors.black54),
+                if (bytes != null) preview(bytes) else const ColoredBox(color: Colors.black54),
                 const Center(child: Icon(Icons.play_circle_outline_rounded, color: Colors.white, size: 30)),
               ],
             );
@@ -414,13 +425,7 @@ class _ThumbState extends State<_Thumb> {
             onTap: () => showPictureFull(context, bytes),
             child: MouseRegion(
               cursor: SystemMouseCursors.zoomIn,
-              // Decoded about as big as it's shown, not at the screenshot's full size.
-              child: Image.memory(
-                bytes,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                cacheHeight: (widget.size * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-              ),
+              child: preview(bytes),
             ),
           );
         },

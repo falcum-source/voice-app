@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../pictures.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 
 /// A reason to report someone: its key (as the server knows it), what the list says, and a line under it.
@@ -169,7 +170,7 @@ class _ReportDialogState extends State<_ReportDialog> {
                         children: [
                           ClipRRect(
                             borderRadius: BorderRadius.circular(8),
-                            child: Image.memory(picture, width: 72, height: 72, fit: BoxFit.cover),
+                            child: Image(image: smallPicture(context, picture, 72), width: 72, height: 72, fit: BoxFit.cover),
                           ),
                           Positioned(
                             top: 2,

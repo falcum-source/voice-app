@@ -176,7 +176,9 @@ Future<Uint8List> stillOf(Uint8List gif) {
 
 Future<Uint8List> _firstFrame(Uint8List gif) async {
   // Only the still preview is kept at this size. Playback uses the original GIF.
-  final bounded = Desktop.available || defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+  final bounded = Desktop.available ||
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.android;
   final codec = await ui.instantiateImageCodecWithSize(
     await ui.ImmutableBuffer.fromUint8List(gif),
     getTargetSize: (w, h) {
@@ -187,7 +189,24 @@ Future<Uint8List> _firstFrame(Uint8List gif) async {
 
   final image = await takeFirstFrame(codec);
   try {
-    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    // A multi-frame GIF can ignore the requested decode size. Limit the
+    // cached still even then, without touching any animation frames.
+    final largest = max(image.width, image.height);
+    final ByteData? png;
+    if (bounded && largest > 512) {
+      final w = max(1, (image.width * 512 / largest).round());
+      final h = max(1, (image.height * 512 / largest).round());
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+        ui.Paint()..filterQuality = ui.FilterQuality.medium,
+      );
+      png = await drawingBytes(recorder, w, h);
+    } else {
+      png = await image.toByteData(format: ui.ImageByteFormat.png);
+    }
     if (png == null) return gif;
     return _stills[gif] = Uint8List.sublistView(png);
   } finally {

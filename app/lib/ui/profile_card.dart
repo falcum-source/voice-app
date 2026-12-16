@@ -32,6 +32,7 @@ import 'link_card.dart' show LinkPicture;
 import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
+import 'small_picture.dart';
 import 'theme.dart';
 import 'window_active.dart' show windowShown;
 import 'video_view.dart' show videoSizeOf;
@@ -1171,12 +1172,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                           color: Colors.black,
                           child: const Icon(Icons.play_circle_outline, color: Colors.white, size: 24),
                         )
-                      : Image.memory(
-                          picture.bytes,
+                      : Image(
+                          image: smallPicture(context, picture.bytes, 52),
                           width: 52,
                           height: 52,
                           fit: BoxFit.cover,
-                          cacheWidth: (52 * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
                         ),
                 ),
                 if (!_sending)
