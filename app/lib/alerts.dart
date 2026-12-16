@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -145,7 +146,7 @@ class Alerts extends ChangeNotifier {
   bool _ready = false;
   Future<void>? _initializing;
   bool _receivedTap = false;
-  int _nextId = 1;
+  int _nextId = 10000; // Above the phone's foreground service IDs.
   // The notifications showing, by what they're about (`mention:ID`, `update:ID` or `dm:ID`): taken away once it's
   // been read (here or on another device), so a ping you've checked doesn't stay in the notification list.
   final _showing = <String, List<int>>{};
@@ -343,6 +344,12 @@ class Alerts extends ChangeNotifier {
     if (_notificationsWanted) await _start();
   }
 
+  /// Let startup prompts yield to the conversation or incoming call the user tapped.
+  Future<bool> openedFromNotification() async {
+    await _initializing;
+    return _receivedTap;
+  }
+
   Future<void> _start() {
     if (_ready) return Future.value();
     return _initializing ??= _initialize().whenComplete(() => _initializing = null);
@@ -373,17 +380,114 @@ class Alerts extends ChangeNotifier {
         // A button (a call's Answer or Decline) gives its own id; the notification itself, its payload.
         onDidReceiveNotificationResponse: _notificationTapped,
       );
+      await _restoreDelivered();
       _ready = true;
       // On a cold start the plugin provides the tap separately from subsequent responses.
       if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.windows)) {
         final launch = await _plugin.getNotificationAppLaunchDetails();
         final response = launch?.notificationResponse;
-        if (!_receivedTap && launch?.didNotificationLaunchApp == true && response != null) _notificationTapped(response);
+        if (!_discardPrevious && !_receivedTap && launch?.didNotificationLaunchApp == true && response != null) {
+          _notificationTapped(response);
+        }
       }
     } catch (e) {
       debugPrint('Notifications unavailable: $e');
     }
+  }
+
+  // Android keeps delivered notifications when it stops the process. A tag lets us identify
+  // the chat later without saving the message, sender or chat ID in preferences or system logs.
+  static final _localTag = RegExp(r'^(dm|mention|update)\.[a-f0-9]{64}$');
+  static String _messageTag(String about) =>
+      '${about.split(':').first}.${sha256.convert(utf8.encode(about))}';
+
+  final _previous = <String, List<int>>{};
+  bool _discardPrevious = false;
+
+  Future<void> _restoreDelivered() async {
+    if (kIsWeb) return;
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    if (!android && defaultTargetPlatform != TargetPlatform.iOS) return;
+    final List<ActiveNotification> active;
+    try {
+      active = await _plugin.getActiveNotifications();
+    } catch (_) {
+      // A phone that can't list old alerts should still receive new ones and handle launch taps.
+      return;
+    }
+    for (final item in active) {
+      final id = item.id;
+      // Apple pushes have no local ID. Android creates its own group summaries.
+      if (id == null || id < 1 || id == 0x7fffffff) continue;
+      String? tag;
+      if (android) {
+        if (item.channelId == 'calls' && item.tag == null) {
+          _cancel(id); // A previous incoming call. The current call list starts afresh.
+          continue;
+        }
+        if (item.channelId != null && item.channelId != 'messages') continue;
+        tag = item.tag;
+        if (tag == null && item.channelId == 'messages') tag = 'legacy';
+        if (tag == null || (tag != 'legacy' && !_localTag.hasMatch(tag))) continue;
+      } else {
+        // Keep local notifications grouped with the same conversation's Apple pushes.
+        final thread = item.groupKey;
+        if (thread == null || thread.isEmpty) continue;
+        tag = _messageTag(thread.startsWith('group:') ? 'mention:${thread.substring(6)}' : thread);
+      }
+      // A reused Android PendingIntent ID would also change where an older notification opens.
+      if (id >= _nextId) _nextId = id + 1;
+      (_previous[tag] ??= []).add(id);
+    }
+    if (_discardPrevious) {
+      _clearPrevious();
+      return;
+    }
+    // Either the chat lists or the phone's active notifications can be ready first.
+    _restoreList('dm', _unread);
+    _restoreList('mention', _mentions);
+    _restoreList('update', _updates);
+  }
+
+  void _restoreList(String kind, Map<String, int>? counts) {
+    if (_previous.isEmpty || counts == null) return;
+    final matching = _previous.keys.where((tag) => tag.startsWith('$kind.')).toSet();
+    if (matching.isNotEmpty) {
+      for (final entry in counts.entries) {
+        if (entry.value <= 0) continue;
+        final about = '$kind:${entry.key}';
+        final tag = _messageTag(about);
+        if (matching.remove(tag)) (_showing[about] ??= []).addAll(_previous.remove(tag)!);
+        if (matching.isEmpty) break;
+      }
+      for (final tag in matching) {
+        _clearPreviousTag(tag); // Read, or the chat is gone.
+      }
+    }
+    // Old Android builds didn't tag messages. Don't guess which chat they belong to.
+    if (_previous.containsKey('legacy') && [_unread, _mentions, _updates].every(
+      (list) => list != null && list.values.every((count) => count == 0),
+    )) {
+      _clearPreviousTag('legacy');
+    }
+  }
+
+  void _clearPreviousTag(String tag) {
+    for (final id in _previous.remove(tag)!) {
+      _cancel(id, tag == 'legacy' ? null : tag);
+    }
+  }
+
+  void _clearPrevious() {
+    _discardPrevious = true;
+    for (final tag in _previous.keys.toList()) {
+      _clearPreviousTag(tag);
+    }
+  }
+
+  void _cancel(int id, [String? tag]) {
+    unawaited(_plugin.cancel(id: id, tag: tag).catchError((Object e) => debugPrint('Couldn’t take a notification away: $e')));
   }
 
   Future<bool> _askPermission({bool request = true}) {
@@ -570,6 +674,8 @@ class Alerts extends ChangeNotifier {
     _updates = {for (final g in groups) g.id: g.updates};
     _mentions = {for (final g in groups) g.id: g.mentions};
     _tags = {for (final g in groups) g.id: g.tags};
+    _restoreList('mention', _mentions);
+    _restoreList('update', _updates);
     _updateCount();
     for (final id in before?.keys ?? const <String>[]) {
       if (_mentions!.containsKey(id)) continue;
@@ -640,6 +746,7 @@ class Alerts extends ChangeNotifier {
     final now = {for (final d in dms) d.id: d.unread};
     final before = _unread;
     _unread = now;
+    _restoreList('dm', now);
     _updateCount();
     for (final id in before?.keys ?? const <String>[]) {
       if (!now.containsKey(id)) _dismiss('dm:$id');
@@ -683,6 +790,7 @@ class Alerts extends ChangeNotifier {
   /// Clear the badge and notification as soon as the conversation opens.
   void readDm(String id) {
     _unread?.remove(id);
+    _restoreList('dm', _unread);
     _dismiss('dm:$id');
     _updateCount();
   }
@@ -699,6 +807,7 @@ class Alerts extends ChangeNotifier {
   }
 
   void _clearLocal() {
+    _clearPrevious();
     _callBanner = null;
     _callNotified.clear();
     for (final about in _showing.keys.toList()) {
@@ -716,9 +825,12 @@ class Alerts extends ChangeNotifier {
     final ids = _showing.remove(about);
     if (ids == null) return;
     if (Desktop.available) unawaited(Desktop.hideBanner(about));
-    if (!_ready) return;
+    if (ids.isEmpty) return;
+    final tag = !kIsWeb && defaultTargetPlatform == TargetPlatform.android && !about.startsWith('call:')
+        ? _messageTag(about)
+        : null;
     for (final id in ids) {
-      unawaited(_plugin.cancel(id: id).catchError((Object e) => debugPrint('Couldn’t take a notification away: $e')));
+      _cancel(id, tag);
     }
   }
 
@@ -850,6 +962,7 @@ class Alerts extends ChangeNotifier {
           android: AndroidNotificationDetails(
             'messages',
             'Messages and mentions',
+            tag: phone && defaultTargetPlatform == TargetPlatform.android ? _messageTag(key) : null,
             channelDescription: 'New direct messages, and when someone mentions you.',
             importance: Importance.high,
             priority: Priority.high,
@@ -867,7 +980,7 @@ class Alerts extends ChangeNotifier {
           ),
           iOS: DarwinNotificationDetails(
             subtitle: conversation,
-            threadIdentifier: target,
+            threadIdentifier: key.startsWith('update:') ? key : target,
             presentSound: false, // the app plays its own sound
             attachments: pictureFile == null ? null : [DarwinNotificationAttachment(pictureFile)],
           ),

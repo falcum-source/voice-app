@@ -203,9 +203,12 @@ void launch(AppState state) {
     if (report != null && defaultTargetPlatform != TargetPlatform.windows) app.showCrash(report);
   }));
   // Android only asks for permission to install updates when the person chooses Install.
-  unawaited(checkForAndroidUpdate(builtInServer, app.showUpdate));
-  // Users who installed the app before the Android package name changed may have both copies.
-  unawaited(checkForOldAndroidApp(app.askToRemoveOldApp));
+  unawaited(checkForAndroidUpdate(
+    builtInServer,
+    app.showUpdate,
+    onOldApp: app.askToRemoveOldApp,
+    openedFromNotification: state.alerts.openedFromNotification,
+  ));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();
   // destinovacall.com/download opens straight on the download page, signed in or not.
@@ -430,10 +433,14 @@ class DestinovaApp extends StatelessWidget {
     if (context != null) unawaited(askToLiftBackgroundLimit(context));
   });
 
-  void askToRemoveOldApp() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final context = _navigator.currentState?.overlay?.context;
-    if (context != null) unawaited(showRemoveOldApp(context));
-  });
+  void askToRemoveOldApp() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context != null) unawaited(showRemoveOldApp(context));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
   void openDownloads() {
     replaceWebAddress('/download');

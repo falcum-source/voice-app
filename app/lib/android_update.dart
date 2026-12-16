@@ -6,10 +6,19 @@ import 'package:material_ui/material_ui.dart';
 import 'ui/theme.dart';
 import 'updater.dart';
 
-Future<void> checkForAndroidUpdate(String server, void Function(AvailableUpdate, String) onReady) async {
+Future<void> checkForAndroidUpdate(
+  String server,
+  void Function(AvailableUpdate, String) onReady, {
+  required void Function() onOldApp,
+  required Future<bool> Function() openedFromNotification,
+}) async {
+  // Android installed the new app alongside copies from before the package name changed.
+  // Don't cover a chat or call opened from a notification. Ask on the next ordinary start.
+  if (await oldAndroidAppInstalled()) {
+    if (!await openedFromNotification()) onOldApp();
+    return;
+  }
   if (!canUpdateInBackground) return;
-  // The old copy is still there (it installed this one): removing it comes first, updates from the next start.
-  if (await oldAndroidAppInstalled()) return;
   try {
     final update = await findUpdate(server);
     if (update == null) {
@@ -18,7 +27,7 @@ Future<void> checkForAndroidUpdate(String server, void Function(AvailableUpdate,
       return;
     }
     final path = await downloadUpdate(update);
-    if (path != null) onReady(update, path);
+    if (path != null && !await openedFromNotification()) onReady(update, path);
   } catch (e) {
     debugPrint('Update failed: $e'); // tried again at the next start
   }
@@ -99,21 +108,16 @@ Future<void> showAndroidUpdate(
   }
 }
 
-/// The app's id changed in Dec 2026 (com.falcum.destinova to com.destinovacall.app), so Android took the update from
-/// the old copy as a new app and the phone has both. Asks, at each start while the old one is there, to remove it.
-Future<void> checkForOldAndroidApp(void Function() onOldApp) async {
-  if (await oldAndroidAppInstalled()) onOldApp();
-}
-
-/// "Remove the old app": opens its App info page (Uninstall is there) and waits for the person to come back.
+/// Opens the old app's own App info page, where the user can choose Uninstall.
 Future<void> showRemoveOldApp(BuildContext context) async {
   final remove = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: const Text('Remove the old app'),
       content: Text(
-        'This is the new $appName app. The old one is still on your phone and won\'t get updates anymore.\n\n'
-        'Tap Remove, then Uninstall. If you\'re signed out here, sign in again.',
+        'The old copy of $appName won’t get updates. Make sure you can sign in and open your messages here first.\n\n'
+        'When you’re ready, tap Remove, then Uninstall in Android settings.',
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Later')),
@@ -122,5 +126,18 @@ Future<void> showRemoveOldApp(BuildContext context) async {
     ),
   );
   if (remove != true) return;
-  await openOldAndroidApp();
+  try {
+    await openOldAndroidApp();
+  } catch (_) {
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Couldn’t open app info'),
+        content: const Text('You can keep using this app. If you’re unsure which copy is the old one, leave both installed.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+      ),
+    );
+  }
 }

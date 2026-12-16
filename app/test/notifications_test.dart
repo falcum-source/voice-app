@@ -40,8 +40,8 @@ Future<void> _native(WidgetTester tester, String method, String value) async {
   await response.future;
 }
 
-DmChat _dm(int unread, [String text = 'An example message']) => DmChat(
-  id: 'chat',
+DmChat _dm(int unread, [String text = 'An example message', String id = 'chat']) => DmChat(
+  id: id,
   isGroup: false,
   title: 'Sam',
   name: null,
@@ -94,6 +94,181 @@ void main() {
     expect(shown.last['body'], 'A new message');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     alerts.clear();
+  }, variant: android);
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    final isAndroid = platform == TargetPlatform.android;
+    testWidgets('a cold launch keeps only unread local alerts and reserves their tap IDs', (tester) async {
+      if (isAndroid) {
+        AndroidFlutterLocalNotificationsPlugin.registerWith();
+      } else {
+        IOSFlutterLocalNotificationsPlugin.registerWith();
+      }
+      final shown = <Map>[];
+      final cancelled = <int, String?>{};
+      final delivered = <Map>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+        switch (call.method) {
+          case 'show':
+            shown.add(call.arguments as Map);
+          case 'getActiveNotifications':
+            return delivered;
+          case 'cancel':
+            final args = call.arguments;
+            if (args is Map) {
+              cancelled[args['id'] as int] = args['tag'] as String?;
+            } else {
+              cancelled[args as int] = null;
+            }
+        }
+        return call.method == 'initialize' ? true : null;
+      });
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final first = Alerts(prefs)..setChoice(AlertKind.dm, sound: false);
+      await first.start();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      first.dmsLoaded([]);
+      first.dmsLoaded([_dm(1), _dm(1, 'Another', 'other'), _dm(1, 'Gone', 'removed')]);
+      first.dmsLoaded([_dm(2), _dm(1, 'Another', 'other'), _dm(1, 'Gone', 'removed')]);
+      await tester.pump();
+      expect(shown, hasLength(4));
+      for (final message in shown) {
+        final details = message['platformSpecifics'] as Map;
+        final tag = details[isAndroid ? 'tag' : 'threadIdentifier'] as String?;
+        expect(tag, isNotNull);
+        if (isAndroid) expect(tag, isNot(contains('chat')));
+        expect(tag, isNot(contains('Another')));
+        delivered.add({
+          'id': message['id'],
+          if (isAndroid) ...{'tag': tag, 'channelId': 'messages'} else 'groupKey': tag,
+        });
+      }
+      // A foreground service, a system-made group or an Apple push is managed separately.
+      if (isAndroid) {
+        delivered.addAll([
+          {'id': 4242, 'channelId': 'screen'},
+          {'id': 2147483647, 'tag': 'ranker_group', 'channelId': 'messages'},
+        ]);
+      } else {
+        delivered.add({'groupKey': 'dm:chat'});
+      }
+      final reopened = Alerts(prefs);
+      await reopened.start();
+      expect(cancelled, isEmpty);
+      reopened.dmsLoaded([_dm(2), _dm(1, 'Another', 'other')]);
+      reopened.readDm('chat');
+      await tester.pump();
+      expect(cancelled.keys, unorderedEquals([shown[0]['id'], shown[2]['id'], shown[3]['id']]));
+      for (final id in cancelled.keys) {
+        expect(cancelled[id], delivered.singleWhere((a) => a['id'] == id)['tag']);
+      }
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      reopened.dmsLoaded([_dm(2, 'Another', 'other')]);
+      await tester.pump();
+      expect(shown, hasLength(5));
+      expect(shown.last['id'], greaterThan(shown[3]['id'] as int));
+      reopened.clear();
+      await tester.pump();
+      expect(cancelled.keys, unorderedEquals(shown.map((m) => m['id'])));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  testWidgets('reading or signing out during Android startup removes old messages only', (tester) async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final pending = Completer<List<Map>>();
+    final cancelled = <int>[];
+    Map? message;
+    var restoring = false;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+      if (call.method == 'getActiveNotifications') return restoring ? pending.future : <Map>[];
+      if (call.method == 'show') message = call.arguments as Map;
+      if (call.method == 'cancel') cancelled.add((call.arguments as Map)['id'] as int);
+      return call.method == 'initialize' ? true : null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final first = Alerts(prefs)..setChoice(AlertKind.dm, sound: false);
+    await first.start();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    first.dmsLoaded([]);
+    first.dmsLoaded([_dm(1)]);
+    await tester.pump();
+    final tag = message!['platformSpecifics']['tag'];
+    restoring = true;
+    final reading = Alerts(prefs);
+    final signingOut = Alerts(prefs);
+    final loading = Future.wait([reading.start(), signingOut.start()]);
+    await tester.pump();
+    reading.dmsLoaded([_dm(1)]);
+    reading.readDm('chat');
+    signingOut.clear();
+    pending.complete([
+      {'id': 17, 'tag': tag, 'channelId': 'messages'},
+      {'id': 4242, 'channelId': 'screen'},
+    ]);
+    await loading;
+    await tester.pump();
+    expect(cancelled, [17, 17]);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }, variant: android);
+
+  testWidgets('an older Android alert waits until DMs and server notifications are all read', (tester) async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final cancelled = <int>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+      if (call.method == 'getActiveNotifications') {
+        return [
+          {'id': 42, 'channelId': 'messages'},
+          {'id': 43, 'channelId': 'calls'},
+          {'id': 44, 'channelId': 'voice'},
+          {'id': 45, 'channelId': 'messages', 'tag': 'unrelated'},
+        ];
+      }
+      if (call.method == 'cancel') {
+        expect((call.arguments as Map)['tag'], isNull);
+        cancelled.add((call.arguments as Map)['id'] as int);
+      }
+      return call.method == 'initialize' ? true : null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final alerts = Alerts(await SharedPreferences.getInstance());
+    await alerts.start();
+    expect(await alerts.openedFromNotification(), isFalse);
+    alerts.dmsLoaded([_dm(0)]);
+    alerts.groupsLoaded([GroupSummary('a', 'Group', false, mentions: 1, updates: 1)]);
+    await tester.pump();
+    expect(cancelled, [43]);
+    alerts.groupsLoaded([GroupSummary('a', 'Group', false, updates: 1)]);
+    await tester.pump();
+    expect(cancelled, [43]);
+    alerts.groupsLoaded([]);
+    await tester.pump();
+    expect(cancelled, [43, 42]);
+  }, variant: android);
+
+  testWidgets('an Android launch response arriving after sign-out cannot open an old chat', (tester) async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final starting = Completer<Map>();
+    final opened = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+      if (call.method == 'getNotificationAppLaunchDetails') return starting.future;
+      return call.method == 'initialize' ? true : null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final alerts = Alerts(await SharedPreferences.getInstance())..onOpen = opened.add;
+    final start = alerts.start();
+    await tester.pump();
+    alerts.clear();
+    starting.complete({
+      'notificationLaunchedApp': true,
+      'notificationResponse': {'notificationResponseType': 0, 'notificationId': 7, 'payload': 'dm:team'},
+    });
+    await start;
+    expect(opened, isEmpty);
+    expect(await alerts.openedFromNotification(), isFalse);
   }, variant: android);
 
   for (final action in ['read', 'sign out', 'remove chat', 'turn off notifications']) {
@@ -177,7 +352,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final opened = <String>[];
     final alerts = Alerts(await SharedPreferences.getInstance())..onOpen = opened.add;
-    await Future.wait([alerts.start(), alerts.start()]);
+    final starting = Future.wait([alerts.start(), alerts.start()]);
+    expect(await alerts.openedFromNotification(), isTrue);
+    await starting;
     expect(opened, ['dm:team']);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

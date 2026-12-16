@@ -131,6 +131,57 @@ void main() {
   }, variant: windows);
 
   const channel = MethodChannel('destinova/updates');
+  testWidgets('Android defers the old app prompt when launched from a message or call', (tester) async {
+    var checks = 0;
+    var prompts = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'oldAppInstalled');
+      checks++;
+      return true;
+    });
+    final launch = Completer<bool>();
+    Future<void> check(Future<bool> opened) => checkForAndroidUpdate(
+      'https://example.test',
+      (_, _) => fail('Migration runs before installation'),
+      onOldApp: () => prompts++,
+      openedFromNotification: () => opened,
+    );
+    final starting = check(launch.future);
+    await tester.pump();
+    expect(prompts, 0);
+    launch.complete(true);
+    await starting;
+    expect(prompts, 0);
+    await check(Future.value(false));
+    expect(prompts, 1);
+    expect(checks, 2);
+  }, variant: android);
+
+  testWidgets('old app removal works at large font sizes and handles missing Android settings', (tester) async {
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      throw PlatformException(code: 'missing');
+    });
+    await _open(tester, showRemoveOldApp, scale: 1.5);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Later'));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(calls, ['openOldApp']);
+    expect(find.text('Couldn’t open app info'), findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open'), findsOneWidget);
+  }, variant: android);
+
   testWidgets('Android asks for permission only on Install and respects Later and Cancel', (tester) async {
     tester.view.physicalSize = const Size(320, 500);
     tester.view.devicePixelRatio = 1;
