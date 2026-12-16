@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -980,6 +981,50 @@ String _startupReading(int seconds, StreamHealth h) => [
   if (h.heldBack == 'computer') 'CPU limited',
 ].join(' · ');
 
+class _StartupReadings extends StatefulWidget {
+  const _StartupReadings(this.text);
+  final String text;
+
+  @override
+  State<_StartupReadings> createState() => _StartupReadingsState();
+}
+
+class _StartupReadingsState extends State<_StartupReadings> {
+  bool? _copied;
+
+  @override
+  void didUpdateWidget(_StartupReadings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != oldWidget.text) _copied = null;
+  }
+
+  Future<void> _copy() async {
+    final text = widget.text;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted && widget.text == text) setState(() => _copied = true);
+    } catch (_) {
+      if (mounted) setState(() => _copied = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      TextButton.icon(
+        onPressed: _copy,
+        icon: Icon(_copied == true ? Icons.check_rounded : Icons.copy, size: 18),
+        label: Text(_copied == true ? 'Copied' : 'Copy readings'),
+      ),
+      if (_copied == false)
+        const Text('Couldn’t copy. Select the readings below to copy them manually.', style: TextStyle(color: mutedText)),
+      // Expose the text itself to screen readers, not a disabled text field.
+      SelectionArea(child: Text(widget.text, style: const TextStyle(fontSize: 13))),
+    ],
+  );
+}
+
 /// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
 Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showAppDialog<void>(
   context: context,
@@ -1065,11 +1110,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                       'Time starts at the first reading. WebRTC can adjust its target below the limit.',
                       style: TextStyle(color: mutedText, fontSize: 12),
                     ),
-                    const SizedBox(height: 8),
-                    SelectableText(
-                      startup.map((s) => _startupReading(s.seconds, s.health)).join('\n\n'),
-                      style: const TextStyle(fontSize: 13),
-                    ),
+                    _StartupReadings(startup.map((s) => _startupReading(s.seconds, s.health)).join('\n\n')),
                   ],
                 ),
             ],

@@ -223,6 +223,14 @@ void main() {
 
   testWidgets('a sharer can review an early drop after the stream has recovered', (tester) async {
     final voice = await _mount(tester, size: const Size(360, 540), scale: 1.35);
+    String? copied;
+    var denied = true;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.setData') return null;
+      if (denied) throw PlatformException(code: 'denied');
+      copied = call.arguments['text'] as String;
+      return null;
+    });
     const slow = StreamHealth(
       level: StreamLevel.fair, heldBack: 'upload', codec: 'AV1',
       width: 1920, height: 1080, fps: 45, targetFps: 60, kbps: 1600,
@@ -240,16 +248,30 @@ void main() {
     expect(find.text('11.4 Mbit/s'), findsOneWidget);
     await tester.ensureVisible(find.text('First minute'));
     await _tap(tester, find.text('First minute'));
-    final text = tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+    final readings = find.textContaining('Start · AV1');
+    final text = tester.widget<Text>(readings).data!;
     expect(text, contains('1.6 Mbit/s sent · 2.0 Mbit/s target · 12.0 Mbit/s limit · Upload limited'));
     expect(text, contains('+5s · AV1 · 1920 × 1080 · 60 fps'));
     expect(text, isNot(contains('Display 1')));
+    expect(find.ancestor(of: readings, matching: find.byType(SelectionArea)), findsOneWidget);
+    await _tap(tester, find.text('Copy readings'));
+    expect(find.textContaining('Couldn’t copy'), findsOneWidget);
+    expect(copied, isNull);
+    denied = false;
+    await _tap(tester, find.text('Copy readings'));
+    expect(copied, text);
+    expect(find.text('Copied'), findsOneWidget);
+    voice.screenStartup.add(const Duration(seconds: 20), normal);
+    voice.screenHealth.value = slow;
+    await tester.pumpAndSettle();
+    expect(find.text('Copy readings'), findsOneWidget);
+    expect(find.textContaining('+10s · AV1'), findsOneWidget);
     expect(tester.takeException(), isNull);
     voice.screenStartup.clear();
     voice.screenHealth.value = null;
     await tester.pumpAndSettle();
     expect(find.text('First minute'), findsNothing);
-    expect(find.byType(SelectableText), findsNothing);
+    expect(readings, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: windows);
 
