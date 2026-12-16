@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['f6ddb0339c86decdb8b3b155817062bfdb65fdd6']
+        version: ['9878964f24a4ecfb5aec1889150c829c55933a5e']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,9 +94,10 @@ jobs:
           $maxCommit = 0.0
           $maxWorking = 0.0
           try {
-            for ($n = 0; $n -lt 1200; $n++) {
-              Start-Sleep -Milliseconds 250
+            for ($n = 0; $n -lt 1700; $n++) {
+              Start-Sleep -Milliseconds 200
               $process.Refresh()
+              if (($n % 5) -eq 0) { Write-Host "sample $n $([Math]::Round($process.PrivateMemorySize64/1MB,1)) $([Math]::Round($process.WorkingSet64/1MB,1))" }
               if ($process.HasExited) {break}
               $maxCommit = [math]::Max($maxCommit, [double]($process.PrivateMemorySize64/1MB))
               $maxWorking = [math]::Max($maxWorking, [double]($process.WorkingSet64/1MB))

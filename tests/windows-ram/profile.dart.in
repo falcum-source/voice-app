@@ -43,6 +43,7 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
       await back;
       await wait(680);
     }
+    await windowManager.setMaximumSize(const Size(7680,4320));
     await size(1920,1080,'hd');
     await showPage(const settings.SettingsScreen(),'settings');
     await showPage(const settings.AppearanceSettings(),'appearance');
@@ -63,7 +64,9 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     final room = g.rooms.first;
     write('model installed: ${await fetchNoiseModel(2) != null}');
     await point('cached-model', 3200);
+    state.hoverVoice(room.id,true,()=>true);
     await point('hover', 3000);
+    state.hoverVoice(room.id,false,()=>true);
     await point('after-hover');
     for(int round=1;round<=2;round++){
       state.voice.micOn = false;
@@ -86,10 +89,22 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     await point('mic-filter', 4000);
     await state.voice.leave();
     await point('closed-filter', 7200);
+    await showPage(const settings.SettingsScreen(),'hd-settings-hot');
+    await point('normal-hd');
+    Appearance.instance.setFrosted(true);
+    await point('frosted-hd', 3500);
+    await showPage(const settings.SettingsScreen(),'frosted-settings');
+    Appearance.instance.setFrosted(false);
+    await point('opaque-hd',3500);
     await size(2560,1440,'qhd');
     await showPage(const settings.SettingsScreen(),'qhd-settings');
     await size(3840,2160,'4k');
     await showPage(const settings.SettingsScreen(),'4k-settings');
+    await point('4k-quiet',4200);
+    Appearance.instance.setFrosted(true);
+    await point('frosted-4k', 3500);
+    await showPage(const settings.SettingsScreen(),'frosted-4k-settings');
+    Appearance.instance.setFrosted(false);
     await size(1920,1080,'hd-restored');
     await point('hd-quiet', 5200);
     final png = (await rootBundle.load('assets/icon/icon.png')).buffer.asUint8List();
@@ -109,6 +124,16 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     await point('clear-icons',3200);
     PaintingBinding.instance.imageCache.clear();
     await point('clear-flutter',4200);
+    for (var round = 0; round < 3; round++) {
+      for (int i = 0; i < 12; ++i) {
+        state.closeChannel();
+        await wait(120);
+        state.openChannel(g.channels.first);
+        await wait(180);
+      }
+      await point('burst-$round',1000);
+      await point('after-burst-$round',6000);
+    }
     await state.signOut();
     await point('signed-out', 3000);
     write('DONE');
