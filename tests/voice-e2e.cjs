@@ -2,12 +2,15 @@
 // enabled. Set MAIL_OUTBOX_FILE if the server requires email verification.
 // BASE=http://127.0.0.1:8090 node tests/voice-e2e.cjs
 // Set SCREEN_SHARE=1 to test sharing a synthetic screen with the phone layout too.
+// VOICE_WAV can point to a synthetic speech clip so noise suppression won't
+// turn Chromium's default fake microphone tone into extended silence.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { chromium } = require('playwright');
 const BASE = new URL(process.env.BASE || 'http://127.0.0.1:8090').origin;
 const SHOTS = process.env.SHOTS;
 const SCREEN_SHARE = process.env.SCREEN_SHARE === '1';
+const VOICE_WAV = process.env.VOICE_WAV;
 const OUTBOX = process.env.MAIL_OUTBOX_FILE;
 const stamp = Date.now().toString(36);
 const password = 'Browser-check-' + stamp;
@@ -119,6 +122,12 @@ async function checkSharing(sender, viewer) {
   assert.ok(later.frames > first.frames + 5 && later.bytes > first.bytes);
   pass('Phone decoded ' + later.frames + ' shared frames and the sender reported ' + codec);
   if (SHOTS) await sender.screenshot({ path: SHOTS + '/sender-stats.png' });
+  await sender.getByRole('button', { name: /First minute/ }).or(sender.getByText(/^First minute/)).first().click();
+  await until('readable bitrate history', async () => {
+    const ui = await sender.locator('body').ariaSnapshot();
+    return ui.includes('Copy readings') && ui.includes('Start · ' + codec);
+  });
+  pass('Stream history exposes its readings to screen readers');
 
   await press(sender, 'Stop streaming');
   await until('screen capture ended', () => sender.evaluate(() => window.__shares.every(t => t.readyState === 'ended')));
@@ -229,9 +238,15 @@ async function joinVoice(page) {
 
 (async () => {
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  if (VOICE_WAV) fs.accessSync(VOICE_WAV, fs.constants.R_OK);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_EXECUTABLE || undefined,
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+    args: [
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
+      ...(VOICE_WAV ? ['--use-file-for-fake-audio-capture=' + fs.realpathSync(VOICE_WAV)] : []),
+    ],
   });
   let a, b;
   try {
