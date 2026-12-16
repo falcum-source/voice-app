@@ -218,7 +218,7 @@ Future<void> launch(AppState state) async {
 }
 
 /// Shown while the Windows app starts: its icon, and when there's a newer version, its download (then it installs).
-class UpdateScreen extends StatefulWidget {
+class UpdateScreen extends StatelessWidget {
   const UpdateScreen({
     super.key,
     this.checking = false,
@@ -238,11 +238,34 @@ class UpdateScreen extends StatefulWidget {
 
   /// The update couldn't be installed (offline, damaged download…): open this version instead.
   final Future<void> Function()? onFailed;
+
+  // Keep the theme, glass and seasonal effects outside download progress rebuilds.
   @override
-  State<UpdateScreen> createState() => _UpdateScreenState();
+  Widget build(BuildContext context) => _Restyle(
+    builder: (_) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(),
+      themeAnimationCurve: Motion.resize,
+      scrollBehavior: const AppScrollBehavior(),
+      builder: (context, child) => DestinovaApp._sized(
+        context,
+        SeasonalOverlay(child: AppBackground(child: child!)),
+      ),
+      home: _LauncherBody(this),
+    ),
+  );
 }
 
-class _UpdateScreenState extends State<UpdateScreen> {
+class _LauncherBody extends StatefulWidget {
+  const _LauncherBody(this.screen);
+  final UpdateScreen screen;
+
+  @override
+  State<_LauncherBody> createState() => _LauncherBodyState();
+}
+
+class _LauncherBodyState extends State<_LauncherBody> {
+  UpdateScreen get screen => widget.screen;
   double? progress;
 
   /// The download hasn't moved for a while (or gave up): says to get the update from the website instead.
@@ -258,8 +281,8 @@ class _UpdateScreenState extends State<UpdateScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.update != null) {
-      unawaited(run(widget.update!));
+    if (screen.update != null) {
+      unawaited(run(screen.update!));
       // Every 15 seconds: no new bytes since the last look means it's stuck (some networks stall big downloads).
       _watch = Timer.periodic(const Duration(seconds: 15), (_) {
         if (!mounted) return;
@@ -279,13 +302,13 @@ class _UpdateScreenState extends State<UpdateScreen> {
     if (!mounted || continuing || installing) return;
     _watch?.cancel();
     setState(() => continuing = true);
-    await widget.onFailed?.call();
+    await screen.onFailed?.call();
   }
 
   Future<void> run(AvailableUpdate update) async {
     // Keep the stall detector precise, but rebuild only for visible changes.
     try {
-      final path = await widget.download(update, (p) {
+      final path = await screen.download(update, (p) {
         if (!mounted || continuing) return;
         final changed = (progress == null || (progress! * 100).floor() != (p * 100).floor());
         progress = p;
@@ -299,7 +322,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
           stuck = false;
         });
         await WidgetsBinding.instance.endOfFrame;
-        await widget.install(path);
+        await screen.install(path);
         return;
       }
     } catch (e) {
@@ -308,13 +331,13 @@ class _UpdateScreenState extends State<UpdateScreen> {
     _watch?.cancel();
     if (!mounted || continuing) return;
     installing = false;
-    if (widget.downloadPage == null) return _continue();
+    if (screen.downloadPage == null) return _continue();
     setState(() => failed = stuck = true);
   }
 
   Future<void> _openWebsite() async {
     try {
-      if (await launchUrl(widget.downloadPage!, mode: LaunchMode.externalApplication)) return;
+      if (await launchUrl(screen.downloadPage!, mode: LaunchMode.externalApplication)) return;
     } catch (_) {}
     if (mounted) setState(() => openFailed = true);
   }
@@ -323,75 +346,69 @@ class _UpdateScreenState extends State<UpdateScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
-      themeAnimationCurve: Motion.resize,
-      scrollBehavior: const AppScrollBehavior(),
-      home: Scaffold(
-        backgroundColor: railColor,
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (!stuck) ...[
-                        const AppLogo(size: 66),
-                        const SizedBox(height: 16),
-                      ],
-                      const Text(appName, style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 12),
-                      if (!failed) LaunchWave(progress: installing ? 1 : progress),
-                      const SizedBox(height: 10),
-                      Text(
-                        continuing ? 'Opening $appName…' : failed ? 'Update failed'
-                          : installing ? 'Installing update…'
-                          : widget.update != null ? 'Downloading update ${widget.update!.version}'
-                          : widget.checking ? 'Checking for updates…' : 'Launching…',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: mutedText),
-                      ),
-                      if (!continuing && !failed && !installing && progress != null)
-                        Text('${(progress! * 100).floor()}%', style: TextStyle(color: accent)),
-                      if (stuck && !continuing && !installing && widget.downloadPage != null) ...[
-                        const SizedBox(height: 22),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 380),
-                          child: SelectableText(
-                            openFailed ? 'Copy this address into your browser to get the update.\n${widget.downloadPage}'
-                                : failed ? 'You can download the update from the website or keep using this version.'
-                                : 'This is taking longer than usual. You can try the website or open $appName now.',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 10,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            FilledButton.icon(
-                              onPressed: _openWebsite,
-                              icon: const Icon(Icons.open_in_new, size: 18),
-                              label: const Text('Open the download page'),
-                            ),
-                            if (widget.onFailed != null)
-                              OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
-                          ],
-                        ),
-                      ],
+    return Scaffold(
+      backgroundColor: railColor,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!stuck) ...[
+                      const AppLogo(size: 66),
+                      const SizedBox(height: 16),
                     ],
-                  ),
+                    const Text(appName, style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 12),
+                    if (!failed) LaunchWave(progress: installing ? 1 : progress),
+                    const SizedBox(height: 10),
+                    Text(
+                      continuing ? 'Opening $appName…' : failed ? 'Update failed'
+                        : installing ? 'Installing update…'
+                        : screen.update != null ? 'Downloading update ${screen.update!.version}'
+                        : screen.checking ? 'Checking for updates…' : 'Launching…',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: mutedText),
+                    ),
+                    if (!continuing && !failed && !installing && progress != null)
+                      Text('${(progress! * 100).floor()}%', style: TextStyle(color: accent)),
+                    if (stuck && !continuing && !installing && screen.downloadPage != null) ...[
+                      const SizedBox(height: 22),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 380),
+                        child: SelectableText(
+                          openFailed ? 'Copy this address into your browser to get the update.\n${screen.downloadPage}'
+                              : failed ? 'You can download the update from the website or keep using this version.'
+                              : 'This is taking longer than usual. You can try the website or open $appName now.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: _openWebsite,
+                            icon: const Icon(Icons.open_in_new, size: 18),
+                            label: const Text('Open the download page'),
+                          ),
+                          if (screen.onFailed != null)
+                            OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
-            const Align(alignment: Alignment.topCenter, child: LauncherControls()),
-          ],
-        ),
+          ),
+          const Align(alignment: Alignment.topCenter, child: LauncherControls()),
+        ],
       ),
     );
   }
