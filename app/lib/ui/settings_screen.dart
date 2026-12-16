@@ -54,6 +54,7 @@ import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
+import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
@@ -104,6 +105,12 @@ class SettingsScreen extends StatelessWidget {
               icon: Icons.sensors_rounded,
               title: 'Streaming & replays',
               onTap: () => open(const StreamOutScreen()),
+            ),
+          if (Desktop.available)
+            SettingsNavRow(
+              icon: Icons.videocam_outlined,
+              title: 'Screen recorder',
+              onTap: () => open(const RecorderScreen()),
             ),
           // On Windows, Your phone includes AirPlay alongside direct Wi-Fi and USB connections.
           if (PhoneLink.canSend || PhoneLink.canShow)

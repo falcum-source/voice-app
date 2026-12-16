@@ -10,6 +10,7 @@ import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
 import '../main.dart' show AppScope;
 import '../phone_link.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'theme.dart';
 
 class PhoneLinkScreen extends StatefulWidget {
@@ -167,6 +168,13 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Text(error, style: const TextStyle(color: danger)),
           ),
+        ListTile(
+          leading: const Icon(Icons.videocam_outlined),
+          title: const Text('Screen recorder'),
+          subtitle: const Text('Record the mirror with your choice of playback audio.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const RecorderScreen())),
+        ),
         const _CableTile(key: ValueKey('usb')),
         const AirPlaySection(key: ValueKey('airplay')),
       ])],

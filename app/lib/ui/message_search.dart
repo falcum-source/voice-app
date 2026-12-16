@@ -30,6 +30,8 @@ import 'dms_view.dart' show DmAvatar;
 import 'notification_settings.dart' show NotificationSettings;
 import 'settings_screen.dart'
     show SettingsScreen, AccountSettings, VoiceSettings, ShortcutSettings, SafetySettings, AppearanceSettings;
+import '../desktop.dart';
+import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'theme.dart';
 import 'swipe_back.dart';
 
@@ -365,6 +367,8 @@ class _Page {
 }
 
 final _pages = [
+  if (Desktop.available)
+    _Page('Screen recorder', Icons.videocam_outlined, 'capture gameplay record screen window mp4', () => const RecorderScreen()),
   _Page('Settings', Icons.settings_outlined, 'preferences options', () => const SettingsScreen()),
   _Page(
     'Your account',
