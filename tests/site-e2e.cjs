@@ -9,9 +9,13 @@ async function pages(browser) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   for (const signedIn of [false, true]) {
-    if (signedIn) await page.addInitScript(() => localStorage.setItem('flutter.token', JSON.stringify('test')));
-    for (const path of ['/', '/features']) {
+    if (signedIn) {
+      await page.addScriptTag({ url: base + '/secrets.js' });
+      await page.evaluate(() => window.destinovaSecrets.save('token', 'synthetic-test'));
+    }
+    for (const path of ['/', '/download', '/features']) {
       await page.goto(base + path);
+      if (signedIn) await page.locator('#open', { hasText: 'Open app' }).waitFor();
       assert.equal(await page.locator('#open').textContent(), signedIn ? 'Open app' : 'Sign in');
       const broken = await page.locator('a[href^="#"]').evaluateAll(links =>
         links.map(a => a.hash).filter(hash => !document.getElementById(hash.slice(1))));

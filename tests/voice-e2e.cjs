@@ -62,7 +62,9 @@ async function open(browser, wide) {
 const button = (page, name) => page.getByRole('button', { name, exact: true }).first();
 const field = (page, name) => page.getByRole('textbox', { name }).first();
 const label = (page, name) => page.getByText(name, { exact: true }).or(page.locator('[aria-label="' + name + '"]')).first();
-const token = page => page.evaluate(() => JSON.parse(localStorage.getItem('flutter.token')));
+// Use the session issued to each synthetic account by the test server.
+// The app keeps its own copy encrypted and outside of localStorage.
+const sessions = new WeakMap();
 async function press(page, name) {
   await button(page, name).click();
   await page.waitForTimeout(300); // allow the Flutter route or dialog to settle
@@ -85,7 +87,7 @@ async function signUp(page, name) {
   await page.getByRole('checkbox').first().click();
   const response = page.waitForResponse(r => r.url() === BASE + '/api/signup');
   await press(page, 'Create account');
-  const account = await (await response).json();
+  let account = await (await response).json();
   assert.ok(!account.error, account.error);
   if (account.verify) {
     assert.ok(OUTBOX, 'Set MAIL_OUTBOX_FILE to the local test mail file');
@@ -93,18 +95,23 @@ async function signUp(page, name) {
     const code = mails.findLast(m => m.to === email)?.text.match(/Your code: (\d{6})/)?.[1];
     assert.ok(code, 'No verification email received for this account');
     await type(page, '6-digit code', code);
+    const verified = page.waitForResponse(r => r.url() === BASE + '/api/signup/verify');
     await press(page, 'Finish');
+    account = await (await verified).json();
   }
+  assert.ok(account.token, 'Sign-up did not issue a test session');
+  sessions.set(page, account.token);
   await press(page, 'Skip');
   await page.getByRole('checkbox', { name: /follow these guidelines/ }).click();
   await press(page, 'Let’s go');
   await button(page, 'Create or join a server').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('flutter.token') == null), true);
 }
 
 async function api(page, path, init = {}) {
   const response = await fetch(BASE + '/api/' + path, {
     ...init,
-    headers: { authorization: 'Bearer ' + await token(page), 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer ' + sessions.get(page), 'content-type': 'application/json' },
     signal: AbortSignal.timeout(10000),
   });
   assert.ok(response.ok, path + ' failed with HTTP ' + response.status);
@@ -199,7 +206,7 @@ async function joinVoice(page) {
     throw error;
   } finally {
     for (const page of [b, a]) {
-      if (!page || !(await token(page).catch(() => null))) continue;
+      if (!page || !sessions.has(page)) continue;
       await api(page, 'me', { method: 'DELETE', body: JSON.stringify({ password }) }).catch(error => {
         console.error('Test account cleanup failed:', error.message);
         process.exitCode = 1;
