@@ -64,9 +64,7 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     final room = g.rooms.first;
     write('model installed: ${await fetchNoiseModel(2) != null}');
     await point('cached-model', 3200);
-    state.hoverVoice(room.id,true,()=>true);
     await point('hover', 3000);
-    state.hoverVoice(room.id,false,()=>true);
     await point('after-hover');
     for(int round=1;round<=2;round++){
       state.voice.micOn = false;

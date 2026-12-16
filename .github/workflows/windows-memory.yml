@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['9878964f24a4ecfb5aec1889150c829c55933a5e']
+        version: ['2ae8f76ed3433ffa97a62a80deaa0f0f7728c17d']
     steps:
       - uses: actions/checkout@v4
         with:
