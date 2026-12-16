@@ -18,7 +18,7 @@ embedded-models = []
 
 [dependencies]
 deep_filter = { path = "vendor/DeepFilterNet/libDF", default-features = false, features = ["tract"] }
-ndarray = "0.16"
+ndarray = "0.15"
 
 [profile.release]
 opt-level = 3
