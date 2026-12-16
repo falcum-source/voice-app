@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['2ae8f76ed3433ffa97a62a80deaa0f0f7728c17d']
+        version: ['9878964f24a4ecfb5aec1889150c829c55933a5e', 'c4ab0ace43491e84c2772058fedc5e15b66e74e4']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +32,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-fund --no-audit
+        working-directory: server
+      - run: npm install --ignore-scripts --no-save --no-audit --no-fund @livekit/rtc-node@1.2.4
         working-directory: server
       - name: Prepare the desktop application
         working-directory: app
@@ -67,7 +69,7 @@ jobs:
           Copy-Item probe/tests/windows-ram/server.mjs server/memory-test.mjs
           $path = "app/lib/main.dart"
           $main = Get-Content -Raw $path
-          $header = "import 'dart:io' as ramio; import 'app_usage.dart' as ramstats; import 'package:window_manager/window_manager.dart' show windowManager; import 'ui/settings_screen.dart' as settings; import 'ui/custom_emoji.dart' show iconPictures; import 'ui/small_picture.dart' show smallPicture; import 'noise_models.dart' show fetchNoiseModel;"
+          $header = "import 'dart:io' as ramio; import 'app_usage.dart' as ramstats; import 'package:window_manager/window_manager.dart' show windowManager; import 'ui/settings_screen.dart' as settings; import 'ui/custom_emoji.dart' show iconPictures; import 'ui/small_picture.dart' show smallPicture; import 'noise_models.dart' show fetchNoiseModel; import 'desktop.dart' show Desktop; import 'dart:ui' as ramui; import 'package:flutter/rendering.dart' show RenderRepaintBoundary; import 'ui/screen_share.dart' show AtChosenCopy; import 'package:livekit_client/livekit_client.dart' as activityVideo;"
           $main = $main.Replace("  unawaited(CrashReports.check", "  unawaited(profileWindowsMemory(state, app)); unawaited(CrashReports.check")
           $probe = Get-Content -Raw probe/tests/windows-ram/profile.dart.in
           ($header + [System.Environment]::NewLine + $main + [System.Environment]::NewLine + $probe) | Set-Content -Encoding utf8 $path
@@ -94,7 +96,7 @@ jobs:
           $maxCommit = 0.0
           $maxWorking = 0.0
           try {
-            for ($n = 0; $n -lt 1700; $n++) {
+            for ($n = 0; $n -lt 2200; $n++) {
               Start-Sleep -Milliseconds 200
               $process.Refresh()
               if (($n % 5) -eq 0) { Write-Host "sample $n $([Math]::Round($process.PrivateMemorySize64/1MB,1)) $([Math]::Round($process.WorkingSet64/1MB,1))" }
@@ -105,6 +107,10 @@ jobs:
             }
             Write-Host "Peak commit $maxCommit MiB, total working set $maxWorking MiB"
             Get-Content $env:RAM_OUTPUT
+            Get-Content "$env:RUNNER_TEMP/node.log" -Tail 4 | Select-String 'test stream'
+            foreach ($codec in 'AV1','VP8') {
+              if (-not (Get-Content $env:RAM_OUTPUT | Select-String "^VIEW $codec decoded=[1-9][0-9]+ copies=[1-9][0-9]+ colors=true")) { throw "Stream check failed $codec" }
+            }
             if ((Get-Content $env:RAM_OUTPUT -Tail 1) -ne 'DONE') {throw 'Did not reach last measurement'}
           } finally {
             $process,$voice,$api | Where-Object { !$_.HasExited } | Stop-Process

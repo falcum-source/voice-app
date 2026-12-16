@@ -44,7 +44,7 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
       await wait(680);
     }
     await windowManager.setMaximumSize(const Size(7680,4320));
-    await size(1920,1080,'hd');
+    await size(1120,760,'window');
     await showPage(const settings.SettingsScreen(),'settings');
     await showPage(const settings.AppearanceSettings(),'appearance');
     await point('back');
@@ -64,7 +64,9 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     final room = g.rooms.first;
     write('model installed: ${await fetchNoiseModel(2) != null}');
     await point('cached-model', 3200);
+    try { (state as dynamic).hoverVoice(room.id,true,()=>true); } on NoSuchMethodError {}
     await point('hover', 3000);
+    try { (state as dynamic).hoverVoice(room.id,false,()=>true); } on NoSuchMethodError {}
     await point('after-hover');
     for(int round=1;round<=2;round++){
       state.voice.micOn = false;
@@ -87,24 +89,10 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     await point('mic-filter', 4000);
     await state.voice.leave();
     await point('closed-filter', 7200);
-    await showPage(const settings.SettingsScreen(),'hd-settings-hot');
-    await point('normal-hd');
-    Appearance.instance.setFrosted(true);
-    await point('frosted-hd', 3500);
-    await showPage(const settings.SettingsScreen(),'frosted-settings');
-    Appearance.instance.setFrosted(false);
-    await point('opaque-hd',3500);
-    await size(2560,1440,'qhd');
-    await showPage(const settings.SettingsScreen(),'qhd-settings');
-    await size(3840,2160,'4k');
-    await showPage(const settings.SettingsScreen(),'4k-settings');
-    await point('4k-quiet',4200);
-    Appearance.instance.setFrosted(true);
-    await point('frosted-4k', 3500);
-    await showPage(const settings.SettingsScreen(),'frosted-4k-settings');
-    Appearance.instance.setFrosted(false);
-    await size(1920,1080,'hd-restored');
-    await point('hd-quiet', 5200);
+    await size(1390,810,'larger');
+    await showPage(const settings.SettingsScreen(),'larger-settings');
+    await point('larger-quiet',4200);
+    await size(1120,760,'restored');
     final png = (await rootBundle.load('assets/icon/icon.png')).buffer.asUint8List();
     for(var batch=0;batch<6;batch++) {
       final icons = <Uint8List>[];
@@ -122,7 +110,7 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
     await point('clear-icons',3200);
     PaintingBinding.instance.imageCache.clear();
     await point('clear-flutter',4200);
-    for (var round = 0; round < 3; round++) {
+    for (var round = 0; round < 2; round++) {
       for (int i = 0; i < 12; ++i) {
         state.closeChannel();
         await wait(120);
@@ -132,6 +120,77 @@ Future<void> profileWindowsMemory(AppState state, DestinovaApp app) async {
       await point('burst-$round',1000);
       await point('after-burst-$round',6000);
     }
+    Future<void> trigger(String what) async {
+      final client = ramio.HttpClient();
+      try {
+        final request = await client.postUrl(Uri.parse('$builtInServer/check/$what/${room.id}'));
+        final response=await request.close().timeout(const Duration(seconds: 15));
+        await response.drain<void>();
+        if (response.statusCode != 200) throw StateError('Publisher failed');
+      } finally { client.close(force: true); }
+    }
+
+    Future<void> viewShare(String codec) async {
+      await trigger(codec);
+      for (var i=0; i<100 && !state.voice.screens.any((s)=>s.id=='paint'); ++i) {
+        await wait(100);
+      }
+      final screen=state.voice.screens.firstWhere((s)=>s.id=='paint');
+      final track=screen.track as activityVideo.RemoteVideoTrack;
+      final key=GlobalKey();
+      state.voice.watch(screen.id);
+      final back=nav.push(MaterialPageRoute<void>(builder: (_)=>Scaffold(body: Center(
+        child: SizedBox(width: 800, height: 450, child: RepaintBoundary(key:key, child:
+          AtChosenCopy(state.voice,screen.id,activityVideo.VideoTrackRenderer(track,
+            fit:activityVideo.VideoViewFit.contain, mirrorMode:activityVideo.VideoViewMirrorMode.off,
+            autoCenter:false
+          ))))
+      ))));
+      var colors=false;
+      var decoded=0;
+      var copies=0;
+      try {
+        for(int i=1;i<=3;i++) {
+          await point('$codec-$i', i==1?3000:4300);
+          final stats=await track.getReceiverStats();
+          final counts=await Desktop.textureCounts();
+          decoded=(stats?.framesDecoded??0).toInt();
+          copies=counts.values.fold(0,(n,p)=>n+p.$2);
+          write('VIDEO $codec*$i ${stats?.mimeType} ${stats?.frameWidth}x${stats?.frameHeight} fps=${stats?.framesPerSecond} decoder=${stats?.decoderImplementation} decoded=$decoded dropped=${stats?.framesDropped} lost=${stats?.packetsLost} textures=${counts.values.toList()}');
+          try {
+            final render=key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+            final image=await render.toImage(pixelRatio:0.25);
+            try {
+              final bytes=(await image.toByteData(format:ramui.ImageByteFormat.rawRgba))!;
+              int channel(int row,int c)=>bytes.getUint8((row*image.width+image.width~/2)*4+c);
+              final top=[for(int c=0;c<3;c++)channel(image.height~/4,c)];
+              final bottom=[for(int c=0;c<3;c++)channel(3*image.height~/4,c)];
+              final ok=top[0]>165 && top[2]<80 && bottom[2]>165 && bottom[0]<80;
+              colors|=ok;
+              write('COLORS $codec top=$top bottom=$bottom ok=$ok');
+            } finally {image.dispose();}
+          }catch(e){ write('COLORS error ${e.runtimeType}');}
+          if (i==1) await windowManager.setSize(const Size(1410,855));
+          if (i==2) await windowManager.setSize(const Size(1120,760));
+        }
+      } finally {
+        nav.pop();await back;
+        state.voice.stopWatching(screen.id);
+        await trigger('stop');
+        await point('$codec-stopped', 3100);
+      }
+      write('VIEW $codec decoded=$decoded copies=$copies colors=$colors');
+    }
+
+    state.voice.micOn = false;
+    await state.joinVoice(room).timeout(const Duration(seconds:15));
+    await point('review-voice',2200);
+    for(final codec in ['AV1','VP8']) {
+      try { await viewShare(codec); }
+      catch(e,st){write('SCREEN error $codec ${e.runtimeType} ${st.toString().split("\n").take(3).join(" ")}');}
+    }
+    await state.voice.leave();
+    await point('left-shares',7000);
     await state.signOut();
     await point('signed-out', 3000);
     write('DONE');
