@@ -197,6 +197,7 @@ class StreamHealth {
   const StreamHealth({
     required this.level,
     this.fps,
+    this.capturedFps,
     required this.targetFps,
     this.kbps,
     this.targetKbps,
@@ -213,6 +214,7 @@ class StreamHealth {
 
   /// The best copy being sent: its frame rate, bitrate and size.
   final double? fps;
+  final double? capturedFps;
   final int targetFps;
   final double? kbps;
   final int? targetKbps;
@@ -280,8 +282,13 @@ class StreamHealth {
     }
     final f = fps;
     if (f != null && f < targetFps * .9) {
-      return 'It’s captured at ${f.round()} of $targetFps fps. A game using all of your graphics card can slow the '
-          'capture: capping the game’s frame rate a little below your screen’s helps.';
+      final capture = capturedFps;
+      if (capture != null && capture < targetFps * .9) {
+        return 'Capture is running at ${capture.round()} of $targetFps fps. A still screen needs fewer frames. '
+            'If a game stutters, try capping its frame rate just below your display’s refresh rate.';
+      }
+      return 'This copy is sending ${f.round()} of $targetFps fps. Still pictures can use fewer frames. '
+          'If motion stutters, try a lower quality setting.';
     }
     return null;
   }
@@ -2896,9 +2903,8 @@ class VoiceController extends ChangeNotifier {
         var noAv1 = false;
         final reports = await sender.getStats();
         if (!timer.isActive || reconnecting) return;
-        for (final r in reports) {
-          if (r.type != 'outbound-rtp' || r.values['kind'] == 'audio') continue;
-          final encoder = r.values['encoderImplementation'] as String? ?? '';
+        for (final r in ScreenSenderStats.read(reports, trackId: track.mediaStreamTrack.id)) {
+          final encoder = r.encoderImplementation ?? '';
           final name = encoder.toLowerCase();
           if (name.contains('libvpx')) {
             // A 1440p 60 fps screen in VP8 also loads the processor heavily.
@@ -2909,10 +2915,7 @@ class VoiceController extends ChangeNotifier {
             trouble = 'this graphics card has no AV1 encoder (or it didn’t start), and the processor’s is too heavy';
             noAv1 = true;
           }
-          // Windows' WebRTC gives stats numbers as text: read as a number only, this threw on every check, so a share
-          // that went out in VP8 never switched to H.264.
-          final n = r.values['framesEncoded'];
-          frames += (n is num ? n : num.tryParse('$n')) ?? 0;
+          frames += r.framesEncoded ?? 0;
         }
         if (trouble == null) {
           if (frames > 0) worked = true;
@@ -2969,13 +2972,13 @@ class VoiceController extends ChangeNotifier {
   final screenHealth = ValueNotifier<StreamHealth?>(null);
   final screenStartup = StreamStartup();
 
-  // Each copy's bytes sent at the check before, for the bitrate since (by rid).
+  // Report IDs separate old senders even when they reuse a layer's rid.
   final _healthBytes = <String, ({num bytes, num at})>{};
 
   void _judgeStream(List<ScreenSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
     final samples = <(ScreenSenderStats, double)>[];
     for (final s in stats) {
-      final key = s.rid ?? '';
+      final key = s.id.isEmpty ? s.rid ?? '' : s.id;
       final bytes = s.bytesSent;
       final before = _healthBytes[key];
       if (bytes == null) continue;
@@ -3018,6 +3021,7 @@ class VoiceController extends ChangeNotifier {
       health = StreamHealth(
         level: level,
         fps: fps,
+        capturedFps: best.capturedFps,
         targetFps: targetFps,
         kbps: bestKbps,
         requestedKbps: best.requestedKbps,
@@ -3456,7 +3460,7 @@ class VoiceController extends ChangeNotifier {
       try {
         final topScale = top.scaleResolutionDownBy ?? 1;
         final changed = _limitChanged;
-        final stats = ScreenSenderStats.read(await sender.getStats());
+        final stats = ScreenSenderStats.read(await sender.getStats(), trackId: track.mediaStreamTrack.id);
         if (reconnecting || changed != _limitChanged || !identical(transceiver, _limitedTransceiver)) return;
         _judgeStream(stats, encodings, top.maxFramerate ?? _sharedAt.fps);
         for (final s in stats) {
@@ -3475,12 +3479,12 @@ class VoiceController extends ChangeNotifier {
             screenHeldBack = heldBack;
             notifyListeners();
           }
-          final w = (s.frameWidth ?? 0).toDouble(), h = (s.frameHeight ?? 0).toDouble();
-          if (w <= 0 || h <= 0) continue;
+          final size = s.sourceSize(topScale, desktopHeight: isPhone ? null : shared.height);
+          if (size == null) continue;
           final seen = _sourceSize;
           _sourceSize = (
-            short: max(seen?.short ?? 0, min(w, h) * topScale),
-            long: max(seen?.long ?? 0, max(w, h) * topScale),
+            short: max(seen?.short ?? 0, size.short),
+            long: max(seen?.long ?? 0, size.long),
           );
         }
       } catch (_) {}

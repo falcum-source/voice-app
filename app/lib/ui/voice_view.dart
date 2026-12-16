@@ -974,6 +974,7 @@ String _startupReading(int seconds, StreamHealth h) => [
   if (h.codec != null) h.codec!,
   if (h.width != null && h.height != null) '${h.width} × ${h.height}',
   if (h.fps != null) '${h.fps!.round()} fps',
+  if (h.capturedFps case final capture?) '${capture.round()} fps captured',
   if (h.kbps != null) '${_mbps(h.kbps!)} sent',
   if (h.requestedKbps != null) '${_mbps(h.requestedKbps!)} target',
   if (h.targetKbps != null) '${_mbps(h.targetKbps!.toDouble())} limit',
@@ -1067,6 +1068,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 line('Picture', '${h.width ?? '?'}x${h.height ?? '?'}'),
                 if (h.codec case final codec?) line('Video codec', codec),
                 line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
+                if (h.capturedFps case final capture?) line('Capture', '${capture.round()} fps'),
                 if (h.kbps != null)
                   line('Bitrate', '${_mbps(h.kbps!)} now${h.targetKbps == null ? '' : ', limit ${_mbps(h.targetKbps!.toDouble())}'}'),
                 if (h.requestedKbps case final target?) line('WebRTC target', _mbps(target)),

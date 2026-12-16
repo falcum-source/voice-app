@@ -203,6 +203,52 @@ void main() {
     expect(layers.last.packetsLost, isNull);
   });
 
+  test('a temporarily scaled screen keeps its real size without counting the camera or an old share', () {
+    final layers = ScreenSenderStats.read([
+      StatsReport('camera', 'media-source', 0, {'kind': 'video', 'trackIdentifier': 'webcam'}),
+      StatsReport('display', 'media-source', 0, {
+        'kind': 'video',
+        'trackIdentifier': 'screen',
+        'width': '1920',
+        'height': '1080',
+        'framesPerSecond': '60',
+      }),
+      StatsReport('camera-out', 'outbound-rtp', 0, {
+        'mediaSourceId': 'camera', 'encoderImplementation': 'libvpx', 'framesEncoded': 800,
+      }),
+      StatsReport('old', 'outbound-rtp', 0, {'framesEncoded': 250}),
+      StatsReport('screen-out', 'outbound-rtp', 0, {
+        'mediaSourceId': 'display',
+        'encoderImplementation': 'WMF_AV1 (driver)',
+        'framesEncoded': '90',
+        'framesPerSecond': '30',
+        'frameWidth': '1280',
+        'frameHeight': '720',
+      }),
+    ], trackId: 'screen');
+    final screen = layers.single;
+    expect(screen.id, 'screen-out');
+    expect((screen.capturedFps, screen.framesPerSecond, screen.framesEncoded), (60, 30, 90));
+    expect(screen.sourceSize(1, desktopHeight: 1080), (short: 1080, long: 1920));
+    expect(screen.sourceSize(1, desktopHeight: 720), (short: 720, long: 1280));
+    expect(screen.sourceSize(1), (short: 720, long: 1280));
+    expect(screen.sourceSize(2, desktopHeight: 1080), (short: 1440, long: 2560));
+    expect(screen.sourceSize(1, desktopHeight: 1440), (short: 1080, long: 1920));
+    expect(StreamHealth.sentCodec(screen.mimeType, screen.encoderImplementation), 'AV1');
+  });
+
+  test('a sender without source details uses its own frame size and never blames capture without evidence', () {
+    final screen = ScreenSenderStats.read([
+      StatsReport('out', 'outbound-rtp', 10, {'frameWidth': '540', 'frameHeight': '960'}),
+    ], trackId: 'screen').single;
+    expect(screen.sourceSize(1, desktopHeight: 1080), (short: 540, long: 960));
+    expect(screen.capturedFps, isNull);
+    const sent = StreamHealth(level: StreamLevel.poor, targetFps: 60, fps: 24);
+    const captured = StreamHealth(level: StreamLevel.poor, targetFps: 60, fps: 24, capturedFps: 28);
+    expect(sent.advice, contains('sending 24 of 60 fps'));
+    expect(captured.advice, contains('Capture is running at 28 of 60 fps'));
+  });
+
   test('first-minute readings start when sending, stay bounded, and reset for the next stream', () {
     final startup = StreamStartup();
     const waiting = StreamHealth(level: StreamLevel.waiting, targetFps: 60);
@@ -238,20 +284,21 @@ void main() {
     );
     const normal = StreamHealth(
       level: StreamLevel.good, codec: 'AV1', width: 1920, height: 1080,
-      fps: 60, targetFps: 60, kbps: 11000, requestedKbps: 11400, targetKbps: 12000,
+      fps: 60, capturedFps: 61, targetFps: 60, kbps: 11000, requestedKbps: 11400, targetKbps: 12000,
     );
     voice.screenStartup.add(const Duration(seconds: 10), slow);
     voice.screenStartup.add(const Duration(seconds: 15), normal);
     voice.screenHealth.value = normal;
     await _tap(tester, find.text('Stats'));
     expect(find.text('WebRTC target'), findsOneWidget);
+    expect(find.text('Capture'), findsOneWidget);
     expect(find.text('11.4 Mbit/s'), findsOneWidget);
     await tester.ensureVisible(find.text('First minute'));
     await _tap(tester, find.text('First minute'));
     final readings = find.textContaining('Start · AV1');
     final text = tester.widget<Text>(readings).data!;
     expect(text, contains('1.6 Mbit/s sent · 2.0 Mbit/s target · 12.0 Mbit/s limit · Upload limited'));
-    expect(text, contains('+5s · AV1 · 1920 × 1080 · 60 fps'));
+    expect(text, contains('+5s · AV1 · 1920 × 1080 · 60 fps · 61 fps captured'));
     expect(text, isNot(contains('Display 1')));
     expect(find.ancestor(of: readings, matching: find.byType(SelectionArea)), findsOneWidget);
     await _tap(tester, find.text('Copy readings'));
