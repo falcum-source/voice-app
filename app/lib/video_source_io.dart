@@ -178,13 +178,14 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
 }
 
 // Downloads ahead, one at a time, newest asked first.
-final _ahead = <(String, Future<Uint8List?> Function())>[];
+final _ahead = <(String, Future<Uint8List?> Function(), bool Function())>[];
 var _aheadBusy = false;
 
 /// Downloads video [id] ahead (an encrypted one, which can't stream), so it plays at once when it's tapped.
-void prefetchVideo(String id, Future<Uint8List?> Function() load) {
-  if (_pending.containsKey(id) || _ahead.any((a) => a.$1 == id)) return;
-  _ahead.add((id, load));
+void prefetchVideo(String id, Future<Uint8List?> Function() load, {required bool Function() stillWanted}) {
+  if (_pending.containsKey(id)) return;
+  _ahead.removeWhere((a) => a.$1 == id);
+  _ahead.add((id, load, stillWanted));
   if (_ahead.length > 4) _ahead.removeAt(0); // scrolled past: the oldest asks are dropped
   if (!_aheadBusy) unawaited(_nextAhead());
 }
@@ -193,8 +194,11 @@ Future<void> _nextAhead() async {
   _aheadBusy = true;
   try {
     while (_ahead.isNotEmpty) {
-      final (id, load) = _ahead.removeLast();
+      final (id, load, stillWanted) = _ahead.removeLast();
       try {
+        // Check before joining the shared file request. A tap can still
+        // start its own download even when a queued preview is obsolete.
+        if (!stillWanted()) continue;
         await _obtain(id, load);
       } catch (_) {}
     }

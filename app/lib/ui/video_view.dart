@@ -14,12 +14,14 @@ import 'package:video_player/video_player.dart';
 
 import '../api.dart';
 import '../audio_mode.dart' show isPhone;
+import '../desktop.dart';
 import '../memory_trim.dart';
 import '../pictures.dart';
 import '../video_source.dart';
 import 'media_download.dart';
 import 'chat_preview.dart';
 import 'theme.dart';
+import 'window_active.dart' show windowShown;
 
 /// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
 (int, int)? videoSizeOf(Uint8List bytes) {
@@ -134,20 +136,24 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 
   // An encrypted video can't stream: it's downloaded whole before it plays. So one that stays in sight a moment is
   // downloaded ahead (up to [_aheadBytes]; bigger ones wait for a tap), and plays at once when it's tapped.
-  // On a phone a smaller one: the whole video is held in memory while it downloads (and it may be on mobile data),
-  // and none while the phone is hot, short of memory or the app is in the background.
-  static int get _aheadBytes => (isPhone ? 24 : 60) << 20;
+  // The download, decryption workspace and plaintext can coexist. Keep
+  // automatic Windows downloads small. Tapping still plays any size.
+  static int get _aheadBytes => (Desktop.available ? 12 : isPhone ? 24 : 60) << 20;
+  Timer? _aheadTimer;
 
   void _downloadAhead() {
+    _aheadTimer?.cancel();
     final sent = widget.sent, api = widget.api;
     if (sent == null || sent.enc == null) return;
     final session = api.token;
-    Timer(const Duration(milliseconds: 800), () async {
-      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && api.token == session && player == null;
-      if (!same() || (isPhone && MemoryTrim.constrained) || await hasKeptVideo(sent.id) || !same()) return;
+    _aheadTimer = Timer(const Duration(milliseconds: 800), () async {
+      bool wanted() =>
+          mounted && widget.sent?.id == sent.id && widget.api == api && api.token == session &&
+          !loading && player == null && windowShown.value && !MemoryTrim.constrained;
+      if (!wanted() || await hasKeptVideo(sent.id) || !wanted()) return;
       final bytes = await api.videoBytes(sent.id);
-      if (bytes == null || bytes > _aheadBytes || !same()) return;
-      prefetchVideo(sent.id, () => api.picture(sent));
+      if (bytes == null || bytes <= 0 || bytes > _aheadBytes || !wanted()) return;
+      prefetchVideo(sent.id, () => api.picture(sent), stillWanted: wanted);
     });
   }
 
@@ -172,6 +178,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 
   @override
   void dispose() {
+    _aheadTimer?.cancel();
     _release();
     _progress.dispose();
     super.dispose();

@@ -74,4 +74,4 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
 }
 
 /// The website doesn't download videos ahead (each would be held in the page's memory).
-void prefetchVideo(String id, Future<Uint8List?> Function() load) {}
+void prefetchVideo(String id, Future<Uint8List?> Function() load, {required bool Function() stillWanted}) {}

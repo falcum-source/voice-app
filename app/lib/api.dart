@@ -4124,11 +4124,22 @@ class Api {
     try {
       final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
         ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
-      final response = await http.Response.fromStream(
-        await _pictureClient.send(request).timeout(const Duration(seconds: 15)),
-      );
-      final total = RegExp(r'/(\d+)$').firstMatch(response.headers['content-range'] ?? '')?.group(1);
-      return response.statusCode == 206 && total != null ? int.parse(total) : null;
+      const timeout = Duration(seconds: 15);
+      final response = await _pictureClient.send(request).timeout(timeout);
+      // Older servers and intermediaries can ignore Range. End the probe
+      // without buffering an entire video just to check its size.
+      final range = response.headers['content-range'] ?? '';
+      final total = RegExp(r'^bytes 0-0/(\d+)$', caseSensitive: false).firstMatch(range)?.group(1);
+      if (response.statusCode != 206 || total == null) {
+        await response.stream.listen(null).cancel();
+        return null;
+      }
+      var received = 0;
+      await for (final chunk in response.stream.timeout(timeout)) {
+        received += chunk.length;
+        if (received > 1) return null;
+      }
+      return received == 1 ? int.tryParse(total) : null;
     } catch (_) {
       return null;
     }

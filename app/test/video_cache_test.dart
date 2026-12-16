@@ -65,6 +65,30 @@ void main() {
         await player!.dispose();
       }
 
+      // Scrolling away while a different video is downloading should drop
+      // the queued work, without preventing an explicit play later.
+      final busy = Completer<void>();
+      final release = Completer<Uint8List>();
+      prefetchVideo('busy', () {
+        busy.complete();
+        return release.future;
+      }, stillWanted: () => true);
+      await busy.future;
+      var visible = true;
+      final checked = Completer<void>();
+      prefetchVideo('queued', load, stillWanted: () {
+        checked.complete();
+        return visible;
+      });
+      visible = false;
+      release.complete(bytes);
+      await checked.future;
+      expect(await hasKeptVideo('queued'), isFalse);
+      expect(loads, 1);
+      final tapped = await videoController('queued', load);
+      expect(loads, 2);
+      await tapped!.dispose();
+
       // Sign out while an encrypted video is being prepared. No stale
       // result may replace a same-id video for the next person.
       final started = Completer<void>();
