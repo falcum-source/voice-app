@@ -130,6 +130,29 @@ public final class RunAndroidChain {
         }
         for (float sample : input) if (sample != 0) throw new AssertionError("join chime escaped");
       }
+      // Turning suppression off should not mute an existing capture. A
+      // new route still blocks a chime and hands back after 200+4 blocks.
+      MicCleanupNative.setCleanup(0, 1, "");
+      final int chainOnly = rust ? MicCleanupNative.CHAINED : 0;
+      if (MicCleanupNative.process(silence, 480, false, false) != chainOnly) {
+        throw new AssertionError("changing the strength started a guard");
+      }
+      MicCleanupNative.startOver();
+      for (int b = 0; b < 206; ++b) {
+        int result;
+        java.util.Arrays.fill(silence, b < 25 ? 15000f : 0f);
+        if ((b & 1) == 0) {
+          direct.clear();
+          direct.asFloatBuffer().put(silence);
+          result = MicCleanupNative.processDirect(direct, 480, b == 0, b < 25);
+          direct.asFloatBuffer().get(silence);
+        } else {
+          result = MicCleanupNative.process(silence, 480, false, b < 25);
+        }
+        final int guard = b < 204 ? MicCleanupNative.CLEANED : 0;
+        if (result != (guard | chainOnly)) throw new AssertionError("temporary guard block " + b);
+        for (float sample : silence) if (sample != 0) throw new AssertionError("temporary guard leaked chime");
+      }
     }
     System.out.println(args[0] + ": OK, peak difference relative to full scale " + worst);
   }

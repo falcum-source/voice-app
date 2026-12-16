@@ -44,6 +44,20 @@ static bool QuietStart(MicCleanup& mic, int rate, int strength, bool chime) {
       }
     }
   }
+  if (!strength) {
+    // Let the voice engine take over in a pause. The transition should be
+    // continuous, and turning suppression off must leave the later audio alone.
+    float last = 0;
+    for (int b = 0; b < 5; b++) {
+      std::fill_n(x, block, 100.0f);
+      if (mic.Process(x, block) != (b < 4)) return false;
+      for (int i = 0; i < block; i++) {
+        if (x[i] < last || x[i] > last + 1 || x[i] > 100) return false;
+        last = x[i];
+      }
+    }
+    if (last != 100 || mic.Running() != 0) return false;
+  }
   return true;
 }
 
@@ -64,7 +78,7 @@ int main(int argc, char** argv) {
   const bool real = !talk48.empty();
   int bad = 0;
   for (int rate : {8000, 12000, 16000, 24000, 32000, 44100, 48000}) {
-    for (int strength = 1; strength <= 3; strength++) {
+    for (int strength = 0; strength <= 3; strength++) {
       MicCleanup mic;
       mic.Set(strength, 1, "");
       for (bool chime : {false, true}) {

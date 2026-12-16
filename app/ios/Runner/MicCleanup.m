@@ -9,11 +9,10 @@
 //  2. The noise removal chosen in Settings (gEngine below): DeepFilterNet 3 (Lighter), RNNoise (Speed), or the
 //     low-latency model plus RNNoise (Standard). Takes out typing, clicks, fingers on the screen, fans and hiss, while keeping the voice. RNNoise
 //     (the 2025 model, native/dfn/src/cleanup.rs) runs once, and also says when you're talking (for the gate).
-//  3. A noise gate that only opens for voice: sound that lasts (20 ms in a row), is loud enough in the voice's range
-//     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). A bump
-//     is mostly low rumble and rubbing is mostly hiss, so neither opens it. Once open it stays open while you talk,
-//     and closes 300 ms after you stop. Strong opens only for louder sound.
-//  4. The sound is held back 10 ms, so the gate can open before the start of a word and nothing gets cut.
+//  3. The gate checks what survived noise removal, how the level varies, and the detector's
+//     speech score. It uses the denoiser's existing lookahead, opens on confirmed speech
+//     and stays open for 300 ms after the last word. After startup, call mode hands off
+//     to Apple's own processing. RNNoise only checks speech when DeepFilterNet runs there.
 //
 // It also picks which of the iPhone's microphones is used (pickMic, below).
 //
@@ -891,7 +890,7 @@ static void askForDfn(int engine) {
 @end
 
 @implementation MicCleanup {
-  atomic_bool _on;
+  MicStartup _startup;
   atomic_bool _reset;
   atomic_int _strength; // 0 off, 1 light, 2 normal, 3 strong (set from Dart)
   int _usedStrength;    // what the gate and RNNoise were last set up for (on the audio thread)
@@ -949,8 +948,7 @@ static void askForDfn(int engine) {
       BOOL next = [on isKindOfClass:[NSNumber class]] && on.boolValue;
       // An app from before strengths only sends on or off: normal.
       int level = !next ? 0 : [strength isKindOfClass:[NSNumber class]] ? MAX(1, MIN(3, strength.intValue)) : 2;
-      atomic_store(&cleanup->_strength, level);
-      // The noise removal (an app from before the choice sends none: Standard).
+      // The noise removal (an app from before the choice sends none: Lighter).
       NSNumber *engine = call.arguments[@"engine"];
       const int chosen = [engine isKindOfClass:[NSNumber class]] ? MAX(0, MIN(2, engine.intValue)) : 0;
       atomic_store(&gEngine, chosen);
@@ -960,10 +958,10 @@ static void askForDfn(int engine) {
           watchTouches();
         });
       }
-      if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
+      atomic_store(&cleanup->_strength, level);
       result(nil);
     } else if ([call.method isEqualToString:@"settle"]) {
-      const BOOL guarded = atomic_load(&cleanup->_on) && atomic_load(&cleanup->_strength) > 0 &&
+      const BOOL guarded = cleanup->_cleanup != NULL &&
                            AudioManager.sharedInstance.capturePostProcessingAdapter != nil;
       const BOOL wait = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
       atomic_store(&cleanup->_chimeUntil, guarded && wait ? uptimeNs() + 2000000000ULL : 0);
@@ -1070,7 +1068,6 @@ static void askForDfn(int engine) {
 
 - (instancetype)init {
   if (self = [super init]) {
-    atomic_init(&_on, NO);
     atomic_init(&_reset, YES);
     atomic_init(&_strength, 0);
     atomic_init(&_chimeUntil, 0);
@@ -1100,7 +1097,6 @@ static void askForDfn(int engine) {
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
-  if (!atomic_load(&_on)) return;
   const size_t frames = audioBuffer.frames;
   const size_t channels = MIN(audioBuffer.channels, (size_t)kMaxChannels);
   if (frames == 0 || frames > kMaxBlock || channels == 0) return;
@@ -1108,18 +1104,30 @@ static void askForDfn(int engine) {
   // Into or out of call mode: everything starts fresh (RNNoise, and the gate from closed).
   const BOOL call = atomic_load(&gCallMode);
   const int strength = atomic_load(&_strength);
-  if (!strength) return;
   const int engine = atomic_load(&gEngine);
-  const BOOL reset = atomic_exchange(&_reset, NO) || call != _wasCall || rate != _rate;
+  const BOOL restart = atomic_exchange(&_reset, NO) || call != _wasCall || rate != _rate;
+  const BOOL reset = restart || !_usedStrength;
   const BOOL changed = strength != _usedStrength || engine != _usedEngine;
   _rate = rate;
   _wasCall = call;
   _usedStrength = strength;
   _usedEngine = engine;
+  const uint64_t until = atomic_load(&_chimeUntil);
+  const BOOL blocked = until && uptimeNs() < until;
+  float *first = [audioBuffer rawBufferForChannel:0];
+  if (!strength) {
+    // Switching suppression off mid-call must leave the sound untouched.
+    // Only a new capture device or an explicit settle arms this guard.
+    if (mic_cleanup_startup(&_startup, _cleanup, first, (int)frames, restart, blocked)) {
+      for (size_t c = 1; c < audioBuffer.channels; c++) {
+        memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));
+      }
+    }
+    return;
+  }
+  _startup.blocks = 0;
   _dfnUse.wanted = dfnModelFor(engine);
   if (reset || changed) _dfnAtten = -1;
-  // DeepFilterNet: a newly made one is taken, one the engine no longer wants is let go, and Light lets it turn noise
-  // down only 20 dB (the others all the way).
   if (reset) mic_auto_level_reset(&_level);
   // A cold model initially outputs silence. Wait for a pause in speech.
   DfnBox *ready = !reset && mic_cleanup_in_word(_cleanup) ? NULL : atomic_exchange(&gDfnReady, NULL);
@@ -1132,16 +1140,13 @@ static void askForDfn(int engine) {
     freeDfnBox(_dfnUse.box);
     _dfnUse.box = NULL;
   }
-  const float atten = mic_denoise_attenuation((int)rate, strength, engine == 2 && !call);
+  const float atten = mic_denoise_attenuation(strength, engine == 2 && !call);
   if (_dfnUse.box != NULL && atten != _dfnAtten) {
     dfn_set_atten_lim(_dfnUse.box->dfn, atten);
     _dfnAtten = atten;
   }
 
-  float *first = [audioBuffer rawBufferForChannel:0];
   Dfn *model = _dfnUse.box ? _dfnUse.box->dfn : NULL;
-  const uint64_t until = atomic_load(&_chimeUntil);
-  const BOOL blocked = until && uptimeNs() < until;
   const float speech = mic_cleanup_process(_cleanup, first, (int)frames, strength, reset, changed, model,
                                            engine == 2, call, strength >= 3 && touching(), blocked);
   os_unfair_lock_lock(&_levelLock);

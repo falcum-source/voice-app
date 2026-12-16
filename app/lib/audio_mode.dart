@@ -255,8 +255,8 @@ const _mic = MethodChannel('destinova/mic');
 
 /// The apps' own clean-up (the noise removal and a noise gate against typing, clicks, fingers on the phone, bumps:
 /// ios/Runner/MicCleanup.m on the iPhone, native/mic_cleanup.h on Windows and Android), at the noise suppression's
-/// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Standard: DeepFilterNet 3, 1
-/// Speed: RNNoise, 2 Test: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
+/// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Lighter: DeepFilterNet 3, 1
+/// Speed: RNNoise, 2 Standard: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
 /// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
 Future<void> setAppMicCleanup(int strength, int engine, {bool localOnly = false}) async {
   final windowsOrAndroid = !kIsWeb &&

@@ -347,9 +347,9 @@ class MicProcessing {
   final int noiseStrength;
   bool get noiseSuppression => noiseStrength > 0;
 
-  /// The apps: which noise removal does it (ios/Runner/MicCleanup.m's gEngine, native/mic_cleanup.h): 0 DeepFilterNet 3
-  /// ("Lighter" in Settings; the native code's "Standard"), 1 Speed (RNNoise), 2 DeepFilterNet's low-latency model,
-  /// then RNNoise ("Standard" in Settings and the Windows app's default, state.dart; the native code's "Test").
+  /// The native engines are 0 Lighter (DeepFilterNet 3), 1 Speed (RNNoise)
+  /// and 2 Standard (low-latency DeepFilterNet with RNNoise). In iOS call
+  /// mode RNNoise checks speech on a copy when DeepFilterNet is running.
   final int noiseEngine;
   final bool echoCancellation;
 
@@ -1142,7 +1142,7 @@ class VoiceController extends ChangeNotifier {
       final reopening = _micStopped && publication?.muted == true && (want || _screenSoundOn);
       // When sharing the phone's sound the track can already be live at unmute.
       final liveCue = _screenSoundOn && want && publication != null && _micStartup.waitingForSound;
-      if (!kIsWeb && processing.noiseSuppression && (reopening || liveCue)) {
+      if (!kIsWeb && (reopening || liveCue)) {
         await _micStartup.settle();
         if (_room != room || serverMuted || want != sending) return;
       }

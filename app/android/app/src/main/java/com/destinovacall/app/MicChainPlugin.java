@@ -148,13 +148,9 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     return true;
   }
 
-  // The engine starts its clean-up over (initialize/reset below) when the speakers start or change: when someone joins
-  // your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone ("settle",
-  // from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your room and let
-  // a loud hiss through for about two seconds while they learn. So for that time your voice is silent (1.5 s, then
-  // fades back in over 0.5 s) while the track stays on: turning the track off instead stops the engine's learning
-  // until it's back on, and the hiss came then. By the clock, so a muted microphone doesn't keep it for later. The
-  // shared screen's sound isn't held back.
+  // On a fresh capture device the native guard recognizes speech during
+  // startup even with suppression off. Only use this timed fallback if
+  // native processing is unavailable. Shared screen audio stays live.
   private static final long SILENT_NANOS = 1_500_000_000L;
   private static final long FADE_NANOS = 500_000_000L;
   private long settleUntil = 0;

@@ -5,17 +5,13 @@
 //  1. A low cut at 120 Hz: thumps, desk bumps and hum are mostly below the voice.
 //  1b. Strong only: the declicker (mic_declick.h) takes out clicks and taps (keys, mouse buttons, a finger on the
 //     phone) before RNNoise smears them; the sound is held back 15 ms more for it.
-//  2. The noise removal chosen in Settings: DeepFilterNet 3 (Lighter, native/dfn), RNNoise (Speed, the 2025 model,
-//     mic_denoise.h), or Standard (DeepFilterNet's low-latency model, then RNNoise). RNNoise also says when you're
-//     talking (for the gate). DeepFilterNet takes about half a second to set up, so it's made on a thread of its own
-//     and handed to the audio thread, from the model's file the app fetched from the site the first time it was needed
-//     (lib/noise_models_io.dart, which passes its folder to Set); until it's there, if it can't be made, or in an app
-//     built without it (no native/dfn/out library: DESTINOVA_DFN not defined), RNNoise cleans.
-//  3. A noise gate that only opens for voice: sound that lasts (20 ms in a row), is loud enough in the voice's range
-//     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). It
-//     stays open while you talk and closes 300 ms after you stop.
-//  4. The sound is held back 10 ms, so the gate can open before the start of a word and nothing gets cut.
-//  5. Optional automatic volume raises quiet speech, not fans or room noise.
+//  2. Lighter uses DeepFilterNet 3, Speed uses RNNoise, Standard uses the low-latency
+//     DeepFilterNet model followed by RNNoise. RNNoise also detects speech. While
+//     DeepFilterNet loads in the background, Speed can process the first words.
+//  3. The gate compares the original and cleaned sound with the detector's
+//     speech probability. It uses the denoiser's existing delay, opens on
+//     confirmed speech and stays open for 300 ms after the last word.
+//  4. Optional automatic volume raises quiet speech without boosting a fan or room noise.
 //
 // With DESTINOVA_DFN, dfn/src/cleanup.rs processes the blocks. The inline
 // implementation below is the fallback when the library is missing.
@@ -81,8 +77,6 @@ class MicCleanup {
   // The platform takes the same lock here as for Process.
   void SetLevel(const MicAutoLevelSettings& level) { level_settings_ = level; }
 
-  bool on() const { return strength_.load() > 0; }
-
   /// What cleans the sound right now, for the performance report: 0 nothing (off), 1 RNNoise, 2 DeepFilterNet 3,
   /// 3 DeepFilterNet's low-latency model then RNNoise. RNNoise while DeepFilterNet's model isn't there yet.
   int Running() const { return running_.load(); }
@@ -98,17 +92,32 @@ class MicCleanup {
   /// The voice engine started over (a new microphone, other speakers): starts fresh, the gate closed.
   void Reset() { reset_.store(true); }
 
-  /// Cleans one 10 ms block ([n] samples) in place. False if it's off (the block is as it was).
+  /// With suppression off, only a new capture device needs protection.
+  /// False means the block is unchanged.
   bool Process(float* x, int n, bool wait_for_chime = false) {
+    if (x == nullptr || n <= 0 || n > kMaxBlock) return false;
+    const bool restarting = reset_.exchange(false);
     const int strength = strength_.load();
     if (strength == 0) {
       was_on_ = false;
-      running_.store(0);
-      return false;
+#ifdef DESTINOVA_DFN
+      const bool guarding = mic_cleanup_startup(&startup_, cleanup_, x, n, restarting, wait_for_chime);
+#else
+      const bool guarding = mic_startup_begin(&startup_, n, restarting);
+      if (guarding) {
+        float clean[kMaxBlock];
+        std::copy_n(x, n, clean);
+        CleanFallback(clean, n, 2, !startup_.blocks, false, wait_for_chime);
+        mic_startup_blend(&startup_, x, clean, mic_gate_in_word(&gate_), wait_for_chime);
+        if (!startup_.blocks) mic_denoise_set(&denoise_, 0);
+      }
+#endif
+      running_.store(guarding ? 1 : 0);
+      return guarding;
     }
-    if (x == nullptr || n <= 0 || n > kMaxBlock) return false;
+    startup_.blocks = 0;
     const int rate = n * 100;
-    const bool reset = reset_.exchange(false) || !was_on_ || rate != rate_;
+    const bool reset = restarting || !was_on_ || rate != rate_;
     was_on_ = true;
     if (reset) mic_auto_level_reset(&level_);
     const int engine = engine_.load();
@@ -125,27 +134,8 @@ class MicCleanup {
     const float speech = mic_cleanup_process(cleanup_, x, n, strength, reset, changed, model, engine == 2,
                                              0, 0, wait_for_chime);
 #else
-    if (reset) SetUpForRate(rate);
-    if (changed || reset) SetUpForStrength(strength);
     running_.store(1);
-
-    const bool strong = used_strength_ >= 3;
-    // 1. The low cut.
-    mic_filter_cut(&low_cut_, x, n);
-    // 1b. Strong: the declicker.
-    if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
-    // 2. The noise removal.
-    const double input = mic_gate_energy(x, n);
-    const bool denoised = mic_denoise_process(&denoise_, x, n) != 0;
-    if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
-
-    // How much of what's left is in the voice's range.
-    double all = 0;
-    const double voice = mic_filter_band(&voice_low_, &voice_high_, x, n, &all);
-    mic_gate_update(&gate_, input, all, voice, n, 2, denoise_.vad, strength, open_level_, close_level_,
-                    wait_for_chime || !denoised);
-    gate_.gain = mic_gate_apply(&gate_, x, previous_, n);
-    const float speech = gate_.hold ? denoise_.vad : 0;
+    const float speech = CleanFallback(x, n, strength, reset, changed, wait_for_chime);
 #endif
     mic_auto_level_process(&level_, &level_settings_, speech, x, n);
     return true;
@@ -153,6 +143,28 @@ class MicCleanup {
 
  private:
 #ifndef DESTINOVA_DFN
+  float CleanFallback(float* x, int n, int strength, bool reset, bool changed, bool wait_for_chime) {
+    const int rate = n * 100;
+    if (reset) SetUpForRate(rate);
+    if (changed || reset) SetUpForStrength(strength);
+
+    const bool strong = used_strength_ >= 3;
+    // 1. The low cut.
+    mic_filter_cut(&low_cut_, x, n);
+    // 1b. Strong: the declicker.
+    if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
+    // 2. The noise removal.
+    const MicBands input = mic_gate_bands(&gate_, x, n, 0);
+    const bool denoised = mic_denoise_process(&denoise_, x, n) != 0;
+    if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
+
+    const MicBands output = mic_gate_bands(&gate_, x, n, 1);
+    mic_gate_update(&gate_, input, output, n, 2, denoise_.vad, strength, open_level_, close_level_,
+                    wait_for_chime || !denoised);
+    mic_gate_apply(&gate_, x, n);
+    return gate_.speech ? denoise_.vad : 0;
+  }
+
   // The voice's range, in dB below a full-scale 16-bit signal (see the top).
   static constexpr float kOpenDb = -54, kCloseDb = -62;
   static constexpr float kStrongOpenDb = -46, kStrongCloseDb = -54; // strong: only louder sound opens the gate
@@ -160,10 +172,6 @@ class MicCleanup {
   void SetUpForRate(int rate) {
     rate_ = rate;
     low_cut_ = mic_filter_make(true, 120, rate);
-    voice_low_ = mic_filter_make(true, 200, rate);
-    // 4 kHz is at Nyquist for an 8 kHz Bluetooth headset.
-    voice_high_ = mic_filter_make(false, std::min(4000.0, rate * 0.45), rate);
-    std::memset(previous_, 0, sizeof(previous_));
     mic_gate_init(&gate_, static_cast<float>(rate));
     voice_left_ = 0;
     used_strength_ = 0;
@@ -256,8 +264,7 @@ class MicCleanup {
     }).detach();
   }
 
-  // A newly made one is taken, one no longer wanted let go, and Light lets it turn noise down only 20 dB (the others
-  // all the way).
+  // Adopt a loaded model between words and limit the first pass when RNNoise also cleans.
   void TakeDfn(bool reset) {
     // A cold model initially outputs silence. Wait for a pause in the word.
     Box* ready = !reset && mic_cleanup_in_word(cleanup_) ? nullptr : shared_->ready.exchange(nullptr);
@@ -270,7 +277,7 @@ class MicCleanup {
       FreeBox(dfn_box_);
       dfn_box_ = nullptr;
     }
-    const float atten = mic_denoise_attenuation(rate_, used_strength_, used_engine_ == 2);
+    const float atten = mic_denoise_attenuation(used_strength_, used_engine_ == 2);
     if (dfn_box_ != nullptr && atten != dfn_atten_) {
       dfn_set_atten_lim(dfn_box_->dfn, atten);
       dfn_atten_ = atten;
@@ -290,9 +297,10 @@ class MicCleanup {
   std::shared_ptr<Shared> shared_;
   std::atomic<int> strength_{0};
   std::atomic<int> engine_{0};
-  std::atomic<bool> reset_{true};
+  std::atomic<bool> reset_{false};
   std::atomic<int> running_{0};
   // On the audio thread:
+  MicStartup startup_{};
   bool was_on_ = false;
   int used_strength_ = 0;
   int used_engine_ = 0;
@@ -302,9 +310,8 @@ class MicCleanup {
 #ifndef DESTINOVA_DFN
   MicDenoise denoise_;
   MicDeclick declick_;
-  MicFilter low_cut_, voice_low_, voice_high_;
+  MicFilter low_cut_;
   MicGate gate_{};
-  float previous_[kMaxBlock];
   float open_level_ = 0, close_level_ = 0;
   int voice_left_ = 0;
 #endif

@@ -1,7 +1,7 @@
 // RNNoise for the apps' microphone: the same small neural network the website uses (web/noise/), which takes out
-// fans, hiss, typing, clicks and handling noise while keeping the voice. Like the website:
-//   strength 1 (light): one pass, 2 (normal) and 3 (strong): two passes (the second takes out most of what the first
-//   leaves). The caller's noise gate runs after it, on the cleaned-up sound.
+// fans, hiss, typing, clicks and handling noise while keeping the voice.
+// The apps use one pass with the 2025 model. Depending on the engine, it cleans the audio, detects
+// speech on a private copy, or does both. Two passes are still supported for testing the older model.
 //
 // It takes the voice engine's 10 ms blocks (16-bit values held as floats, one channel) at any rate the engine uses:
 // RNNoise itself works on 10 ms at 48 kHz, so other rates are brought up to 48 kHz and back. No delay is added on top
@@ -11,8 +11,8 @@
 // native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), from native/rnnoise_all.c (now only in
 // tests). Same functions.
 //
-// Another cleaner can run first on each 48 kHz frame (mic_denoise_set_filter): the apps' DeepFilterNet (native/dfn;
-// ios/Runner/MicCleanup.m, native/mic_cleanup.h). RNNoise then either runs after it on the sound, or only listens to say whether it's a voice (vad).
+// mic_denoise_set_filter optionally runs a cleaner on each 48 kHz frame.
+// RNNoise can then filter its output or only report the probability of speech.
 //
 // Plain C (C99) and C++. Not thread safe: the caller keeps strength changes and processing apart.
 #ifndef DESTINOVA_MIC_DENOISE_H

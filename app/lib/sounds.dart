@@ -101,20 +101,26 @@ class Sounds {
     if (asset == null) return true;
     final player = _player;
     if (player == null) return true; // no sound was started
+    return playOpening(player.onPlayerComplete, () => player.play(AssetSource(asset)));
+  }
+
+  @visibleForTesting
+  static Future<bool> playOpening(Stream<void> completed, Future<void> Function() play) async {
+    // Listen first. Very short cues can finish before play() returns.
+    final completion = StreamIterator<void>(completed);
     try {
-      // Some cues are under 200 ms. The completion event can reach Dart
-      // before play() returns on a busy device.
-      final finished = player.onPlayerComplete
-          .timeout(const Duration(seconds: 2))
-          .first
-          .then((_) => true, onError: (Object _) => false);
-      await player.play(AssetSource(asset));
-      if (!await finished) return false;
+      final results = await Future.wait<bool>([
+        completion.moveNext(),
+        Future<void>.sync(play).then((_) => true),
+      ], eagerError: true).timeout(const Duration(seconds: 2));
+      if (!results.first) return false;
       // Leave space for the output buffer, room echo and the filter's last frames.
       await Future<void>.delayed(const Duration(milliseconds: 150));
       return true;
     } catch (_) {
       return false;
+    } finally {
+      unawaited(completion.cancel().catchError((Object _) {}));
     }
   }
 

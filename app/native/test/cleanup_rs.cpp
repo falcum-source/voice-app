@@ -34,6 +34,48 @@ int main() {
     }
   }
   assert(heard > 0);
+
+  // Turning off suppression should immediately leave an ongoing capture
+  // alone. A route change, on the other hand, should arm a fresh guard.
+  MicStartup startup{};
+  fallback.Set(0, 1, "");
+  std::fill_n(a, 480, 321.f);
+  assert(!fallback.Process(a, 480));
+  assert(!mic_cleanup_startup(&startup, rust, a, 480, 0, 0));
+  for (int i = 0; i < 480; ++i) assert(a[i] == 321.f);
+  for (int n : {80, 160, 441, 480, 960}) {
+    int passed = 0;
+    for (int block = 0; block < 270; ++block) {
+      // Reset mid-chime as if a headset connected. No old audio should leak.
+      const bool restart = block == 0 || block == 20;
+      const bool chime = block < 30;
+      if (restart) fallback.Reset();
+      for (int i = 0; i < n; ++i) {
+        // A speaker cue, a short pause and a vowel with two moving formants.
+        const double t = ((block - 20) * n + i) / (n * 100.0);
+        const double p = 6.28318530718 * (178 * t + 1.12 * std::sin(15 * t));
+        double vowel = 0;
+        for (int k = 1; k <= 15; ++k) {
+          const double low = (k - 4 - std::sin(23 * t)) / 1.2;
+          const double high = (k - 9 - 2 * std::sin(26 * t)) / 1.2;
+          vowel += std::sin(k * p) * (1.0 / k + 1.2 * std::exp(-low * low) + 0.4 * std::exp(-high * high));
+        }
+        a[i] = b[i] = chime ? static_cast<float>(5000 * std::sin(2100 * t))
+            : block < 40 ? 0.f
+            : block < 105 ? static_cast<float>(3000 * (1 + 0.9 * std::sin(27 * t)) * vowel) : 50.f;
+      }
+      const bool guarded = fallback.Process(a, n, chime);
+      assert(guarded == (mic_cleanup_startup(&startup, rust, b, n, restart, chime) != 0));
+      assert(guarded == (block < 224));
+      for (int i = 0; i < n; ++i) {
+        assert(a[i] == b[i]);
+        if (chime) assert(a[i] == 0);
+        if (!guarded) assert(a[i] == 50.f);
+        if (block >= 40 && block < 105 && std::abs(a[i]) > 50) ++passed;
+      }
+    }
+    assert(passed > n);
+  }
   mic_cleanup_free(rust);
 
   rust = mic_cleanup_new(1);

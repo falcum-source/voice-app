@@ -61,13 +61,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_co
 
 // The same stages and flags for WebRTC's direct memory and the array fallback.
 // The caller serializes all access to the chain and lends the block for this call only.
-static jint Process(float* x, jint n, jboolean restart, bool clean, jboolean wait) {
+static jint Process(float* x, jint n, jboolean restart, jboolean wait) {
 #ifdef DESTINOVA_RUST_CHAIN
   auto* chain = Chain();
   const float rate = n * 100.0f;
   if (restart || mic_chain_rs_rate(chain) != rate) mic_chain_rs_reset(chain, rate, nullptr);
 #endif
-  int flags = clean && Cleanup().Process(x, n, wait == JNI_TRUE) ? 1 : 0;
+  int flags = Cleanup().Process(x, n, wait == JNI_TRUE) ? 1 : 0;
 #ifdef DESTINOVA_RUST_CHAIN
   mic_chain_rs_process(chain, x, n);
   flags |= 2;
@@ -81,22 +81,18 @@ extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_pr
       env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(offset) + n * 4) return -1;
   auto* bytes = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
   if (!bytes || reinterpret_cast<uintptr_t>(bytes + offset) % alignof(float)) return -1;
-  return Process(reinterpret_cast<float*>(bytes + offset), n, restart, Cleanup().on(), wait);
+  return Process(reinterpret_cast<float*>(bytes + offset), n, restart, wait);
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBlock(
     JNIEnv* env, jclass, jfloatArray block, jint n, jboolean restart, jboolean wait) {
   if (!block || n <= 0 || n > MicCleanup::kMaxBlock || env->GetArrayLength(block) < n) return 0;
-  const bool clean = Cleanup().on();
-#ifndef DESTINOVA_RUST_CHAIN
-  if (!clean) return 0;
-#endif
   // A heap-backed or unaligned buffer still works without pinning the Java
   // heap for the duration of a model load or noise-removal inference.
   float x[MicCleanup::kMaxBlock];
   env->GetFloatArrayRegion(block, 0, n, x);
   if (env->ExceptionCheck()) return 0;
-  const int flags = Process(x, n, restart, clean, wait);
+  const int flags = Process(x, n, restart, wait);
   if (flags) env->SetFloatArrayRegion(block, 0, n, x);
   return flags;
 }

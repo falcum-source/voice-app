@@ -66,9 +66,7 @@ class SoundChain {
 // Only this file touches the microphone this way; it doesn't touch the window (see CLAUDE.md, the see-through window).
 class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing {
  public:
-  MicChainProcessor() : settings_(mic_chain_defaults()) {
-    startup_.Set(2, 1, "");  // temporary RNNoise while the engine settles, only if regular clean-up is off
-  }
+  MicChainProcessor() : settings_(mic_chain_defaults()) {}
 
   // The noise suppression's strength and noise removal (lib/audio_mode.dart, setAppMicCleanup).
   void SetCleanup(int strength, int engine, const std::string& model_dir) {
@@ -119,10 +117,9 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
       chain_.Init(rate, settings_);
       ready_ = true;
     }
-    // The app's own noise suppression, when it's on, also keeps out the hiss while the engine learns (its noise
-    // removal needs no learning, and its gate starts closed), so the settling below is only for when it's off.
+    // A speaker cue must never reach the room, even through the limiter.
     const bool chime = now < chime_until_;
-    if (!cleanup_.Process(buffer, num_frames, chime)) Settle(buffer, num_frames, chime);
+    cleanup_.Process(buffer, num_frames, chime);
     const Clock::time_point cleaned = Clock::now();
     chain_.Process(buffer, num_frames);
     if (chime) std::fill_n(buffer, num_frames, 0.0f);  // includes any samples still in the limiter
@@ -161,40 +158,12 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     if (settle) SettleLocked();
   }
 
-  // The engine starts its clean-up over (Initialize/Reset above) when the speakers start or change: when someone
-  // joins your call, when you join one, or when you pick other speakers/headphones; and a newly opened microphone
-  // (Settle, from Dart) starts it over too. Its noise suppression and echo cancelling then know nothing about your
-  // room and let a loud hiss through for about two seconds while they learn. With the app's own noise suppression off,
-  // RNNoise (native/mic_denoise.h, the website's and the apps' noise suppression) needs no learning, so for those
-  // first 2 seconds it cleans the sound instead, with a gate that only opens for what it hears as voice (so the hiss
-  // and the join chime stay out), and over the next 0.5 s the engine's own clean-up takes over again. The track
-  // stays on throughout: turning it off stops the engine's learning, and the hiss came once it was back on.
-  // By the clock, so a muted microphone (whose sound isn't processed) doesn't keep it for later.
-  static constexpr double kDenoiseSeconds = 2.0;
-  static constexpr double kHandOverSeconds = 0.5;
-
+  // A new route can restart the voice engine. MicCleanup counts actual
+  // captured blocks and gates speech even if noise suppression is off.
   void SettleLocked() {
     ready_ = false;  // discard the limiter's last 1.5 ms even if the driver didn't reinitialize
     g_mic_level.Reset();
     cleanup_.Reset();
-    startup_.Reset();  // a previous mic or its join sound mustn't have left the gate open
-    settle_until_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(
-                                       std::chrono::duration<double>(kDenoiseSeconds + kHandOverSeconds));
-  }
-
-  void Settle(float* buffer, int num_frames, bool chime) {
-    const double left = std::chrono::duration<double>(settle_until_ - Clock::now()).count();
-    if (left <= 0) return;
-    if (left < kHandOverSeconds) std::copy_n(buffer, num_frames, raw_);
-    startup_.Process(buffer, num_frames, chime);
-    if (left >= kHandOverSeconds) return;
-    // How far the engine's own clean-up has taken over (0 to 1 over the last kHandOverSeconds).
-    const float from = static_cast<float>(1.0 - left / kHandOverSeconds);
-    const float step = static_cast<float>(0.01 / kHandOverSeconds) / num_frames;
-    for (int i = 0; i < num_frames; i++) {
-      const float own = std::min(1.0f, from + step * i);
-      buffer[i] = buffer[i] * (1.0f - own) + raw_[i] * own;
-    }
   }
 
   std::atomic<int64_t> blocks_{0}, cleanup_ns_{0}, chain_ns_{0}, worst_ns_{0};
@@ -203,12 +172,10 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
   SoundChain chain_;
   bool ready_ = false;
   using Clock = std::chrono::steady_clock;
-  Clock::time_point settle_until_{};
   Clock::time_point chime_until_{};
   Clock::time_point last_sound_{}, opened_until_{};
   static constexpr std::chrono::milliseconds kBreak{300};
-  MicCleanup cleanup_, startup_;
-  float raw_[MIC_DENOISE_MAX_BLOCK] = {};
+  MicCleanup cleanup_;
 };
 
 std::string Text(const flutter::EncodableMap& map, const char* key) {

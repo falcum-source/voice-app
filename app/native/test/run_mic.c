@@ -53,7 +53,7 @@ static void handoff(void) {
   mic_gate_init(&g, 48000);
   g.gain = 1;
   g.hold = 1;
-  float x[480], pending[480] = {0}, previous[480] = {0};
+  float x[480], pending[480] = {0};
   // Tag each incoming sample with its position. The temporary RNNoise path
   // is two blocks behind capture, the reused DeepFilterNet model three.
   for (int block = 0; block < 60; block++) {
@@ -61,17 +61,24 @@ static void handoff(void) {
     const int source = block - (learning ? 2 : 3);
     for (int i = 0; i < 480; i++) x[i] = source < 0 ? 0 : 1 + 480 * source + i;
     if (learning) mic_gate_align(x, pending, 480);
-    g.gain = mic_gate_apply(&g, x, previous, 480);
+    mic_gate_apply(&g, x, 480);
     for (int i = 0; i < 480; i++) {
-      assert(x[i] == (block < 4 ? 0 : 1 + 480 * (block - 4) + i));
+      assert(x[i] == (block < 3 ? 0 : 1 + 480 * (block - 3) + i));
     }
   }
+}
+
+// Ten percent of the energy is above 1 kHz on each side of the denoiser.
+static void update(MicGate *g, double input, double all, double voice, int n, int delay, float chance,
+                   int strength, float open, float close, int blocked) {
+  mic_gate_update(g, (MicBands){input, input * 0.1, 0}, (MicBands){all, all * 0.1, voice},
+                  n, delay, chance, strength, open, close, blocked);
 }
 
 static void gate(void) {
   MicGate g;
   mic_gate_init(&g, 48000);
-  float x[480], previous[480] = {0};
+  float x[480];
   for (int block = 0; block < 350; block++) {
     // Two seconds of loud background noise, one isolated sound, a word
     // lasting 100 ms, then noise again. The model thinks the residual
@@ -79,12 +86,12 @@ static void gate(void) {
     const int talking = block == 200 || (block >= 210 && block < 220);
     for (int i = 0; i < 480; i++) x[i] = talking ? 1000 : 100;
     const double cleaned = mic_gate_energy(x, 480);
-    const float chance = talking || block < 200 ? 0.99f : 0.01f;
-    mic_gate_update(&g, 480e6, cleaned, 0.8 * cleaned, 480, 3, chance, 2, 65, 26, 0);
-    g.gain = mic_gate_apply(&g, x, previous, 480);
+    const float chance = talking || block < 190 ? 0.99f : 0.01f;
+    update(&g, 480e6, cleaned, 0.8 * cleaned, 480, 3, chance, 2, 65, 26, 0);
+    mic_gate_apply(&g, x, 480);
     if (block <= 210 || block >= 325) assert(x[479] == 0);
-    if (block == 211) assert(x[479] > 950); // the first block of the word, one block later
-    if (block == 220) assert(x[479] > 999); // the last block of the word
+    if (block == 211) assert(x[479] > 950); // second consecutive block confirms speech
+    if (block == 219) assert(x[479] > 999); // the last block of the word
     if (block == 228) assert(mic_gate_in_word(&g));
     if (block == 229) assert(!mic_gate_in_word(&g)); // handoff is safe after a 100 ms pause
     if (block == 248) assert(g.hold > 0);
@@ -92,26 +99,81 @@ static void gate(void) {
   }
 }
 
+static void background(void) {
+  MicGate g;
+  mic_gate_init(&g, 48000);
+  const MicBands raw = {480e6, 48e6, 0};
+  // A steady low fan, even if the detector keeps calling it speech. Almost
+  // none of the upper harmonics survive, and there is no change in level.
+  for (int i = 0; i < 250; i++) {
+    mic_gate_update(&g, raw, (MicBands){210e6, 100000, 120e6}, 480, 2, 0.997f, 2, 65, 26, 0);
+    assert(!g.hold && !g.speech);
+  }
+  // With the high confidence from the preceding block and clear speech
+  // arriving now, open in this very block. No queued audio.
+  mic_gate_update(&g, raw, (MicBands){400e6, 36e6, 320e6}, 480, 2, 0.997f, 2, 65, 26, 0);
+  assert(g.speech && g.hold == MIC_GATE_HOLD_BLOCKS);
+  // The fan kicks in just as the speaker stops. A high score alone should
+  // neither keep the mic open nor tell automatic volume to raise the noise.
+  for (int i = 1; i <= MIC_GATE_HOLD_BLOCKS; i++) {
+    mic_gate_update(&g, raw, (MicBands){48e6, 240000, 32e6}, 480, 2, 0.95f, 2, 65, 26, 0);
+    assert(!g.speech && g.hold == MIC_GATE_HOLD_BLOCKS - i);
+  }
+
+  // After a speaker cue, reject a brief low-frequency transient that
+  // registers as speech. Quiet, sustained speech can still open the gate.
+  mic_gate_update(&g, raw, raw, 480, 2, 1, 2, 65, 26, 1);
+  for (int i = 1; i <= 4; i++) {
+    mic_gate_update(&g, raw, (MicBands){220e6, 6e6, 170e6}, 480, 2, 0.96f, 2, 65, 26, 0);
+    assert(g.speech == (i == 4));
+  }
+}
+
+static void bands(void) {
+  const int rates[] = {8000, 16000, 44100, 48000};
+  for (size_t r = 0; r < sizeof(rates) / sizeof(*rates); r++) {
+    const int rate = rates[r];
+    const int n = rate / 100;
+    for (int hz = 100; hz <= 2000; hz *= 20) {
+      MicGate g;
+      mic_gate_init(&g, (float)rate);
+      float x[480];
+      for (int i = 0; i < n; i++) x[i] = sinf(6.28318530718f * hz * i / rate);
+      for (int block = 0; block < 10; block++) {
+        const MicBands raw = mic_gate_bands(&g, x, n, 0);
+        const MicBands cleaned = mic_gate_bands(&g, x, n, 1);
+        assert(raw.all == cleaned.all && raw.upper == cleaned.upper);
+        if (block < 5) continue;
+        if (hz == 100) {
+          assert(raw.upper < raw.all * 0.001 && cleaned.voice < raw.all * 0.07);
+        } else {
+          assert(raw.upper > raw.all * 0.9 && cleaned.voice > raw.all * 0.9);
+        }
+      }
+    }
+  }
+}
+
 static void joining(void) {
   for (int delay = 1; delay <= 3; delay++) {
     MicGate g;
     mic_gate_init(&g, 16000);
-    float x[160], previous[160] = {0};
+    float x[160];
     for (int block = 0; block < 220; block++) {
       // Even if the detector is certain the chime is speech, it mustn't
       // open the gate. First two speech blocks after the echo tail confirm it.
       for (int i = 0; i < 160; i++) x[i] = 1000 + block;
       const double energy = mic_gate_energy(x, 160);
-      mic_gate_update(&g, energy, energy, 0.9 * energy, 160, delay, 1, 2, 65, 26, block < 72);
+      update(&g, energy, energy, 0.9 * energy, 160, delay, 1, 2, 65, 26, block < 72);
       if (delay == 1) {
         int active = mic_gate_call(&g, x, 160, 0);
         assert(active == (block < 200));
       } else {
-        g.gain = mic_gate_apply(&g, x, previous, 160);
+        mic_gate_apply(&g, x, 160);
       }
       if (block < 73) assert(x[159] == 0);
       if (block == 73) assert(x[159] > 1000);
-      if (block > 75) assert(fabsf(x[159] - (1000 + block - (delay != 1))) < 0.1f);
+      if (block > 75) assert(fabsf(x[159] - (1000 + block)) < 0.1f);
     }
   }
   // With no speech the call gate stays silent for the full settling
@@ -121,7 +183,7 @@ static void joining(void) {
   float x[480], last = 0;
   for (int block = 0; block < 204; block++) {
     for (int i = 0; i < 480; i++) x[i] = 1;
-    mic_gate_update(&g, 480, 480, 1, 480, 1, 0.01f, 2, 65, 26, 0);
+    update(&g, 480, 480, 1, 480, 1, 0.01f, 2, 65, 26, 0);
     assert(mic_gate_call(&g, x, 480, 0) == (block != 203));
     for (int i = 0; i < 480; i++) {
       if (block < 200) assert(x[i] == 0);
@@ -136,7 +198,7 @@ static void joining(void) {
   mic_gate_init(&g, 48000);
   for (int block = 0; block < 264; block++) {
     for (int i = 0; i < 480; i++) x[i] = 1000;
-    mic_gate_update(&g, 480e6, 480e6, 1, 480, 1, 0, 2, 65, 26, 0);
+    update(&g, 480e6, 480e6, 1, 480, 1, 0, 2, 65, 26, 0);
     const int isolated = block == 210 || block == 215;
     const int clear = block >= 256 && block <= 260;
     assert(mic_gate_call(&g, x, 480, !isolated && !clear) == (block != 263));
@@ -150,35 +212,35 @@ static void narrowband(void) {
   // The declicker's output can trigger the same false positive at full bandwidth.
   mic_gate_init(&g, 48000);
   for (int block = 0; block < 10; block++) {
-    mic_gate_update(&g, 48000000, 21000000, 12000000, 480, 2, 0.997f, 3, 100, 40, 0);
+    update(&g, 48000000, 21000000, 12000000, 480, 2, 0.997f, 3, 100, 40, 0);
     assert(!g.hold);
   }
   mic_gate_init(&g, 8000);
   // A fan can get a very high speech score when an 8 kHz mic first starts.
   // Its level stays steady and most of its energy is near the bottom of the voice band.
   for (int block = 0; block < 7; block++) {
-    mic_gate_update(&g, 800000, 400000, 260000, 80, 2, 0.997f, 2, 30, 12, 0);
+    update(&g, 800000, 400000, 260000, 80, 2, 0.997f, 2, 30, 12, 0);
     assert(!g.hold);
   }
   // An onset with the same score and spectral balance but a clear rise in volume.
-  mic_gate_update(&g, 4000000, 400000, 260000, 80, 2, 0.997f, 2, 30, 12, 0);
+  update(&g, 4000000, 400000, 260000, 80, 2, 0.997f, 2, 30, 12, 0);
   assert(g.hold == MIC_GATE_HOLD_BLOCKS);
 
   // Hiss that starts just as playback finishes mustn't open the gate, even on Light.
   mic_gate_init(&g, 8000);
   for (int block = 0; block < 90; block++) {
-    mic_gate_update(&g, 800000, 400000, 360000, 80, 2, 0.45f, 1, 30, 12, block < 76);
+    update(&g, 800000, 400000, 360000, 80, 2, 0.45f, 1, 30, 12, block < 76);
     assert(!g.hold);
   }
   for (int block = 0; block < 2; block++) {
-    mic_gate_update(&g, 800000, 400000, 360000, 80, 2, 0.95f, 1, 30, 12, 0);
+    update(&g, 800000, 400000, 360000, 80, 2, 0.95f, 1, 30, 12, 0);
   }
   assert(g.hold == MIC_GATE_HOLD_BLOCKS);
 
   // A word already in progress when the mic opens needs no rise in volume.
   mic_gate_init(&g, 8000);
-  for (int block = 0; block < 4; block++) {
-    mic_gate_update(&g, 800000, 400000, 360000, 80, 2, 0.997f, 2, 30, 12, 0);
+  for (int block = 0; block < 5; block++) {
+    update(&g, 800000, 400000, 360000, 80, 2, 0.997f, 2, 30, 12, 0);
   }
   assert(g.hold == MIC_GATE_HOLD_BLOCKS);
 }
@@ -222,6 +284,8 @@ int main(void) {
   volume(960);
   handoff();
   gate();
+  bands();
+  background();
   joining();
   narrowband();
   tone(8000, 1000);

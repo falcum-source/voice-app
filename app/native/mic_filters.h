@@ -27,12 +27,6 @@ static inline MicFilter mic_filter_make(int high_pass, double hz, double rate) {
   return f;
 }
 
-#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
-void mic_cut_rs(MicFilter *cut, float *x, size_t n);
-double mic_band_rs(MicFilter *low, MicFilter *high, const float *x, size_t n, double *all);
-#define mic_filter_cut mic_cut_rs
-#define mic_filter_band mic_band_rs
-#else
 static inline float mic_filter_run(MicFilter *f, float x) {
   const float y = f->b0 * x + f->b1 * f->x1 + f->b2 * f->x2 - f->a1 * f->y1 - f->a2 * f->y2;
   f->x2 = f->x1;
@@ -42,6 +36,12 @@ static inline float mic_filter_run(MicFilter *f, float x) {
   return y;
 }
 
+#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
+void mic_cut_rs(MicFilter *cut, float *x, size_t n);
+double mic_band_rs(MicFilter *low, MicFilter *high, const float *x, size_t n, double *all);
+#define mic_filter_cut mic_cut_rs
+#define mic_filter_band mic_band_rs
+#else
 static inline void mic_filter_cut(MicFilter *cut, float *x, size_t n) {
   for (size_t i = 0; i < n; i++) x[i] = mic_filter_run(cut, x[i]);
 }

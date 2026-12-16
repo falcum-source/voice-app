@@ -46,6 +46,40 @@ void main() {
     }
   });
 
+  testWidgets('a short chime can finish before the play request returns', (tester) async {
+    final events = StreamController<void>.broadcast(sync: true);
+    bool? finished;
+    unawaited(Sounds.playOpening(events.stream, () async {
+      events.add(null);
+    }).then((result) => finished = result));
+    await tester.pump();
+    expect(finished, isNull);
+    await tester.pump(const Duration(milliseconds: 149));
+    expect(finished, isNull);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(finished, isTrue);
+    expect(events.hasListener, isFalse);
+    await events.close();
+  });
+
+  testWidgets('missing playback completion leaves the native safety timeout in control', (tester) async {
+    final events = StreamController<void>.broadcast();
+    final finished = Sounds.playOpening(events.stream, () async {});
+    await tester.pump(const Duration(seconds: 2));
+    expect(await finished, isFalse);
+    expect(events.hasListener, isFalse);
+    await events.close();
+  });
+
+  testWidgets('failure to start a chime releases the completion listener', (tester) async {
+    final events = StreamController<void>.broadcast();
+    final finished = Sounds.playOpening(events.stream, () => throw StateError('no output device'));
+    await tester.pump();
+    expect(await finished, isFalse);
+    expect(events.hasListener, isFalse);
+    await events.close();
+  });
+
   testWidgets('speakers wait for this call’s join sound, even across a mic switch', (tester) async {
     final old = Completer<bool>();
     final current = Completer<bool>();

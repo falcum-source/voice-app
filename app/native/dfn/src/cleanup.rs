@@ -64,8 +64,26 @@ impl Band {
     }
 }
 
-// Match the RNNoise-only fallback in mic_gate.h. Keep a single 10 ms
-// block so that confirming speech doesn't cut the start off the word.
+// Compare the input and cleaned upper harmonics without buffering audio.
+// Keep the thresholds and timing in sync with the C fallback in mic_gate.h.
+#[derive(Clone, Copy, Default)]
+struct Energy {
+    all: f64,
+    upper: f64,
+}
+
+impl Energy {
+    fn measure(x: &[f32], high: &mut Filter) -> Self {
+        let mut result = Self::default();
+        for &sample in x {
+            let upper = high.run(sample) as f64;
+            result.upper += upper * upper;
+            result.all += sample as f64 * sample as f64;
+        }
+        result
+    }
+}
+
 const START_BLOCKS: u32 = 200;
 const HOLD_BLOCKS: u32 = 30;
 
@@ -74,7 +92,12 @@ struct Gate {
     low: Filter,
     input: Band,
     output: Band,
-    energy: [f64; 5],
+    upper_in: Filter,
+    upper_out: Filter,
+    energy: [Energy; 5],
+    confidence: f32,
+    upper_survived: bool,
+    speech: bool,
     quiet: u32,
     frames: u32,
     after_chime: u32,
@@ -97,6 +120,8 @@ impl Gate {
             low: Filter::new(true, 120.0, rate as f64),
             input: Band::new(rate as f64),
             output: Band::new(rate as f64),
+            upper_in: Filter::new(true, 1000.0, rate as f64),
+            upper_out: Filter::new(true, 1000.0, rate as f64),
             attack: 1.0 - (-1.0 / (0.003 * rate)).exp(),
             release: 1.0 - (-1.0 / (0.06 * rate)).exp(),
             touch_gain: 1.0,
@@ -119,7 +144,7 @@ impl Gate {
         self.hold > HOLD_BLOCKS - 10
     }
 
-    fn record(&mut self, energy: f64) {
+    fn record(&mut self, energy: Energy) {
         self.energy.copy_within(0..4, 1);
         self.energy[0] = energy;
     }
@@ -127,53 +152,89 @@ impl Gate {
     fn detect(
         &mut self,
         x: &[f32],
-        input: f64,
+        input: Energy,
         delay: usize,
         chance: f32,
         strength: usize,
         blocked: bool,
     ) {
-        let original = self.energy[delay - 1];
+        let source = self.energy[delay - 1];
         self.record(input);
+        let previous = self.confidence;
+        self.confidence = if blocked { 0.0 } else { chance };
         let (voice, all) = self.output.energy(x);
+        let upper: f64 = x
+            .iter()
+            .map(|&s| (self.upper_out.run(s) as f64).powi(2))
+            .sum();
         let starting = self.frames < 20;
         self.frames = self.frames.saturating_add(1);
         if blocked {
             self.above = 0;
             self.hold = 0;
+            self.speech = false;
+            self.upper_survived = false;
             self.after_chime = 20;
             self.gain = 0.0;
             return;
         }
 
-        // A fan or a join sound can initially get a high speech score.
-        // Look for both a plausible spectrum and enough surviving energy.
+        // Even a steady fan can get a high speech score. Require some
+        // surviving detail, a change in level or a strong voice band.
+        let original = source.all;
+        let mut quiet = input.all;
+        let mut loud = input.all;
+        for frame in &self.energy[1..] {
+            quiet = quiet.min(frame.all);
+            loud = loud.max(frame.all);
+        }
+        let detail = upper > source.upper * 0.16 && upper > all * 0.0063;
+        let change = loud > quiet * 2.5 && voice > all * 0.52 && all > original * 0.4;
+        let distinct = detail || change || voice > all * 0.7;
         let clear = all > original * 0.32
             || (chance >= 0.98 && all > original * 0.04)
             || (voice > all * 0.85 && all > original * 0.08);
-        let threshold = if self.after_chime > 0 {
+        let present = all > original * 0.2
+            || upper > source.upper * 0.03
+            || (chance >= 0.98 && all > original * 0.04);
+        let threshold = if starting || self.after_chime > 0 {
             0.9
         } else {
             [0.0, 0.0, 0.3, 0.5][strength]
         };
-        self.after_chime = self.after_chime.saturating_sub(1);
         let share = if starting || strength >= 3 { 0.5 } else { 0.4 };
         let speech = voice > (self.open_level as f64).powi(2) * x.len() as f64
             && voice > all * share
             && clear
+            && distinct
             && chance >= threshold
-            && (!starting || (original > 0.0 && chance >= 0.95));
-        self.above = if speech { (self.above + 1).min(2) } else { 0 };
-        let onset = (x.len() >= 160 && strength < 3)
-            || self.frames > 10
-            || voice > all * 0.8
-            || input > original * 4.0;
-        let confirmed = !starting || (chance >= 0.99 && onset);
-        if (self.above >= 2 && confirmed)
+            && (!starting || original > 0.0);
+        self.above = if speech { (self.above + 1).min(4) } else { 0 };
+        let onset = self.frames > 10 || voice > all * 0.8 || input.all > original * 4.0;
+        let confirmed = !starting
+            || if x.len() >= 160 && strength < 3 {
+                chance >= 0.95
+            } else {
+                chance >= 0.99 && onset
+            };
+        // Open on a clear syllable as it arrives, using the detector's
+        // existing lookahead. Be selective immediately after a speaker cue.
+        let clear_start = speech && chance >= 0.99 && previous > 0.95 && upper > source.upper * 0.4;
+        let past_cue = self.after_chime == 0
+            || self.above >= 4
+            || chance >= 0.99
+            || previous >= 0.99
+            || self.upper_survived
+            || upper > source.upper * 0.5;
+        self.upper_survived = upper > source.upper * 0.3;
+        self.after_chime = self.after_chime.saturating_sub(1);
+        let open = self.frames >= 5 && confirmed && past_cue && (self.above >= 2 || clear_start);
+        self.speech = open
             || (self.hold > 0
+                && present
                 && voice > (self.close_level as f64).powi(2) * x.len() as f64
-                && chance > 0.1)
-        {
+                && chance > 0.1);
+        if self.speech {
             self.hold = HOLD_BLOCKS;
         } else {
             self.hold = self.hold.saturating_sub(1);
@@ -337,7 +398,6 @@ pub struct Cleanup {
     block: usize,
     strength: usize,
     gate: Gate,
-    previous: [f32; MAX],
     pending: [f32; MAX],
     declick: Declick,
     noise: *mut c_void,
@@ -371,7 +431,6 @@ impl Cleanup {
         let restart = reset || self.block != n;
         if restart {
             self.gate = Gate::new(rate as f32);
-            self.previous.fill(0.0);
             self.pending.fill(0.0);
             self.relearning = self.current_model != 0;
         }
@@ -485,7 +544,14 @@ impl Cleanup {
             self.declick.process(x, self.gate.voice_left > 0, touch);
         }
         let g = &mut self.gate;
-        let input = energy(x);
+        let input = if call && !g.starting {
+            Energy {
+                all: energy(x),
+                upper: 0.0,
+            }
+        } else {
+            Energy::measure(x, &mut g.upper_in)
+        };
         // Keep a reused model learning the new room in the background,
         // waiting for a pause in speech before switching back to it.
         if call || model as usize != self.current_model || (g.frames >= 40 && !g.in_word()) {
@@ -497,7 +563,7 @@ impl Cleanup {
             && g.hold == 0
             && g.gain == 0.0
             && if self.ios {
-                input < 0.49 * (g.open_level as f64).powi(2) * x.len() as f64
+                input.all < 0.49 * (g.open_level as f64).powi(2) * x.len() as f64
             } else {
                 g.input.energy(x).0 < 0.25 * (g.open_level as f64).powi(2) * x.len() as f64
             };
@@ -524,7 +590,7 @@ impl Cleanup {
         } else {
             3
         };
-        let original = g.energy[delay - 1 + if call && filtered { 2 } else { 0 }];
+        let original = g.energy[delay - 1 + if call && filtered { 2 } else { 0 }].all;
         let mostly_noise = call && filtered && (original <= 0.0 || clean_energy < original * 0.10);
         let blocked = blocked || self.noise.is_null();
         if gating {
@@ -550,7 +616,6 @@ impl Cleanup {
                 if self.relearning {
                     self.pending[..x.len()].swap_with_slice(x);
                 }
-                self.previous[..x.len()].swap_with_slice(x);
                 g.fade(x);
             }
         } else {
@@ -563,7 +628,7 @@ impl Cleanup {
             x.fill(0.0);
             return 0.0;
         }
-        if !mostly_noise && (!gating || g.hold > 0) {
+        if !mostly_noise && (!gating || g.speech) {
             vad
         } else {
             0.0
@@ -578,7 +643,6 @@ pub extern "C" fn mic_cleanup_new(ios: i32) -> *mut Cleanup {
         block: 0,
         strength: 0,
         gate: Gate::default(),
-        previous: [0.0; MAX],
         pending: [0.0; MAX],
         declick: Declick::new(48000),
         noise: null_mut(),

@@ -1,5 +1,7 @@
 #pragma once
+#include <string.h>
 #include "dfn/dfn.h"
+#include "mic_startup.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,11 +22,22 @@ float mic_cleanup_process(MicCleanupRs *cleanup, float *samples, int n, int stre
                          int reset, int changed, Dfn *model, int low_latency, int call, int touch,
                           int wait_for_chime);
 
-// On narrowband headsets, two full passes can remove quiet speech along with the noise.
-// Limit the first pass only when RNNoise also cleans the result. Apple's call mode uses
-// RNNoise just for detection, so DeepFilterNet still has to do the whole job there.
-static inline float mic_denoise_attenuation(int rate, int strength, int thenClean) {
-  if (rate < 16000 && thenClean) return strength == 1 ? 6.0f : strength == 2 ? 12.0f : 20.0f;
+// Reuse the idle RNNoise pass on a private copy. The original block is
+// unchanged once the device has settled. No model or automatic gain here.
+static inline int mic_cleanup_startup(MicStartup *s, MicCleanupRs *cleanup, float *x, int n, int reset, int blocked) {
+  if (!cleanup || !x || n <= 0 || n > 960 || !mic_startup_begin(s, n, reset)) return 0;
+  float clean[960];
+  memcpy(clean, x, n * sizeof(*x));
+  mic_cleanup_process(cleanup, clean, n, 2, !s->blocks, 0, NULL, 0, 0, 0, blocked);
+  mic_startup_blend(s, x, clean, mic_cleanup_in_word(cleanup), blocked);
+  return 1;
+}
+
+// In a noisy room two full passes can erase the first word after a pause.
+// Leave RNNoise enough speech to recognise. When it only listens for speech
+// (Lighter, or iOS call mode), DeepFilterNet does all the noise removal.
+static inline float mic_denoise_attenuation(int strength, int thenClean) {
+  if (thenClean) return strength == 1 ? 6.0f : strength == 2 ? 12.0f : 20.0f;
   return strength == 1 ? 20.0f : 100.0f;
 }
 
