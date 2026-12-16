@@ -36,6 +36,7 @@ import 'voice_files.dart' show clearPlaybackVoice;
 import 'voice.dart';
 import 'voice_messages.dart';
 import 'ui/link_card.dart' show LinkCards;
+import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/window_active.dart' show windowActive;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -1326,6 +1327,7 @@ class AppState extends ChangeNotifier {
     profileCards.clear();
     ChatCache.clear();
     Pictures.instance.forget();
+    iconPictures.clear();
     LinkCards.instance.clear();
     unawaited(clearChatPictures());
     unawaited(clearPlaybackVideos());

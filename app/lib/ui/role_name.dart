@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'font_choices.dart' show nameStyleOf;
-import 'custom_emoji.dart' show keptIcon;
+import 'custom_emoji.dart' show iconPictures;
 import 'window_active.dart';
 import 'settled.dart';
 import 'small_picture.dart';
@@ -110,9 +110,6 @@ class RoleDot extends StatelessWidget {
   );
 }
 
-/// Role pictures fetched so far, by role and version: each is fetched once however often it shows.
-final _iconCache = <String, Future<Uint8List?>>{};
-
 /// A role's icon: its emoji, or its picture.
 class RoleIcon extends StatelessWidget {
   const RoleIcon(this.role, {super.key, this.size = 16, this.picture});
@@ -150,13 +147,7 @@ class RoleIcon extends StatelessWidget {
     }
     if (version == null) return const SizedBox.shrink();
     final api = AppScope.of(context).api;
-    final key = '${role.id}:$version';
-    // The newest 100 are kept (a role's older versions go first, as they're no longer asked for).
-    final bytes = _iconCache.remove(key) ?? keepSettled(keptIcon(api.baseUrl, 'role:$key', () => api.roleIcon(role.id)).catchError((Object _) => null));
-    _iconCache[key] = bytes;
-    while (_iconCache.length > 100) {
-      _iconCache.remove(_iconCache.keys.first);
-    }
+    final bytes = iconPictures.load('role:${role.id}:$version', () => api.roleIcon(role.id), server: api.baseUrl);
     return Tooltip(
       message: role.name,
       child: settledBuilder(
