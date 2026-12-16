@@ -55,6 +55,7 @@ import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
 import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
@@ -3297,7 +3298,7 @@ class _SavedLooksState extends State<_SavedLooks> {
                     SizedBox(
                       height: bannerHeight,
                       child: banner != null
-                          ? Image.memory(banner, fit: BoxFit.cover, cacheWidth: 320, gaplessPlayback: true)
+                          ? Image(image: bannerPicture(context, banner, width), fit: BoxFit.cover, gaplessPlayback: true)
                           : ColoredBox(color: save.banner ? Colors.white10 : widget.bannerColor),
                     ),
                     const SizedBox(height: 30),
@@ -3313,7 +3314,7 @@ class _SavedLooksState extends State<_SavedLooks> {
                       child: SizedBox.square(
                         dimension: 44,
                         child: avatar != null
-                            ? Image.memory(avatar, fit: BoxFit.cover, cacheWidth: 128, gaplessPlayback: true)
+                            ? Image(image: smallPicture(context, avatar, 44), fit: BoxFit.cover, gaplessPlayback: true)
                             : save.avatar
                             ? const ColoredBox(color: Colors.white10)
                             : ColoredBox(

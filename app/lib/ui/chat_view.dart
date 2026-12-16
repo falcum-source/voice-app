@@ -64,6 +64,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 import 'guess_view.dart';
 import 'tickets_view.dart';
@@ -3893,12 +3894,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ],
                           ),
                         )
-                      : Image.memory(
-                          picture.bytes,
+                      : Image(
+                          image: smallPicture(context, picture.bytes, 74),
                           width: 74,
                           height: 74,
                           fit: BoxFit.cover,
-                          cacheWidth: (74 * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
                         ),
                 ),
                 Positioned(

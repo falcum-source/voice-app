@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../banners.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -94,11 +95,8 @@ class _ProfileBannerState extends State<ProfileBanner> {
                 // On a layer of its own, at a width rounded up to a step of 32 (see ServerBanner).
                 builder: (context, constraints) => WhileActive(
                   child: RepaintBoundary(
-                    child: Image.memory(
-                      picture,
-                      cacheWidth: constraints.maxWidth.isFinite
-                          ? (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context) / 32).ceil() * 32
-                          : null,
+                    child: Image(
+                      image: bannerPicture(context, picture, constraints.maxWidth),
                       fit: BoxFit.cover,
                       gaplessPlayback: true,
                       filterQuality: FilterQuality.medium,
