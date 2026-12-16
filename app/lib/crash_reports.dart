@@ -77,6 +77,7 @@ class CrashReports {
 Future<void> showCrashReport(BuildContext context, String report, {bool justHappened = true}) => showDialog<void>(
   context: context,
   builder: (context) => AlertDialog(
+    scrollable: true,
     title: Text(justHappened ? '$appName closed unexpectedly' : 'Last crash report'),
     content: SizedBox(
       width: 480,
@@ -86,9 +87,9 @@ Future<void> showCrashReport(BuildContext context, String report, {bool justHapp
         children: [
           Text(
             justHappened
-                ? 'Sorry about that. A report was sent to us automatically. You can also copy it and send it to us, '
-                      'with what you were doing when it happened.'
-                : 'Copy it and send it to us, with what you were doing when it happened.',
+                ? 'The app saved this report on your device and tried to send a copy automatically. '
+                      'You can find it again in Settings.'
+                : 'If you share this report with support, include what you were doing when the app closed.',
           ),
           const SizedBox(height: 12),
           ConstrainedBox(
@@ -98,6 +99,7 @@ Future<void> showCrashReport(BuildContext context, String report, {bool justHapp
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
               child: SingleChildScrollView(
+                primary: false,
                 child: SelectableText(
                   report,
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: mutedText),
@@ -114,9 +116,16 @@ Future<void> showCrashReport(BuildContext context, String report, {bool justHapp
         icon: const Icon(Icons.copy_rounded, size: 18),
         label: const Text('Copy report'),
         onPressed: () async {
-          await Clipboard.setData(ClipboardData(text: report));
-          if (!context.mounted) return;
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Copied. Paste it to us in a message.')));
+          try {
+            await Clipboard.setData(ClipboardData(text: report));
+          } on PlatformException {
+            if (context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+              showMessage(context, 'Couldn’t copy the report. Select the text to copy it manually.');
+            }
+            return;
+          }
+          if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Report copied.')));
           Navigator.pop(context);
         },
       ),
