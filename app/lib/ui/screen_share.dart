@@ -2221,7 +2221,16 @@ class _CallDockState extends State<CallDock> {
                 // Your DMs in a box like a phone's, at first in the bottom corner away from the bar: bottom left
                 // when the bar is on the right, bottom right beside the dock (above it in a narrow window).
                 // Dragged by its top bar (or its pill), it stays where you put it, kept inside the stream.
-                if (widget.chat) _placedChatBox(context, side, size),
+                // Keep the entire box inside the safe area so its composer doesn't
+                // reserve both landscape cutouts again inside the floating window.
+                if (widget.chat)
+                  Positioned.fill(
+                    child: SafeArea(
+                      child: LayoutBuilder(
+                        builder: (context, bounds) => Stack(children: [_placedChatBox(context, side, bounds)]),
+                      ),
+                    ),
+                  ),
                 if (side == FullScreenControlsSide.right)
                   Positioned(
                     right: 20,
