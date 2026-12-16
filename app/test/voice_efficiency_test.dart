@@ -42,7 +42,9 @@ class _PassApi extends Api {
 void main() {
   test('a rejected 1080p60 recovery is retried and accepted limits are left alone', () async {
     final sender = _ScreenSender();
-    Future<bool> recover() => applyScreenLimits(sender, scales: [3, 1], fps: 60, bitrate: 12000000);
+    Future<bool> recover() => applyScreenLimits(
+      sender, sourceHeight: 1080, fullScale: 1, fps: 60, bitrate: 12000000, smallerRates: [800000],
+    );
     sender.reply = () async => false;
     expect(await recover(), isFalse);
     sender.reply = () async => true;
@@ -61,7 +63,10 @@ void main() {
       sender.parameters.encodings!.first.active = false;
       throw StateError('renegotiating');
     };
-    await expectLater(applyScreenLimits(sender, scales: [4, 2], fps: 24, bitrate: 3000000), throwsStateError);
+    Future<bool> lower() => applyScreenLimits(
+      sender, sourceHeight: 1440, fullScale: 2, fps: 24, bitrate: 3000000, smallerRates: [800000],
+    );
+    await expectLater(lower(), throwsStateError);
     final layers = sender.parameters.encodings!;
     expect(layers.first.active, isFalse);
     expect(layers.first.scaleResolutionDownBy, 3);
@@ -69,9 +74,52 @@ void main() {
     expect(layers.last.maxFramerate, 30);
     expect(layers.last.maxBitrate, 5000000);
     sender.reply = () async => true;
-    expect(await applyScreenLimits(sender, scales: [4, 2], fps: 24, bitrate: 3000000), isTrue);
+    expect(await lower(), isTrue);
     expect(sender.attempted, [3000000, 3000000]);
     expect(sender.parameters.encodings!.first.active, isFalse);
+  });
+
+  test('1080p60 to 720p30 and back preserves the 360p and 720p copies and viewer choices', () async {
+    final sender = _ScreenSender();
+    sender.parameters.encodings = [
+      RTCRtpEncoding(rid: 'q', scaleResolutionDownBy: 3, maxFramerate: 60, maxBitrate: 1000000),
+      RTCRtpEncoding(rid: 'h', scaleResolutionDownBy: 1.5, maxFramerate: 60, maxBitrate: 3500000, active: false),
+      RTCRtpEncoding(rid: 'f', scaleResolutionDownBy: 1, maxFramerate: 60, maxBitrate: 12000000, active: false),
+    ];
+    Future<bool> quality(bool high) => applyScreenLimits(
+      sender,
+      sourceHeight: 1080,
+      fullScale: high ? 1 : 1.5,
+      fps: high ? 60 : 30,
+      bitrate: high ? 12000000 : 3000000,
+      smallerRates: [1000000, 3500000],
+    );
+    List<double> heights() => [for (final e in sender.parameters.encodings!) 1080 / e.scaleResolutionDownBy!];
+    List<int?> rates() => [for (final e in sender.parameters.encodings!) e.maxBitrate];
+    expect(await quality(false), isTrue);
+    expect(heights(), [360, 720, 720]);
+    expect(rates(), [800000, 2500000, 3000000]);
+    sender.reply = () async => false;
+    expect(await quality(true), isFalse);
+    expect(heights(), [360, 720, 720]);
+    expect(rates(), [800000, 2500000, 3000000]);
+    sender.reply = () async => true;
+    expect(await quality(true), isTrue);
+    expect(heights(), [360, 720, 1080]);
+    expect(rates(), [1000000, 3500000, 12000000]);
+    expect(sender.parameters.encodings!.map((e) => e.active), [true, false, false]);
+    expect(await quality(true), isFalse);
+  });
+
+  test('a 540p window has no oversized layers and a single AV1 screen keeps its full budget', () async {
+    final sender = _ScreenSender();
+    sender.parameters.encodings!.insert(1, RTCRtpEncoding(rid: 'h', maxBitrate: 2500000));
+    await applyScreenLimits(sender, sourceHeight: 540, fullScale: 1, fps: 60, bitrate: 3000000, smallerRates: [800000, 2500000]);
+    expect(sender.parameters.encodings!.map((e) => e.scaleResolutionDownBy), [1.5, 1, 1]);
+    sender.parameters.encodings = [RTCRtpEncoding()];
+    await applyScreenLimits(sender, sourceHeight: 1080, fullScale: 1, fps: 60, bitrate: 12000000, smallerRates: []);
+    final only = sender.parameters.encodings!.single;
+    expect((only.scaleResolutionDownBy, only.maxFramerate, only.maxBitrate), (1, 60, 12000000));
   });
 
   test('Windows starts the pass before setup and records only phase timings', () async {

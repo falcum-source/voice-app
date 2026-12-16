@@ -646,7 +646,7 @@ enum ScreenQuality {
   );
 
   /// The smaller copies sent with it (720p, then 360p), in kbit/s at their normal bitrate: 720p 30 fps has no 720p copy.
-  List<int> get copyKbps => [if (this != p720fps30) fps > 30 ? 3500 : 2500, fps > 30 ? 1000 : 800];
+  List<int> get copyKbps => [if (this != p720fps30) screenCopyKbps(720, fps), screenCopyKbps(360, fps)];
 }
 
 /// The most each shared screen in a call sends, by how many screens are shared in it, to keep the voice server's load
@@ -3385,7 +3385,7 @@ class VoiceController extends ChangeNotifier {
   // Web creates a new Dart sender wrapper on each read. LiveKit retains
   // the transceiver, so repeated checks keep the original encoding limits.
   rtc.RTCRtpTransceiver? _limitedTransceiver;
-  ({int? kbps, int? fps, double scale, List<double> smaller})? _senderBase;
+  ({int? bitrate, int? fps, double scale, List<int?> smallerRates})? _senderBase;
   ({double short, double long})? _sourceSize;
   DateTime _limitChanged = DateTime(0);
 
@@ -3433,10 +3433,10 @@ class VoiceController extends ChangeNotifier {
       _forgetScreenLimit();
       _limitedTransceiver = transceiver;
       _senderBase = (
-        kbps: top.maxBitrate,
+        bitrate: top.maxBitrate,
         fps: top.maxFramerate,
         scale: top.scaleResolutionDownBy ?? 1,
-        smaller: [for (var i = 0; i < encodings.length - 1; i++) encodings[i].scaleResolutionDownBy ?? 1],
+        smallerRates: [for (var i = 0; i < encodings.length - 1; i++) encodings[i].maxBitrate],
       );
       // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
       _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
@@ -3509,19 +3509,17 @@ class VoiceController extends ChangeNotifier {
             max(1.0, max(source.short / base.scale / maxShort, isPhone ? source.long / base.scale / (maxShort * 16 / 9) : 0));
     // The frame rate and bitrate of the quality it goes out at (see setLiveScreenQuality), within the limit.
     final fps = _senderFps(min(isPhone ? base.fps ?? sent.fps : sent.fps, limit.fps));
-    final kbps = isPhone
-        ? min(base.kbps ?? sent.kbps * 1000, limit.kbps * 1000)
+    final bitrate = isPhone
+        ? min(base.bitrate ?? sent.kbps * 1000, limit.kbps * 1000)
         : limit.capKbps(sent.kbps) * 1000;
-    // The smaller copies keep their own height (720p, 360p) from the real picture: they were sized from the chosen
-    // quality, so a 1080p screen shared at 1440p sent its "720p" copy at 960x540 and its 360p one at 480x270, and a
-    // viewer watching in a window got a blurry picture. Never bigger than the top copy.
-    final smaller = <double>[
-      for (var i = 0; i < encodings.length - 1; i++)
-        i < base.smaller.length
-            ? max(scale, max(1.0, source.short / (shared.height * base.scale / base.smaller[i])))
-            : (encodings[i].scaleResolutionDownBy ?? 1),
-    ];
-    final changed = await applyScreenLimits(sender, scales: [...smaller, scale], fps: fps, bitrate: kbps);
+    final changed = await applyScreenLimits(
+      sender,
+      sourceHeight: source.short,
+      fullScale: scale,
+      fps: fps,
+      bitrate: bitrate,
+      smallerRates: base.smallerRates,
+    );
     if (changed && !reconnecting && identical(transceiver, _limitedTransceiver)) {
       _limitChanged = DateTime.now();
       notifyListeners();
@@ -3729,14 +3727,14 @@ class VoiceController extends ChangeNotifier {
                 VideoParameters(
                   dimensions: VideoDimensionsPresets.h720_169,
                   encoding: VideoEncoding(
-                    maxBitrate: (sharedFps > 30 ? 3500 : 2500) * 1000,
+                    maxBitrate: screenCopyKbps(720, sharedFps) * 1000,
                     maxFramerate: sharedFps,
                   ),
                 ),
               VideoParameters(
                 dimensions: VideoDimensionsPresets.h360_169,
                 encoding: VideoEncoding(
-                  maxBitrate: (sharedFps > 30 ? 1000 : 800) * 1000,
+                  maxBitrate: screenCopyKbps(360, sharedFps) * 1000,
                   maxFramerate: sharedFps,
                 ),
               ),
