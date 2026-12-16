@@ -163,7 +163,7 @@ bool SavedPlacement(RECT* bounds, bool* maximized);
 
 // Where the window should first open without a saved place: centred on the main screen, as big as fits up to
 // 1280 x 800 (at that screen's scaling).
-RECT DefaultPlacement();
+RECT DefaultPlacement(int width = 1280, int height = 800);
 
 // The window was moved, resized, maximised or restored: remembered, and saved a moment later (not at every step of a
 // drag). Minimised or hidden doesn't count.

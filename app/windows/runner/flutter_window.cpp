@@ -197,7 +197,20 @@ bool FlutterWindow::OnCreate() {
         const auto* given = std::get_if<flutter::EncodableMap>(call.arguments());
         const flutter::EncodableMap& args = given ? *given : none;
         const std::string& method = call.method_name();
-        if (method == "phoneVideoOpen") {
+        if (method == "openMainWindow") {
+          if (launching_) {
+            RECT bounds;
+            bool maximized = false;
+            if (!desktop::SavedPlacement(&bounds, &maximized)) bounds = desktop::DefaultPlacement();
+            HWND window = GetHandle();
+            SetWindowPos(window, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                         bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (maximized) ShowWindow(window, SW_SHOWMAXIMIZED);
+            launching_ = false;
+            ReapplyGlass();
+          }
+          result->Success();
+        } else if (method == "phoneVideoOpen") {
           auto plugin = flutter_controller_->engine()->GetRegistrarForPlugin("DestinovaPhoneVideo");
           result->Success(flutter::EncodableValue(phone_video::Open(plugin, BoolArgument(args, "hardware"))));
         } else if (method == "phoneVideoClose") {
@@ -637,7 +650,7 @@ bool FlutterWindow::OnCreate() {
       });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!IsWindowVisible(GetHandle())) this->Show();
     // Opened by the installer after an update (or by a restart): Windows keeps it behind the window in front, where
     // the Windows acrylic glass is drawn plain grey. It comes to the front, as when opened from its shortcut.
     if (come_forward_ && GetForegroundWindow() != GetHandle()) desktop::TakeForeground(GetHandle());
@@ -800,7 +813,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   // Remembered for the next launch (before the plugins, which may keep some of these messages to themselves); not
   // the full screen size.
-  if (!full_screen_ &&
+  if (!launching_ && !full_screen_ &&
       (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_EXITSIZEMOVE)) {
     desktop::PlacementChanged(hwnd);
   }

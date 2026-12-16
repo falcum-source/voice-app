@@ -495,7 +495,7 @@ bool SavedPlacement(RECT* bounds, bool* maximized) {
   return true;
 }
 
-RECT DefaultPlacement() {
+RECT DefaultPlacement(int logical_width, int logical_height) {
   const POINT origin = {0, 0};
   HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO info = {};
@@ -511,8 +511,8 @@ RECT DefaultPlacement() {
     FreeLibrary(shcore);
   }
   const LONG work_width = work.right - work.left, work_height = work.bottom - work.top;
-  const LONG width = (std::min)(static_cast<LONG>(MulDiv(1280, dpi_x, 96)), work_width * 9 / 10);
-  const LONG height = (std::min)(static_cast<LONG>(MulDiv(800, dpi_x, 96)), work_height * 9 / 10);
+  const LONG width = (std::min)(static_cast<LONG>(MulDiv(logical_width, dpi_x, 96)), work_width * 9 / 10);
+  const LONG height = (std::min)(static_cast<LONG>(MulDiv(logical_height, dpi_x, 96)), work_height * 9 / 10);
   const LONG left = work.left + (work_width - width) / 2, top = work.top + (work_height - height) / 2;
   return {left, top, left + width, top + height};
 }

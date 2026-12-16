@@ -149,11 +149,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   // Opened by the installer, by Windows at sign-in or by the app itself, not by a click: Windows wouldn't put it in front by itself.
   if (automatic_start || restarting) window.ComeForwardOnFirstShow();
-  // Where you left it last time (and maximised if it was); the first time, centred on the main screen.
-  RECT bounds;
-  bool maximized = false;
-  if (!desktop::SavedPlacement(&bounds, &maximized)) bounds = desktop::DefaultPlacement();
-  if (!window.CreateAt(L"Destinova", bounds, maximized)) {
+  // Keep the first frame compact, even if the main window was maximised.
+  if (!window.CreateAt(L"Destinova", desktop::DefaultPlacement(356, 372), false)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

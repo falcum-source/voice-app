@@ -56,6 +56,9 @@ class FlutterWindow : public Win32Window {
   LONG_PTR style_before_full_screen_ = 0;
   WINDOWPLACEMENT placement_before_full_screen_ = {sizeof(WINDOWPLACEMENT)};
 
+  // Never persist the temporary launcher's bounds, including on installer exit.
+  bool launching_ = true;
+
   // See ComeForwardOnFirstShow.
   bool come_forward_ = false;
 

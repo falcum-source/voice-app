@@ -45,6 +45,7 @@ import 'ui/theme.dart';
 import 'ui/update_check.dart';
 import 'ui/voice_view.dart' show openCurrentCall;
 import 'ui/cursors.dart';
+import 'ui/launch_wave.dart';
 import 'ui/window_active.dart';
 import 'ui/window_frame.dart';
 
@@ -77,18 +78,19 @@ Future<void> main(List<String> args) async {
   AppIconSync.start();
   // The Windows app and the website: the cursor set picked in Settings (cursors.dart).
   await CursorStyle.instance.load();
-  if (!canAutoUpdate) return launch(await prepare());
+  if (!hasCustomTitleBar) return launch(await prepare());
   // The Windows app looks for an update only on its first start after the computer starts (or someone signs in to
   // Windows), not each time it's closed and opened again; Check for updates in the tray icon's menu does it any time.
   final prefs = await SharedPreferences.getInstance();
-  if (!firstStartThisSession(prefs, args)) return launch(await prepare());
+  final checking = canAutoUpdate && firstStartThisSession(prefs, args);
   // The Windows app: asks whether there's a newer version while it gets ready, at the same time. A newer version is
   // installed first (like Discord); otherwise the app opens as soon as the answer comes.
-  runApp(const UpdateScreen());
+  runApp(UpdateScreen(checking: checking));
   // Installers must come from the release channel baked into this copy. A custom chat server
   // selected on the sign-in screen only provides the chat API.
   const server = builtInServer;
   final preparing = prepare();
+  if (!checking) return launch(await preparing);
   final asking = Stopwatch()..start();
   AvailableUpdate? update;
   try {
@@ -108,7 +110,7 @@ Future<void> main(List<String> args) async {
     ));
     return;
   }
-  launch(await preparing);
+  return launch(await preparing);
 }
 
 /// Everything the app needs before it opens (quick: signed in, it opens on what was saved and loads the rest after).
@@ -152,7 +154,8 @@ Future<AppState> prepare() async {
   return state;
 }
 
-void launch(AppState state) {
+Future<void> launch(AppState state) async {
+  if (hasCustomTitleBar) await openMainWindow();
   hangUpOnExit(state);
   watchWindowActive();
   watchIdle(state);
@@ -221,6 +224,7 @@ void launch(AppState state) {
 class UpdateScreen extends StatefulWidget {
   const UpdateScreen({
     super.key,
+    this.checking = false,
     this.update,
     this.downloadPage,
     this.onFailed,
@@ -229,6 +233,7 @@ class UpdateScreen extends StatefulWidget {
   });
   final UpdateDownload download;
   final Future<void> Function(String) install;
+  final bool checking;
   final AvailableUpdate? update;
 
   /// The website's download page (destinovacall.com/download), offered when the update gets stuck.
@@ -281,15 +286,22 @@ class _UpdateScreenState extends State<UpdateScreen> {
   }
 
   Future<void> run(AvailableUpdate update) async {
-    // The bar moves on its own (null) until the download's size and first bytes are known.
+    // Keep the stall detector precise, but rebuild only for visible changes.
     try {
       final path = await widget.download(update, (p) {
-        if (mounted && !continuing) setState(() => progress = p);
+        if (!mounted || continuing) return;
+        final changed = (progress == null || (progress! * 100).floor() != (p * 100).floor());
+        progress = p;
+        if (changed || stuck) setState(() => stuck = false);
       });
       if (!mounted || continuing) return;
       if (path != null) {
         _watch?.cancel();
-        setState(() => installing = true);
+        setState(() {
+          installing = true;
+          stuck = false;
+        });
+        await WidgetsBinding.instance.endOfFrame;
         await widget.install(path);
         return;
       }
@@ -319,66 +331,69 @@ class _UpdateScreenState extends State<UpdateScreen> {
       theme: buildTheme(),
       themeAnimationCurve: Motion.resize,
       scrollBehavior: const AppScrollBehavior(),
-      builder: (context, child) => AppBackground(child: WindowFrame(child: child!)),
       home: Scaffold(
         backgroundColor: railColor,
-        body: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const AppLogo(size: 88),
-                if (widget.update case final update?) ...[
-                  const SizedBox(height: 24),
-                  Text(
-                    continuing ? 'Opening $appName…' : installing ? 'Starting the installer…' :
-                        failed ? 'Couldn’t install the update.' : 'Downloading update ${update.version}…',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: mutedText),
-                  ),
-                  if (!failed) ...[
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      width: 220,
-                      child: LinearProgressIndicator(
-                        value: continuing || installing ? null : progress,
-                        color: accent,
-                        backgroundColor: cardColor,
-                      ),
-                    ),
-                  ],
-                  if (stuck && !continuing && !installing && widget.downloadPage != null) ...[
-                    const SizedBox(height: 22),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 380),
-                      child: SelectableText(
-                        openFailed ? 'Copy this address into your browser to get the update.\n${widget.downloadPage}'
-                            : failed ? 'You can download the update from the website or keep using this version.'
-                            : 'This is taking longer than usual. You can try the website or open $appName now.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _openWebsite,
-                          icon: const Icon(Icons.open_in_new, size: 18),
-                          label: const Text('Open the download page'),
-                        ),
-                        if (widget.onFailed != null)
-                          OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!stuck) ...[
+                        const AppLogo(size: 66),
+                        const SizedBox(height: 16),
                       ],
-                    ),
-                  ],
-                ],
-              ],
+                      const Text(appName, style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 12),
+                      if (!failed) LaunchWave(progress: installing ? 1 : progress),
+                      const SizedBox(height: 10),
+                      Text(
+                        continuing ? 'Opening $appName…' : failed ? 'Update failed'
+                          : installing ? 'Installing update…'
+                          : widget.update != null ? 'Downloading update ${widget.update!.version}'
+                          : widget.checking ? 'Checking for updates…' : 'Launching…',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: mutedText),
+                      ),
+                      if (!continuing && !failed && !installing && progress != null)
+                        Text('${(progress! * 100).floor()}%', style: TextStyle(color: accent)),
+                      if (stuck && !continuing && !installing && widget.downloadPage != null) ...[
+                        const SizedBox(height: 22),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 380),
+                          child: SelectableText(
+                            openFailed ? 'Copy this address into your browser to get the update.\n${widget.downloadPage}'
+                                : failed ? 'You can download the update from the website or keep using this version.'
+                                : 'This is taking longer than usual. You can try the website or open $appName now.',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _openWebsite,
+                              icon: const Icon(Icons.open_in_new, size: 18),
+                              label: const Text('Open the download page'),
+                            ),
+                            if (widget.onFailed != null)
+                              OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
+            const Align(alignment: Alignment.topCenter, child: LauncherControls()),
+          ],
         ),
       ),
     );
