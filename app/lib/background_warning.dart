@@ -25,6 +25,7 @@ void watchBackgroundLimits(AppState state, void Function() show) {
       leftInVoice = (voice.connected || voice.connecting) && !voice.phoneCall;
     },
     onResume: () async {
+      state.voice.resumeBackgroundVoice();
       if (!leftInVoice || shown) return;
       leftInVoice = false;
       try {

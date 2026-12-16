@@ -326,6 +326,10 @@ import UserNotifications
           guard let targets = call.arguments as? [String], !targets.isEmpty else { return result(nil) }
           AppDelegate.clearPushes(targets)
           result(nil)
+        case "signedOut":
+          self?.pendingTarget = nil
+          UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+          result(nil)
         case "takeOpened":
           result(self?.pendingTarget)
           self?.pendingTarget = nil

@@ -63,7 +63,7 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.equal(sent.length, 1);
   assert.equal(sent[0].token, tokenFor(1));
   assert.equal(sent[0].sandbox, false);
-  assert.deepEqual(sent[0].payload.aps.alert, { title: 'pushana', body: 'hey there' });
+  assert.deepEqual(sent[0].payload.aps.alert, { title: 'DM · pushana', body: 'hey there' });
   assert.equal(sent[0].payload.aps.sound, 'default');
   assert.equal(sent[0].payload.target, `dm:${dm.id}`);
   // Who sent it, for the iPhone's picture-and-logo look (no picture yet: none to show).
@@ -94,6 +94,7 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   await settle();
   assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(1), tokenFor(2)]);
   assert.equal(sent.find(s => s.token === tokenFor(2)).sandbox, true);
+  assert.equal(sent[0].payload.aps.alert.title, 'Group chat · pushana');
   assert.ok(sent[0].payload.aps.alert.subtitle);
 
   // Ben turned group chat notifications off, and group chat sounds off: only Cy hears; DMs still reach Ben, silently
@@ -120,6 +121,7 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.equal(sent.length, 1);
   assert.equal(sent[0].token, tokenFor(1));
   assert.equal(sent[0].payload.target, `group:${group.id}`);
+  assert.equal(sent[0].payload.aps.alert.title, 'Server · pushana');
   assert.equal(sent[0].payload.aps.alert.subtitle, 'Pushers · #general');
   sent.length = 0;
   const cyWrote = (await say(cy, channelId, 'my words')).body.message;

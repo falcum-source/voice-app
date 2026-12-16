@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart'
     show AppLifecycleListener, AppLifecycleState, EditableText, EditableTextState, FocusManager, WidgetsBinding;
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart'
     as rtc
     show
@@ -32,6 +31,7 @@ import 'package:livekit_client/src/stats/stats.dart' show VideoSenderStats;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'android_voice.dart';
 import 'api.dart';
 import 'audio_mode.dart';
 import 'core/core.dart';
@@ -1076,6 +1076,7 @@ class VoiceController extends ChangeNotifier {
   // The microphone is switched one change at a time, to what it should be by then (a quickly tapped key mustn't leave
   // it in the wrong state).
   Future<void> _micChange = Future.value();
+  bool _micPermission = false;
   bool _micStopped = false; // muted by closing the microphone (which then has to be reopened)
 
   // A change asked for while one is already waiting to run joins it (it reads the state when it starts), so a burst of
@@ -1098,6 +1099,21 @@ class VoiceController extends ChangeNotifier {
         if (local.isMicrophoneEnabled()) await local.setMicrophoneEnabled(false);
         _micStopped = true;
         return;
+      }
+      if (isPhone && !_micPermission && (want || (pushToTalk && micOn && !deafened))) {
+        final allowed = await _phoneMicrophonePermission(request: true);
+        if (_room != room) return;
+        _micPermission = allowed;
+        if (!allowed) {
+          micOn = false;
+          _announce(local);
+          notifyListeners();
+          onMicError?.call('Allow microphone access in your phone’s settings, then unmute to try again.');
+          return;
+        }
+        // The user may have muted or left while the system permission sheet was up.
+        if (isAndroid) await _androidSession.enableMicrophone();
+        if (_room != room || !micOn || deafened || serverMuted || want != sending) return;
       }
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
       unawaited(setVoiceGoesOut(!_screenSoundOn || want));
@@ -1136,6 +1152,15 @@ class VoiceController extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Microphone: $e');
+      if (_room != room) return;
+      if ((want || pushToTalk) && micOn && !deafened && !serverMuted && !local.isMicrophoneEnabled()) {
+        // A refused microphone used to leave the button showing an open mic.
+        // Stay in the call to listen and let Unmute try the device again.
+        micOn = false;
+        _announce(local);
+        notifyListeners();
+        onMicError?.call(microphoneProblem(e));
+      }
     }
   }
 
@@ -1348,6 +1373,67 @@ class VoiceController extends ChangeNotifier {
   bool micOn = true;
   bool deafened = false;
   String? error;
+  ValueChanged<String>? onMicError;
+
+  /// A cached pass can expire if the device clock changed, or while a permission prompt was open.
+  /// Only the app server can issue a replacement. A refusal there (e.g. the room filled up) stands.
+  static Future<void> connectWithPass(
+    VoicePass pass, {
+    required Future<void> Function(VoicePass) connect,
+    required Future<VoicePass> Function() renew,
+    required bool Function() current,
+    bool single = false,
+    Future<bool> Function()? mediaReleased,
+  }) async {
+    try {
+      await connect(pass);
+    } on LiveKitException catch (error) {
+      if (!current()) return;
+      if (error is ConnectException && error.reason == ConnectionErrorReason.NotAllowed && error.statusCode == 401) {
+        pass = await renew();
+        if (!current()) return;
+      } else if (!VoiceJoin.retryWithStandard(error, single: single)) {
+        rethrow;
+      } else if (error is! ConnectException && mediaReleased != null) {
+        if (!await mediaReleased()) rethrow;
+        if (!current()) return;
+      }
+      // A single retry also covers a voice server that didn't answer in time.
+      await connect(pass);
+    }
+  }
+
+  static String joinProblem(Object error) {
+    if (error is ApiException) return error.message;
+    if (error is ConnectException) {
+      switch (error.reason) {
+        case ConnectionErrorReason.NotAllowed:
+          return 'Voice access was refused. Try joining again to get a new pass.';
+        case ConnectionErrorReason.Timeout:
+          return 'Voice connection timed out. Check your connection or try a different network.';
+        case ConnectionErrorReason.InternalError:
+        case ConnectionErrorReason.ServiceNotFound:
+          return 'The voice server is unavailable. Try again in a moment.';
+      }
+    }
+    if (error is TimeoutException || error is MediaConnectException) {
+      return 'Couldn’t connect to voice. Check your connection or try a different network.';
+    }
+    return 'Couldn’t join voice. Check your audio settings and try again.';
+  }
+
+  static String microphoneProblem(Object error) {
+    final text = error.toString().toLowerCase();
+    if (text.contains('notallowed') || text.contains('permission') || text.contains('denied')) {
+      return kIsWeb
+          ? 'Allow microphone access in your browser’s site settings, then unmute to try again.'
+          : 'Allow microphone access in your device settings, then unmute to try again.';
+    }
+    if (text.contains('notfound') || text.contains('no audio input')) {
+      return 'No microphone found. Connect a microphone or choose another input in Settings, then unmute.';
+    }
+    return 'Couldn’t start your microphone. Check your audio input in Settings, then unmute to try again.';
+  }
   Set<String> _blocked = {};
 
   /// Called once you've hung up (the app tells the server, so others see you gone sooner). [switching]: you're going
@@ -1447,6 +1533,12 @@ class VoiceController extends ChangeNotifier {
 
   /// Forgets a pass fetched ahead for a room, so joining it asks the server again (a room with a people limit).
   void dropPass(String roomId) => _passes.drop(roomId);
+
+  /// Passes and prepared rooms belong to the account that fetched them.
+  void forgetSession() {
+    _passes.clear();
+    _discardPrepared();
+  }
   Room? _prepared;
   MicProcessing? _preparedWith;
 
@@ -3800,8 +3892,9 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
+    final session = api.token;
     final pass = await _passes.warm(api, roomIds);
-    if (pass == null || connected || connecting) return;
+    if (session != api.token || pass == null || connected || connecting) return;
     if (_canReusePrepared) return;
     await audioEngineReady;
     // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
@@ -3810,7 +3903,7 @@ class VoiceController extends ChangeNotifier {
       if (inputId == null) _refreshWindowsMic().then((_) => null),
       _headphonesCheck ?? checkHeadphones(),
     ]);
-    if (connected || connecting || _canReusePrepared) return;
+    if (session != api.token || connected || connecting || _canReusePrepared) return;
     final room = _newRoom();
     _discardPrepared();
     _prepared = room;
@@ -3961,7 +4054,7 @@ class VoiceController extends ChangeNotifier {
       // On Windows the sound chain is independent of the RTC offer.
       // Keep capture behind both the handshake and processing setup.
       final windows = Desktop.available;
-      final permission = isPhone ? Permission.microphone.request() : null;
+      final permission = isPhone ? _phoneMicrophonePermission(request: micOn && !deafened) : null;
       final mode = applyAudioMode(gameAudio: gameAudio);
       final checkRoute = !windows || processing.echoCancellation != windowsEcho;
       final micReady = Future.wait([
@@ -3993,13 +4086,10 @@ class VoiceController extends ChangeNotifier {
         if (overlap) cleared.then((_) => null),
         takePass(),
       ]);
-      if (isPhone && !(results.first as PermissionStatus).isGranted) {
-        throw ApiException(0, 'Allow microphone access in your phone’s settings to talk.');
-      }
       // Left, or another room picked, while getting ready: this room is never connected to.
       if (attempt != _joins) return;
       if (session != (api.baseUrl, api.token, api.device)) return;
-      final pass = results.last as VoicePass;
+      var pass = results.last as VoicePass;
       serverMuted = pass.muted;
       final room = made = _canReusePrepared ? _prepared! : _newRoom();
       if (!identical(room, _prepared)) _discardPrepared();
@@ -4161,31 +4251,38 @@ class VoiceController extends ChangeNotifier {
       if (pool) timing.mark('early ICE gathering enabled');
       timing.mark('connecting to voice server');
       try {
-        final connection = room.connect(pass.url, pass.token, connectOptions: options);
-        // Windows echo cancellation follows its own setting. Device labels
-        // can be refreshed while the signalling socket is opening.
-        if (!checkRoute && _headphonesCheck == null) unawaited(checkHeadphones());
-        await connection;
-        // A successful dual connection here means the SDK handled a 404.
-        // ignore: invalid_use_of_internal_member
-        if (single && !room.engine.signalClient.useV1SignalPath) _dualOnlyServer = pass.url;
-      } on LiveKitException catch (e) {
-        // On some networks (e.g. from Russia) the voice server's answer sometimes doesn't arrive; once more usually
-        // gets through. Not when the pass was refused or you've left meanwhile.
-        if (attempt != _joins || !VoiceJoin.retryWithStandard(e, single: single)) rethrow;
-        // A failed media setup already owns transports. LiveKit releases
-        // them asynchronously before emitting RoomDisconnectedEvent.
-        if (cleaned != null && e is! ConnectException) {
-          final ready = await cleaned.future.then((_) => true).timeout(const Duration(seconds: 2), onTimeout: () => false);
-          if (!ready || attempt != _joins) rethrow;
-        }
-        if (session != (api.baseUrl, api.token, api.device)) rethrow;
-        timing.mark('retrying with standard connection settings');
-        await room.connect(pass.url, pass.token, connectOptions: _connectOptions);
+        var retry = false;
+        await connectWithPass(
+          pass,
+          current: () => attempt == _joins && session == (api.baseUrl, api.token, api.device),
+          single: single,
+          renew: loadPass ?? () => api.voicePass(roomId),
+          // A failed media setup already owns transports. LiveKit releases
+          // them asynchronously before emitting RoomDisconnectedEvent.
+          mediaReleased: cleaned == null
+              ? null
+              : () => cleaned.future.then((_) => true).timeout(const Duration(seconds: 2), onTimeout: () => false),
+          connect: (valid) async {
+            pass = valid;
+            serverMuted = valid.muted;
+            if (retry) {
+              timing.mark('retrying with standard connection settings');
+              return room.connect(valid.url, valid.token, connectOptions: _connectOptions);
+            }
+            retry = true;
+            final connection = room.connect(valid.url, valid.token, connectOptions: options);
+            // Windows can refresh device labels while the signalling socket opens.
+            if (!checkRoute && _headphonesCheck == null) unawaited(checkHeadphones());
+            await connection;
+            // A successful dual connection here means the SDK handled a 404.
+            // ignore: invalid_use_of_internal_member
+            if (single && !room.engine.signalClient.useV1SignalPath) _dualOnlyServer = valid.url;
+          },
+        );
       } finally {
         stopObserving?.call();
       }
-      if (attempt != _joins) {
+      if (attempt != _joins || session != (api.baseUrl, api.token, api.device)) {
         // Left or switched rooms while this one was connecting.
         await _closeDropped(room, roomId, dmCall: dmCall);
         return;
@@ -4199,6 +4296,9 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _room = room;
+      _micPermission = !isPhone || results.first == true;
+      final denied = !_micPermission && micOn && !deafened && !serverMuted;
+      if (!_micPermission) micOn = false;
       since = DateTime.now();
       _checkAlone();
       Sounds.instance.joined();
@@ -4212,6 +4312,7 @@ class VoiceController extends ChangeNotifier {
       final participant = room.localParticipant;
       if (participant != null && initial != null && onJoined != null) _initialState[participant] = initial;
       onJoined?.call(roomId, initial);
+      if (denied) onMicError?.call('You joined muted. Allow microphone access in your phone’s settings to talk.');
       if (kIsWeb) {
         silenceVideoPlayers();
         await room.startAudio();
@@ -4247,7 +4348,9 @@ class VoiceController extends ChangeNotifier {
       await _applyMic();
       if (_room != room || attempt != _joins) return;
       timing.mark('microphone setup finished');
-      await _keepAliveInBackground(true);
+      if (isAndroid) {
+        await _androidSession.start(name: roomName, gameAudio: gameAudioAtStart, microphone: _micPermission);
+      }
       if (_room != room || attempt != _joins) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
@@ -4259,10 +4362,8 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       if (attempt == _joins && this.roomId == roomId) {
         timing.mark('join failed');
-        error = e is ApiException ? e.message : 'Couldn’t join voice: $e';
-        final room = _room;
+        error = joinProblem(e);
         _room = null;
-        await room?.disconnect();
         _cleanUp();
       }
       // A room that never got connected isn't anyone's: it's closed here.
@@ -4324,7 +4425,7 @@ class VoiceController extends ChangeNotifier {
       final local = room.localParticipant;
       if (local != null) await _stopCamera(local);
       try {
-        await room.disconnect();
+        await room.disconnect().timeout(const Duration(seconds: 5));
       } catch (_) {}
       // LiveKit delivers the final disconnect event asynchronously. Let
       // its own listeners finish before disposing their ChangeNotifier.
@@ -4402,7 +4503,7 @@ class VoiceController extends ChangeNotifier {
     since = null;
     dmCall = false;
     reconnecting = false;
-    unawaited(_keepAliveInBackground(false));
+    if (isAndroid) unawaited(_androidSession.stop());
     if (isAndroid) unawaited(_stopScreenService());
     _watchSharedWindow(null);
     if (_screenSoundOn) {
@@ -4970,70 +5071,25 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  // Android stops apps that use the microphone in the background unless they show a notification. This keeps the
-  // call going while you're in a game. (iPhone keeps it going through the "audio" background mode instead.)
-  static const _androidVoice = MethodChannel('destinova/voice');
-
-  /// Android: whether the voice room is a call Android knows about (with game audio mode off; VoiceCall.kt). Android
-  /// keeps a call going even when the app's background use is restricted.
-  bool phoneCall = false;
-  bool _callEndedHooked = false;
-
-  Future<void> _keepAliveInBackground(bool on) async {
-    if (!isAndroid) return;
-    final activeRoom = _room;
-    // Back on the first screen then sends the app to the background instead of closing it (MainActivity.kt).
-    unawaited(_androidVoice.invokeMethod('inVoice', on).catchError((Object e) => debugPrint('Back button: $e')));
-    if (!_callEndedHooked) {
-      _callEndedHooked = true;
-      // The call ended from outside the app (a headset's button, a car, Android's call screen): you leave voice.
-      _androidVoice.setMethodCallHandler((call) async {
-        if (call.method == 'callEnded' && phoneCall) {
-          phoneCall = false;
-          await leave();
-        }
-      });
-    }
-    if (on && !gameAudioAtStart) {
-      try {
-        phoneCall = await _androidVoice.invokeMethod<bool>('startCall', {'name': roomName}) ?? false;
-      } catch (e) {
-        debugPrint('Voice call: $e');
-      }
-    } else if (!on && phoneCall) {
-      phoneCall = false;
-      unawaited(_androidVoice.invokeMethod('endCall').catchError((Object e) => debugPrint('Voice call: $e')));
-    }
+  /// Joining muted only needs permission when the user decides to unmute.
+  static Future<bool> _phoneMicrophonePermission({required bool request}) async {
     try {
-      if (!on) {
-        await FlutterForegroundTask.stopService();
-        return;
-      }
-      await FlutterForegroundTask.requestNotificationPermission();
-      if (_room == null || _room != activeRoom) return;
-      FlutterForegroundTask.init(
-        androidNotificationOptions: AndroidNotificationOptions(
-          channelId: 'voice',
-          channelName: 'Voice chat',
-          channelDescription: 'Shown while you are in a voice room.',
-          onlyAlertOnce: true,
-        ),
-        iosNotificationOptions: const IOSNotificationOptions(showNotification: false),
-        foregroundTaskOptions: ForegroundTaskOptions(
-          eventAction: ForegroundTaskEventAction.nothing(),
-          allowWakeLock: true,
-          allowWifiLock: true,
-        ),
-      );
-      await FlutterForegroundTask.startService(
-        serviceTypes: [ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback],
-        notificationTitle: 'In voice${roomName == null ? '' : ': $roomName'}',
-        notificationText: 'Tap to open',
-      );
+      final status = await (request ? Permission.microphone.request() : Permission.microphone.status);
+      return status.isGranted;
     } catch (e) {
-      debugPrint('Background service: $e');
+      debugPrint('Microphone permission: $e');
+      return false;
     }
   }
+
+  late final _androidSession = AndroidVoiceSession(onEnd: () => leave());
+
+  void resumeBackgroundVoice() {
+    if (isAndroid && connected) unawaited(_androidSession.resume());
+  }
+
+  /// Whether Android is treating the room as a phone call (with game audio off).
+  bool get phoneCall => isAndroid && _androidSession.phoneCall;
 }
 
 

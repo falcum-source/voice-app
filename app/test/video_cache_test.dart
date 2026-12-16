@@ -1,10 +1,13 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart' show DeviceFileSource;
 import 'package:destinova/video_poster_io.dart';
 import 'package:destinova/video_source_io.dart';
+import 'package:destinova/voice_files_io.dart';
 import 'package:image/image.dart' as img;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +64,37 @@ void main() {
       for (final player in [...players, local]) {
         await player!.dispose();
       }
+
+      // Sign out while an encrypted video is being prepared. No stale
+      // result may replace a same-id video for the next person.
+      final started = Completer<void>();
+      final waiting = Completer<Uint8List>();
+      final old = videoController('inflight', () {
+        started.complete();
+        return waiting.future;
+      });
+      await started.future;
+      final recording = File(await recordingPath());
+      await recording.writeAsBytes(bytes);
+      final voice = await voiceSource('note', bytes);
+      final original = File('${file.parent.path}/local-notes.txt');
+      await original.writeAsString('not a video');
+      final clearing = Future.wait([clearPlaybackVoice(), clearPlaybackVideos()]);
+      final newBytes = Uint8List(48)..last = 7;
+      final next = keepVideo('inflight', newBytes);
+      await clearing;
+      waiting.complete(bytes);
+      expect(await old, isNull);
+      await next;
+      expect(await file.exists(), isFalse);
+      expect(await hasKeptVideo('sent'), isFalse);
+      expect(await recording.exists(), isTrue);
+      expect(await original.exists(), isTrue);
+      expect(await File((voice as DeviceFileSource).path).exists(), isFalse);
+      final after = await videoController('inflight', load);
+      expect(await File.fromUri(Uri.parse(after!.dataSource)).readAsBytes(), newBytes);
+      await after.dispose();
+      await clearPlaybackVideos();
     },
   );
 }

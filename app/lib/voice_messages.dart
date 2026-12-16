@@ -83,13 +83,17 @@ class VoicePositionUpdater extends PositionUpdater {
 
 /// Plays voice messages, one at a time (starting another stops the one playing), as messaging apps do.
 class VoicePlayer extends ChangeNotifier {
-  VoicePlayer._();
+  VoicePlayer._() : _source = voiceSource;
+  @visibleForTesting
+  VoicePlayer.forTesting(AudioPlayer player, this._source) : _player = player;
   static final instance = VoicePlayer._();
+  final Future<Source> Function(String, Uint8List) _source;
 
   AudioPlayer? _player;
   int _bars = defaultVoiceBars;
   Duration _estimated = Duration.zero;
   final _subscriptions = <StreamSubscription<Object?>>[];
+  int _request = 0;
 
   // Voice messages heard or sent lately, so playing one again doesn't download it again.
   final _kept = <String, Uint8List>{};
@@ -134,11 +138,13 @@ class VoicePlayer extends ChangeNotifier {
     player.positionUpdater = updater;
     _subscriptions.addAll([
       player.onPositionChanged.listen((at) {
+        if (current == null || loading) return;
         position = at;
         updater.schedule(at, length ?? _estimated, _bars);
         notifyListeners();
       }),
       player.onDurationChanged.listen((value) {
+        if (current == null) return;
         if (value > Duration.zero) {
           length = value;
           updater.schedule(position, value, _bars);
@@ -146,6 +152,7 @@ class VoicePlayer extends ChangeNotifier {
         notifyListeners();
       }),
       player.onPlayerComplete.listen((_) {
+        if (current == null || loading) return;
         playing = false;
         position = Duration.zero;
         notifyListeners();
@@ -157,19 +164,24 @@ class VoicePlayer extends ChangeNotifier {
   /// Plays [voice], or pauses it (and plays it on) when it's the one playing.
   Future<void> toggle(Api api, ChatVoice voice) async {
     final player = _ready();
+    final request = ++_request;
+    final session = api.token;
+    bool stale() => request != _request || api.token != session;
     if (current == voice.id && !loading) {
       if (playing) {
         await player.pause();
+        if (stale()) return;
         playing = false;
       } else {
         await Sounds.instance.iphoneAudio(duck: true); // your music goes quieter, not off
+        if (stale()) return;
         await player.resume();
+        if (stale()) return;
         playing = true;
       }
       notifyListeners();
       return;
     }
-    await player.stop();
     current = voice.id;
     _bars = voice.wave.isEmpty ? defaultVoiceBars : voice.wave.length;
     _estimated = voice.duration;
@@ -179,26 +191,35 @@ class VoicePlayer extends ChangeNotifier {
     length = null;
     notifyListeners();
     try {
+      await player.stop();
+      if (stale()) return;
       final bytes = _kept[voice.id] ?? await api.attachment(voice.id, chatId: voice.chatId, enc: voice.enc);
-      if (current != voice.id) return; // another was started meanwhile
+      if (stale()) return;
       if (bytes == null) throw ApiException(404, 'That voice message is gone.');
       keep(voice.id, bytes);
+      final source = await _source(voice.id, bytes);
+      if (stale()) return;
       await Sounds.instance.iphoneAudio(duck: true); // your music goes quieter, not off
-      await player.play(await voiceSource(voice.id, bytes));
-      playing = true;
+      if (stale()) return;
+      await player.play(source);
+      if (!stale()) playing = true;
     } catch (e) {
-      if (current == voice.id) current = null;
+      if (stale()) return;
+      current = null;
       rethrow;
     } finally {
-      loading = false;
-      notifyListeners();
+      if (request == _request) {
+        if (session != api.token) current = null;
+        loading = false;
+        notifyListeners();
+      }
     }
   }
 
   /// Jumps to [fraction] (0 to 1) of the voice message playing.
   Future<void> seek(ChatVoice voice, double fraction) async {
     final player = _player;
-    if (player == null || current != voice.id) return;
+    if (player == null || loading || current != voice.id || !fraction.isFinite) return;
     final whole = length ?? voice.duration;
     await player.seek(whole * fraction.clamp(0, 1));
   }
@@ -206,8 +227,11 @@ class VoicePlayer extends ChangeNotifier {
   /// Stops whatever is playing (e.g. when you start recording one yourself).
   Future<void> stop() async {
     if (current == null) return;
+    _request++;
     current = null;
     playing = false;
+    loading = false;
+    length = null;
     position = Duration.zero;
     notifyListeners();
     await _player?.stop();
@@ -217,10 +241,16 @@ class VoicePlayer extends ChangeNotifier {
 /// Records a voice message: start, then stop (to send it) or cancel. Up to [maxVoiceLength]; it stops itself there
 /// and calls [onLimit].
 class VoiceRecorder extends ChangeNotifier {
-  VoiceRecorder({this.onLimit});
+  VoiceRecorder({this.onLimit}) : _path = recordingPath;
+  @visibleForTesting
+  VoiceRecorder.forTesting(AudioRecorder recorder, this._path) : _recorder = recorder, onLimit = null;
+  final Future<String> Function({bool wav}) _path;
   final VoidCallback? onLimit;
 
   AudioRecorder? _recorder;
+  Future<bool>? _starting;
+  int _attempt = 0;
+  bool _disposed = false;
   StreamSubscription<Amplitude>? _levels;
   Timer? _ticker;
   DateTime? _started;
@@ -236,18 +266,26 @@ class VoiceRecorder extends ChangeNotifier {
   List<double> get recent => _loudness.length <= 40 ? [..._loudness] : _loudness.sublist(_loudness.length - 40);
 
   /// Starts recording; false when the microphone can't be used (no permission, or none there).
-  Future<bool> start() async {
-    if (recording) return true;
+  Future<bool> start() {
+    if (_disposed) return Future.value(false);
+    if (recording) return Future.value(true);
+    return _starting ??= _start(++_attempt).whenComplete(() => _starting = null);
+  }
+
+  Future<bool> _start(int attempt) async {
     final recorder = _recorder ??= AudioRecorder();
     try {
-      if (!await recorder.hasPermission()) return false;
+      if (!await recorder.hasPermission() || attempt != _attempt) return false;
       // AAC in an M4A file where it can be made (the apps; every player plays it). The website records WAV: browsers
       // make WebM or MP4 of their own choosing, which not every app's player can play. 16 kHz mono speech keeps
       // 15 minutes of WAV under 30 MB.
       final aacHere = !kIsWeb && await recorder.isEncoderSupported(AudioEncoder.aacLc);
+      if (attempt != _attempt) return false;
       _encoder = aacHere ? AudioEncoder.aacLc : AudioEncoder.wav;
       final aac = _encoder == AudioEncoder.aacLc;
       await VoicePlayer.instance.stop();
+      final path = await _path(wav: !aac);
+      if (attempt != _attempt) return false;
       await recorder.start(
         RecordConfig(
           encoder: _encoder,
@@ -264,8 +302,13 @@ class VoiceRecorder extends ChangeNotifier {
           audioInterruption: AudioInterruptionMode.none,
           androidConfig: const AndroidRecordConfig(manageBluetooth: false),
         ),
-        path: aac ? await recordingPath() : '',
+        path: path,
       );
+      // Releasing the mic or closing the chat while the device is starting must not leave it recording.
+      if (attempt != _attempt) {
+        await _discard(recorder);
+        return false;
+      }
     } catch (e) {
       debugPrint('Recording unavailable: $e');
       return false;
@@ -275,7 +318,7 @@ class VoiceRecorder extends ChangeNotifier {
     _levels = recorder.onAmplitudeChanged(const Duration(milliseconds: 100)).listen((level) {
       // dBFS: about -50 is quiet room noise, 0 the loudest there is.
       _loudness.add(((level.current + 50) / 50).clamp(0.0, 1.0));
-    });
+    }, onError: (Object _) {}); // Devices without metering can still record.
     _ticker = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (elapsed >= maxVoiceLength) {
         onLimit?.call();
@@ -292,15 +335,22 @@ class VoiceRecorder extends ChangeNotifier {
     if (recorder == null || !recording) return null;
     final length = elapsed > maxVoiceLength ? maxVoiceLength : elapsed;
     final waveform = bars(_loudness);
-    _finish();
-    final path = await recorder.stop();
-    if (length < const Duration(milliseconds: 700)) {
-      await dropRecording(path);
-      return null;
-    }
-    final bytes = await readRecording(path);
-    if (bytes == null || bytes.isEmpty) return null;
     final aac = _encoder == AudioEncoder.aacLc;
+    _finish();
+    Uint8List? bytes;
+    try {
+      final path = await recorder.stop();
+      if (length < const Duration(milliseconds: 700) || _disposed) {
+        await dropRecording(path);
+        return null;
+      }
+      bytes = await readRecording(path);
+    } catch (e) {
+      debugPrint('Recording failed: $e');
+    }
+    if (bytes == null || bytes.isEmpty) {
+      throw ApiException(0, 'Couldn’t save the voice message. Check your microphone and try recording again.');
+    }
     return OutgoingFile(
       bytes,
       aac ? 'voice-message.m4a' : 'voice-message.wav',
@@ -313,9 +363,14 @@ class VoiceRecorder extends ChangeNotifier {
 
   /// Stops without keeping anything.
   Future<void> cancel() async {
+    _attempt++;
     final recorder = _recorder;
     if (recorder == null || !recording) return;
     _finish();
+    await _discard(recorder);
+  }
+
+  static Future<void> _discard(AudioRecorder recorder) async {
     try {
       await dropRecording(await recorder.stop());
     } catch (_) {}
@@ -331,11 +386,22 @@ class VoiceRecorder extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _attempt++;
     _ticker?.cancel();
     unawaited(_levels?.cancel());
     final recorder = _recorder;
-    if (recorder != null) unawaited(recorder.dispose().catchError((Object _) {}));
+    if (recorder != null) unawaited(_release(recorder));
     super.dispose();
+  }
+
+  Future<void> _release(AudioRecorder recorder) async {
+    await _starting;
+    if (recording) {
+      _started = null;
+      await _discard(recorder);
+    }
+    await recorder.dispose().catchError((Object _) {});
   }
 }
 

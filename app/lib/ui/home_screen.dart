@@ -64,27 +64,22 @@ class _HomeScreenState extends State<HomeScreen> {
     _swipe.start();
     unawaited(SearchShortcut.load());
     unawaited(SearchResults.load());
-    // A new account: the welcome tour and community guidelines, once Destinova has opened.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && AppScope.of(context).tutorialPending) unawaited(showTutorial(context));
+    // Wait for the welcome tour before presenting an invite over it. IncomingLinks keeps
+    // the most recent link while the app starts or the person finishes signing in.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final state = AppScope.of(context);
+      if (state.tutorialPending) await showTutorial(context);
+      if (!mounted || !state.signedIn) return;
+      if (!kIsWeb) {
+        IncomingLinks.instance.listen(_openIncoming);
+        return;
+      }
+      final link = startLink();
+      if (link == null) return;
+      replaceWebAddress('/app');
+      await openAppLink(context, state, link);
     });
-    // The website opened with an invite or friend link (…/invite/CODE, …/add/CODE): ask about it once signed in,
-    // and put the address back to the plain site so a reload doesn't ask again.
-    if (kIsWeb) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final state = AppScope.of(context);
-        final link = startLink();
-        if (link == null) return;
-        replaceWebAddress('/app');
-        unawaited(openAppLink(context, state, link));
-      });
-    } else {
-      // An invite or friend link that opened the app (Android, iPhone, Windows), now or while it was signed out.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) IncomingLinks.instance.listen(_openIncoming);
-      });
-    }
   }
 
   /// A tapped notification (a push on the iPhone): on a phone its DM opens as its own page, from the main screen, as
@@ -113,9 +108,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   AppState? _state;
 
+  void _micError(String message) {
+    if (mounted) showError(context, message);
+  }
+
   @override
   void dispose() {
     if (_state?.showFromNotification == _openFromNotification) _state?.showFromNotification = null;
+    if (_state?.voice.onMicError == _micError) _state?.voice.onMicError = null;
     HardwareKeyboard.instance.removeHandler(_find);
     _swipe.stop();
     IncomingLinks.instance.stopListening(_openIncoming);
@@ -156,6 +156,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final state = _state = AppScope.of(context);
     state.showFromNotification = _openFromNotification;
+    state.voice.onMicError = _micError;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
       listenable: Listenable.merge([state, state.voice]),
@@ -170,7 +171,25 @@ class _HomeScreenState extends State<HomeScreen> {
         final kept = _layout;
         if (kept != null && _layoutWide == wide && !TickerMode.valuesOf(context).enabled) return kept;
         _layoutWide = wide;
-        return _layout = wide ? _WideLayout(state) : _PhoneLayout(state);
+        return _layout = Column(
+          children: [
+            if (state.reconnecting)
+              Material(
+                color: cardColor,
+                child: SafeArea(
+                  bottom: false,
+                  minimum: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      const Expanded(child: Text('Connection lost. Trying again…')),
+                      TextButton(onPressed: state.retryConnection, child: const Text('Retry')),
+                    ],
+                  ),
+                ),
+              ),
+            Expanded(child: wide ? _WideLayout(state) : _PhoneLayout(state)),
+          ],
+        );
       },
     );
   }
@@ -233,6 +252,7 @@ bool membersOverChat(double width, AppState state) =>
 
 Widget _sidebar(BuildContext context, AppState state, {required bool phone}) {
   final group = state.group;
+  final home = state.showFriends || (!phone && group == null && !state.starting);
   final Widget channels;
   if (group == null) {
     channels = state.starting ? LoadingChannels(layout: state.savedSidebar) : (phone ? const NoGroupView() : const SizedBox());
@@ -240,10 +260,10 @@ Widget _sidebar(BuildContext context, AppState state, {required bool phone}) {
     channels = RoomsPanel(state, group, onMembers: phone ? () => openMembersPage(context, state) : null);
   }
   return MotionIn(
-    change: state.showFriends ? 'home' : (group?.id, state.starting),
+    change: home ? 'home' : (group?.id, state.starting),
     onMount: false,
     fade: !Appearance.instance.glassy,
-    child: state.showFriends ? HomeSidebar(state) : (phone ? channels : _belowStatusBar(channels)),
+    child: home ? HomeSidebar(state) : (phone ? channels : _belowStatusBar(channels)),
   );
 }
 
@@ -550,16 +570,14 @@ class GroupRail extends StatelessWidget {
             anchor: rail.isEmpty ? '' : _entryKey(rail.last),
             after: true,
             child: Center(
-              child: Tooltip(
-                message: 'Create or join a server',
-                child: SnowLedge(
-                  radius: 24,
-                  child: IconButton.filledTonal(
-                    iconSize: 26,
-                    style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
-                    onPressed: () => showAddGroup(context, state),
-                    icon: Icon(Icons.add, color: accent),
-                  ),
+              child: SnowLedge(
+                radius: 24,
+                child: IconButton.filledTonal(
+                  tooltip: 'Create or join a server',
+                  iconSize: 26,
+                  style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
+                  onPressed: () => showAddGroup(context, state),
+                  icon: Icon(Icons.add, color: accent),
                 ),
               ),
             ),
@@ -3760,10 +3778,13 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
       if (code != null) {
         // A pasted link asks first ("Join …?"); a code on its own joins straight away.
         final link = appLinkOf(code, state.api);
-        if (link != null && context.mounted) {
-          await openAppLink(context, state, link);
+        if (!context.mounted) return;
+        if (link?.invite == true) {
+          await openAppLink(context, state, link!);
+        } else if (RegExp(r'^[A-Za-z0-9 -]+$').hasMatch(code)) {
+          await joinFromInvite(context, state, code);
         } else {
-          await state.joinGroup(code);
+          showError(context, 'Enter a server invite link or code.');
         }
       }
     } else if (choice == 'discord') {
@@ -3781,16 +3802,17 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   }
 }
 
-/// "Add a server": two big choices, joining one with an invite code or making your own.
+/// Join a server with an invite, create one or import a template.
 class _AddServerDialog extends StatelessWidget {
   const _AddServerDialog();
 
   @override
   Widget build(BuildContext context) => Dialog(
+    insetPadding: const EdgeInsets.all(16),
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 440),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 20, 16, 24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 8, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3810,7 +3832,7 @@ class _AddServerDialog extends StatelessWidget {
             const Padding(
               padding: EdgeInsets.only(right: 8, bottom: 20),
               child: Text(
-                'A server is where you and your friends hang out: text channels to chat and voice rooms to talk.',
+                'Use text channels to chat and voice rooms to talk with friends.',
                 style: TextStyle(color: mutedText, height: 1.35),
               ),
             ),
@@ -3828,14 +3850,14 @@ class _AddServerDialog extends StatelessWidget {
                   _AddServerChoice(
                     icon: Icons.link_rounded,
                     title: 'Join a server',
-                    text: 'Got an invite link from a friend? Paste it here.',
+                    text: 'Use an invite link or code.',
                     onTap: () => Navigator.pop(context, 'join'),
                   ),
                   const SizedBox(height: 10),
                   _AddServerChoice(
                     icon: Icons.download_rounded,
                     title: 'Import from Discord',
-                    text: 'Copy a Discord server\u2019s channels, voice rooms and roles into a new server.',
+                    text: 'Copy channels and roles from a server template.',
                     onTap: () => Navigator.pop(context, 'discord'),
                   ),
                 ],
@@ -4183,29 +4205,43 @@ class NoGroupView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final hasServers = state.groups.isNotEmpty;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 390),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.groups_2_outlined, size: 64, color: mutedText),
             const SizedBox(height: 16),
-            Text('No servers yet', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            const Text(
-              'Create a server for your squad, or join one with an invite code.',
+            Text(
+              state.reconnecting ? 'Waiting for a connection' : hasServers ? 'Choose a server' : 'No servers yet',
+              style: Theme.of(context).textTheme.titleLarge,
               textAlign: TextAlign.center,
-              style: TextStyle(color: mutedText),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              state.reconnecting
+                  ? 'Your servers will appear when you’re back online.'
+                  : hasServers
+                  ? 'Pick a server from the list to see its channels and voice rooms.'
+                  : 'Create a server for your friends, or join one with an invite link or code.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: mutedText, height: 1.4),
             ),
             const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () => showAddGroup(context, state),
-              icon: const Icon(Icons.add),
-              label: const Text('Create or join a server'),
-            ),
+            if (!state.reconnecting)
+              FilledButton.icon(
+                onPressed: () => showAddGroup(context, state),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 44), padding: const EdgeInsets.all(12)),
+                icon: const Icon(Icons.add),
+                label: const Text('Create or join a server', textAlign: TextAlign.center),
+              ),
           ],
         ),
+      ),
       ),
     );
   }

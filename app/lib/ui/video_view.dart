@@ -141,9 +141,10 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   void _downloadAhead() {
     final sent = widget.sent, api = widget.api;
     if (sent == null || sent.enc == null) return;
+    final session = api.token;
     Timer(const Duration(milliseconds: 800), () async {
-      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && player == null;
-      if (!same() || (isPhone && MemoryTrim.constrained) || await hasKeptVideo(sent.id)) return;
+      bool same() => mounted && widget.sent?.id == sent.id && widget.api == api && api.token == session && player == null;
+      if (!same() || (isPhone && MemoryTrim.constrained) || await hasKeptVideo(sent.id) || !same()) return;
       final bytes = await api.videoBytes(sent.id);
       if (bytes == null || bytes > _aheadBytes || !same()) return;
       prefetchVideo(sent.id, () => api.picture(sent));

@@ -37,6 +37,15 @@ const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000
 const putBanner = (groupId, token, body = png) => fetch(`${base}/api/groups/${groupId}/banner`,
   { method: 'PUT', body, headers: { 'content-type': 'image/png', authorization: 'Bearer ' + token } });
 
+test('an invite title displays dollar signs literally and escapes HTML in server names', async () => {
+  const owner = await signup('dollarowner');
+  const name = '$1 & $& "Friends"';
+  const { group } = (await api('POST', '/api/groups', { token: owner.token, body: { name } })).body;
+  const page = await (await fetch(`${base}/invite/${group.inviteCode}`)).text();
+  assert.ok(page.includes('og:title" content="You’re invited to $1 &amp; $&amp; &quot;Friends&quot;"'));
+  assert.equal(page.match(/og:title/g).length, 1);
+});
+
 test('servers can have a banner, shown on invites too', async () => {
   const owner = await signup('bannerowner');
   const member = await signup('bannermember');

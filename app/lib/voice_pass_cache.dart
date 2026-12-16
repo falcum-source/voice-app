@@ -20,6 +20,11 @@ class VoicePassCache {
     }
   }
 
+  void clear() {
+    _entries.clear();
+    _session = null;
+  }
+
   void drop(String id) => _entries.remove(id);
 
   Future<VoicePass?> warm(Api api, Iterable<String> rooms) async {

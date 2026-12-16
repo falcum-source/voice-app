@@ -41,7 +41,9 @@ test('public pages and the web app have separate routes', async () => {
   assert.equal(await (await fetch(base + '/')).text(), '<html>front page</html>');
   assert.equal(await (await fetch(base + '/features')).text(), '<html>features</html>');
   assert.equal(await (await fetch(base + '/download')).text(), '<html>downloads</html>');
-  assert.equal(await (await fetch(base + '/app')).text(), '<html>site</html>');
+  const app = await fetch(base + '/app');
+  assert.equal(await app.text(), '<html>site</html>');
+  assert.equal(app.headers.get('cache-control'), 'no-cache');
 });
 
 test('files squeezed ahead of time are sent squeezed to browsers that can open them', async () => {
@@ -53,6 +55,7 @@ test('files squeezed ahead of time are sent squeezed to browsers that can open t
   assert.equal(await squeezed.text(), 'console.log(1)'); // fetch opens it
   const plain = await fetch(base + '/main.dart.js', { headers: { 'accept-encoding': 'gzip' } });
   assert.equal(plain.headers.get('content-encoding'), null);
+  assert.match(plain.headers.get('vary'), /Accept-Encoding/i);
   assert.equal(await plain.text(), 'console.log(1)');
   // A file without a squeezed copy is sent as it is.
   const other = await fetch(base + '/noise.js', { headers: { 'accept-encoding': 'br' } });
@@ -60,4 +63,12 @@ test('files squeezed ahead of time are sent squeezed to browsers that can open t
   assert.equal(await other.text(), 'console.log(2)');
   // Nothing outside the site.
   assert.equal(await (await fetch(base + '/..%2F..%2Fetc%2Fpasswd.js', { headers: { 'accept-encoding': 'br' } })).text(), '<html>site</html>');
+});
+
+test('precompressed files respect the browser’s encoding preferences', async () => {
+  for (const [encoding, expected] of [['br;q=0, gzip', null], ['br;q=0, *;q=1', null], ['BR', 'br']]) {
+    const response = await fetch(base + '/main.dart.js', { headers: { 'accept-encoding': encoding } });
+    assert.equal(response.headers.get('content-encoding'), expected, encoding);
+    assert.equal(await response.text(), 'console.log(1)');
+  }
 });

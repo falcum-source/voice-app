@@ -1,11 +1,20 @@
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart';
+import 'package:destinova/live.dart';
 import 'package:destinova/message_outbox.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _Watch extends LiveWatch {
+  _Watch(super.api);
+  late Future<String?> Function() refresh;
+  @override
+  void follow(String key, Future<String?> Function() refresh) => this.refresh = refresh;
+}
 
 void main() {
   const host = 'https://test.invalid';
@@ -18,6 +27,52 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
   });
+
+  for (final outcome in ['connection restored', 'sign out', 'older server', 'refused']) {
+    testWidgets('early send retries with the original id after a lost response · $outcome', (tester) async {
+      final requests = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'GET') {
+          return http.Response(jsonEncode({
+            'channel': {'kind': 'server', 'name': 'room'},
+            'messages': [],
+            'mark': 'first',
+            'retrySafe': outcome != 'older server',
+          }), 200);
+        }
+        requests.add(req.body);
+        if (outcome == 'refused') return http.Response('{"error":"Not allowed"}', 403);
+        if (requests.length < 3) throw http.ClientException('disconnected');
+        return http.Response(jsonEncode({
+          'message': {
+            'id': 'saved', 'userId': 'u', 'username': 'me', 'mine': true,
+            'text': 'one message', 'at': 1, 'seq': 1, 'sendTag': jsonDecode(req.body)['sendTag'],
+          },
+        }), 200);
+      });
+      await http.runWithClient(() async {
+        final api = Api(host, token: session, prefs: prefs);
+        final watch = _Watch(api);
+        final chat = ChannelChat(api, 'one', channelName: 'room', myId: 'u', myName: 'me', live: watch);
+        addTearDown(chat.dispose);
+        await watch.refresh();
+        await chat.send('one message');
+        expect(requests, hasLength(1));
+        if (outcome == 'sign out') api.token = null;
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(const Duration(seconds: 6));
+        expect(chat.messages, hasLength(1));
+        if (outcome == 'connection restored') {
+          expect(requests, hasLength(3));
+          expect(requests.toSet(), hasLength(1));
+          expect(chat.messages.single.id, 'saved');
+          expect(chat.messages.single.failed, isFalse);
+        } else {
+          expect(requests, hasLength(1));
+        }
+      }, () => client);
+    });
+  }
 
   test(
     'lost response replays once after restart with identical request and tag',

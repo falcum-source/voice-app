@@ -356,18 +356,28 @@ class MicButton extends StatefulWidget {
 
 class _MicButtonState extends State<MicButton> {
   double slide = 0; // how far left a held mic has been slid (past 90 it cancels)
-  bool held = false; // still held: let go before the microphone was ready (say, Android asking first), it stops
+  int _gesture = 0;
+  bool _held = false;
+  bool _ready = false;
 
   Future<void> _hold() async {
-    held = true;
+    final gesture = ++_gesture;
+    _held = true;
+    _ready = false;
     slide = 0;
     await widget.onStart();
-    if (!held && mounted) widget.onCancel();
+    if (mounted && gesture == _gesture) _ready = true;
   }
 
-  void _letGo() {
-    held = false;
-    slide > 90 ? widget.onCancel() : widget.onSend();
+  void _letGo({bool cancelled = false}) {
+    // A tap, or a release while permission is still pending, must not send a clip.
+    if (!_held) return;
+    _held = false;
+    if (cancelled || slide > 90 || !_ready) {
+      widget.onCancel();
+    } else {
+      widget.onSend();
+    }
   }
 
   @override
@@ -393,10 +403,7 @@ class _MicButtonState extends State<MicButton> {
       onLongPressStart: (_) => unawaited(_hold()),
       onLongPressMoveUpdate: (d) => slide = -d.offsetFromOrigin.dx,
       onLongPressEnd: (_) => _letGo(),
-      onLongPressCancel: () {
-        held = false;
-        widget.onCancel();
-      },
+      onLongPressCancel: () => _letGo(cancelled: true),
       child: button,
     );
   }

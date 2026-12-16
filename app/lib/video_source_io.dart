@@ -6,6 +6,19 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'api.dart' show videoTypeOf;
+import 'playback_files.dart';
+
+final _cache = PlaybackFiles(_folder, RegExp(r'^[A-Za-z0-9_-]+\.(mp4|mov|webm)(\.part)?$'));
+final _clients = <HttpClient>{};
+
+Future<void> clearPlaybackVideos() {
+  _pending.clear();
+  _ahead.clear();
+  for (final client in _clients) {
+    client.close(force: true);
+  }
+  return _cache.clear();
+}
 
 const _extensions = ['mp4', 'mov', 'webm'];
 
@@ -16,6 +29,7 @@ Future<Directory>? _made;
 Future<Directory> _folder() => _made ??= () async {
   try {
     final folder = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}destinova-videos');
+    if (await FileSystemEntity.isLink(folder.path)) throw const FileSystemException('Invalid playback directory');
     await folder.create(recursive: true);
     await _trim(folder).catchError((Object _) {});
     return folder;
@@ -27,8 +41,8 @@ Future<Directory> _folder() => _made ??= () async {
 
 Future<void> _trim(Directory folder) async {
   final files = <(File, FileStat)>[];
-  await for (final entry in folder.list()) {
-    if (entry is File) files.add((entry, await entry.stat()));
+  await for (final entry in folder.list(followLinks: false)) {
+    if (entry is File && _cache.generated.hasMatch(entry.uri.pathSegments.last)) files.add((entry, await entry.stat()));
   }
   files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified)); // newest first
   var kept = 0;
@@ -72,19 +86,20 @@ Future<File?> _cached(String id) async {
 }
 
 Future<File?> _obtain(String id, Future<Uint8List?> Function() load) => _pending[id] ??= () async {
+  final session = _cache.session;
   try {
-    final file = await _cached(id);
-    if (file != null) return file;
+    final file = await _cache.access(session, () => _cached(id));
+    if (file != null || session != _cache.session) return file;
     final bytes = await load();
-    return bytes == null ? null : await _write(id, bytes);
+    return bytes == null ? null : await _cache.access(session, () => _write(id, bytes));
   } finally {
-    _pending.remove(id);
+    if (session == _cache.session) _pending.remove(id);
   }
 }();
 
 Future<bool> hasKeptVideo(String id) async {
   try {
-    return await (_pending[id] ?? _cached(id)) != null;
+    return await (_pending[id] ?? _cache.access(_cache.session, () => _cached(id))) != null;
   } catch (_) {
     return false;
   }
@@ -100,11 +115,13 @@ Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Fun
 /// and played from the file: written as it comes in, not held in memory; [progress] hears how far it is (0 to 1, null
 /// when the size isn't known). Kept like the others, so playing it again starts at once. Null when it couldn't be.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async {
+  final session = _cache.session;
   final file = await (_pending[id] ??= () async {
     try {
-      return await _cached(id) ?? await _download(id, link, progress);
+      final cached = await _cache.access(session, () => _cached(id));
+      return cached ?? await _cache.access(session, () => _download(id, link, progress));
     } finally {
-      _pending.remove(id);
+      if (session == _cache.session) _pending.remove(id);
     }
   }());
   return file == null ? null : VideoPlayerController.file(file);
@@ -115,6 +132,7 @@ bool get downloadsBeforePlaying => Platform.isWindows;
 
 Future<File?> _download(String id, String link, void Function(double?)? progress) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  _clients.add(client);
   File? partial;
   try {
     final response = await (await client.getUrl(Uri.parse(link))).close().timeout(const Duration(seconds: 30));
@@ -148,6 +166,7 @@ Future<File?> _download(String id, String link, void Function(double?)? progress
     await partial?.delete().catchError((Object _) => partial!);
     return null;
   } finally {
+    _clients.remove(client);
     client.close(force: true);
   }
 }

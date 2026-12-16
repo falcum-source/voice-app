@@ -31,6 +31,8 @@ class Push {
   String? _token;
   bool _wanted = false;
   String? _sentFor; // the sign-in the token was last given with
+  Future<void> _changes = Future.value();
+  int _launch = 0;
 
   /// Signed in (or notifications turned on): asks iOS for the token (and to allow notifications, the first time),
   /// then gives it to the server. [on] false takes it back.
@@ -40,11 +42,18 @@ class Push {
     if (!on) {
       _active = false;
       final token = _token;
+      final session = api.token;
       _sentFor = null;
-      if (token != null && api.token != null) {
-        try {
-          await api.removePushToken(token);
-        } catch (_) {}
+      if (token != null && session != null) {
+        // A save already in flight must finish before the removal reaches the server.
+        await (_changes = _changes.then((_) async {
+          if (api.token != session) return;
+          try {
+            await api.removePushToken(token);
+          } catch (e) {
+            debugPrint('Push token not removed: $e');
+          }
+        }));
       }
       return;
     }
@@ -61,27 +70,38 @@ class Push {
 
   /// Signed out: the server stops sending to the old sign-in by itself.
   void signedOut() {
+    _launch++;
+    _wanted = false;
     _active = false;
     _ready = false;
     _sentFor = null;
+    _pending = null;
+    _read.clear();
+    if (available) unawaited(_channel.invokeMethod<void>('signedOut').catchError((Object _) {}));
   }
 
   Future<void> _send() async {
     final token = _token;
     final session = api.token;
     if (!_wanted || token == null || session == null || _sentFor == session) return;
-    try {
-      _active = await api.savePushToken(token, sandbox: kDebugMode);
-      _sentFor = session;
-    } catch (e) {
-      debugPrint('Push token not saved: $e');
-    }
+    await (_changes = _changes.then((_) async {
+      if (!_wanted || session != api.token || token != _token || _sentFor == session) return;
+      try {
+        final active = await api.savePushToken(token, sandbox: kDebugMode);
+        if (!_wanted || session != api.token || token != _token) return;
+        _active = active;
+        _sentFor = session;
+      } catch (e) {
+        debugPrint('Push token not saved: $e');
+      }
+    }));
   }
 
   // Taps wait until your chats have loaded (a push tapped while the app was closed), see [ready].
   bool _ready = false;
   String? _pending;
   void _open(String target) {
+    if (api.token == null) return;
     if (_ready) {
       onOpen?.call(target);
     } else {
@@ -91,15 +111,19 @@ class Push {
 
   /// Your servers and chats have loaded: a push tapped before now (or while the app was closed) opens its chat.
   Future<void> ready() async {
-    if (!available) return;
-    _ready = true;
+    final session = api.token;
+    if (!available || session == null || _ready) return;
+    final launch = ++_launch;
+    String? initial;
     try {
-      final target = await _channel.invokeMethod<String>('takeOpened');
-      if (target != null && target.isNotEmpty) _pending = target;
+      initial = await _channel.invokeMethod<String>('takeOpened');
     } catch (_) {}
-    final target = _pending;
+    if (launch != _launch || session != api.token) return;
+    _ready = true;
+    // A live tap may have arrived while iOS was handing over the launch notification.
+    final target = _pending ?? initial;
     _pending = null;
-    if (target != null) onOpen?.call(target);
+    if (target != null && target.isNotEmpty) onOpen?.call(target);
   }
 
   // Chats read since the last time their pushes were taken away (sent to iOS together, once per moment).

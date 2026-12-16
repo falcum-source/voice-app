@@ -15,6 +15,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart' show DartPbkdf2;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -56,6 +57,17 @@ class E2ee extends ChangeNotifier {
   SimpleKeyPair? _keyPair;
   String? _publicKey;
 
+  // A response or key derivation can finish after a sign-out, password reset or another unlock.
+  // Never publish that result (including to the iOS notification extension) into the next session.
+  int _epoch = 0;
+
+  int _beginKeys() {
+    _making.clear();
+    _checked.clear();
+    _lookedUp.clear();
+    return ++_epoch;
+  }
+
   /// Whether this device has your key (you can read and send encrypted messages).
   bool get unlocked => _keyPair != null;
 
@@ -81,7 +93,7 @@ class E2ee extends ChangeNotifier {
   /// After signing in with [password] (or opening the app signed in, without one): unlocks your key pair, making one
   /// first if your account has none.
   Future<void> start({String? password}) async {
-    final epoch = ++_epoch;
+    final epoch = _beginKeys();
     needsPassword = true;
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
     if (epoch != _epoch) return;
@@ -100,15 +112,15 @@ class E2ee extends ChangeNotifier {
     accountHasKey = stored != null || _keyPair != null;
     needsPassword = _keyPair == null;
     if (_keyPair != null) await loadChatKeys();
-    notifyListeners();
+    if (epoch == _epoch) notifyListeners();
   }
 
   /// Opens your stored key pair with [password]. False when the password isn't right.
   Future<bool> unlockWith(String password) async {
-    final epoch = ++_epoch;
+    final epoch = _beginKeys();
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
+    if (epoch != _epoch) return false;
     if (stored == null) {
-      if (epoch != _epoch) return false;
       await _makeKeyPair(password, epoch);
     } else if (!await _unlock(stored, password, epoch)) {
       return false;
@@ -117,9 +129,8 @@ class E2ee extends ChangeNotifier {
     needsPassword = false;
     accountHasKey = true;
     security.clear();
-    _checked.clear();
-    _lookedUp.clear();
     await loadChatKeys();
+    if (epoch != _epoch) return false;
     notifyListeners();
     return true;
   }
@@ -158,14 +169,22 @@ class E2ee extends ChangeNotifier {
     }
   }
 
-  static Future<SecretKey> _passwordKey(String password, List<int> salt, int iterations) => Pbkdf2(
-    macAlgorithm: Hmac.sha256(),
-    iterations: iterations,
-    bits: 256,
-  ).deriveKeyFromPassword(password: password, nonce: salt);
+  static Future<SecretKey> _passwordKey(String password, List<int> salt, int iterations) async {
+    if (!kIsWeb) {
+      final result = await compute(_derivePasswordKey, (password, salt, iterations));
+      return SecretKey(result);
+    }
+    return Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256)
+        .deriveKeyFromPassword(password: password, nonce: salt);
+  }
 
-  // Discard work that finishes after sign-out or another sign-in.
-  int _epoch = 0;
+  /// In the apps, keep PBKDF2 off the UI thread. The worker doesn't need pauses for rendering frames.
+  static Future<List<int>> _derivePasswordKey((String, List<int>, int) input) async {
+    final (password, salt, iterations) = input;
+    final key = await DartPbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256, pauseFrequency: 0)
+        .deriveKeyFromPassword(password: password, nonce: salt);
+    return key.extractBytes();
+  }
 
   Future<bool> _keep(Uint8List private, String public, int epoch, {bool persist = true}) async {
     if (private.length != 32 || epoch != _epoch) return false;
@@ -206,15 +225,12 @@ class E2ee extends ChangeNotifier {
 
   /// Signing out: nothing of your keys stays on this device.
   void forget() {
-    _epoch++;
-    _making.clear();
+    _beginKeys();
     _forgetKeyPair();
     needsPassword = false;
     accountHasKey = false;
     security.clear();
     _chatOf.clear();
-    _checked.clear();
-    _lookedUp.clear();
     notifyListeners();
   }
 
@@ -223,22 +239,25 @@ class E2ee extends ChangeNotifier {
   /// Opens the keys of all your conversations at once.
   Future<void> loadChatKeys() async {
     if (_keyPair == null) return;
+    final epoch = _epoch;
     final json = await send('GET', '/api/me/chat-keys');
     for (final k in json['keys'] as List? ?? const []) {
+      if (epoch != _epoch) return;
       await _open(k['chatId'] as String, (k['version'] as num).toInt(), k['key'] as String);
     }
   }
 
   Future<void> _open(String chatId, int version, String locked) async {
     final pair = _keyPair;
-    if (pair == null || _chatKeys.containsKey('$chatId:$version')) return;
+    final public = _publicKey;
+    if (pair == null || public == null || _chatKeys.containsKey('$chatId:$version')) return;
     try {
       final bytes = base64.decode(locked);
       final oneTime = SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.x25519);
       final shared = await _x25519.sharedSecretKey(keyPair: pair, remotePublicKey: oneTime);
       final lock = await _hkdf.deriveKey(
         secretKey: shared,
-        nonce: [...oneTime.bytes, ...base64.decode(_publicKey!)],
+        nonce: [...oneTime.bytes, ...base64.decode(public)],
         info: utf8.encode('destinova chat key'),
       );
       final key = await _aes.decrypt(
@@ -272,20 +291,24 @@ class E2ee extends ChangeNotifier {
 
   /// The key to send with in a conversation, and its version: made (or made anew) when needed. Null when it can't be
   /// encrypted (someone in it has no key yet, or this device is locked).
-  Future<(SecretKey, int)?> keyToSend(String chatId) => _making[chatId] ??= _keyToSend(chatId).whenComplete(() {
-    _making.remove(chatId);
-  });
+  Future<(SecretKey, int)?> keyToSend(String chatId) {
+    final epoch = _epoch;
+    return _making[chatId] ??= _keyToSend(chatId, epoch).whenComplete(() {
+      if (epoch == _epoch) _making.remove(chatId);
+    });
+  }
 
-  Future<(SecretKey, int)?> _keyToSend(String chatId) async {
-    for (var attempt = 0; attempt < 3; attempt++) {
+  Future<(SecretKey, int)?> _keyToSend(String chatId, int epoch) async {
+    for (var attempt = 0; attempt < 3 && epoch == _epoch; attempt++) {
       var state = await send('GET', '/api/dms/$chatId/keys');
-      final result = await _useState(chatId, state);
+      final result = await _useState(chatId, state, epoch);
+      if (epoch != _epoch) return null;
       if (result != null || security[chatId] != ChatSecurity.encrypted) return result;
       // The current key is stale (people changed), or not there yet: make a new version for everyone in it now.
       final members = [for (final m in state['members'] as List) m as Map<String, dynamic>];
       final key = SecretKeyData.random(length: 32);
       try {
-        state = await send('POST', '/api/dms/$chatId/keys', {
+        final body = {
           'version': (state['version'] as num).toInt() + 1,
           'keys': [
             for (final m in members)
@@ -295,23 +318,32 @@ class E2ee extends ChangeNotifier {
                 'key': await _lockFor(key.bytes, m['publicKey'] as String),
               },
           ],
-        });
+        };
+        if (epoch != _epoch) return null;
+        state = await send('POST', '/api/dms/$chatId/keys', body);
       } catch (_) {
         continue; // someone else made one at the same moment, or the people changed: look again
       }
-      final made = await _useState(chatId, state);
+      final made = await _useState(chatId, state, epoch);
       if (made != null) return made;
     }
     return null;
   }
 
   /// Takes in a conversation's key state; gives the current key when it can be sent with as it is.
-  Future<(SecretKey, int)?> _useState(String chatId, Map<String, dynamic> state) async {
+  Future<(SecretKey, int)?> _useState(String chatId, Map<String, dynamic> state, int epoch) async {
     for (final k in state['keys'] as List? ?? const []) {
+      if (epoch != _epoch) return null;
       await _open(chatId, (k['version'] as num).toInt(), k['key'] as String);
     }
+    if (epoch != _epoch) return null;
     final before = security[chatId];
     final everyone = (state['members'] as List).every((m) => m['publicKey'] != null);
+    // A failed local key load must never turn an encrypted message into a plaintext one.
+    if (_keyPair == null && everyone) {
+      accountHasKey = true;
+      needsPassword = true;
+    }
     security[chatId] = _keyPair == null
         ? (needsPassword ? ChatSecurity.locked : ChatSecurity.waitingForOthers)
         : everyone
@@ -333,8 +365,9 @@ class E2ee extends ChangeNotifier {
     final last = _checked[chatId];
     if (last != null && DateTime.now().difference(last) < const Duration(seconds: 30)) return;
     _checked[chatId] = DateTime.now();
+    final epoch = _epoch;
     try {
-      await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'));
+      await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'), epoch);
     } catch (_) {}
   }
 
@@ -479,9 +512,11 @@ class E2ee extends ChangeNotifier {
     // (locked for a key pair from before a password reset) would otherwise cost a request per message on every refresh.
     if (key == null && _keyPair != null && (last == null || DateTime.now().difference(last) > const Duration(seconds: 30))) {
       _lookedUp['$chatId:$version'] = DateTime.now();
+      final epoch = _epoch;
       try {
-        await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'));
+        await _useState(chatId, await send('GET', '/api/dms/$chatId/keys'), epoch);
       } catch (_) {}
+      if (epoch != _epoch) return null;
       key = _chatKeys['$chatId:$version'];
     }
     if (key == null || bytes.length < 28) return null;
@@ -499,8 +534,9 @@ class E2ee extends ChangeNotifier {
 
   /// An encrypted picture's bytes as downloaded, opened (null when they can't be).
   Future<Uint8List?> openPicture(String chatId, int version, Uint8List bytes) async {
+    final epoch = _epoch;
     final opened = await _decrypt(chatId, version, bytes);
-    if (opened == null) return null;
+    if (epoch != _epoch || opened == null) return null;
     return opened is Uint8List ? opened : Uint8List.fromList(opened);
   }
 

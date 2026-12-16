@@ -190,7 +190,8 @@ jobs:
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
-      - run: flutter build web --release --wasm --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+      # Serve the bundled renderer from the same origin, including on networks that block the external CDN.
+      - run: flutter build web --release --wasm --no-web-resources-cdn --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web }
 
@@ -531,7 +532,7 @@ jobs:
         run: |
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      # Phones only (ARM): leaving out x86_64, which only emulators use, keeps the APK well under GitHub's 100 MB file limit.
+      # Phones only (ARM). The deploy branch keeps a copy of the APK even when there's also a GitHub release.
       - name: Use Dart data streams on 32-bit Android
         run: |
           flutter pub get
@@ -539,7 +540,16 @@ jobs:
       - run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
         env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
-      - run: cp build/app/outputs/flutter-apk/app-release.apk build/Destinova.apk
+      - name: Check APK size before publishing
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          bytes=$(stat -c %s "$apk")
+          echo "APK size is $bytes bytes"
+          if (( bytes > 100 * 1024 * 1024 )); then
+            echo "::error::The APK exceeds the deploy branch's 100 MiB per-file limit."
+            exit 1
+          fi
+          cp "$apk" build/Destinova.apk
       - name: Check packaged LiveKit data streams
         if: hashFiles('app/android/verify_livekit_arm.py') != ''
         run: python3 android/verify_livekit_arm.py build/Destinova.apk

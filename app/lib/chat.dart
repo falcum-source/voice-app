@@ -27,7 +27,7 @@ class ChannelChat extends ChangeNotifier {
     required this.myName,
     this.kind = 'server',
     this.live,
-  }) {
+  }) : _session = api.token, _server = api.baseUrl {
     // The messages kept from last time show at once; the server's newest replace them as soon as they arrive.
     final kept = ChatCache.read(channelId);
     if (kept != null) {
@@ -45,6 +45,12 @@ class ChannelChat extends ChangeNotifier {
   }
 
   final Api api;
+  final String? _session;
+  final String _server;
+  bool get _sameSession => api.token == _session && api.baseUrl == _server;
+
+  /// Whether this chat can still accept an action from a menu or dialog.
+  bool get active => !_closed && !unavailable && _sameSession;
 
   /// The app's one waiting request for everything open (see live.dart); without it, the channel waits on its own.
   final LiveWatch? live;
@@ -75,6 +81,7 @@ class ChannelChat extends ChangeNotifier {
   bool loaded = false;
   Completer<void>? _older;
   bool get loadingOlder => _older != null;
+  bool unavailable = false;
   String? error;
 
   /// Slow mode (a server's channel): the seconds between someone's messages (0: off), whether it leaves you out
@@ -164,10 +171,18 @@ class ChannelChat extends ChangeNotifier {
     return lo;
   }
 
-  List<ChatMessage> _mergePage(List<ChatMessage> incoming) {
+  List<ChatMessage> _mergePage(ChannelPage page) {
+    final incoming = page.messages;
     final fresh = [for (final m in incoming) if (!m.deleted) m];
+    // After a long absence the live page may start past the end of our cache.
+    // Paging backwards from that cache would permanently skip the gap.
+    var keep = loaded && page.more && incoming.isNotEmpty ? _after(incoming.first.seq - 1) : 0;
+    if (keep == messages.length || (keep > 0 && messages[keep].seq == 0)) keep = 0;
+    if (keep == 0) {
+      more = page.more && incoming.isNotEmpty;
+      _olderFailed = null;
+    }
     if (messages.isEmpty) return fresh;
-    final keep = loaded && incoming.isNotEmpty ? _after(incoming.first.seq - 1) : 0;
     var pending = messages.length;
     while (pending > keep && messages[pending - 1].seq == 0) {
       pending--;
@@ -198,7 +213,9 @@ class ChannelChat extends ChangeNotifier {
   String? _mark;
   String? _lastPage; // the newest page from the server as last applied
   bool _closed = false;
+  Timer? _retry;
   int _readSent = 0;
+  int _readConfirmed = 0;
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
   static int _tempIds = 0;
   // One stable idempotency key per optimistic row, including manual retries.
@@ -216,6 +233,8 @@ class ChannelChat extends ChangeNotifier {
   void _confirm(ChatMessage temp, ChatMessage saved) {
     // Whichever response arrives first primes the preview before the UI
     // swaps models. This also covers a live update beating the POST.
+    final tag = temp.sendTag;
+    if (tag != null && _sameSession) api.forgetSend(channelId, tag);
     final file = temp.outgoingFile;
     if (file != null && file.voice && saved.voice != null) {
       VoicePlayer.instance.keep(saved.voice!.id, file.bytes);
@@ -261,81 +280,99 @@ class ChannelChat extends ChangeNotifier {
 
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
   Future<String?> _refresh() async {
-    if (_closed) return null;
+    if (!active) return null;
     try {
       final startedAt = _lastDelivered;
-      final page = await api.messages(channelId);
-      if (_closed) return null;
-      if (_predatesSend(page, startedAt)) return page.mark;
+      final page = await api.messages(channelId, mark: live == null ? _mark : null);
+      if (!active) return null;
+      if (_predatesSend(page, startedAt)) {
+        _mark = page.mark;
+        return page.mark;
+      }
       _apply(page);
       if (error != null) {
         error = null;
         notifyListeners();
       }
       return page.mark;
-    } on ApiException catch (e) {
+    } catch (e) {
       if (_closed) return null;
-      if (e.status == 404) {
-        error = 'This channel was deleted.';
+      if (e is ApiException && (e.status == 403 || e.status == 404)) {
+        unavailable = true;
+        error = 'This channel is no longer available.';
+        messages = [];
+        reads = [];
+        _typing.value = [];
+        more = false;
+        loaded = false;
+        ChatCache.forget(channelId);
         live?.unfollow('channel:$channelId');
-      } else if (loaded) {
-        error = 'Reconnecting…';
+      } else {
+        final message = loaded ? 'Reconnecting…' : 'Couldn’t load messages. Check your connection.';
+        if (error == message) return null;
+        error = message;
       }
       notifyListeners();
       return null;
     }
   }
 
-  /// Keeps asking for the next change for as long as the channel is open.
-  Future<void> _follow() async {
-    var failures = 0;
-    while (!_closed) {
-      try {
-        final startedAt = _lastDelivered;
-        final page = await api.messages(channelId, mark: _mark);
-        if (_closed) return;
-        if (_predatesSend(page, startedAt)) {
-          _mark = page.mark;
-          continue;
-        }
-        _apply(page);
-        failures = 0;
-        error = null;
-      } on ApiException catch (e) {
-        if (_closed) return;
-        if (e.status == 404) {
-          error = 'This channel was deleted.';
-          notifyListeners();
-          return;
-        }
-        failures++;
-        if (failures > 1 && loaded) {
-          error = 'Reconnecting…';
-          notifyListeners();
-        }
-        await Future<void>.delayed(Duration(seconds: failures < 3 ? 2 : 5));
-      }
+  void retryLoading() {
+    if (_closed || unavailable || error == null) return;
+    error = null;
+    notifyListeners();
+    if (live != null) {
+      live!.retry('channel:$channelId');
+    } else if (_retry?.isActive ?? false) {
+      _retry?.cancel();
+      unawaited(_follow());
     }
   }
 
-  void _apply(ChannelPage page, {bool fromCache = false}) {
-    // The check every 25 seconds mostly finds nothing new: then nothing changes, nothing is saved and nothing is
-    // redrawn (each redraw rebuilds the whole chat).
-    if (!fromCache && page.raw?['retrySafe'] == true) {
-      unawaited(api.resumeSends(channelId, () => !_closed && visible, (saved) {
-        final temp = _sending.remove(saved.sendTag);
-        if (temp == null) return; // A restored send arrives via the live page.
-        _confirm(temp, saved);
-        _replacePending(temp, saved);
-        notifyListeners();
-      }, (tag, error) {
-        final temp = _sending.remove(tag);
-        if (temp == null) return;
-        api.forgetSend(channelId, tag);
-        temp.failReason = error.message;
-        notifyListeners();
-      }));
+  /// Keeps asking for the next change for as long as the channel is open.
+  Future<void> _follow([int failures = 0]) async {
+    while (active) {
+      final mark = await _refresh();
+      if (!active) return;
+      if (mark == null) {
+        _retry = Timer(Duration(seconds: failures < 2 ? 2 : 5), () => _follow(failures + 1));
+        return;
+      }
+      failures = 0;
     }
+  }
+
+  Timer? _sendRetry;
+
+  Future<void> _replay() => api.resumeSends(channelId, () => active && visible, (saved) {
+    final temp = _sending.remove(saved.sendTag);
+    if (temp == null) return; // A restored send arrives via the live page.
+    _confirm(temp, saved);
+    _replacePending(temp, saved);
+    notifyListeners();
+  }, (tag, error) {
+    final temp = _sending.remove(tag);
+    if (temp == null) return;
+    api.forgetSend(channelId, tag);
+    temp.failReason = error.message;
+    notifyListeners();
+  });
+
+  // One timer for the open conversation. The outbox holds the exact original
+  // request, including encrypted text and the server's deduplication tag.
+  void _retrySends([int attempt = 0]) {
+    if (!active || !visible || _sendRetry != null || attempt >= 2) return;
+    if (!_sending.entries.any((e) => e.value.failed && api.queuedSend(channelId, e.key))) return;
+    _sendRetry = Timer(Duration(seconds: attempt == 0 ? 1 : 4), () async {
+      if (active && visible) await _replay();
+      _sendRetry = null;
+      _retrySends(attempt + 1);
+    });
+  }
+
+  void _apply(ChannelPage page, {bool fromCache = false}) {
+    // Reconnect or reopen only after the server confirms the user can still read this chat.
+    if (!fromCache && page.raw?['retrySafe'] == true) unawaited(_replay());
     if (!listEquals(typing, page.typing)) _typing.value = page.typing;
     if (!fromCache && page.raw != null) {
       final content = {...page.raw!}
@@ -344,6 +381,7 @@ class ChannelChat extends ChangeNotifier {
       final text = jsonEncode(content);
       if (loaded && text == _lastPage) {
         _mark = page.mark;
+        markRead();
         return;
       }
       _lastPage = text;
@@ -366,6 +404,7 @@ class ChannelChat extends ChangeNotifier {
     members = page.members;
     // A kept page's wait is old news; only the server's newest says how long is left.
     if (!fromCache) {
+      if ((page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
       slowMode = page.slowMode;
       slowModeExempt = page.slowModeExempt;
       linksOnly = page.linksOnly;
@@ -384,8 +423,7 @@ class ChannelChat extends ChangeNotifier {
       m.poll = _withPicks(poll, wanted);
     }
     _matchSends(page.messages);
-    messages = _mergePage(page.messages);
-    if (!loaded) more = page.more;
+    messages = _mergePage(page);
     loaded = true;
     notifyListeners();
     if (!fromCache) markRead();
@@ -403,7 +441,7 @@ class ChannelChat extends ChangeNotifier {
     final read = await api.markUnread(channelId, message.seq);
     if (_closed) return;
     _heldUnread = _newestSeq;
-    _readSent = read;
+    _readSent = _readConfirmed = read;
     openedReadSeq = read;
     _openedNewestSeq = _heldUnread;
     notifyListeners();
@@ -418,19 +456,30 @@ class ChannelChat extends ChangeNotifier {
 
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
-    if (!visible || _closed) return;
+    if (!visible || !active || _mark == null) return;
     final newest = _newestSeq;
     if (_heldUnread > 0) {
       if (newest <= _heldUnread) return;
       _heldUnread = 0;
     }
-    if (newest <= _readSent) return;
+    if (newest <= _readSent || newest <= _readConfirmed) return;
     _readSent = newest;
-    unawaited(api.markRead(channelId, newest).catchError((Object _) {}));
+    unawaited(_saveRead(newest));
+  }
+
+  Future<void> _saveRead(int seq) async {
+    try {
+      await api.markRead(channelId, seq);
+      if (seq > _readConfirmed) _readConfirmed = seq;
+    } catch (_) {
+      // Retry on the next refresh or when the window comes back into view.
+      if (_readSent == seq) _readSent = _readConfirmed;
+    }
   }
 
   /// When loading older messages last failed: they aren't asked for again by themselves for a while after.
   DateTime? _olderFailed;
+  bool get olderFailed => _olderFailed != null;
 
   /// Loads the page of messages before the oldest one shown. [auto]: asked for because the top of the chat came into
   /// view rather than by scrolling, so not again straight after a failure.
@@ -441,11 +490,12 @@ class ChannelChat extends ChangeNotifier {
     if (auto && _olderFailed != null && DateTime.now().difference(_olderFailed!) < const Duration(minutes: 1)) return;
     final first = messages.where((m) => m.seq > 0).firstOrNull;
     if (first == null) return;
+    bool stillCurrent() => !_closed && more && messages.where((m) => m.seq > 0).firstOrNull?.id == first.id;
     final pending = _older = Completer<void>();
     notifyListeners();
     try {
       final page = await api.messages(channelId, before: first.seq);
-      if (_closed) return;
+      if (!stillCurrent()) return;
       // Confirmed messages are ordered by sequence. A disjoint older
       // page needs no scan of the history, even after a live refresh.
       final oldest = messages.where((m) => m.seq > 0).firstOrNull;
@@ -459,11 +509,10 @@ class ChannelChat extends ChangeNotifier {
       }
       rows.removeWhere((m) => !ids.remove(m.id));
       if (rows.isNotEmpty) messages = rows..addAll(messages);
-      more = page.more;
+      more = rows.isNotEmpty && page.more;
       _olderFailed = null;
     } catch (_) {
-      // Tried again on the next scroll.
-      _olderFailed = DateTime.now();
+      if (stillCurrent()) _olderFailed = DateTime.now();
     } finally {
       _older = null;
       pending.complete();
@@ -485,23 +534,45 @@ class ChannelChat extends ChangeNotifier {
     return unreadAllLoaded;
   }
 
+  /// Look up the original message without filling the list with all the pages between it and the newest.
+  /// Older saved drafts have only an id. Try a few recent pages for them, leaving the choice to the sender
+  /// if the message can't be located.
+  Future<ChatMessage?> replyMessage(String id, int? seq) async {
+    final current = messages.where((m) => m.id == id && !m.deleted).firstOrNull;
+    if (current != null || _closed || !more) return current;
+    final oldest = messages.where((m) => m.seq > 0).firstOrNull?.seq;
+    if (oldest == null || (seq != null && seq >= oldest)) return null;
+    var before = seq == null ? oldest : seq + 1;
+    for (var i = 0; i < 3 && !_closed; i++) {
+      final page = await api.messages(channelId, before: before);
+      final match = page.messages.where((m) => m.id == id && !m.deleted).firstOrNull;
+      if (match != null || !page.more || seq != null) return match;
+      final earlier = page.messages.firstOrNull?.seq;
+      if (earlier == null || earlier >= before) break;
+      before = earlier;
+    }
+    return null;
+  }
+
   /// A message to bring into view and light up for a moment (a search result picked); the chat view scrolls to it.
   String? focusId;
   Timer? _focusTimer;
 
   /// Counts up each time a message is focused, so focusing the same one again scrolls to it again.
   int focusTurn = 0;
+  int _focusRequest = 0;
 
   /// Loads older pages until message [id] (sent as [seq]) is in, then sets [focusId] to it. Gives up after 40 pages
   /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached.
   /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
   Future<bool> focusOn(String id, int? seq) async {
+    final request = ++_focusRequest;
     // A channel just opened waits for its first page.
-    for (var i = 0; i < 100 && !loaded && !_closed; i++) {
+    for (var i = 0; i < 100 && !loaded && !_closed && error == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     var pages = 0;
-    while (!_closed) {
+    while (!_closed && request == _focusRequest) {
       if (messages.any((m) => m.id == id)) {
         focusId = id;
         focusTurn++;
@@ -541,6 +612,7 @@ class ChannelChat extends ChangeNotifier {
     List<OutgoingFile> followingFiles = const [],
   }) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    if (!active) return;
     final words = text.trim();
     if (words.isEmpty && picture == null && file == null) return;
     _openedNewestSeq = 0; // Notify together with the new bubble.
@@ -613,6 +685,7 @@ class ChannelChat extends ChangeNotifier {
   Future<void> _uploadAlbum(ChatMessage temp) async {
     final parts = [temp, ...temp.more];
     Future<void> upload(ChatMessage part) async {
+      if (!_sameSession || unavailable) throw ApiException(401, 'Your sign-in changed.');
       part.picture = await api.uploadPicture(channelId, part.outgoing!);
     }
 
@@ -638,6 +711,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> retry(ChatMessage failed) async {
+    if (!active || !failed.failed || failed.pending || !messages.contains(failed)) return;
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     failed
       ..failed = false
@@ -649,13 +723,14 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> _deliver(ChatMessage temp, String? replyId, {Future<void>? after}) async {
-    final session = api.token, base = api.baseUrl;
+    if (!_sameSession || unavailable) return;
     final wasTyping = after == null && _typingSent.millisecondsSinceEpoch != 0;
     if (wasTyping) _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
     String? tag;
     try {
       if (temp.outgoing != null) await _uploadAlbum(temp);
       // A file or voice message the same way.
+      if (!_sameSession || unavailable) return;
       final outgoingFile = temp.outgoingFile;
       if (outgoingFile != null && temp.file == null && temp.voice == null) {
         final (file, voice) = await api.uploadFile(channelId, outgoingFile);
@@ -664,7 +739,7 @@ class ChannelChat extends ChangeNotifier {
           ..voice = voice;
       }
       if (after != null) await after;
-      if (api.token != session || base != api.baseUrl) throw ApiException(401, 'Your sign-in changed.');
+      if (!_sameSession || unavailable) return;
       // Never match by text: rapid identical messages are separate sends.
       tag = temp.sendTag ?? _newTag();
       _sending[tag] = temp;
@@ -679,7 +754,7 @@ class ChannelChat extends ChangeNotifier {
         fallback: outgoingFile?.fallback,
       );
       // Live delivery can win the race with the POST response.
-      if (!_sending.containsKey(tag)) return;
+      if (!_sameSession || unavailable || !_sending.containsKey(tag)) return;
       _confirm(temp, saved);
       final last = messages.length - 1;
       if (last >= 0 && identical(messages[last], temp) &&
@@ -693,15 +768,16 @@ class ChannelChat extends ChangeNotifier {
       if (slowMode > 0 && !slowModeExempt) slowModeUntil = DateTime.now().add(Duration(seconds: slowMode));
     } catch (e) {
       if (after != null) await after;
-      if (tag != null && !_sending.containsKey(tag)) return;
+      if (!_sameSession || unavailable || (tag != null && !_sending.containsKey(tag))) return;
       if (wasTyping && _typingSent.millisecondsSinceEpoch == 0 && !_closed) {
         unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
       }
       temp
         ..pending = false
         ..failed = true
-        ..failReason = e is ApiException && e.status >= 400 && e.status < 500 && e.status != 401 ? e.message : null
+        ..failReason = e is ApiException && !e.connectionFailed && e.status < 500 && e.status != 401 ? e.message : null
         ..appealId = e is ApiException ? e.appeal : null;
+      if (e is ApiException && (e.connectionFailed || e.status == 408 || e.status >= 500)) _retrySends();
     } finally {
       if (!temp.failed) _sending.remove(tag);
     }
@@ -924,10 +1000,13 @@ class ChannelChat extends ChangeNotifier {
   }
 
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
+    if (!active) return;
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     await api.deleteMessage(message.id, forEveryone: forEveryone);
+    if (!_sameSession) return;
     // Gone from the chat, for you and (for everyone) everyone else.
-    messages = [...messages]..remove(message);
+    messages = [...messages]..removeWhere((m) => m.id == message.id);
+    ChatCache.forget(channelId);
     notifyListeners();
   }
 
@@ -982,10 +1061,14 @@ class ChannelChat extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    _retry?.cancel();
+    _sendRetry?.cancel();
     _focusTimer?.cancel();
     _typing.dispose();
     live?.unfollow('channel:$channelId');
-    if (_typingSent.millisecondsSinceEpoch != 0) unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
+    if (_typingSent.millisecondsSinceEpoch != 0 && api.token == _session) {
+      unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
+    }
     super.dispose();
   }
 }

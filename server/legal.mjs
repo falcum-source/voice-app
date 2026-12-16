@@ -136,7 +136,7 @@ hotline for child sexual abuse material.</li>
 </ul>
 
 <h2>6. Your rights</h2>
-<p>You have the right to access your data and receive a copy (Settings → Privacy &amp; safety → Download your data), to
+<p>You have the right to access your data and receive a copy (Settings → Privacy &amp; Security → Download your data), to
 correct it, to have it erased (delete your account), to restrict or object to its use, and to data portability. To use
 any of them, or if something else is wrong, contact ${mail}. We answer within one month. You also have the right to
 complain to a data protection authority, in particular in the country where you live or work.</p>
@@ -185,7 +185,7 @@ it to, for as long as it is on the service. You confirm you have the right to sh
 
 <h2>4. Reporting and moderation</h2>
 <p>Anyone can block or report someone from their profile card, and report a message by holding or right-clicking it;
-you can see what came of your reports in Settings → Privacy &amp; safety. Server owners and moderators can delete
+you can see what came of your reports in Settings → Privacy &amp; Security. Server owners and moderators can delete
 messages, remove and ban members in their servers. Pictures that are not end-to-end encrypted are checked
 automatically, and clearly sexual ones are refused. A message with pictures or videos that is reported because a
 child may be at risk is hidden for everyone at once, before an admin looks at it. You can also report illegal content
@@ -232,7 +232,7 @@ phone (it is on by default). Headphones are recommended, so your friends don't h
 <li><b>I forgot my password.</b> Tap "Forgot password?" on the sign-in screen and we email you a code.</li>
 <li><b>Someone is bothering me.</b> Open their profile card to block or report them, or hold a message to report it.
 Server owners can remove and ban members.</li>
-<li><b>I want to delete my account.</b> Settings → Your account → Delete account. Settings → Privacy &amp; safety →
+<li><b>I want to delete my account.</b> Settings → Your account → Delete account. Settings → Privacy &amp; Security →
 Download your data gives you a copy of everything first.</li>
 </ul>
 `);

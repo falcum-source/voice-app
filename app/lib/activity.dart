@@ -1,5 +1,5 @@
 // "What you're doing": the Windows app looks at the apps with a window open every 15 seconds and, when one is a game
-// or an app you added (Settings → Privacy & safety → Activity, with your own text), tells the server with the program's
+// or an app you added (Settings → Privacy & Security → Activity, with your own text), tells the server with the program's
 // icon, so it shows on your profile card ("Hollow Knight, for 25 min"). A game is one of the known ones below,
 // anything installed in a game store's library folder (Steam, Epic, Riot, Xbox, GOG, Ubisoft, EA), a phone game in
 // Google Play Games (named by its window), or anything Windows itself takes for a game (Game Bar's list of games, or
@@ -281,7 +281,7 @@ class _ActivityWatcher {
 
   // What the Spotify app is playing (its window says "Artist - Song"), for "Listening to" on your card: told when it
   // changes and again every minute while it lasts (the server takes it as over after a few minutes without). Whether
-  // it shows is the server's (Settings → Privacy & safety → Activity → Spotify), so it's always sent.
+  // it shows is the server's (Settings → Privacy & Security → Activity → Spotify), so it's always sent.
   Future<void> _checkMusic() async {
     final title = await Desktop.spotifyTitle();
     if (title == null) return; // an app from before this

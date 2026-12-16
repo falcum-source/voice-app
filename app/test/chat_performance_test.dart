@@ -25,7 +25,7 @@ class _Api extends Api {
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async => ChannelPage(
     name: 'Room',
     messages: batch,
-    more: false,
+    more: batch.isNotEmpty && batch.first.seq > 1,
     mark: 'a',
     typing: [],
     reads: [],

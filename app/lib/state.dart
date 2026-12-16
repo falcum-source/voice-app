@@ -31,7 +31,11 @@ import 'profile_cards.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
+import 'video_source.dart' show clearPlaybackVideos;
+import 'voice_files.dart' show clearPlaybackVoice;
 import 'voice.dart';
+import 'voice_messages.dart';
+import 'ui/link_card.dart' show LinkCards;
 import 'ui/window_active.dart' show windowActive;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -54,7 +58,10 @@ class AppState extends ChangeNotifier {
     // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
-    api.onSignedOut = () => unawaited(_forget());
+    api.onSignedOut = () {
+      signInNote = 'Your session expired. Sign in again to continue.';
+      unawaited(_forget());
+    };
     voice.onJoined = (roomId, initial) async {
       final session = api.token;
       final since = voice.since;
@@ -170,28 +177,54 @@ class AppState extends ChangeNotifier {
   /// iPhone push notifications through Apple (see push.dart).
   late final Push push;
 
-  /// Set by the home screen: opens a tapped notification's chat there (on a phone as its own page, the pages on top
-  /// closed first). Without it, only the state changes.
-  void Function(String target)? showFromNotification;
-
-  // A notification was clicked: opens the DM or server it was about.
-  void _openFromNotification(String target) {
-    final show = showFromNotification;
-    if (show != null) return show(target);
-    openTarget(target);
+  /// The phone opens a notification's chat as a page. On launch the tap can arrive before either
+  /// the home screen or the chat list. Keep the latest one until both are ready for this account.
+  void Function(String target)? _showFromNotification;
+  void Function(String target)? get showFromNotification => _showFromNotification;
+  set showFromNotification(void Function(String target)? show) {
+    if (_showFromNotification == show) return;
+    _showFromNotification = show;
+    if (show != null && _pendingNotification != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _deliverNotification());
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
   }
 
-  // Answer or Decline on a call's notification (alerts.dart), if the call still rings.
-  void _callButton(String chatId, bool answer) {
-    final call = incomingCalls.where((c) => c.chatId == chatId).firstOrNull;
-    if (call == null) return;
-    if (!answer) {
-      unawaited(declineCall(call));
+  ({String target, bool? answer})? _pendingNotification;
+
+  void _openFromNotification(String target, {bool? answer}) {
+    if (api.token == null || !(target.startsWith('dm:') || target.startsWith('group:'))) return;
+    _pendingNotification = (target: target, answer: answer);
+    _deliverNotification();
+  }
+
+  void _callButton(String chatId, bool answer) => _openFromNotification('dm:$chatId', answer: answer);
+
+  void _deliverNotification({bool freshDms = false}) {
+    final pending = _pendingNotification;
+    final show = _showFromNotification;
+    if (pending == null || show == null || !signedIn || starting || _sessionRetry != null) return;
+    if (pending.answer != null && _callsMark.isEmpty) return;
+    final target = pending.target;
+    final id = target.substring(target.indexOf(':') + 1);
+    final call = incomingCalls.where((c) => c.chatId == id).firstOrNull;
+    if (pending.answer != null && (call == null || !pending.answer!)) {
+      _pendingNotification = null;
+      if (call != null) unawaited(declineCall(call));
       return;
     }
-    // On a phone, its chat as its own page (the pages on top closed first), as a tapped notification does.
-    showFromNotification?.call('dm:$chatId');
-    unawaited(answerCall(call).catchError((Object _) {}));
+    if (target.startsWith('dm:') && !dms.any((d) => d.id == id)) {
+      // The push can be the first message in a new conversation, before the next poll.
+      if (freshDms) {
+        _pendingNotification = null;
+      } else {
+        unawaited(loadDms().catchError((Object _) {}));
+      }
+      return;
+    }
+    _pendingNotification = null;
+    show(target);
+    if (pending.answer == true && call != null) unawaited(answerCall(call).catchError((Object _) {}));
   }
 
   /// Opens a notification's DM ('dm:…') or server ('group:…').
@@ -307,21 +340,17 @@ class AppState extends ChangeNotifier {
     if (state.api.token != null) {
       // Opened before: the app shows straight away with who you are and your servers as they were last time, while
       // it checks with the server and loads the rest (a loading animation where things are still coming).
-      if (state._savedSignIn()) {
-        state.starting = true;
-        unawaited(state._resume());
-      } else {
-        await state._resume();
-      }
+      state._savedSignIn();
+      unawaited(state.resumeSession());
     }
     return state;
   }
 
-  /// What was saved last time (see [_save]): enough to show the app before the server answers. False if nothing was.
-  bool _savedSignIn() {
+  /// What was saved last time (see [_save]): enough to show the app before the server answers.
+  void _savedSignIn() {
     try {
       final me = _prefs.getString('saved.me');
-      if (me == null) return false;
+      if (me == null) return;
       user = User.fromJson(jsonDecode(me) as Map<String, dynamic>);
       admin = _prefs.getBool('saved.admin') ?? false;
       groups = [
@@ -331,11 +360,10 @@ class AppState extends ChangeNotifier {
       final last = _prefs.getString('lastView');
       showFriends = last != null && last != 'server';
       if (last != null && last.startsWith('dm:')) _lastDmId = last.substring(3);
-      return true;
     } catch (_) {
       user = null;
+      admin = false;
       groups = [];
-      return false;
     }
   }
 
@@ -357,14 +385,40 @@ class AppState extends ChangeNotifier {
 
   /// True while the app, opened signed in, is still loading your servers, chats and friends.
   bool starting = false;
+  Timer? _sessionRetry;
+  Timer? _groupRetry;
+  int _retrySeconds = 3;
+  bool _resuming = false;
+
+  bool get reconnecting => _sessionRetry != null || _groupRetry != null;
+
+  void retryConnection() {
+    if (_sessionRetry != null) {
+      unawaited(resumeSession());
+    } else if (_groupRetry != null) {
+      unawaited(_retryGroupsNow());
+    }
+  }
+
+  Duration _retryDelay() {
+    final seconds = _retrySeconds;
+    _retrySeconds = min(30, seconds * 2);
+    return Duration(seconds: seconds);
+  }
 
   /// Opening the app signed in: checks the sign-in and loads everything.
-  Future<void> _resume() async {
+  Future<void> resumeSession() async {
+    final session = api.token;
+    if (_resuming || session == null) return;
+    _resuming = true;
+    _sessionRetry?.cancel();
+    _sessionRetry = null;
+    starting = true;
+    notifyListeners();
     try {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
       // in), unlocked before the DMs are opened.
       final unlocking = api.e2ee.start().catchError((Object _) {});
-      final session = api.token;
       final (me, isAdmin) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
@@ -374,6 +428,7 @@ class AppState extends ChangeNotifier {
       unawaited(loadShop());
       if (starting) notifyListeners();
       await unlocking;
+      if (session != api.token) return;
       // If protected storage is unavailable, the DM unlock prompt can
       // recover the key with the password without ending the session.
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
@@ -390,17 +445,27 @@ class AppState extends ChangeNotifier {
       final dmsLoaded = loadDms().catchError((Object _) {});
       _watchCalls();
       // Push notifications (iPhone); one tapped while the app was closed opens its chat once the chats are here.
-      unawaited(Future.wait([push.set(alerts.notificationsOn), dmsLoaded]).then((_) => push.ready()));
-      await _restoreView(dmsLoaded).catchError((Object _) => unawaited(_retryGroups()));
-    } on ApiException catch (e) {
-      if (e.status == 401) await _forget();
-      // Offline: keep the saved sign-in and try again later.
-    } catch (_) {
-      // Offline (no answer at all): the same.
+      unawaited(_syncPhoneNotifications(session, first: true));
+      unawaited(dmsLoaded.then((_) {
+        if (session == api.token) push.ready();
+      }));
+      await _restoreView(dmsLoaded).catchError((Object _) => _retryGroups(session));
+    } catch (error) {
+      if (session != api.token) return;
+      if (error is ApiException && error.status == 401) {
+        signInNote = 'Your session expired. Sign in again to continue.';
+        await _forget();
+        return;
+      }
+      // Offline at startup. Keep the saved account and retry the entire
+      // setup, including calls, messages and the device's encryption key.
+      _sessionRetry = Timer(_retryDelay(), retryConnection);
     } finally {
-      if (starting) {
+      _resuming = false;
+      if (session == api.token) {
         starting = false;
         notifyListeners();
+        _deliverNotification();
       }
     }
   }
@@ -485,12 +550,16 @@ class AppState extends ChangeNotifier {
 
   /// Loads the shop again (after signing in, and when it's opened).
   Future<void> loadShop() async {
+    final session = api.token;
     try {
       final json = await api.shopJson();
+      if (session != api.token) return;
       shop = ShopInfo.maybe(json);
       noWatermark = json['noWatermark'] == true;
       notifyListeners();
-    } catch (_) {}
+    } catch (_) {
+      return;
+    }
     // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
     if (shop != null) AppleStore.start(send: (proofs) async => setShop(await api.applePurchases(proofs)));
   }
@@ -505,7 +574,7 @@ class AppState extends ChangeNotifier {
   Group? group;
   List<User> blocked = [];
 
-  /// People you restricted (Privacy & safety): their DMs go to [dmRestricted], and they can't see your status.
+  /// People you restricted (Privacy & Security): their DMs go to [dmRestricted], and they can't see your status.
   List<User> restricted = [];
   Friends _friends = Friends.empty();
   Friends get friends => _friends;
@@ -540,12 +609,12 @@ class AppState extends ChangeNotifier {
   /// Your DMs and group chats, newest first.
   List<DmChat> dms = [];
 
-  /// Message requests: DMs from people who aren't your friends, waiting until you accept them (Privacy & safety).
+  /// Message requests: DMs from people who aren't your friends, waiting until you accept them (Privacy & Security).
   /// They're kept apart from [dms], so they don't count as unread or make a sound.
   List<DmChat> dmRequests = [];
 
   /// DMs with people you restricted: kept apart from [dms] (no unread count, sound or notification) and opened from
-  /// Privacy & safety. The other person isn't told.
+  /// Privacy & Security. The other person isn't told.
   List<DmChat> dmRestricted = [];
 
   /// The DM or group chat with this channel, a message request or a restricted DM included.
@@ -588,8 +657,9 @@ class AppState extends ChangeNotifier {
   MyEmojis myEmojis = const MyEmojis();
 
   Future<void> loadMyEmojis() async {
-    myEmojis = await api.myEmojis();
-    notifyListeners();
+    final session = api.token;
+    final loaded = await api.myEmojis();
+    if (session == api.token) setMyEmojis(loaded);
   }
 
   void setMyEmojis(MyEmojis emojis) {
@@ -598,7 +668,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadRecentEmojis() async {
-    _setRecent(await api.recentEmojis());
+    final session = api.token;
+    final loaded = await api.recentEmojis();
+    if (session != api.token) return;
+    _setRecent(loaded);
     notifyListeners();
   }
 
@@ -761,6 +834,7 @@ class AppState extends ChangeNotifier {
     if (dm != null) alerts.markedUnread(dm.id);
     await open.markUnread(message);
     _dmReadTicket.remove(open.channelId);
+    if (dm != null) _readDms.remove(dm.id);
     notifyListeners();
     await loadDms();
   }
@@ -840,8 +914,8 @@ class AppState extends ChangeNotifier {
   bool get canChangeServer => !kIsWeb;
 
   Future<void> setServer(String address) async {
-    var clean = address.trim().replaceAll(RegExp(r'/+$'), '');
-    if (clean.isNotEmpty && !clean.startsWith(RegExp('https?://'))) clean = 'https://$clean';
+    final clean = serverAddress(address);
+    if (clean == null) throw ApiException(0, 'Enter a valid server address.');
     api.baseUrl = clean;
     Avatars.instance.clear();
     await _prefs.setString('server', clean);
@@ -857,7 +931,7 @@ class AppState extends ChangeNotifier {
   Future<bool> signUp(String email, String username, String password) async {
     final session = await api.signUp(email, username, password);
     if (session == null) return true;
-    await _newAccount(_signedIn(Future.value(session), password));
+    await _newAccount(() => _signedIn(Future.value(session), password));
     return false;
   }
 
@@ -867,10 +941,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> tutorialDone() => _prefs.setBool('tutorialPending', false);
 
-  Future<void> _newAccount(Future<void> signingIn) async {
+  Future<void> _newAccount(Future<void> Function() signingIn) async {
     await _prefs.setBool('tutorialPending', true);
     try {
-      await signingIn;
+      await signingIn();
     } catch (_) {
       if (!signedIn) await tutorialDone();
       rethrow;
@@ -882,11 +956,11 @@ class AppState extends ChangeNotifier {
   Future<void> joinAsGuest(String username) {
     final random = Random.secure();
     final password = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
-    return _newAccount(_signedIn(api.joinAsGuest(username, password), password));
+    return _newAccount(() => _signedIn(api.joinAsGuest(username, password), password));
   }
 
   Future<void> verifySignUp(String email, String code, String password) =>
-      _newAccount(_signedIn(api.verifySignUp(email, code), password));
+      _newAccount(() => _signedIn(api.verifySignUp(email, code), password));
   Future<void> resetPassword(String email, String code, String password, {String? factor}) =>
       _signedIn(api.resetPassword(email, code, password, factor: factor), password);
 
@@ -915,13 +989,17 @@ class AppState extends ChangeNotifier {
     for (final name in ['e2ee.key', 'token']) {
       if (_prefs.containsKey(name)) await _prefs.remove(name);
     }
+    if (token != api.token) return;
     await DeviceSecrets.save('token', token);
+    if (token != api.token) return;
     unawaited(settingsSync.start()); // your look and notification choices, from your account
     await api.e2ee.start(password: password).catchError((Object _) {});
+    if (token != api.token) return;
     final confirmed = await api.isAdmin().catchError((Object _) => false);
     if (api.token != token) return;
     admin = confirmed;
     voice.setScreenAdmin(admin);
+    starting = true;
     unawaited(loadShop());
     notifyListeners();
     final clearing = clearLeftoverVoice();
@@ -930,28 +1008,46 @@ class AppState extends ChangeNotifier {
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
-      refreshGroups(openFirst: true).catchError((Object _) => unawaited(_retryGroups())),
+      refreshGroups(openFirst: true).catchError((Object _) => _retryGroups(token)),
       loadBlocked().catchError((Object _) {}),
       loadFriends().catchError((Object _) {}),
       loadRecentEmojis().catchError((Object _) {}),
       loadMyEmojis().catchError((Object _) {}),
       loadDms().catchError((Object _) {}),
     ]);
+    if (token != api.token) return;
+    starting = false;
+    notifyListeners();
     _watchCalls();
+    _deliverNotification();
     // Push notifications (iPhone): gives the server this phone's token.
-    unawaited(push.set(alerts.notificationsOn).then((_) => push.ready()));
+    unawaited(_syncPhoneNotifications(token, first: true));
+    unawaited(push.ready());
+  }
+
+  Future<void> _syncPhoneNotifications(String session, {bool first = false}) async {
+    if (!onPhone || kIsWeb) return;
+    await alerts.checkPhonePermission(askOnce: first);
+    if (session == api.token) await push.set(alerts.notificationsOn);
   }
 
   /// Your servers didn't load: tries again every few seconds until they do (or you sign out).
-  Future<void> _retryGroups() async {
+  void _retryGroups(String session) {
+    if (session != api.token || _groupRetry != null) return;
+    _groupRetry = Timer(_retryDelay(), retryConnection);
+    notifyListeners();
+  }
+
+  Future<void> _retryGroupsNow() async {
     final session = api.token;
-    for (var wait = 3; ; wait = min(wait * 2, 30)) {
-      await Future<void>.delayed(Duration(seconds: wait));
-      if (!signedIn || api.token != session) return;
-      try {
-        await refreshGroups(openFirst: group == null && chat == null && !showFriends);
-        return;
-      } catch (_) {}
+    if (session == null) return;
+    _groupRetry?.cancel();
+    _groupRetry = null;
+    notifyListeners();
+    try {
+      await refreshGroups(openFirst: true);
+    } catch (_) {
+      _retryGroups(session);
     }
   }
 
@@ -964,13 +1060,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    final session = api.token;
     // What keeps checking the server stops first, so nothing still asks with the old sign-in once it's ended.
     _stopPolls();
     live.stop();
     try {
       await api.signOut();
     } catch (_) {}
+    if (session != api.token) return;
     await tutorialDone(); // the next account to sign in here isn't new
+    if (session != api.token) return;
     await _forget();
   }
 
@@ -1005,18 +1104,29 @@ class AppState extends ChangeNotifier {
   }
 
   void _backInFront() {
+    if (windowActive.value && reconnecting) return retryConnection();
     if (!onPhone || !signedIn) return;
     _syncListPoll();
     if (_phoneAway) {
       if (_dmPoll != null) _scheduleDms();
       return;
     }
+    // The old wait might be stuck on a socket from before backgrounding.
+    api.refreshConnection();
+    final open = chat;
+    if (open != null && open.active) live.retry('channel:${open.channelId}');
+    unawaited(_syncPhoneNotifications(api.token!));
     if (_friendsOnScreen > 0) unawaited(loadFriends(poll: true).catchError((Object _) {}));
     unawaited(loadDms(poll: true).catchError((Object _) {}));
     if (_pollGroups) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
   }
 
   void _stopPolls() {
+    _sessionRetry?.cancel();
+    _sessionRetry = null;
+    _groupRetry?.cancel();
+    _groupRetry = null;
+    _retrySeconds = 3;
     _poll?.cancel();
     _poll = null;
     _pollGroups = _pollFriends = false;
@@ -1165,11 +1275,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _forget() async {
+  /// Closes pages belonging to the previous account, even on an expired session.
+  VoidCallback? onSessionEnded;
+  Future<void>? _forgetting;
+
+  Future<void> _forget() => _forgetting ??= _clearSession().whenComplete(() => _forgetting = null);
+
+  Future<void> _clearSession() async {
     // Hanging up can take a while: if you've signed in again by then (as yourself or someone else), that sign-in
     // stays.
     final session = api.token;
     _stopPolls();
+    unawaited(VoicePlayer.instance.stop().catchError((Object _) {}));
+    VoicePlayer.instance.forgetDownloads();
     await voice.leave();
     if (api.token != session) return;
     settingsSync.stop();
@@ -1177,15 +1295,23 @@ class AppState extends ChangeNotifier {
     profileCards.clear();
     ChatCache.clear();
     Pictures.instance.forget();
+    LinkCards.instance.clear();
     unawaited(clearChatPictures());
-    api.e2ee.forget();
+    unawaited(clearPlaybackVideos());
+    unawaited(clearPlaybackVoice());
+    _pendingNotification = null;
+    _callsMark = '';
+    starting = false;
     admin = false;
     voice.setScreenAdmin(admin);
     shop = null;
     noWatermark = false;
     _stopPolls();
     dms = [];
+    dmRequests = [];
+    myEmojis = const MyEmojis();
     closeChannel(notify: false);
+    voice.forgetSession();
     api.token = null;
     user = null;
     groups = [];
@@ -1193,6 +1319,11 @@ class AppState extends ChangeNotifier {
     _seen.clear();
     _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
     _groupRaw = null;
+    _fetchingGroups.clear();
+    _dmReadTicket.clear();
+    _moved.clear();
+    _lastMoveId = null;
+    _readDms.clear();
     _opening = null;
     _watchedGroup = null;
     live.stop();
@@ -1200,6 +1331,7 @@ class AppState extends ChangeNotifier {
     blocked = [];
     restricted = [];
     dmRestricted = [];
+    voice.blocked = {};
     friends = Friends.empty();
     _statuses.clear();
     _customStatuses.clear();
@@ -1216,12 +1348,14 @@ class AppState extends ChangeNotifier {
     _lastDmId = null;
     alerts.clear();
     Avatars.instance.clear();
-    await DeviceSecrets.save('token', null);
-    await _prefs.remove('lastView');
-    for (final key in ['saved.me', 'saved.admin', 'saved.groups', 'saved.sidebar']) {
-      await _prefs.remove(key);
-    }
+    final clearing = Future.wait<void>([
+      DeviceSecrets.save('token', null),
+      for (final key in ['token', 'lastView', 'lastGroup', 'saved.me', 'saved.admin', 'saved.groups', 'saved.sidebar', 'tutorialPending'])
+        _prefs.remove(key),
+    ]);
+    onSessionEnded?.call();
     notifyListeners();
+    await clearing;
   }
 
   Future<void> closeDownloadBar() async {
@@ -1441,6 +1575,12 @@ class AppState extends ChangeNotifier {
     final (loaded, raw) = await api.groups();
     if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
+    if (_groupRetry != null) {
+      _groupRetry?.cancel();
+      _groupRetry = null;
+      _retrySeconds = 3;
+      poll = false;
+    }
     final answer = (session, raw);
     final same = answer == _groupsAnswer;
     _groupsAnswer = answer;
@@ -1457,6 +1597,8 @@ class AppState extends ChangeNotifier {
     final after = loaded.where((g) => g.id == openId).firstOrNull;
     final openChanged = before != null && after != null && (before.mentions != after.mentions || before.unread != after.unread);
     groups = loaded;
+    _pollGroups = true;
+    _syncListPoll();
     _save();
     alerts.groupsLoaded(groups);
     if (openChanged) unawaited(reloadGroup(quiet: true).catchError((Object _) {}));
@@ -1469,7 +1611,7 @@ class AppState extends ChangeNotifier {
       if (chat?.isServer ?? false) closeChannel(notify: false);
     }
     notifyListeners();
-    if (openFirst && group == null && groups.isNotEmpty) {
+    if (openFirst && !showFriends && group == null && chat == null && _opening == null && groups.isNotEmpty) {
       await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
     }
     // Start speculative work after the selected server and its channel.
@@ -1479,6 +1621,7 @@ class AppState extends ChangeNotifier {
   /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
   /// Home, or else your last server.
   Future<void> _restoreView(Future<void> dmsLoaded) async {
+    final session = api.token;
     final last = _prefs.getString('lastView');
     if (last == null || last == 'server') return refreshGroups(openFirst: true);
     showFriends = true;
@@ -1487,8 +1630,10 @@ class AppState extends ChangeNotifier {
     if (!last.startsWith('dm:') || !wideLayout) return;
     // Startup already requested the latest DM list while loading the servers.
     await dmsLoaded;
+    if (session != api.token) return;
     // Keep the retry for a failed initial request or a newly added chat.
     if (dms.every((d) => d.id != last.substring(3))) await loadDms().catchError((Object _) {});
+    if (session != api.token) return;
     final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
     if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
   }
@@ -1553,14 +1698,20 @@ class AppState extends ChangeNotifier {
 
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
   Future<void> openGroup(String id) async {
-    _opening = id;
-    final cached = _seen[id];
-    // A cached group shows immediately and LiveWatch refreshes it once.
-    if (cached != null) return _show(cached);
     final session = api.token;
-    final (fresh, mark, raw) = await _fetchGroup(id);
-    if (_opening != id || api.token != session) return;
-    await _show(fresh, mark: mark, raw: raw);
+    _opening = id;
+    try {
+      final cached = _seen[id];
+      if (cached != null) {
+        await _show(cached);
+        return;
+      }
+      final (fresh, mark, raw) = await _fetchGroup(id);
+      if (_opening != id || session != api.token) return;
+      await _show(fresh, mark: mark, raw: raw);
+    } finally {
+      if (_opening == id && session == api.token) _opening = null;
+    }
   }
 
   Future<void> _show(Group g, {String? mark, String? raw}) async {
@@ -1609,28 +1760,35 @@ class AppState extends ChangeNotifier {
   /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
   void _watchGroup(String id, {String? mark, String? raw}) {
     _unwatchGroup();
+    final session = api.token;
     _watchedGroup = id;
     _groupRaw = raw;
     live.followFrom('group:$id', mark, () async {
       if (group?.id != id || !signedIn) return null;
       try {
         final (fresh, mark, raw) = await api.groupWhenChanged(id, '');
-        if (group?.id != id) return null;
+        if (group?.id != id || session != api.token) return null;
         // The check every 25 seconds mostly finds nothing new: then nothing is redrawn (the whole window would be).
         if (raw == _groupRaw) return mark;
         _groupRaw = raw;
         _applyGroup(id, fresh);
         return mark;
       } on ApiException catch (e) {
-        if (e.status == 404 && group?.id == id) {
-          _unwatchGroup();
-          _seen.remove(id);
-          group = null;
-          await refreshGroups(openFirst: true);
-        }
+        if (e.status == 404 && session == api.token) await _groupGone(id);
         return null;
       }
     });
+  }
+
+  Future<void> _groupGone(String id) async {
+    _seen.remove(id);
+    if (group?.id != id) return;
+    _unwatchGroup();
+    group = null;
+    if (chat?.isServer ?? false) closeChannel(notify: false);
+    groups = groups.where((g) => g.id != id).toList();
+    notifyListeners();
+    await refreshGroups(openFirst: !showFriends).catchError((Object _) {});
   }
 
   void _unwatchGroup() {
@@ -1643,9 +1801,9 @@ class AppState extends ChangeNotifier {
   /// Loads the groups not opened yet in the background, one at a time, so the first switch to them is quick too.
   Future<void> _prefetchGroups() async {
     if (_prefetching) return;
+    final session = api.token;
     _prefetching = true;
     try {
-      final session = api.token;
       final last = _prefs.getString('lastGroup');
       final order = [
         for (final g in groups) if (g.id == last) g,
@@ -1662,6 +1820,16 @@ class AppState extends ChangeNotifier {
     } finally {
       _prefetching = false;
     }
+  }
+
+  void closeGroup() {
+    _opening = null;
+    _unwatchGroup();
+    final left = group;
+    group = null;
+    closeChannel(notify: false);
+    if (left != null) _leftGroup(left);
+    notifyListeners();
   }
 
   /// A server you've just switched away from: its dot in the server list (which only shows once it's no longer open)
@@ -1685,18 +1853,45 @@ class AppState extends ChangeNotifier {
 
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
+    _opening = null;
     if (group?.channels.any((c) => c.id == channel.id) ?? false) {
       unawaited(_prefs.setString('lastChannel.${group!.id}', channel.id));
     }
     if (chat?.channelId == channel.id) return;
     _leaveChat();
-    chat = ChannelChat(api, channel.id, channelName: channel.name, myId: user!.id, myName: user!.username, live: live);
+    chat = ChannelChat(
+      api,
+      channel.id,
+      channelName: channel.name,
+      myId: user!.id,
+      myName: user!.username,
+      live: live,
+    );
     showFriends = false;
     notifyListeners();
   }
 
   int _dmsAsked = 0;
   int _dmsShown = 0;
+  // Until the server receives our read receipt, a poll may still include the messages we just read.
+  final _readDms = <String, (int?, int)>{};
+
+  DmChat _applyDmRead(DmChat dm) {
+    final read = _readDms[dm.id];
+    if (read == null) return dm;
+    if (dm.unread > 0 && dm.lastAt == read.$1 && dm.unread <= read.$2) return dm.read();
+    _readDms.remove(dm.id);
+    return dm;
+  }
+
+  bool _samePreviews(List<DmChat> chats, List<DmChat> previous) {
+    if (identical(chats, previous)) return true;
+    if (chats.length != previous.length) return false;
+    for (var i = 0; i < chats.length; i++) {
+      if (chats[i].id != previous[i].id || chats[i].lastText != previous[i].lastText) return false;
+    }
+    return true;
+  }
 
   /// A DM or group chat you just left after reading it, with the last DM list asked for by then: a list asked for
   /// earlier (still on its way) may still count what you read there, so that count isn't shown.
@@ -1719,19 +1914,25 @@ class AppState extends ChangeNotifier {
     final answer = (session, raw);
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
-    if (poll && same) {
-      // Nothing new (as in refreshGroups). (The friends list has its own check every 15 seconds.)
-      alerts.dmsLoaded(loaded);
+    // The encrypted response can be unchanged even though a key arrived and opened a preview.
+    if (poll && same && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
+      alerts.dmsLoaded(dms);
+      _deliverNotification(freshDms: true);
       return;
+    }
+    if (_readDms.isNotEmpty) {
+      final shown = loaded.map((d) => d.id).toSet();
+      _readDms.removeWhere((id, _) => !shown.contains(id));
     }
     _dmReadTicket.removeWhere((_, asked) => asked < ticket);
     // (A new list: api.dms keeps the one it gave for the next same answer.)
-    dms = _dmReadTicket.isEmpty
+    dms = _dmReadTicket.isEmpty && _readDms.isEmpty
         ? loaded
-        : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : d];
+        : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : _applyDmRead(d)];
     dmRequests = requests;
     dmRestricted = restrictedDms;
     alerts.dmsLoaded(dms);
+    _deliverNotification(freshDms: true);
     _noteStatuses([for (final d in dms) ...d.members]);
     final open = chat;
     if (open != null && !open.isServer) {
@@ -1759,13 +1960,13 @@ class AppState extends ChangeNotifier {
 
   /// Follows calls to you: the server answers the moment someone calls, answers or hangs up.
   void _watchCalls() {
+    final session = api.token;
     _callsMark = '';
     live.follow('calls', () async {
-      if (!signedIn) return null;
+      if (!signedIn || session != api.token) return null;
       final pingsBefore = api.lastPings;
       final callsBefore = api.lastCalls;
       final friendsBefore = api.lastFriends;
-      final session = api.token;
       final (calls, next) = await api.incomingCalls('');
       if (!signedIn || api.token != session) return null;
       if (friendsBefore != api.lastFriends) _syncListPoll();
@@ -1786,6 +1987,7 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       }
       _callsMark = next;
+      if (_pendingNotification?.answer != null) _deliverNotification();
       if (changed) {
         // Someone's status may have changed too: the friends list catches up with the DMs at once. (As a poll: an
         // answer the same as before, a change that wasn't about your DMs, redraws nothing.)
@@ -1877,10 +2079,17 @@ class AppState extends ChangeNotifier {
 
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
+    _opening = null;
     showFriends = true;
     _lastDmId = dm.id;
+    api.e2ee.remember(dm.channelId, dm.id);
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
+    final current = dms.where((d) => d.id == dm.id).firstOrNull;
+    if (current != null && current.unread > 0) {
+      _readDms[dm.id] = (current.lastAt, current.unread);
+    }
+    alerts.readDm(dm.id);
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     dmRestricted = [for (final d in dmRestricted) d.id == dm.id && d.unread > 0 ? d.read() : d];
     push.read('dm:${dm.id}');
@@ -1899,10 +2108,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
+    final session = api.token;
+    final dm = await api.startDm(users, name: name, group: group);
+    if (!signedIn || session != api.token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
+    _remember(dm);
+    return dm;
+  }
+
   /// Your DM with someone (started if needed), opened.
   Future<DmChat> messageUser(String userId) async {
-    final dm = await api.startDm([userId]);
-    _remember(dm);
+    final dm = await _startDm([userId]);
     openDmChat(dm);
     return dm;
   }
@@ -1910,15 +2126,13 @@ class AppState extends ChangeNotifier {
   /// Sends [text] to someone in your DM with them (started if needed), without opening it: the profile card's
   /// message bar.
   Future<void> sendDm(String userId, String text) async {
-    final dm = await api.startDm([userId]);
-    _remember(dm);
+    final dm = await _startDm([userId]);
     await api.sendMessage(dm.channelId, text);
     notifyListeners();
   }
 
   Future<DmChat> startGroupChat(List<String> userIds, {String? name}) async {
-    final dm = await api.startDm(userIds, name: name, group: true);
-    _remember(dm);
+    final dm = await _startDm(userIds, name: name, group: true);
     openDmChat(dm);
     return dm;
   }
@@ -1986,18 +2200,19 @@ class AppState extends ChangeNotifier {
   Future<void> reloadGroup({bool quiet = false}) async {
     final id = group?.id;
     if (id == null) return;
+    final session = api.token;
     try {
-      _applyGroup(id, await api.group(id));
+      final fresh = await api.group(id);
+      if (session == api.token && group?.id == id) _applyGroup(id, fresh);
     } on ApiException catch (e) {
+      if (session != api.token) return;
       if (e.status == 404) {
-        _seen.remove(id);
-        if (group?.id != id) return; // another server was opened meanwhile: it stays open
-        _unwatchGroup();
-        group = null;
-        await refreshGroups(openFirst: true);
+        await _groupGone(id);
       } else if (!quiet) {
         rethrow;
       }
+    } catch (_) {
+      if (!quiet) rethrow;
     }
   }
 
@@ -2084,18 +2299,17 @@ class AppState extends ChangeNotifier {
         '${count(n('roles'), 'role')}.${left.isEmpty ? '' : ' Left out (over the limit): ${left.join(', ')}.'}';
   }
 
-  Future<void> joinGroup(String code) async {
+  /// The invite may name a particular channel. Return it so the caller can open its
+  /// own page on a phone as well as selecting it on a wider screen.
+  Future<TextChannel?> joinGroup(String code) async {
+    final session = api.token;
     final (joined, channelId) = await api.joinGroup(code);
+    if (session != api.token) return null;
     await refreshGroups();
-    // A server whose invite opens in a chosen channel: that one (it's public), on phones too. Else the usual one.
+    if (session != api.token) return null;
     await openGroup(joined.id);
-    if (channelId == null || group?.id != joined.id) return;
-    for (final c in group!.channels) {
-      if (c.id == channelId) {
-        openChannel(c);
-        break;
-      }
-    }
+    if (channelId == null || group?.id != joined.id || session != api.token) return null;
+    return group!.channels.where((c) => c.id == channelId).firstOrNull;
   }
 
   Future<void> leaveOrDeleteGroup(Group g) async {
@@ -2139,10 +2353,13 @@ class AppState extends ChangeNotifier {
   Future<void> joinVoice(VoiceRoom room) async {
     final g = group;
     if (g == null) return;
-    closeChannel(notify: false);
+    final previous = chat;
     // A room with a people limit: a fresh pass, so a full room is refused with a clear message.
     if (room.userLimit > 0) voice.dropPass(room.id);
     await voice.join(api, groupId: g.id, roomId: room.id, roomName: room.name, gameAudio: gameAudio);
+    if (voice.connected && voice.roomId == room.id && group?.id == g.id && !showFriends && chat == previous) {
+      closeChannel();
+    }
     unawaited(reloadGroup(quiet: true));
   }
 

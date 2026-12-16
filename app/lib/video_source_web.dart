@@ -10,6 +10,17 @@ import 'api.dart' show videoTypeOf;
 final _urls = <String, String>{};
 final _pending = <String, Future<String?>>{};
 
+int _session = 0;
+
+Future<void> clearPlaybackVideos() async {
+  _session++;
+  _pending.clear();
+  for (final url in _urls.values) {
+    web.URL.revokeObjectURL(url);
+  }
+  _urls.clear();
+}
+
 String? _cached(String id) {
   final url = _urls.remove(id);
   if (url != null) _urls[id] = url;
@@ -38,17 +49,18 @@ bool get downloadsBeforePlaying => false;
 
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
+  final session = _session;
   final url =
       _cached(id) ??
       await (_pending[id] ??= () async {
         try {
           final bytes = await load();
-          return bytes == null ? null : _blobUrl(id, bytes);
+          return session != _session || bytes == null ? null : _blobUrl(id, bytes);
         } finally {
-          _pending.remove(id);
+          if (session == _session) _pending.remove(id);
         }
       }());
-  if (url == null) return null;
+  if (url == null || session != _session) return null;
   return VideoPlayerController.networkUrl(Uri.parse(url));
 }
 

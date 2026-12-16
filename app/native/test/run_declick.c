@@ -31,7 +31,8 @@ static float tap(int i, float rate) {
 
 static int inTap(int i, float rate) {
   const float t = fmodf(i / rate, kTapEvery / 1000.0f);
-  return t < 0.015f || (t > 0.03f && t < 0.045f); // the clicks themselves
+  const int n = (int)(i / rate / (kTapEvery / 1000.0f));
+  return t < 0.015f || (n % 3 == 2 && t >= 0.03f && t < 0.045f);
 }
 
 // Runs the chain on x (n samples) the way MicCleanup.m does: per 10 ms block, the declicker (if on) told whether
@@ -82,7 +83,7 @@ int main(int argc, char **argv) {
   }
   int bad = 0;
   for (int strength = 1; strength <= 1; strength++) { // RNNoise once, as the iPhone app runs it
-    // Without the declicker the sound goes in 4 ms later, so both reach RNNoise at the same moment.
+    // Both reach RNNoise at the same moment, including the declicker's lookahead.
     for (int i = 0; i < n; i++) {
       declicked[i] = voice[i];
       tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
@@ -100,10 +101,20 @@ int main(int argc, char **argv) {
       const double e = declicked[i] - plain[i];
       err += e * e;
     }
+    // The older RNNoise holds back one 10 ms block, the current one two. Align to the clean voice so the
+    // measurements include the taps themselves, not the sound just before them.
+    int totalLag = lag;
+    double best = -1e300;
+    for (int frames = 1; frames <= 2; frames++) {
+      const int offset = lag + frames * (rate / 100);
+      double dot = 0;
+      for (int i = lead; i + offset < n; i++) dot += (double)voice[i] * plain[i + offset];
+      if (dot > best) best = dot, totalLag = offset;
+    }
     // The taps: what's left of them (the output with taps less the output without) between words and in words.
     double gapPlain = 0, gapDeclick = 0, wordPlain = 0, wordDeclick = 0;
-    for (int i = rate / 4 + lag; i < n; i++) {
-      const int at = i - lag; // where in the input this sample came from
+    for (int i = rate / 4 + totalLag; i < n; i++) {
+      const int at = i - totalLag;
       if (!inTap(at, (float)rate)) continue;
       const int talking = fabsf(voice[at]) > 300 || fabsf(voice[at - 400]) > 300;
       const double p = tapsPlain[i] - plain[i], q = tapsDeclicked[i] - declicked[i];

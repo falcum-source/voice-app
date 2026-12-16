@@ -60,6 +60,12 @@ android {
         }
     }
 
+    // The universal APK goes on the deploy branch (100 MiB per file). Compress its two sets of native libraries
+    // for the download. Android extracts only the phone's ABI when it installs the app.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
     // The app's own microphone clean-up (src/main/cpp, app/native/mic_cleanup.h). DeepFilterNet's models for it aren't
     // in the APK: it fetches them from the site when they're first needed (lib/noise_models_io.dart).
     externalNativeBuild {

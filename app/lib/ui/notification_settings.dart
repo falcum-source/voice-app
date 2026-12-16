@@ -2,6 +2,7 @@
 // notification (DMs, group chats, @mentions, replies), the ringtone, the voice chimes, and the servers you muted.
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
 import '../alerts.dart';
 import '../desktop.dart';
@@ -33,7 +34,8 @@ class _NotificationSettingsState extends State<NotificationSettings> {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final alerts = state.alerts;
-    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final phone = android || (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
     return ListenableBuilder(
       listenable: alerts,
       builder: (context, _) => SettingsPage(
@@ -47,11 +49,13 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             AppSwitchTile(
               value: alerts.notificationsOn,
               secondary: const Icon(Icons.notifications_active_outlined),
-              title: Text(kIsWeb ? 'Browser notifications' : (phone ? 'Push notifications' : 'Desktop notifications')),
+              title: Text(kIsWeb ? 'Browser notifications' : (android ? 'Device notifications' : phone ? 'Push notifications' : 'Desktop notifications')),
               subtitle: Text(
                 kIsWeb
                     ? 'Pop-ups from your browser while this tab is in the background. Your browser asks first. '
                           'Turn this off to get none at all here.'
+                    : android
+                    ? 'Show alerts while $appName runs in the background. If Android stops the app, you’ll see new messages when you reopen it.'
                     : 'Pop-ups while $appName isn’t in front. Turn this off to get none at all on this device.',
               ),
               onChanged: (on) async {
@@ -60,11 +64,26 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                 if (mounted && on && !alerts.notificationsOn) {
                   showError(
                     this.context,
-                    'Notifications are blocked. Allow them in your ${kIsWeb ? 'browser' : 'phone'}’s settings.',
+                    kIsWeb
+                        ? 'Notifications are blocked. Allow them in your browser settings.'
+                        : phone
+                        ? 'Notifications are blocked. Allow them in your phone settings.'
+                        : 'Notifications are blocked. Allow them in system settings.',
                   );
                 }
               },
             ),
+            if (phone && alerts.notificationsBlocked)
+              ListTile(
+                leading: const Icon(Icons.settings_outlined),
+                title: const Text('Open phone settings'),
+                subtitle: Text('Allow notifications for $appName to receive alerts here.'),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () async {
+                  final opened = await openAppSettings().catchError((Object _) => false);
+                  if (!opened && mounted) showError(this.context, 'Open your phone’s settings and select $appName.');
+                },
+              ),
             if (Desktop.available && alerts.notificationsOn)
               AppSwitchTile(
                 value: alerts.ownBanners,
@@ -117,6 +136,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                         runSpacing: 4,
                         children: [
                           _AlertToggle(
+                            kind: kind,
                             label: 'Sound',
                             onIcon: Icons.volume_up,
                             offIcon: Icons.volume_off_outlined,
@@ -132,6 +152,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                             },
                           ),
                           _AlertToggle(
+                            kind: kind,
                             label: 'Notification',
                             onIcon: Icons.notifications_active,
                             offIcon: Icons.notifications_off_outlined,
@@ -266,6 +287,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
 /// greyed text and a crossed-out icon, so the two can't be mixed up at a glance.
 class _AlertToggle extends StatelessWidget {
   const _AlertToggle({
+    required this.kind,
     required this.label,
     required this.onIcon,
     required this.offIcon,
@@ -273,6 +295,7 @@ class _AlertToggle extends StatelessWidget {
     required this.onChanged,
   });
 
+  final AlertKind kind;
   final String label;
   final IconData onIcon;
   final IconData offIcon;
@@ -286,7 +309,8 @@ class _AlertToggle extends StatelessWidget {
     return Semantics(
       button: true,
       toggled: on,
-      label: label,
+      label: '${kind.label}, ${label.toLowerCase()}',
+      onTap: () => onChanged(!on),
       excludeSemantics: true,
       child: Material(
         color: on ? scheme.primary : Colors.transparent,
@@ -301,9 +325,11 @@ class _AlertToggle extends StatelessWidget {
               children: [
                 Icon(on ? onIcon : offIcon, size: 18, color: fg),
                 const SizedBox(width: 6),
-                Text(
-                  '$label ${on ? 'on' : 'off'}',
-                  style: TextStyle(color: fg, fontWeight: on ? FontWeight.w600 : FontWeight.w500),
+                Flexible(
+                  child: Text(
+                    '$label ${on ? 'on' : 'off'}',
+                    style: TextStyle(color: fg, fontWeight: on ? FontWeight.w600 : FontWeight.w500),
+                  ),
                 ),
               ],
             ),

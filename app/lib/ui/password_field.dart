@@ -10,6 +10,8 @@ class PasswordField extends StatefulWidget {
     this.label = 'Password',
     this.autofillHints,
     this.autofocus = false,
+    this.readOnly = false,
+    this.helperText,
     this.onSubmitted,
   });
 
@@ -17,6 +19,8 @@ class PasswordField extends StatefulWidget {
   final String label;
   final Iterable<String>? autofillHints;
   final bool autofocus;
+  final bool readOnly;
+  final String? helperText;
   final ValueChanged<String>? onSubmitted;
 
   @override
@@ -30,10 +34,17 @@ class _PasswordFieldState extends State<PasswordField> {
   Widget build(BuildContext context) => TextField(
     controller: widget.controller,
     obscureText: hidden,
+    readOnly: widget.readOnly,
+    autocorrect: false,
+    enableSuggestions: false,
+    smartDashesType: SmartDashesType.disabled,
+    smartQuotesType: SmartQuotesType.disabled,
     autofocus: widget.autofocus,
     autofillHints: widget.autofillHints,
     decoration: InputDecoration(
       labelText: widget.label,
+      helperText: widget.helperText,
+      helperMaxLines: 3,
       suffixIcon: IconButton(
         tooltip: hidden ? 'Show password' : 'Hide password',
         icon: MotionIcon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),

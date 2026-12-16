@@ -41,15 +41,19 @@ Future<String?> askText(
   bool allowEmpty = false,
 }) {
   final field = TextEditingController(text: initial);
+  // Whitespace can be part of a password, just as on the sign-in screen.
+  String value() => obscure ? field.text : field.text.trim();
   return showAppDialog<String>(
     context: context,
     builder: (context) {
       void done() {
-        final value = obscure ? field.text : field.text.trim();
-        if (value.isNotEmpty || allowEmpty) Navigator.pop(context, value);
+        final answer = value();
+        if (answer.isNotEmpty || allowEmpty) Navigator.pop(context, answer);
       }
 
       return DisposeWith([field], child: AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(16),
         title: Text(title),
         content: obscure
             ? PasswordField(controller: field, label: label, autofocus: true, onSubmitted: (_) => done())
@@ -62,7 +66,13 @@ Future<String?> askText(
               ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(onPressed: done, child: Text(action)),
+          ValueListenableBuilder(
+            valueListenable: field,
+            builder: (_, _, _) => FilledButton(
+              onPressed: allowEmpty || value().isNotEmpty ? done : null,
+              child: Text(action),
+            ),
+          ),
         ],
       ));
     },
@@ -142,7 +152,7 @@ Future<void> personMenu(
 Future<bool> confirmRestrict(BuildContext context, String name) => confirm(
   context,
   title: 'Restrict $name?',
-  message: 'Their messages go to Restricted in Privacy & safety, without a notification. They can’t see when you’re '
+  message: 'Their messages go to Restricted in Privacy & Security, without a notification. They can’t see when you’re '
       'online, what you’re doing, or when you’ve read their messages. They won’t know.',
   action: 'Restrict',
 );

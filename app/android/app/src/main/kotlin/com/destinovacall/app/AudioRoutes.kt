@@ -76,7 +76,7 @@ object AudioRoutes {
     }
 
     private fun addressOf(device: AudioDeviceInfo): String =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) device.address ?: "" else ""
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) device.address else ""
 
     private fun entry(kind: String, name: String, address: String? = null) =
         mapOf("kind" to kind, "name" to name, "address" to address)

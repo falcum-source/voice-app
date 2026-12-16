@@ -24,6 +24,7 @@ import 'image_resources.dart';
 import 'ui/custom_emoji.dart' show customEmojisAsNames;
 import 'ui/gif_picker.dart' show isLoneGifLink;
 import 'desktop.dart';
+import 'e2ee.dart' show unreadableText;
 import 'notification_picture.dart';
 import 'page_title.dart';
 import 'sounds.dart';
@@ -59,7 +60,7 @@ const _defaultChoices = {
 
 class Alerts extends ChangeNotifier {
   Alerts(this._prefs) {
-    notificationsOn =
+    _notificationsWanted =
         _prefs.getBool('alerts.notifications') ?? !kIsWeb; // the website asks first (see setNotifications)
     Sounds.instance.voiceSounds = _prefs.getBool('alerts.voiceSounds') ?? true;
     Sounds.instance.ringSound = _prefs.getBool('alerts.ringSound') ?? true;
@@ -85,7 +86,13 @@ class Alerts extends ChangeNotifier {
   void Function()? onUserChange;
 
   /// Notifications from the system (Windows, Android or the browser) while the app isn't in front.
-  bool notificationsOn = false;
+  bool get notificationsOn => _notificationsWanted && _permissionGranted;
+  bool get notificationsBlocked => _notificationsWanted && !_permissionGranted;
+  late bool _notificationsWanted;
+  bool _permissionGranted = true;
+  int _notificationChange = 0;
+  Future<bool>? _asking;
+  static const _askedKey = 'alerts.permissionAsked';
 
   /// Whether your replies in servers ping the person they answer, to begin with (the @ in the reply bar changes it
   /// for one reply). Follows your account.
@@ -136,6 +143,8 @@ class Alerts extends ChangeNotifier {
 
   final _plugin = FlutterLocalNotificationsPlugin();
   bool _ready = false;
+  Future<void>? _initializing;
+  bool _receivedTap = false;
   int _nextId = 1;
   // The notifications showing, by what they're about (`mention:ID`, `update:ID` or `dm:ID`): taken away once it's
   // been read (here or on another device), so a ping you've checked doesn't stay in the notification list.
@@ -178,13 +187,37 @@ class Alerts extends ChangeNotifier {
   // ---------- Settings ----------
 
   Future<void> setNotifications(bool on) async {
+    final change = ++_notificationChange;
     if (on) {
       await _start();
-      if (!await _askPermission()) on = false;
+      if (change != _notificationChange) return;
+      final allowed = await _askPermission();
+      if (change != _notificationChange) return;
+      _permissionGranted = allowed;
     }
-    notificationsOn = on;
+    _notificationsWanted = on;
+    if (!notificationsOn) _clearLocal();
+    notifyListeners();
+    onNotificationsChanged?.call(notificationsOn);
     await _prefs.setBool('alerts.notifications', on);
-    onNotificationsChanged?.call(on);
+  }
+
+  /// Ask once after sign-in. On return from system settings, check without prompting.
+  /// Keep an explicit off separate from a permission the phone can grant again later.
+  Future<void> checkPhonePermission({bool askOnce = false}) async {
+    if (kIsWeb || !_notificationsWanted ||
+        (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS)) {
+      return;
+    }
+    final change = _notificationChange;
+    await _start();
+    if (change != _notificationChange) return;
+    final request = askOnce && _prefs.getBool(_askedKey) != true;
+    final allowed = await _askPermission(request: request);
+    if (change != _notificationChange || allowed == _permissionGranted) return;
+    _permissionGranted = allowed;
+    if (!allowed) _clearLocal();
+    notifyListeners();
   }
 
   AlertChoice choice(AlertKind kind) => _choices[kind]!;
@@ -305,21 +338,31 @@ class Alerts extends ChangeNotifier {
 
   // ---------- Starting ----------
 
-  /// Gets notifications ready (asking on Android 13 and later, once, if they're on).
+  /// Receive launch taps before the first screen appears, without showing a permission prompt.
   Future<void> start() async {
-    if (notificationsOn) {
-      await _start();
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) await _askPermission();
-    }
+    if (_notificationsWanted) await _start();
   }
 
-  Future<void> _start() async {
-    if (_ready) return;
+  Future<void> _start() {
+    if (_ready) return Future.value();
+    return _initializing ??= _initialize().whenComplete(() => _initializing = null);
+  }
+
+  void _notificationTapped(NotificationResponse response) {
+    _receivedTap = true;
+    _opened(response.actionId?.isNotEmpty == true ? response.actionId : response.payload);
+  }
+
+  Future<void> _initialize() async {
     try {
       await _plugin.initialize(
         settings: InitializationSettings(
-          android: const AndroidInitializationSettings('@mipmap/ic_launcher'),
-          iOS: const DarwinInitializationSettings(),
+          android: const AndroidInitializationSettings('ic_notification'),
+          iOS: const DarwinInitializationSettings(
+            requestAlertPermission: false,
+            requestBadgePermission: false,
+            requestSoundPermission: false,
+          ),
           linux: const LinuxInitializationSettings(defaultActionName: 'Open'),
           windows: WindowsInitializationSettings(
             appName: appName,
@@ -328,16 +371,30 @@ class Alerts extends ChangeNotifier {
           ),
         ),
         // A button (a call's Answer or Decline) gives its own id; the notification itself, its payload.
-        onDidReceiveNotificationResponse: (response) =>
-            _opened(response.actionId?.isNotEmpty == true ? response.actionId : response.payload),
+        onDidReceiveNotificationResponse: _notificationTapped,
       );
       _ready = true;
+      // On a cold start the plugin provides the tap separately from subsequent responses.
+      if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.windows)) {
+        final launch = await _plugin.getNotificationAppLaunchDetails();
+        final response = launch?.notificationResponse;
+        if (!_receivedTap && launch?.didNotificationLaunchApp == true && response != null) _notificationTapped(response);
+      }
     } catch (e) {
       debugPrint('Notifications unavailable: $e');
     }
   }
 
-  Future<bool> _askPermission() async {
+  Future<bool> _askPermission({bool request = true}) {
+    final pending = _asking;
+    if (pending != null) return pending;
+    final check = _getPermission(request);
+    if (request) return _asking = check.whenComplete(() => _asking = null);
+    return check;
+  }
+
+  Future<bool> _getPermission(bool request) async {
     try {
       if (kIsWeb) {
         final web = _plugin.resolvePlatformSpecificImplementation<WebFlutterLocalNotificationsPlugin>();
@@ -346,10 +403,21 @@ class Alerts extends ChangeNotifier {
         return await web.requestNotificationsPermission() ?? false;
       }
       if (defaultTargetPlatform == TargetPlatform.android) {
-        return (await Permission.notification.request()).isGranted;
+        final status = await (request ? Permission.notification.request() : Permission.notification.status);
+        if (request) await _prefs.setBool(_askedKey, true);
+        return status.isGranted;
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+        if (ios == null) return false;
+        if (!request) return (await ios.checkPermissions())?.isEnabled ?? false;
+        final granted = await ios.requestPermissions(alert: true, badge: true, sound: true);
+        await _prefs.setBool(_askedKey, true);
+        return granted ?? false;
       }
     } catch (e) {
       debugPrint('Notification permission: $e');
+      return false;
     }
     return true;
   }
@@ -396,7 +464,7 @@ class Alerts extends ChangeNotifier {
     // The website keeps its "started a call" message notification; the iPhone, its push.
     if (fresh.isEmpty || kIsWeb || quiet() || !notificationsOn) return;
     final inFront = await _appInFront();
-    if (inFront || pushActive()) return;
+    if (inFront || pushActive() || quiet() || !notificationsOn) return;
     unawaited(Desktop.flash());
     for (final c in fresh) {
       if (_ringing.contains(c.chatId)) await _callNotice(c);
@@ -413,6 +481,8 @@ class Alerts extends ChangeNotifier {
   Future<void> _callNotice(IncomingCall c) async {
     final who = shownName(c.fromName);
     final answer = 'call-answer:${c.chatId}', decline = 'call-decline:${c.chatId}';
+    final about = 'call:${c.chatId}';
+    final ids = _showing[about] ??= [];
     _callNotified.add(c.chatId);
     if (ownBanners) {
       _callBanner = c.chatId;
@@ -420,7 +490,7 @@ class Alerts extends ChangeNotifier {
         title: who,
         text: c.isGroup ? 'is calling the group' : 'is calling you',
         target: 'dm:${c.chatId}',
-        about: 'call:${c.chatId}',
+        about: about,
         from: c.fromName,
         conversation: c.isGroup ? c.title : null,
         answer: answer,
@@ -429,15 +499,16 @@ class Alerts extends ChangeNotifier {
       return;
     }
     await _start();
-    if (!_ready) return;
+    if (!_ready || !_current(about, ids)) return;
     Uint8List? picture;
     if (defaultTargetPlatform == TargetPlatform.android) {
       try {
         picture = await Avatars.instance.still(c.fromName);
       } catch (_) {}
     }
+    if (!_current(about, ids)) return;
     final id = _nextId++;
-    (_showing['call:${c.chatId}'] ??= []).add(id);
+    ids.add(id);
     try {
       await _plugin.show(
         id: id,
@@ -500,6 +571,11 @@ class Alerts extends ChangeNotifier {
     _mentions = {for (final g in groups) g.id: g.mentions};
     _tags = {for (final g in groups) g.id: g.tags};
     _updateCount();
+    for (final id in before?.keys ?? const <String>[]) {
+      if (_mentions!.containsKey(id)) continue;
+      _dismiss('mention:$id');
+      _dismiss('update:$id');
+    }
     for (final g in groups) {
       if (g.mentions == 0) _dismiss('mention:${g.id}');
       if (g.updates == 0) _dismiss('update:${g.id}');
@@ -565,6 +641,9 @@ class Alerts extends ChangeNotifier {
     final before = _unread;
     _unread = now;
     _updateCount();
+    for (final id in before?.keys ?? const <String>[]) {
+      if (!now.containsKey(id)) _dismiss('dm:$id');
+    }
     for (final d in dms) {
       if (d.unread == 0) _dismiss('dm:${d.id}');
     }
@@ -601,24 +680,43 @@ class Alerts extends ChangeNotifier {
     }
   }
 
+  /// Clear the badge and notification as soon as the conversation opens.
+  void readDm(String id) {
+    _unread?.remove(id);
+    _dismiss('dm:$id');
+    _updateCount();
+  }
+
   /// Signed out: nothing's unread any more.
   void clear() {
     _mentions = null;
     _tags = null;
     _updates = null;
     _unread = null;
+    _ringing.clear();
     _updateCount();
+    _clearLocal();
+  }
+
+  void _clearLocal() {
+    _callBanner = null;
+    _callNotified.clear();
     for (final about in _showing.keys.toList()) {
       _dismiss(about);
     }
   }
 
+  // Register before the first await. A read, sign-out or new account can invalidate the whole list
+  // while the system is starting up or the sender's picture is loading.
+  bool _current(String about, List<int> ids) => _showing[about] == ids && notificationsOn && !quiet();
+
   /// Takes away the notifications about [about] (it's been read).
   void _dismiss(String about) {
     onDismiss?.call(about);
-    if (Desktop.available) unawaited(Desktop.hideBanner(about));
     final ids = _showing.remove(about);
-    if (ids == null || !_ready) return;
+    if (ids == null) return;
+    if (Desktop.available) unawaited(Desktop.hideBanner(about));
+    if (!_ready) return;
     for (final id in ids) {
       unawaited(_plugin.cancel(id: id).catchError((Object e) => debugPrint('Couldn’t take a notification away: $e')));
     }
@@ -639,10 +737,13 @@ class Alerts extends ChangeNotifier {
 
   void _updateCount({bool force = false}) {
     // Windows can drop the badge (when it remakes the taskbar button), so it's put on again now and then.
-    _badgeAgain ??= Desktop.available
-        ? Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true))
-        : null;
     final total = count;
+    if (total == 0 && !_inCall) {
+      _badgeAgain?.cancel();
+      _badgeAgain = null;
+    } else if (Desktop.available) {
+      _badgeAgain ??= Timer.periodic(const Duration(seconds: 30), (_) => _updateCount(force: true));
+    }
     if (total == _shownCount && _inCall == _shownInCall && !force) return;
     _shownCount = total;
     _shownInCall = _inCall;
@@ -694,7 +795,10 @@ class Alerts extends ChangeNotifier {
         Sounds.instance.message();
       }
     }
+    final key = about ?? target;
+    final ids = _showing[key] ??= [];
     if (looking && await _appInFront()) return;
+    if (_showing[key] != ids || quiet()) return;
     unawaited(Desktop.flash());
     if (!notify || !notificationsOn) return;
     if (ownBanners) {
@@ -704,7 +808,7 @@ class Alerts extends ChangeNotifier {
         // Custom emojis kept as written: the card shows their pictures.
         text: plainMarkdown(body, keepEmojis: true),
         target: target,
-        about: about ?? target,
+        about: key,
         from: from,
         conversation: conversation,
         serverId: serverId,
@@ -712,11 +816,14 @@ class Alerts extends ChangeNotifier {
       return;
     }
     await _start();
-    if (!_ready) return;
+    if (!_ready || !_current(key, ids)) return;
     final text = plainMarkdown(body);
     // On phones: the sender's profile picture (Android shows it as a conversation, the iPhone beside the words).
     final phone =
         !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+    // Android’s MessagingStyle can display the sender instead of the notification title.
+    final source = dmId == null ? 'Server' : conversation == null ? 'DM' : 'Group chat';
+    final phoneTitle = phone ? '$source · $title' : title;
     Uint8List? picture;
     if (phone && from != null) {
       try {
@@ -728,14 +835,15 @@ class Alerts extends ChangeNotifier {
         : null;
     final sender = from == null
         ? null
-        : Person(key: from, name: title, icon: picture == null ? null : ByteArrayAndroidIcon(picture));
+        : Person(key: from, name: phoneTitle, icon: picture == null ? null : ByteArrayAndroidIcon(picture));
+    if (!_current(key, ids)) return;
     final id = _nextId++;
-    (_showing[about ?? target] ??= []).add(id);
+    ids.add(id);
     try {
       await _plugin.show(
         id: id,
         // Native Windows toasts have no separate conversation line.
-        title: !phone && conversation != null ? '$title · $conversation' : title,
+        title: !phone && conversation != null ? '$title · $conversation' : phoneTitle,
         body: text,
         payload: target,
         notificationDetails: NotificationDetails(
@@ -783,6 +891,8 @@ class Alerts extends ChangeNotifier {
     String answer = '',
     String decline = '',
   }) async {
+    final ids = _showing[about];
+    if (ids == null) return;
     Uint8List? rgba;
     var (width, height) = (0, 0);
     if (from != null) {
@@ -802,6 +912,7 @@ class Alerts extends ChangeNotifier {
       } catch (_) {}
     }
     final (shown, emojis) = await _emojiPictures(text, serverId);
+    if (!_current(about, ids) || (_callBanner != null && answer.isEmpty)) return;
     await Desktop.showBanner(
       title: title,
       subtitle: conversation ?? '',
@@ -887,7 +998,7 @@ class _Lifecycle extends WidgetsBindingObserver {
 /// "📷 Photo", or only a GIF's link) says what was sent, as the iPhone's pushes do: "📷 Sent an image".
 String sentText(String text) {
   final t = text.trim();
-  if (t.isEmpty) return 'New message';
+  if (t.isEmpty || t == unreadableText) return 'New message';
   if (isLoneGifLink(t)) return '📷 Sent a GIF';
   final photos = RegExp(r'^📷 (\d+) photos$').firstMatch(t);
   if (photos != null) return '📷 Sent ${photos[1]} images';

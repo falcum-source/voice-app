@@ -96,6 +96,8 @@ class PhoneAudio extends ChangeNotifier {
   PhoneAudioKind? nowKind;
 
   bool _inVoice = false;
+  int _session = 0;
+  int _refresh = 0;
   Timer? _changedTimer;
 
   void _changed({required bool newDevice}) {
@@ -115,8 +117,10 @@ class PhoneAudio extends ChangeNotifier {
   }
 
   Future<void> _refreshNow() async {
+    final refresh = ++_refresh;
     try {
-      nowKind = (await load()).now?.kind;
+      final current = (await load()).now;
+      if (_refresh == refresh) nowKind = current?.kind;
     } catch (_) {}
   }
 
@@ -124,21 +128,28 @@ class PhoneAudio extends ChangeNotifier {
   Future<void> joined() async {
     if (!isPhone) return;
     _inVoice = true;
+    final session = ++_session;
     // Android makes its call, and LiveKit sets up its routing, just after joining.
     if (isAndroid) await Future<void>.delayed(const Duration(milliseconds: 800));
-    if (!_inVoice) return;
+    if (session != _session) return;
     try {
       if (output != null || isIOS) await _applyOutput();
+      if (session != _session) return;
       if (input != null || _inputChosen) await _applyInput();
     } catch (e) {
       debugPrint('Audio devices: $e');
     }
+    if (session != _session) return;
     await _refreshNow();
-    notifyListeners();
+    if (session == _session) notifyListeners();
   }
 
   void left() {
     _inVoice = false;
+    _session++;
+    _refresh++;
+    _changedTimer?.cancel();
+    nowKind = null;
   }
 
   /// iPhone: the mode changed (headphones in or out): the chosen microphone is set again.
@@ -155,7 +166,9 @@ class PhoneAudio extends ChangeNotifier {
   }
 
   Future<void> setOutput(PhoneAudioDevice? device) async {
+    final session = _session;
     final had = output;
+    final linked = _inputFromOutput;
     output = device;
     if (isIOS && _inputFromOutput) {
       // A headset chosen before set the microphone too: that goes with it.
@@ -168,20 +181,34 @@ class PhoneAudio extends ChangeNotifier {
       _inputFromOutput = true;
     }
     notifyListeners();
-    if (_inVoice) {
+    if (isIOS && (linked || _inputFromOutput)) {
+      final bluetooth = input?.kind == PhoneAudioKind.bluetooth;
+      if (_inVoice) {
+        await setIphoneBluetoothMic(bluetooth);
+      } else {
+        iphoneBluetoothMic = bluetooth;
+      }
+    }
+    bool current() => _inVoice && session == _session && output == device;
+    if (current()) {
       await _applyOutput();
+      if (!current()) return;
       // iPhone: setting the speaker up again makes iOS forget the chosen microphone. Android: a new call route can
       // move the voice engine's microphone.
       if (isIOS || input != null || _inputChosen) await _applyInput();
+      if (!current()) return;
       await _refreshNow();
-      notifyListeners();
+      if (current()) notifyListeners();
     }
   }
 
   Future<void> setInput(PhoneAudioDevice? device) async {
+    final session = _session;
+    final before = output;
     input = device;
     _inputFromOutput = false;
-    if (device != null) _inputChosen = true;
+    if (isAndroid && device != null) _inputChosen = true;
+    bool current() => _inVoice && session == _session && input == device;
     notifyListeners();
     if (isIOS) {
       // A Bluetooth headset's microphone needs the headset on its call profile in game audio mode (audio_mode.dart).
@@ -193,12 +220,15 @@ class PhoneAudio extends ChangeNotifier {
       }
       notifyListeners();
     }
-    if (_inVoice) {
+    if (current()) {
       await _applyInput();
+      if (!current() || output != before) return;
       // Android: a Bluetooth headset's microphone only works while the call's sound is on it too.
       if (isAndroid && device?.kind == PhoneAudioKind.bluetooth && output?.kind != PhoneAudioKind.bluetooth) {
         final choices = await load();
-        final headset = choices.outputs.where((d) => d.kind == PhoneAudioKind.bluetooth).firstOrNull;
+        if (!current() || output != before) return;
+        final headsets = choices.outputs.where((d) => d.kind == PhoneAudioKind.bluetooth);
+        final headset = headsets.where((d) => d.name == device?.name).firstOrNull ?? headsets.firstOrNull;
         if (headset != null && choices.canChooseOutput) await setOutput(headset);
       }
     }
@@ -229,7 +259,9 @@ class PhoneAudio extends ChangeNotifier {
   }
 
   Future<void> _applyOutput() async {
-    final kind = output?.kind;
+    final session = _session;
+    final selected = output;
+    final kind = selected?.kind;
     try {
       if (isAndroid) {
         // Game audio mode: Android chooses (see the top of this file).
@@ -242,6 +274,7 @@ class PhoneAudio extends ChangeNotifier {
         // LiveKit's routing runs on its own thread: the exact device is set after it.
         final after = (AudioManager.instance.isSpeakerOutputPreferred, AudioManager.instance.isSpeakerOutputForced);
         if (before != after) await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (!_inVoice || _session != session || output != selected) return;
         await _android.invokeMethod<bool>('setOutput', {
           'kind': switch (kind) {
             null => 'auto',
@@ -250,7 +283,7 @@ class PhoneAudio extends ChangeNotifier {
             PhoneAudioKind.bluetooth => 'bluetooth',
             _ => 'wired',
           },
-          'address': output?.address,
+          'address': selected?.address,
         });
       } else if (isIOS) {
         await _speaker(
@@ -264,12 +297,17 @@ class PhoneAudio extends ChangeNotifier {
   }
 
   Future<void> _applyInput() async {
+    final session = _session;
+    final selected = input;
+    bool current() => _inVoice && session == _session && input == selected;
+    if (!current()) return;
     try {
       if (isAndroid) {
         var id = input?.id;
         if (id == null) {
           // "Automatic" after a choice: the headset's microphone if there is one, else the phone's.
           final choices = await load();
+          if (!current()) return;
           final now = choices.now?.kind;
           PhoneAudioDevice? of(PhoneAudioKind kind) => choices.inputs.where((d) => d.kind == kind).firstOrNull;
           id = ((now == PhoneAudioKind.bluetooth ? of(PhoneAudioKind.bluetooth) : null) ??
@@ -286,16 +324,19 @@ class PhoneAudio extends ChangeNotifier {
           PhoneAudioDevice? found;
           for (var i = 0; i < 10 && found == null; i++) {
             await Future<void>.delayed(const Duration(milliseconds: 300));
+            if (!current()) return;
             final listed = (await load()).inputs
                 .where((d) => d.kind == PhoneAudioKind.bluetooth && !d.id.startsWith(_bluetoothMicId))
                 .toList();
+            if (!current()) return;
             found = listed.where((d) => d.name == name).firstOrNull ?? listed.firstOrNull;
           }
           if (found == null) return;
           // Still the one chosen: it's that microphone now.
-          if (input?.id == chosen.id) input = found;
+          input = found;
           chosen = found;
           notifyListeners();
+          if (!_inVoice || session != _session || input != found) return;
         }
         await _iphone.invokeMethod<bool>('setInput', chosen?.address);
       }

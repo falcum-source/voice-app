@@ -120,3 +120,24 @@ test('early API errors also prevent caching and cross-site framing', async () =>
   assert.equal(response.headers.get('x-frame-options'), 'DENY');
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
 });
+
+test('a failed resend leaves the last delivered sign-up or reset code usable', async t => {
+  const email = 'resend@example.com';
+  const body = { email, username: 'resend', password: 'a long password' };
+  const send = mail.send;
+  const offline = async () => { throw new Error('test mailbox offline'); };
+  t.after(() => { mail.send = send; });
+  assert.equal((await api('POST', '/api/signup', { body })).status, 200);
+  mail.send = offline;
+  assert.equal((await api('POST', '/api/signup', { body })).status, 502);
+  const verify = await api('POST', '/api/signup/verify', { body: { email, code: lastCodeTo(email) } });
+  assert.equal(verify.status, 200);
+
+  mail.send = send;
+  await api('POST', '/api/password/forgot', { body: { email } });
+  mail.send = offline;
+  const retry = await api('POST', '/api/password/forgot', { body: { email } });
+  assert.deepEqual(retry.body, { sent: true });
+  const reset = await api('POST', '/api/password/reset', { body: { email, code: lastCodeTo(email), password: 'another password' } });
+  assert.equal(reset.status, 200);
+});

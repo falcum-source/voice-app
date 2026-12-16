@@ -29,10 +29,11 @@
   <script src="/public.js" defer></script>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header>
     <div class="wrap">
       <a class="brand" href="/"><img src="/icons/Icon-192.png" alt="">Destinova</a>
-      <nav>
+      <nav aria-label="Main">
         <a class="link" aria-current="page" href="/features">Features</a>
         <a class="link" href="/download">Download</a>
         <a class="btn small ghost" id="open" href="/app">Sign in</a>
@@ -40,7 +41,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main">
     <div class="page-head">
       <div class="wrap">
         <span class="eyebrow">Features</span>
@@ -551,22 +552,22 @@
           <p class="how-hint">Tap one to see how to use it and where to find it.</p>
         </div>
         <div class="visual tiles">
-          <div class="tile how-open" data-how="ns" role="button" tabindex="0" aria-label="How to use Noise suppression">
+          <div class="tile how-open" data-how="ns" role="button" tabindex="0" aria-haspopup="dialog">
             <div class="tags"><span class="tag on">All platforms</span></div>
             <b>Noise suppression</b><span>Takes out keyboards, fans and background noise. Pick how strong.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><div class="wave" id="tv-ns"></div><span class="tv-sw"><span class="sw" id="tv-ns-sw"></span></span></div></div>
           </div>
-          <div class="tile how-open" data-how="vol" role="button" tabindex="0" aria-label="How to use Volume for each friend">
+          <div class="tile how-open" data-how="vol" role="button" tabindex="0" aria-haspopup="dialog">
             <div class="tags"><span class="tag on">All platforms</span></div>
             <b>Volume for each friend</b><span>Turn someone up or down just for you.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><span class="pfp small jade"></span><span class="tv-vol"><span class="mark"></span><i id="tv-vol-f"></i><b id="tv-vol-k"></b></span><span class="tv-num" id="tv-vol-n">100%</span></div></div>
           </div>
-          <div class="tile how-open" data-how="ptt" role="button" tabindex="0" aria-label="How to use Push to talk">
+          <div class="tile how-open" data-how="ptt" role="button" tabindex="0" aria-haspopup="dialog">
             <div class="tags"><span class="tag on">Windows</span><span class="tag on">Browser</span></div>
             <b>Push to talk</b><span>Hold a key to talk. In the Windows app it works while you’re in a game.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box"><span class="tv-key" id="tv-key">V</span><span class="tv-mic" id="tv-mic"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0014 0M12 19v3"/></svg></span><div class="wave" id="tv-ptt"></div></div></div>
           </div>
-          <div class="tile how-open" data-how="bg" role="button" tabindex="0" aria-label="How to use Runs in the background">
+          <div class="tile how-open" data-how="bg" role="button" tabindex="0" aria-haspopup="dialog">
             <div class="tags"><span class="tag on">Android</span><span class="tag on">iPhone</span></div>
             <b>Runs in the background</b><span>Switch to your game and the call keeps going.</span>
             <div class="tv" aria-hidden="true"><div class="tv-box" style="padding:0"><div class="tv-ph" id="tv-ph">
@@ -588,12 +589,12 @@
           <p class="how-hint">Tap one to see how to use it and where to find it.</p>
         </div>
         <div class="visual tiles">
-          <div class="tile how-open" data-how="servers" role="button" tabindex="0" aria-label="How to use Servers"><b>Servers</b><span>Voice rooms and text channels. Invite friends with a link.</span></div>
-          <div class="tile how-open" data-how="dms" role="button" tabindex="0" aria-label="How to use DMs and group chats"><b>DMs and group chats</b><span>End-to-end encrypted. Only the people in them can read them.</span></div>
-          <div class="tile how-open" data-how="sb" role="button" tabindex="0" aria-label="How to use Soundboard"><b>Soundboard</b><span>Play sounds in your server’s voice rooms.</span></div>
-          <div class="tile how-open" data-how="emoji" role="button" tabindex="0" aria-label="How to use Custom emojis"><b>Custom emojis</b><span>Your server’s own emojis, and save ones you like from messages.</span></div>
-          <div class="tile how-open" data-how="polls" role="button" tabindex="0" aria-label="How to use Polls"><b>Polls</b><span>Let your server vote, right in a channel.</span></div>
-          <div class="tile how-open" data-how="react" role="button" tabindex="0" aria-label="How to use GIFs, pictures and reactions"><b>GIFs, pictures and reactions</b><span>Hold a message on a phone, or right-click it, to react or reply.</span></div>
+          <div class="tile how-open" data-how="servers" role="button" tabindex="0" aria-haspopup="dialog"><b>Servers</b><span>Voice rooms and text channels. Invite friends with a link.</span></div>
+          <div class="tile how-open" data-how="dms" role="button" tabindex="0" aria-haspopup="dialog"><b>DMs and group chats</b><span>End-to-end encrypted. Only the people in them can read them.</span></div>
+          <div class="tile how-open" data-how="sb" role="button" tabindex="0" aria-haspopup="dialog"><b>Soundboard</b><span>Play sounds in your server’s voice rooms.</span></div>
+          <div class="tile how-open" data-how="emoji" role="button" tabindex="0" aria-haspopup="dialog"><b>Custom emojis</b><span>Your server’s own emojis, and save ones you like from messages.</span></div>
+          <div class="tile how-open" data-how="polls" role="button" tabindex="0" aria-haspopup="dialog"><b>Polls</b><span>Let your server vote, right in a channel.</span></div>
+          <div class="tile how-open" data-how="react" role="button" tabindex="0" aria-haspopup="dialog"><b>GIFs, pictures and reactions</b><span>Hold a message on a phone, or right-click it, to react or reply.</span></div>
         </div>
       </div>
     </section>
@@ -644,7 +645,7 @@
   <footer>
     <div class="wrap">
       <span>© <span id="year">2026</span> Destinova</span>
-      <nav>
+      <nav aria-label="Footer">
         <a href="/features">Features</a>
         <a href="/download">Download</a>
         <a href="/privacy">Privacy policy</a>
@@ -691,16 +692,24 @@
         start(at);
         at(period, cycle);
       };
-      new IntersectionObserver(([entry]) => {
+      let visible = false;
+      const sync = () => {
         pending.forEach(clearTimeout);
         pending.clear();
-        if (entry.isIntersecting) cycle();
+        if (visible && !document.hidden) cycle();
+      };
+      if (!('IntersectionObserver' in window)) return start(() => {});
+      document.addEventListener('visibilitychange', sync);
+      new IntersectionObserver(entries => {
+        visible = entries[entries.length - 1].isIntersecting;
+        sync();
       }).observe(element);
     }
 
     // Sound visualisers: game sound in two apps while a friend talks, and the little ones in the voice tiles.
     (() => {
-      const still = matchMedia('(prefers-reduced-motion: reduce)').matches, $ = id => document.getElementById(id);
+      const still = matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window);
+      const $ = id => document.getElementById(id);
       const bars = (el, n) => { el.innerHTML = '<i></i>'.repeat(n); return [...el.children]; };
       const g0 = bars($('gs-w0'), 44), g1 = bars($('gs-w1'), 44), vb = bars($('gs-voice'), 7);
       const ns = bars($('tv-ns'), 26), ptt = bars($('tv-ptt'), 16);
@@ -716,7 +725,7 @@
         bar.style.transform = 'scaleY(' + Math.max(2, height) / 54 + ')';
       };
       let trackWidth = 0;
-      new ResizeObserver(([entry]) => {
+      if ('ResizeObserver' in window) new ResizeObserver(([entry]) => {
         trackWidth = entry.contentRect.width;
         if (still) frame(0);
       }).observe($('tv-vol-f').parentElement);
@@ -763,7 +772,7 @@
         const secs = 74 + Math.floor(t);
         update('tv-pill', Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'));
       };
-      if (still) return; // ResizeObserver paints the static frame.
+      if (still) return frame(0);
       // Only animate while the sections are on screen.
       let raf = 0;
       const loop = ms => {
@@ -996,7 +1005,7 @@
   </script>
   <script>
     // The how-to videos play only while on screen (and not at all for reduced motion: the poster stays).
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const visible = new Set();
       const syncVideo = v => visible.has(v) && !document.hidden ? v.play().catch(() => {}) : v.pause();
       const io = new IntersectionObserver(entries => {
@@ -1038,7 +1047,10 @@
       const open = key => { const t = document.getElementById('how-' + key); if (!t) return false;
         body.replaceChildren(t.content.cloneNode(true)); body.querySelector('h3').id = 'how-title';
         if (!dlg.open) dlg.showModal(); return true; };
-      const fromHash = () => { if (location.hash.startsWith('#how-')) open(location.hash.slice(5)); };
+      const fromHash = () => {
+        if (location.hash.startsWith('#how-')) open(location.hash.slice(5));
+        else if (dlg.open) dlg.close();
+      };
       document.querySelectorAll('.how-open').forEach(el => {
         const go = () => { history.pushState(null, '', '#how-' + el.dataset.how); open(el.dataset.how); };
         el.addEventListener('click', go);
@@ -1046,7 +1058,7 @@
       });
       dlg.querySelector('.how-x').addEventListener('click', () => dlg.close());
       dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
-      dlg.addEventListener('close', () => { if (location.hash.startsWith('#how-')) history.replaceState(null, '', location.pathname); });
+      dlg.addEventListener('close', () => { if (location.hash.startsWith('#how-')) history.replaceState(null, '', location.pathname + location.search); });
       addEventListener('hashchange', fromHash); fromHash();
     })();
   </script>

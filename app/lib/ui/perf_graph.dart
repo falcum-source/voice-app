@@ -115,9 +115,11 @@ class _PerfChartState extends State<PerfChart> {
                     decoration: BoxDecoration(color: line.color, shape: BoxShape.circle),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '${line.name} ${_pct(newest == null ? null : line.value(newest))}',
-                    style: const TextStyle(fontSize: 13),
+                  Flexible(
+                    child: Text(
+                      '${line.name} ${_pct(newest == null ? null : line.value(newest))}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
                   ),
                 ],
               ),
@@ -165,13 +167,14 @@ class _PerfChartState extends State<PerfChart> {
   Widget _tooltip(PerfSample s, int index, int count, double width) {
     final x = _xOf(index, count, width);
     final left = x > width / 2;
+    final narrow = width < 30 * MediaQuery.textScalerOf(context).scale(12);
     final t = s.time;
     String two(int n) => n.toString().padLeft(2, '0');
     final u = s.usage;
     return Positioned(
       top: 4,
-      left: left ? null : x + 10,
-      right: left ? width - x + 10 : null,
+      left: narrow ? 0 : (left ? null : x + 10),
+      right: narrow ? 0 : (left ? width - x + 10 : null),
       child: IgnorePointer(
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -198,9 +201,11 @@ class _PerfChartState extends State<PerfChart> {
                       decoration: BoxDecoration(color: line.color, shape: BoxShape.circle),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      '${line.name} ${_pct(u == null ? null : line.value(u))}',
-                      style: const TextStyle(fontSize: 12),
+                    Flexible(
+                      child: Text(
+                        '${line.name} ${_pct(u == null ? null : line.value(u))}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
                     ),
                   ],
                 ),

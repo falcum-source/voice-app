@@ -15,30 +15,38 @@ class IncomingLinks with WidgetsBindingObserver {
 
   static const _channel = MethodChannel('destinova/links');
 
-  final _waiting = <String>[];
+  String? _waiting;
   void Function(String link)? _listener;
   bool _started = false;
+  String? _server;
+
+  bool _accepts(String address) => appLinkParts(address, server: _server) != null;
 
   static bool get _phone =>
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
   static bool get _windows => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   /// Starts listening. Called first thing in main(), so a link the app was opened with isn't missed.
-  void start() {
+  void start({String? server}) {
     if (_started) return;
+    _server = server;
     _started = true;
     if (_phone) {
       // Before the app's own screens, so these links don't go to its navigator (which has no such pages).
       WidgetsBinding.instance.addObserver(this);
       final first = WidgetsBinding.instance.platformDispatcher.defaultRouteName;
-      if (isAppLinkAddress(first)) _add(first);
+      if (_accepts(first)) _add(first);
     }
     if (_windows) {
+      var received = false;
       _channel.setMethodCallHandler((call) async {
-        if (call.method == 'link' && call.arguments is String) _add(call.arguments as String);
+        if (call.method == 'link' && call.arguments is String && _accepts(call.arguments as String)) {
+          received = true;
+          _add(call.arguments as String);
+        }
       });
       unawaited(_channel.invokeMethod<String>('take').then((link) {
-        if (link != null) _add(link);
+        if (!received && link != null && _accepts(link)) _add(link);
       }).catchError((Object _) => null));
     }
   }
@@ -46,7 +54,7 @@ class IncomingLinks with WidgetsBindingObserver {
   @override
   Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
     final address = routeInformation.uri.toString();
-    if (!isAppLinkAddress(address)) return false;
+    if (!_accepts(address)) return false;
     _add(address);
     return true;
   }
@@ -56,17 +64,16 @@ class IncomingLinks with WidgetsBindingObserver {
     if (listener != null) {
       listener(link);
     } else {
-      _waiting.add(link);
+      _waiting = link;
     }
   }
 
   /// [onLink] gets every link from now on, and the ones that came before (only the newest, as the rest are stale).
   void listen(void Function(String link) onLink) {
     _listener = onLink;
-    if (_waiting.isEmpty) return;
-    final link = _waiting.last;
-    _waiting.clear();
-    onLink(link);
+    final link = _waiting;
+    _waiting = null;
+    if (link != null) onLink(link);
   }
 
   void stopListening(void Function(String link) onLink) {
@@ -79,21 +86,44 @@ class IncomingLinks with WidgetsBindingObserver {
 bool isAppLinkAddress(String address) => appLinkParts(address) != null;
 
 /// The kind (invite or add) and code of such a link, or null.
-(String, String)? appLinkParts(String address) {
-  final uri = Uri.tryParse(address.trim());
-  if (uri == null) return null;
-  final scheme = uri.scheme.toLowerCase();
-  final List<String> parts;
-  if (scheme == 'destinova' || scheme == 'destinova-test') {
-    parts = [if (uri.host.isNotEmpty) uri.host, ...uri.pathSegments].where((s) => s.isNotEmpty).toList();
-  } else if (scheme.isEmpty || scheme == 'https' || scheme == 'http') {
-    parts = uri.pathSegments.where((s) => s.isNotEmpty).toList();
-  } else {
+(String, String)? appLinkParts(String address, {String? server, bool webOnly = false}) {
+  var text = address.trim();
+  final own = server == null ? null : Uri.tryParse(server);
+  // A copied invite often lacks the protocol. Keep the same host, port and path validation as a full URL.
+  if (webOnly && !text.startsWith('/') && !text.contains('://')) {
+    text = '${own?.scheme == 'http' ? 'http' : 'https'}://$text';
+  }
+  final uri = Uri.tryParse(text);
+  if (uri == null || uri.userInfo.isNotEmpty) return null;
+  try {
+    final parts = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (uri.scheme == 'https' || uri.scheme == 'http') {
+      String host(Uri url) => url.host.replaceFirst(RegExp(r'^www\.'), '');
+      if (own != null && host(uri) == host(own) && uri.port == own.port) {
+        final prefix = own.pathSegments.where((s) => s.isNotEmpty).toList();
+        if (prefix.isNotEmpty) {
+          if (!listEquals(prefix, parts.take(prefix.length).toList())) return null;
+          parts.removeRange(0, prefix.length);
+        }
+      } else {
+        final official = host(uri) == 'destinovacall.com' || (server == null && host(uri) == 'test.destinovacall.com');
+        if (!official || uri.hasPort) return null;
+      }
+    } else if (webOnly) {
+      return null;
+    } else if (uri.scheme == 'destinova' || uri.scheme == 'destinova-test') {
+      if (uri.hasPort) return null;
+      if (uri.host.isNotEmpty) parts.insert(0, uri.host);
+    } else if (uri.hasScheme || uri.hasAuthority) {
+      return null;
+    }
+    if (parts.length != 2) return null;
+    final kind = parts[0].toLowerCase();
+    if (kind != 'invite' && kind != 'add') return null;
+    if (!RegExp(r'^[A-Za-z0-9-]{4,40}$').hasMatch(parts[1])) return null;
+    return (kind, parts[1]);
+  } on FormatException {
+    // Invalid UTF-8 in a path segment can fail decoding even after Uri.tryParse succeeds.
     return null;
   }
-  if (parts.length != 2) return null;
-  final kind = parts[0].toLowerCase();
-  if (kind != 'invite' && kind != 'add') return null;
-  if (!RegExp(r'^[A-Za-z0-9-]{4,40}$').hasMatch(parts[1])) return null;
-  return (kind, parts[1]);
 }

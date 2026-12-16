@@ -307,7 +307,10 @@ class GameChat extends ChangeNotifier {
   /// What's open in the box, kept for next time.
   final place = ChatBoxPlace();
 
-  bool _busy = false;
+  bool _wanted = false;
+  int _change = 0;
+  Future<void>? _changes;
+  Timer? _focusCheck;
   bool _hadKeyboard = false;
 
   // While the box is open: the main window has the keyboard (it was clicked; the box opens over another app, so not
@@ -322,60 +325,89 @@ class GameChat extends ChangeNotifier {
     return (View.maybeOf(context)?.viewId == chat.viewId) != chat._mainHasKeyboard;
   }
 
-  /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
-  /// (it's already there).
-  Future<void> toggle() async {
-    if (!GameOverlay.available || _busy) return;
-    _busy = true;
-    try {
-      if (open) {
-        await _close();
-      } else if (await Desktop.foregroundIsOurs() != true) {
-        final engine = ui.PlatformDispatcher.instance.engineId;
-        if (engine == null) return;
-        final view = await Desktop.gameChat(
-          on: true,
-          engine: engine,
-          width: size.width.round(),
-          height: size.height.round(),
-        );
-        if (view == null) return;
-        open = true;
-        viewId = view;
-        _hadKeyboard = false;
-        _mainHasKeyboard = false;
-        notifyListeners();
-        windowActive.addListener(_activeChanged);
-        // Shown once the box has been drawn (till then its window is invisible). Two frames; at most a quarter
-        // second.
-        final binding = WidgetsBinding.instance;
-        Future<void> frame() {
-          binding.scheduleForcedFrame();
-          return binding.endOfFrame;
-        }
-
-        await Future.any([
-          () async {
-            await frame();
-            await frame();
-          }(),
-          Future<void>.delayed(const Duration(milliseconds: 250)),
-        ]);
-        if (open) await Desktop.revealGameChat();
-      }
-    } finally {
-      _busy = false;
-    }
+  // A native close must finish before the next open can create a view. Release the completed
+  // operation when idle so nothing from a previous window (or sign-in) is retained.
+  Future<void> _queue(Future<void> Function() work) {
+    final change = (_changes ?? Future<void>.value()).then((_) => work());
+    _changes = change;
+    return change.whenComplete(() {
+      if (_changes == change) _changes = null;
+    });
   }
 
-  Future<void> close() async {
-    if (!open || _busy) return;
-    _busy = true;
-    try {
-      await _close();
-    } finally {
-      _busy = false;
+  /// The shortcut: opens the box over the window in front, or closes it. Nothing while the app itself is in front
+  /// (it's already there).
+  Future<void> toggle() {
+    if (!GameOverlay.available) return Future.value();
+    if (_wanted) return close();
+    _wanted = true;
+    final change = ++_change;
+    return _queue(() async {
+      if (change != _change) return;
+      try {
+        await _open(change);
+      } finally {
+        if (change == _change) _wanted = open;
+      }
+    });
+  }
+
+  Future<void> _open(int change) async {
+    if (await Desktop.foregroundIsOurs() == true || change != _change) return;
+    final binding = WidgetsBinding.instance;
+    final engine = binding.platformDispatcher.engineId;
+    if (engine == null) return;
+    final view = await Desktop.gameChat(
+      on: true,
+      engine: engine,
+      width: size.width.round(),
+      height: size.height.round(),
+    );
+    if (view == null) return;
+    // A close (including a sign-out) can arrive while Windows is creating the invisible window.
+    if (change != _change) {
+      await Desktop.gameChat(on: false);
+      return;
     }
+    open = true;
+    viewId = view;
+    _hadKeyboard = false;
+    _mainHasKeyboard = false;
+    notifyListeners();
+    windowActive.addListener(_activeChanged);
+    // Show once the box has been drawn. Give it two frames, at most a quarter second.
+    Future<void> frame() {
+      binding.scheduleForcedFrame();
+      return binding.endOfFrame;
+    }
+
+    await Future.any([
+      () async {
+        await frame();
+        if (change == _change) await frame();
+      }(),
+      Future<void>.delayed(const Duration(milliseconds: 250)),
+    ]);
+    if (change == _change) await Desktop.revealGameChat();
+  }
+
+  Future<void> endSession() {
+    place
+      ..dm = null
+      ..servers = false
+      ..serverId = null
+      ..channelId = null;
+    return close();
+  }
+
+  Future<void> close() {
+    _wanted = false;
+    ++_change;
+    _focusCheck?.cancel();
+    _focusCheck = null;
+    return _queue(() async {
+      if (open) await _close();
+    });
   }
 
   Future<void> _close() async {
@@ -396,14 +428,18 @@ class GameChat extends ChangeNotifier {
 
   // Clicking back into the game closes it (not the app's own file pickers and dialogs).
   void _activeChanged() {
+    _focusCheck?.cancel();
+    _focusCheck = null;
     if (windowActive.value) {
       _hadKeyboard = true;
       return;
     }
-    if (!_hadKeyboard) return;
-    Timer(const Duration(milliseconds: 250), () async {
+    if (!_hadKeyboard || !_wanted) return;
+    late final Timer timer;
+    _focusCheck = timer = Timer(const Duration(milliseconds: 250), () async {
       if (!open || windowActive.value) return;
-      if (await Desktop.foregroundIsOurs() == false) await close();
+      final ours = await Desktop.foregroundIsOurs();
+      if (timer == _focusCheck && ours == false && !windowActive.value) await close();
     });
   }
 }

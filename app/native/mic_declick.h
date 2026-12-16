@@ -8,8 +8,8 @@
 // 15 ms so a click is known before it's heard, and turned down from just before it starts to a little after it ends:
 //  * between words: almost to silence (-30 dB), until the knock under it (the low part of a tap, which can last
 //    longer) has died down too, up to 40 ms;
-//  * while you talk (the caller says so, from RNNoise's voice guess): only down to the voice's own level, so a tap
-//    during a word doesn't stick out and nothing of the word is cut.
+//  * while you talk: also take the level of the voice around the tap into account, so a vowel with very little
+//    high sound isn't cut just because a tap sticks out above 3 kHz.
 // A finger on the screen or a button just pressed (the caller says so) makes it quicker to call something a click.
 //
 // Operates on 16-bit values held as floats (as the voice engine's); any rate from 8 to 96 kHz, any block size.
@@ -120,6 +120,16 @@ static inline void mic_declick_level(MicDeclick *d, double e, double full, int v
       // A click. Between words almost silent; while talking only down to the voice's own level (+6 dB).
       float g = voice ? (float)sqrt(d->before * 4 / d->peak) : 0.03f;
       if (voice && g < 0.1f) g = 0.1f;
+      // The voice detector may be a few frames behind a word starting under the tap. Look at the full
+      // sound in the last 5 ms, after the click itself. Above -40 dB, protect it as speech too. Keep
+      // the click's high sound within 3 dB below the surrounding voice, instead of ducking the whole word.
+      double nearby = full;
+      for (int k = 1; k <= 4; k++) nearby = fmax(nearby, d->full[(d->ms - k) & mask]);
+      if (nearby > 32768.0 * 32768.0 * 1e-4) voice = 1;
+      if (voice) {
+        const float floorGain = (float)sqrt(0.5 * fmax(d->fullBefore, nearby) / d->peak);
+        if (floorGain > g) g = floorGain;
+      }
       if (g > 1) g = 1;
       // From 1 ms before it came up to 4 ms after it (between words 8 ms, for the knock under it).
       const int start = d->watching; // ms ago it came up (to the start of that ms)

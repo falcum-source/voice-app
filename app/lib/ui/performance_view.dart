@@ -14,7 +14,7 @@ import '../stream_out.dart';
 import '../webrtc_library.dart';
 import 'perf_graph.dart';
 import 'perf_graph_window.dart';
-import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'settings_screen.dart' show SettingsControl, SettingsPage, SettingsSection;
 import 'theme.dart';
 
 class PerformanceScreen extends StatefulWidget {
@@ -184,7 +184,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
               if (!saved) _say('Couldn’t save the setting on this device.');
             },
           ),
-        ListTile(
+        SettingsControl(
           leading: Icon(
             recording ? Icons.fiber_manual_record_rounded : Icons.radio_button_unchecked,
             color: recording ? danger : null,
@@ -196,7 +196,7 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
                 ? 'Not recording'
                 : 'Recorded ${_length(length)} · $count readings',
           ),
-          trailing: FilledButton(
+          control: (_) => FilledButton(
             onPressed: () => recording ? recorder.stop() : _start(),
             child: Text(recording ? 'Stop' : (count == 0 ? 'Start recording' : 'Record again')),
           ),

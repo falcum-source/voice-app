@@ -1,0 +1,516 @@
+import 'dart:async';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/e2ee.dart';
+import 'package:destinova/main.dart' show AppScope;
+import 'package:destinova/pictures.dart';
+import 'package:destinova/ui/link_card.dart' show LinkCards;
+import 'package:destinova/ui/app_links.dart' show joinFromInvite;
+import 'package:destinova/ui/chat_view.dart' show ChatScreen;
+import 'package:destinova/ui/theme.dart' show buildTheme;
+import 'package:destinova/ui/window_active.dart' show windowActive;
+import 'package:destinova/state.dart';
+import 'package:destinova/voice.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:livekit_client/livekit_client.dart' show ConnectException, ConnectionErrorReason;
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+final _dm = DmChat(
+  id: 'dm',
+  isGroup: false,
+  title: 'Ana',
+  name: null,
+  ownerId: 'ana',
+  isOwner: false,
+  members: [],
+  channelId: 'private',
+  unread: 0,
+);
+
+Group _group(String name) => Group(id: 'team', name: name, isOwner: false, inviteCode: '', rooms: [], members: []);
+MyEmojis _emojis() => MyEmojis(mine: [CustomEmoji('custom1', 'old')]);
+
+class _Keys extends E2ee {
+  _Keys() : super(null);
+  @override
+  Future<void> start({String? password}) async {}
+}
+
+class _Api extends Api {
+  _Api() : super('https://example.com', token: 'first');
+  final _keys = _Keys();
+  @override
+  E2ee get e2ee => _keys;
+  final pending = Completer<Group>();
+  final custom = Completer<MyEmojis>();
+  final recent = Completer<List<String>>();
+  int loads = 0;
+  bool removed = false;
+  int? failure;
+  int attempts = 0;
+  int calls = 0;
+  int dmLoads = 0;
+  String? preview;
+  int unread = 0;
+  int lastAt = 123;
+  final startingDm = Completer<DmChat>();
+  int sends = 0;
+
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) => startingDm.future;
+
+  @override
+  Future<ChatMessage> sendMessage(
+    String channelId,
+    String text, {
+    String? replyTo,
+    String? pictureId,
+    List<String> morePictureIds = const [],
+    bool forwarded = false,
+    bool replyPing = true,
+    String? fallback,
+    String? sendTag,
+  }) async {
+    sends++;
+    throw ApiException(500, 'Unexpected send.');
+  }
+
+  @override
+  Future<(User, bool)> meAndAdmin() async {
+    attempts++;
+    if (failure != null) throw ApiException(failure!, 'Offline');
+    return (User('me', 'me#0001'), false);
+  }
+
+  @override
+  Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
+    calls++;
+    return (<IncomingCall>[], '1');
+  }
+
+  @override
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
+    dmLoads++;
+    final dm = DmChat.fromJson({
+      'id': _dm.id,
+      'channelId': _dm.channelId,
+      'title': _dm.title,
+      'ownerId': _dm.ownerId,
+      'members': <Object>[],
+      'unread': unread,
+      if (preview != null) 'last': {'text': preview, 'at': lastAt},
+    });
+    return ([dm], <DmChat>[], '$unread/$lastAt', <DmChat>[]);
+  }
+
+  @override
+  Future<void> leaveVoice() async {}
+
+  @override
+  Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
+
+  @override
+  Future<(Group, String?)> joinGroup(String code) async => (await pending.future, 'welcome');
+
+  @override
+  Future<Group> group(String id) {
+    loads++;
+    return pending.future;
+  }
+
+  @override
+  Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
+    if (removed) throw ApiException(404, 'Server no longer available.');
+    return (await group(id), '1', 'raw');
+  }
+
+  @override
+  Future<(List<GroupSummary>, String)> groups() async =>
+      (removed ? <GroupSummary>[] : [GroupSummary('team', 'Team', false)], 'raw');
+
+  @override
+  Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) =>
+      Completer<Map<String, String?>>().future;
+
+  int pageLoads = 0;
+  bool connected = false;
+  @override
+  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+    if (!connected) return Completer<ChannelPage>().future;
+    pageLoads++;
+    return ChannelPage.fromJson({
+      'channel': {'kind': 'dm', 'name': 'Ana'},
+      'messages': [],
+      'mark': 'page-$pageLoads',
+    });
+  }
+
+  @override
+  Future<MyEmojis> myEmojis() => custom.future;
+  @override
+  Future<List<String>> recentEmojis() => recent.future;
+  @override
+  Future<void> signOut() async {}
+}
+
+Future<(AppState, _Api)> _open(WidgetTester tester) async {
+  for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      MethodChannel(name),
+      (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
+    );
+  }
+  FlutterSecureStorage.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({'alerts.notifications': false});
+  final api = _Api();
+  final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+  await tester.pump(const Duration(seconds: 1)); // Initial audio device check.
+  return (state, api);
+}
+
+void main() {
+  testWidgets('a phone refreshes the open chat immediately on each return to the foreground', (tester) async {
+    final (state, api) = await _open(tester);
+    addTearDown(() => windowActive.value = true);
+    api.connected = true;
+    await state.loadDms();
+    state.openDmChat(state.dms.single);
+    await tester.pump();
+    expect(api.pageLoads, 1);
+    for (var i = 1; i <= 3; i++) {
+      windowActive.value = false;
+      await tester.pump();
+      expect(api.pageLoads, i);
+      windowActive.value = true;
+      await tester.pump();
+      expect(api.pageLoads, i + 1);
+    }
+    await state.signOut();
+    state.dispose();
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('a newly unlocked preview appears on the next poll even with identical encrypted data', (tester) async {
+    final (state, api) = await _open(tester);
+    api.preview = unreadableText;
+    await state.loadDms();
+    expect(state.dms.single.lastText, unreadableText);
+    api.preview = 'Message opened';
+    await state.loadDms(poll: true);
+    expect(state.dms.single.lastText, 'Message opened');
+    await state.signOut();
+  });
+
+  testWidgets('opening a DM clears its badge, ignores stale unread counts and allows the next message', (tester) async {
+    final (state, api) = await _open(tester);
+    api.preview = 'Already read';
+    api.unread = 1;
+    await state.loadDms();
+    expect(state.alerts.count, 1);
+    state.openDmChat(state.dms.single);
+    expect(state.alerts.count, 0);
+    await state.loadDms(poll: true);
+    expect(state.alerts.count, 0);
+    await state.loadDms();
+    expect(state.dms.single.unread, 0);
+    state.closeChannel();
+    api.preview = 'A different message';
+    api.lastAt++;
+    await state.loadDms(poll: true);
+    expect(state.alerts.count, 1);
+    expect(state.dms.single.unread, 1);
+    await state.signOut();
+  });
+
+  for (final action in ['open', 'quick send', 'new group']) {
+    testWidgets('a late conversation cannot carry a $action to another account', (tester) async {
+      final (state, api) = await _open(tester);
+      final work = switch (action) {
+        'open' => state.messageUser('ana'),
+        'quick send' => state.sendDm('ana', 'Private message'),
+        _ => state.startGroupChat(['ana', 'joe']),
+      };
+      api.token = 'second';
+      api.startingDm.complete(_dm);
+      await expectLater(work, throwsA(isA<ApiException>()));
+      expect(api.sends, 0);
+      expect(state.dms, isEmpty);
+      expect(state.chat, isNull);
+      await state.signOut();
+    });
+  }
+
+  testWidgets('joining an invite opens the chosen channel as a phone page and Back returns to its server', (
+    tester,
+  ) async {
+    final (state, api) = await _open(tester);
+    tester.view.physicalSize = const Size(360, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    api.pending.complete(
+      Group(
+        id: 'team',
+        name: 'Team',
+        isOwner: false,
+        inviteCode: 'TESTCODE',
+        rooms: [],
+        members: [],
+        channels: [TextChannel('main', 'main'), TextChannel('welcome', 'welcome')],
+      ),
+    );
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) =>
+                  TextButton(onPressed: () => joinFromInvite(context, state, 'TESTCODE'), child: const Text('Join')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Join'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(state.group?.id, 'team');
+    expect(state.chat?.channelId, 'welcome');
+    expect(find.byType(ChatScreen), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(state.chat, isNull);
+    expect(state.group?.id, 'team');
+    expect(find.text('Join'), findsOneWidget);
+    await state.signOut();
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('a notification waits for the DM list on launch and opens the newest target once', (tester) async {
+    final (state, _) = await _open(tester);
+    final opened = <String>[];
+    state.showFromNotification = opened.add;
+    await state.prefs.setString('lastView', 'friends');
+    final resume = state.resumeSession();
+    state.alerts.onOpen!('group:team');
+    state.alerts.onOpen!('dm:dm');
+    expect(opened, isEmpty);
+    await resume;
+    await tester.pump();
+    expect(opened, ['dm:dm']);
+    await state.loadDms();
+    expect(opened, ['dm:dm']);
+    await state.signOut();
+  });
+
+  testWidgets('a notification received before the phone screen is ready opens its chat as a page', (tester) async {
+    final (state, _) = await _open(tester);
+    final opened = <String>[];
+    await state.loadDms();
+    state.alerts.onOpen!('dm:dm');
+    state.showFromNotification = opened.add;
+    await tester.pump();
+    expect(opened, ['dm:dm']);
+    await state.signOut();
+  });
+
+  testWidgets('the next account does not open a pending notification', (tester) async {
+    final (state, _) = await _open(tester);
+    final opened = <String>[];
+    state.starting = true;
+    state.alerts.onOpen!('dm:dm');
+    await state.signOut();
+    state.api.token = 'second';
+    state.user = User('new', 'new#0001');
+    state.showFromNotification = opened.add;
+    await state.loadDms();
+    await tester.pump();
+    expect(opened, isEmpty);
+    await state.signOut();
+  });
+
+  test('an expired voice pass is renewed once and the new microphone permission is respected', () async {
+    final old = VoicePass('url', 'old', 'room');
+    final fresh = VoicePass('url', 'new', 'room', muted: true);
+    final used = <VoicePass>[];
+    final expired = ConnectException('expired', reason: ConnectionErrorReason.NotAllowed, statusCode: 401);
+    var requests = 0;
+    Future<VoicePass> renew() async {
+      requests++;
+      return fresh;
+    }
+
+    await VoiceController.connectWithPass(
+      old,
+      current: () => true,
+      renew: renew,
+      connect: (pass) async {
+        used.add(pass);
+        if (pass == old) throw expired;
+      },
+    );
+    expect(used, [old, fresh]);
+    expect(used.last.muted, isTrue);
+    expect(requests, 1);
+    await expectLater(
+      VoiceController.connectWithPass(old, current: () => true, renew: renew, connect: (pass) async => throw expired),
+      throwsA(same(expired)),
+    );
+    expect(requests, 2);
+  });
+
+  test('leaving during voice renewal cancels the retry, and a revoked permission is not retried', () async {
+    final pass = VoicePass('url', 'old', 'room');
+    var joined = true;
+    final errors = <int>[];
+    Future<void> connect(int code) => VoiceController.connectWithPass(
+      pass,
+      current: () => joined,
+      renew: () async {
+        joined = false;
+        return pass;
+      },
+      connect: (_) async {
+        errors.add(code);
+        throw ConnectException('refused', reason: ConnectionErrorReason.NotAllowed, statusCode: code);
+      },
+    );
+    await expectLater(connect(403), throwsA(isA<ConnectException>()));
+    expect(joined, isTrue);
+    await connect(401);
+    expect(joined, isFalse);
+    expect(errors, [403, 401]);
+  });
+
+  test('voice errors give an action without exposing the underlying exception', () {
+    final timeout = ConnectException('internal detail', reason: ConnectionErrorReason.Timeout);
+    final message = VoiceController.joinProblem(timeout);
+    expect(message, contains('timed out'));
+    expect(message, isNot(contains('internal detail')));
+    expect(VoiceController.joinProblem(ApiException(409, 'Room full.')), 'Room full.');
+    expect(VoiceController.microphoneProblem(Exception('NotAllowedError')), contains('Allow microphone access'));
+    expect(VoiceController.microphoneProblem(Exception('NotFoundError')), contains('No microphone found'));
+  });
+
+  testWidgets('a failed attempt to join voice keeps the same chat and its draft in view', (tester) async {
+    final (state, _) = await _open(tester);
+    state.group = _group('Team');
+    state.openChannel(TextChannel('general', 'General'));
+    final chat = state.chat;
+    final joining = state.joinVoice(VoiceRoom('lobby', 'Lobby', []));
+    await tester.pump(const Duration(seconds: 1));
+    await joining;
+    expect(state.voice.error, 'Room full.');
+    expect(state.voice.connecting, isFalse);
+    expect(state.chat, same(chat));
+    await state.signOut();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('a saved session recovers from an offline launch and loads calls and DMs once', (tester) async {
+    final (state, api) = await _open(tester);
+    state.wideLayout = true;
+    await state.prefs.setString('lastView', 'dm:dm');
+    api.failure = 0;
+    await state.resumeSession();
+    expect(state.signedIn, isTrue);
+    expect(state.reconnecting, isTrue);
+    expect(state.starting, isFalse);
+    expect(api.calls, 0);
+    api.failure = null;
+    api.pending.complete(_group('Team'));
+    await tester.pump(const Duration(seconds: 3));
+    expect(api.attempts, 2);
+    expect(state.reconnecting, isFalse);
+    expect(api.calls, 1);
+    expect(api.dmLoads, 1);
+    expect(state.chat?.channelId, 'private');
+    await state.signOut();
+  });
+
+  testWidgets('retry interrupts the delay and an expired session stops all retries', (tester) async {
+    final (state, api) = await _open(tester);
+    api.failure = 503;
+    await state.resumeSession();
+    api.failure = 401;
+    state.retryConnection();
+    state.retryConnection();
+    await tester.pump();
+    expect(state.signedIn, isFalse);
+    expect(state.starting, isFalse);
+    expect(state.reconnecting, isFalse);
+    expect(state.signInNote, contains('expired'));
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.attempts, 2);
+  });
+
+  testWidgets('signing out during an outage cancels the startup retry', (tester) async {
+    final (state, api) = await _open(tester);
+    api.failure = 0;
+    await state.resumeSession();
+    await state.signOut();
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.attempts, 1);
+    expect(state.reconnecting, isFalse);
+  });
+
+  testWidgets('a slow server cannot replace a DM opened in the meantime', (tester) async {
+    final (state, api) = await _open(tester);
+    final opening = state.openGroup('team');
+    state.openDmChat(_dm);
+    api.pending.complete(_group('Team'));
+    await opening;
+    await tester.pump();
+    expect(state.chat?.channelId, 'private');
+    expect(state.prefs.getString('lastView'), 'dm:dm');
+    await state.signOut();
+  });
+
+  testWidgets('opening the first server shares its request with prefetch and live updates', (tester) async {
+    final (state, api) = await _open(tester);
+    api.pending.complete(_group('Team'));
+    await state.refreshGroups(openFirst: true);
+    await tester.pump();
+    expect(state.group?.name, 'Team');
+    expect(api.loads, 1);
+    await state.signOut();
+  });
+
+  testWidgets('a server sent to an old session is not reused by the next one', (tester) async {
+    final (state, api) = await _open(tester);
+    final old = state.openGroup('team');
+    await state.signOut();
+    api.pending.complete(_group('Old server'));
+    await old;
+    api.token = 'second';
+    state.user = User('second', 'new#0001');
+    await state.groupFor('team');
+    expect(api.loads, 2);
+    await state.signOut();
+  });
+
+  testWidgets('sign out clears requests, emoji and late responses from the previous account', (tester) async {
+    final (state, api) = await _open(tester);
+    state.dmRequests = [_dm];
+    state.myEmojis = _emojis();
+    Pictures.instance.put('file', Uint8List(123));
+    LinkCards.instance.rememberSize('link', (1, 2));
+    final old = Future.wait([state.loadMyEmojis(), state.loadRecentEmojis()]);
+    await state.signOut();
+    expect(state.dmRequests, isEmpty);
+    expect(Pictures.instance.keptBytes, 0);
+    expect(LinkCards.instance.sizeOf('link'), isNull);
+    expect(state.myEmojis.all, isEmpty);
+    api.token = 'second';
+    state.user = User('second', 'new#0001');
+    api.custom.complete(_emojis());
+    api.recent.complete(['old']);
+    await old;
+    expect(state.myEmojis.all, isEmpty);
+    expect(state.recentEmojis, isNot(contains('old')));
+    await state.signOut();
+  });
+}

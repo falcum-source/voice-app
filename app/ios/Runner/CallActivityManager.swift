@@ -54,7 +54,11 @@ final class CallActivityManager {
     waiting = nil
     started = nil
     #if canImport(ActivityKit)
-    if #available(iOS 16.1, *) { endAll(except: nil) }
+    if #available(iOS 16.1, *) {
+      pictureFrom = nil
+      pictureMade = nil
+      endAll(except: nil)
+    }
     #endif
   }
 
@@ -112,14 +116,17 @@ final class CallActivityManager {
     }
     waiting = nil
     do {
-      started = callId
       let attributes = CallActivityAttributes(callId: callId)
       if #available(iOS 16.2, *) {
         _ = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
       } else {
         _ = try Activity.request(attributes: attributes, contentState: state)
       }
+      started = callId
     } catch {
+      // A refused start is different from swiping away a successful activity.
+      // Retry the last state when the app returns to the foreground.
+      waiting = args
       NSLog("Call activity: \(error)")
     }
   }

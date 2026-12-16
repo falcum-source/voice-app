@@ -60,6 +60,41 @@ class PhoneChatBox extends StatefulWidget {
 }
 
 class _PhoneChatBoxState extends State<PhoneChatBox> {
+  String? _loadingServer;
+
+  Future<void> _openServer(AppState state, String id) async {
+    setState(() {
+      widget.place
+        ..serverId = id
+        ..channelId = null;
+      _loadingServer = id;
+    });
+    try {
+      await state.openGroup(id);
+    } catch (_) {
+      // The selected server stays in the box with a Retry button, or Back to the server list.
+    } finally {
+      if (mounted && _loadingServer == id) setState(() => _loadingServer = null);
+    }
+  }
+
+  Widget _missingServer(AppState state, String id) {
+    if (_loadingServer == id) return const Center(child: CircularProgressIndicator());
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Couldn’t open this server.', textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            FilledButton(onPressed: () => _openServer(state, id), child: const Text('Retry')),
+          ],
+        ),
+      ),
+    );
+  }
+
   // Your DMs in a small box shaped like a phone, in a corner over the stream: your conversations, and one opened in
   // it (Back to the list). Opening one opens it in the app too, so it's there once full screen closes. Minimize
   // shrinks it to a pill (who you're texting, and unread messages); tapping that brings the box back.
@@ -124,7 +159,7 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
               ],
               Expanded(
                 child: _boxTitle(
-                  channelChat != null ? '#${channel?.name ?? channelChat.channelName}' : (group?.name ?? 'Loading…'),
+                  channelChat != null ? '#${channel?.name ?? channelChat.channelName}' : (group?.name ?? (_loadingServer == null ? 'Server' : 'Loading…')),
                 ),
               ),
             ];
@@ -149,7 +184,9 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
             body = ChatView(state, channelChat, showHeader: false, showCall: false, key: ObjectKey(channelChat));
           } else if (pickingChannel) {
             body = group == null
-                ? const Center(child: CircularProgressIndicator())
+                ? _missingServer(state,place.serverId!)
+                : group.channels.isEmpty
+                ? const Center(child: Text('No text channels here.',style: TextStyle(color:mutedText)))
                 : ListView(
                     padding: const EdgeInsets.all(8),
                     children: [
@@ -181,13 +218,7 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
                           title: g.name,
                           unread: g.mentions,
                           bold: g.unread,
-                          onTap: () {
-                            setState(() {
-                              place.serverId = g.id;
-                              place.channelId = null;
-                            });
-                            unawaited(state.openGroup(g.id).catchError((Object _) {}));
-                          },
+                          onTap: () => _openServer(state,g.id),
                         ),
                     ],
                   );
@@ -266,7 +297,24 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
       Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700));
 
   // Messages or Servers at the top of the box.
-  Widget _tab(String label, bool on, VoidCallback onTap) => Padding(
+  Widget _tab(String label, bool on, VoidCallback onTap) {
+    final compact = widget.size.width < 400 || MediaQuery.textScalerOf(context).scale(14) > 15;
+    if (compact) {
+      return Semantics(
+        label: label,
+        button: true,
+        selected: on,
+        onTap: onTap,
+        excludeSemantics: true,
+        child: IconButton(
+        tooltip: label,
+        isSelected: on,
+        onPressed: onTap,
+        style: IconButton.styleFrom(backgroundColor:on ? cardColor : null, foregroundColor:on ? Colors.white : mutedText),
+        icon: Icon(label == 'Messages' ? Icons.chat_bubble_outline_rounded : Icons.dns_outlined),
+      ));
+    }
+    return Padding(
     padding: const EdgeInsets.only(right: 4),
     child: MotionSurface(
       color: on ? cardColor : Colors.transparent,
@@ -283,7 +331,8 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
         ),
       ),
     ),
-  );
+    );
+  }
 
   // A server or channel in the box's lists: its picture or sign, name (bold while unread) and @mentions.
   Widget _boxRow({
@@ -344,7 +393,7 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
               children: [
                 picture ?? const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.chat_bubble_rounded, size: 20)),
                 const SizedBox(width: 8),
-                ConstrainedBox(
+                Flexible(child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 180),
                   child: Text(
                     title,
@@ -352,7 +401,7 @@ class _PhoneChatBoxState extends State<PhoneChatBox> {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                ),
+                )),
                 if (unread > 0) ...[
                   const SizedBox(width: 8),
                   Badge(label: Text(unread > 99 ? '99+' : '$unread'), backgroundColor: danger, textColor: Colors.white),

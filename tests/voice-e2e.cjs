@@ -1,142 +1,213 @@
-// End-to-end check of the browser version: two people sign up, one creates a group, the other joins with the
-// invite code, both join the same voice room, and each must actually receive the other's audio.
-// Needs: the server on BASE (default http://127.0.0.1:8090) with the web build, and LiveKit reachable from the browser.
-// Run: node tests/voice-e2e.cjs
+// Run against a local test server with the web build, LiveKit, and sign-up
+// enabled. Set MAIL_OUTBOX_FILE if the server requires email verification.
+// BASE=http://127.0.0.1:8090 node tests/voice-e2e.cjs
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { chromium } = require('playwright');
-const BASE = process.env.BASE || 'http://127.0.0.1:8090';
-const SHOTS = process.env.SHOTS || '';
-// When the server writes its emails to a file (MAIL_OUTBOX_FILE), the test reads the sign-up codes from it.
-const OUTBOX = process.env.MAIL_OUTBOX_FILE || '';
+const BASE = new URL(process.env.BASE || 'http://127.0.0.1:8090').origin;
+const SHOTS = process.env.SHOTS;
+const OUTBOX = process.env.MAIL_OUTBOX_FILE;
 const stamp = Date.now().toString(36);
+const password = 'Browser-check-' + stamp;
+const errors = [];
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const pass = message => console.log('PASS', message);
 
-// Keep every WebRTC connection the page makes, so the test can read how much audio arrived.
-const trackPeers = () => {
+async function until(description, check, timeout = 20000) {
+  const end = Date.now() + timeout;
+  do {
+    const value = await check();
+    if (value) return value;
+    await delay(250);
+  } while (Date.now() < end);
+  throw new Error('Timed out waiting for ' + description);
+}
+
+// Keep the real peer connections so we can measure actual incoming audio.
+function trackPeers() {
   const Original = window.RTCPeerConnection;
   window.__peers = [];
-  window.RTCPeerConnection = function (...args) { const pc = new Original(...args); window.__peers.push(pc); return pc; };
-  window.RTCPeerConnection.prototype = Original.prototype;
-  Object.setPrototypeOf(window.RTCPeerConnection, Original);
-};
+  window.RTCPeerConnection = class extends Original {
+    constructor(...args) {
+      super(...args);
+      window.__peers.push(this);
+    }
+  };
+}
 const audioReceived = page => page.evaluate(async () => {
   let bytes = 0;
-  for (const pc of window.__peers) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'audio') bytes += s.bytesReceived || 0;
+  for (const pc of window.__peers) {
+    for (const s of (await pc.getStats()).values()) {
+      if (s.type === 'inbound-rtp' && s.kind === 'audio') bytes += s.bytesReceived || 0;
+    }
+  }
   return bytes;
 });
 
 async function open(browser, wide) {
-  const context = await browser.newContext({ viewport: wide ? { width: 1280, height: 800 } : { width: 400, height: 860 }, permissions: ['microphone'] });
+  const context = await browser.newContext({
+    viewport: wide ? { width: 1280, height: 800 } : { width: 390, height: 844 },
+    permissions: ['microphone'],
+  });
   const page = await context.newPage();
+  page.setDefaultTimeout(15000);
   await page.addInitScript(trackPeers);
-  page.on('pageerror', e => console.log('page error:', e.message));
-  await page.goto(BASE);
-  await page.waitForFunction(() => document.querySelector('flt-semantics-placeholder'), null, { timeout: 30000 });
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(BASE + '/app');
+  await page.waitForFunction(() => document.querySelector('flt-semantics-placeholder'), null, { timeout: 45000 });
   await page.evaluate(() => document.querySelector('flt-semantics-placeholder').click());
-  await page.waitForTimeout(500);
   return page;
 }
-const field = (page, label) => page.locator(`input[aria-label="${label}"]`);
-// Flutter puts some labels in aria-label and some in text; look in both.
-const find = (page, text) => page.locator(`[aria-label*="${text}"]`).or(page.getByText(text, { exact: false })).first();
-const button = (page, name) => page.getByRole('button', { name, exact: false }).first();
-async function type(page, label, value) {
-  await field(page, label).click();
-  await page.waitForTimeout(250);
+
+const button = (page, name) => page.getByRole('button', { name, exact: true }).first();
+const field = (page, name) => page.getByRole('textbox', { name }).first();
+const label = (page, name) => page.getByText(name, { exact: true }).or(page.locator('[aria-label="' + name + '"]')).first();
+const token = page => page.evaluate(() => JSON.parse(localStorage.getItem('flutter.token')));
+async function press(page, name) {
+  await button(page, name).click();
+  await page.waitForTimeout(300); // allow the Flutter route or dialog to settle
+}
+async function type(page, name, value) {
+  await field(page, name).click();
+  // Flutter creates the editing element after focus, and reuses it between fields.
+  await page.waitForTimeout(350);
+  await page.keyboard.press('Control+a');
   await page.keyboard.type(value, { delay: 25 });
 }
 
 async function signUp(page, name) {
-  await button(page, 'New here? Create an account').click();
-  await type(page, 'Email', `${name}@example.com`);
-  await type(page, 'Username', name);
-  await type(page, 'Password', 'password123');
+  await page.bringToFront();
+  const email = name + '@example.com';
+  await press(page, 'New here? Create an account');
+  await type(page, 'Email', email);
+  await type(page, 'Name', name);
+  await type(page, 'Password', password);
   await page.getByRole('checkbox').first().click();
-  await button(page, 'Create account').click();
-  if (OUTBOX) {
-    await find(page, 'Check your email').waitFor({ timeout: 15000 });
-    const mails = require('fs').readFileSync(OUTBOX, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    const code = mails.findLast(m => m.to === `${name}@example.com`).text.match(/Your code: (\d{6})/)[1];
-    await page.waitForTimeout(400);
-    await page.keyboard.type(code, { delay: 40 }); // the code box has focus already
-    await button(page, 'Finish').click();
+  const response = page.waitForResponse(r => r.url() === BASE + '/api/signup');
+  await press(page, 'Create account');
+  const account = await (await response).json();
+  assert.ok(!account.error, account.error);
+  if (account.verify) {
+    assert.ok(OUTBOX, 'Set MAIL_OUTBOX_FILE to the local test mail file');
+    const mails = fs.readFileSync(OUTBOX, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const code = mails.findLast(m => m.to === email)?.text.match(/Your code: (\d{6})/)?.[1];
+    assert.ok(code, 'No verification email received for this account');
+    await type(page, '6-digit code', code);
+    await press(page, 'Finish');
   }
-  await find(page, 'No groups yet').waitFor({ timeout: 15000 }).catch(async e => { await page.screenshot({ path: (SHOTS || '/tmp') + '/signup-fail.png' }); console.log(await page.evaluate(() => document.querySelector('flt-semantics-host')?.innerText)); throw e; });
+  await press(page, 'Skip');
+  await page.getByRole('checkbox', { name: /follow these guidelines/ }).click();
+  await press(page, 'Let’s go');
+  await button(page, 'Create or join a server').waitFor();
 }
-const token = page => page.evaluate(() => JSON.parse(localStorage.getItem('flutter.token')));
+
+async function api(page, path, init = {}) {
+  const response = await fetch(BASE + '/api/' + path, {
+    ...init,
+    headers: { authorization: 'Bearer ' + await token(page), 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.ok(response.ok, path + ' failed with HTTP ' + response.status);
+  return response.json();
+}
+
+async function joinVoice(page) {
+  // A room managed by its owner has a nested settings button, so Flutter
+  // represents the tile as a group rather than a single button.
+  await label(page, 'Lobby').click({ force: true });
+  await press(page, 'Join');
+  await button(page, 'Leave voice').waitFor();
+  await until('connected WebRTC transport', () =>
+    page.evaluate(() => window.__peers.some(pc => pc.connectionState === 'connected')), 55000);
+}
 
 (async () => {
-  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
-  const failures = [];
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_EXECUTABLE || undefined,
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+  });
   let a, b;
-  const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (!ok) failures.push(what); };
   try {
     a = await open(browser, true);
     b = await open(browser, false);
-    const nameA = 'pc_' + stamp, nameB = 'phone_' + stamp;
-    await signUp(a, nameA);
-    await signUp(b, nameB);
-    check(true, 'both people signed up in the browser');
+    await signUp(a, 'pc_' + stamp);
+    await signUp(b, 'phone_' + stamp);
+    pass('Signed up and completed onboarding in both layouts');
 
-    // A creates a group.
-    await button(a, 'Create or join a group').click();
-    await button(a, 'Create a new group').click();
-    await type(a, 'Group name', 'Squad ' + stamp);
-    await button(a, 'Create').click();
-    await find(a, 'Lobby').waitFor();
-    const groups = await (await fetch(BASE + '/api/groups', { headers: { authorization: 'Bearer ' + await token(a) } })).json();
-    const group = await (await fetch(BASE + '/api/groups/' + groups.groups[0].id, { headers: { authorization: 'Bearer ' + await token(a) } })).json();
-    const code = group.group.inviteCode;
-    check(/^[A-Z0-9]{8}$/.test(code), 'group created with invite code ' + code);
+    await press(a, 'Create or join a server');
+    await press(a, /^Create my own\b/);
+    await type(a, 'Server name', 'Squad ' + stamp);
+    await press(a, 'Create');
+    await label(a, 'Lobby').waitFor();
+    const id = (await api(a, 'groups')).groups[0].id;
+    const group = async page => (await api(page, 'groups/' + id)).group;
+    const membersInVoice = async page => (await group(page)).rooms.find(room => room.name === 'Lobby').inVoice;
+    const code = (await group(a)).inviteCode;
+    assert.match(code, /^[A-Z0-9]{8}$/);
+    pass('Created a server with an invite code');
 
-    // B joins it with the code, from the phone-sized layout.
-    await button(b, 'Create or join a group').click();
-    await button(b, 'Join with an invite code').click();
-    await type(b, 'Invite code', code);
-    await button(b, 'Join').click();
-    await find(b, 'Lobby').waitFor();
-    check(true, 'second person joined with the invite code');
+    await press(b, 'Create or join a server');
+    await press(b, /^Join a server\b/);
+    await type(b, 'Invite link or code', code);
+    await press(b, 'Join');
+    await label(b, 'Lobby').waitFor();
+    assert.equal((await group(b)).members.length, 2);
+    pass('Joined from the phone layout');
 
-    // Both hop into the Lobby.
-    await find(a, 'Lobby').click();
-    await find(b, 'Lobby').click();
-    await find(a, 'Voice connected').waitFor({ timeout: 20000 });
-    await find(b, 'Voice connected').waitFor({ timeout: 20000 });
-    check(true, 'both connected to voice');
-    await a.waitForTimeout(6000);
-    const [inA, inB] = [await audioReceived(a), await audioReceived(b)];
-    check(inA > 2000, `PC browser received ${inA} bytes of the other person's audio`);
-    check(inB > 2000, `phone browser received ${inB} bytes of the other person's audio`);
-    check(await a.locator(`[aria-label*="${nameB}"]`).or(a.getByText(nameB)).count() > 0, 'PC sees the other person in the room');
+    await Promise.all([joinVoice(a), joinVoice(b)]);
+    await until('two people in Lobby', async () => (await membersInVoice(a)).length === 2);
+    pass('Both people connected to the room');
+    const audio = async page => until('incoming audio', async () => {
+      const bytes = await audioReceived(page);
+      return bytes > 2000 && bytes;
+    });
+    const [inA, inB] = await Promise.all([audio(a), audio(b)]);
+    pass('Received audio in both directions (' + inA + ' and ' + inB + ' bytes)');
     if (SHOTS) {
       await a.screenshot({ path: SHOTS + '/pc-in-voice.png' });
-      await find(b, 'Voice connected').click();
-      await b.waitForTimeout(800);
       await b.screenshot({ path: SHOTS + '/phone-in-voice.png' });
-      await b.goBack().catch(() => {});
     }
 
-    // Deafen on A: audio to A stops arriving.
-    await button(a, 'Deafen').click();
-    await a.waitForTimeout(2500);
+    await press(a, 'Deafen');
+    await button(a, 'Undeafen').waitFor();
+    await delay(2000); // allow in-flight packets and buffered audio to drain
     const before = await audioReceived(a);
-    await a.waitForTimeout(3000);
+    await delay(3000);
     const after = await audioReceived(a);
-    check(after - before < 1500, `deafened: only ${after - before} more bytes arrived in 3 s`);
-    await button(a, 'Undeafen').click();
+    assert.ok(after - before < 1500, 'Audio kept arriving while deafened');
+    await press(a, 'Undeafen');
+    await until('audio after undeafening', async () => await audioReceived(a) > after + 2000);
+    pass('Deafening stopped audio and undeafening resumed it');
 
-    // Leave: A disappears from B's room.
-    await button(a, 'Leave voice').click();
-    await b.waitForFunction(n => !document.body.innerText.includes(n) && !document.querySelector(`[aria-label*="${n}"]`), nameA, { timeout: 15000 }).then(() => check(true, 'leaving removes you from the room'), () => check(false, 'leaving removes you from the room'));
+    await press(a, 'Leave voice');
+    const remaining = (await api(b, 'me')).user.id;
+    await until('only the phone still in voice', async () => {
+      const people = await membersInVoice(b);
+      return people.length === 1 && people[0].id === remaining;
+    });
+    await press(b, 'Leave voice');
+    await until('an empty Lobby', async () => (await membersInVoice(b)).length === 0);
+    pass('Both departures were reflected in the room');
+    assert.deepEqual(errors, [], 'Uncaught browser errors: ' + errors.join(', '));
   } catch (error) {
-    failures.push(String(error));
-    console.log('ERROR', error.message.split('\n')[0]);
-    if (SHOTS) for (const [n, p] of [['a', a], ['b', b]]) if (p) await p.screenshot({ path: `${SHOTS}/fail-${n}.png` }).catch(() => {});
+    if (SHOTS) {
+      for (const [name, page] of [['a', a], ['b', b]]) {
+        if (page) await page.screenshot({ path: SHOTS + '/fail-' + name + '.png' }).catch(() => {});
+      }
+    }
+    throw error;
   } finally {
-    for (const p of [a, b]) {
-      const t = p && await token(p).catch(() => null);
-      if (t) await fetch(BASE + '/api/me', { method: 'DELETE', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'password123' }) }).catch(() => {});
+    for (const page of [b, a]) {
+      if (!page || !(await token(page).catch(() => null))) continue;
+      await api(page, 'me', { method: 'DELETE', body: JSON.stringify({ password }) }).catch(error => {
+        console.error('Test account cleanup failed:', error.message);
+        process.exitCode = 1;
+      });
     }
     await browser.close();
   }
-  console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
-  process.exit(failures.length ? 1 : 0);
-})();
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

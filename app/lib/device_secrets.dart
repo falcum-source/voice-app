@@ -5,12 +5,16 @@ import 'secret_store_native.dart' if (dart.library.js_interop) 'secret_store_web
 /// Serialize changes so a delayed write can't resurrect a key after logout.
 /// Storage failures leave the app usable in memory, never writing plaintext.
 class DeviceSecrets {
-  static Future<void> _pending = Future.value();
+  static Future<void>? _pending;
 
   static Future<void> save(String name, String? value) {
-    return _pending = _pending.then((_) => store.save(name, value)).catchError((Object _) {
+    final write = (_pending ?? Future<void>.value()).then((_) => store.save(name, value)).catchError((Object _) {
       // If replacing an entry failed, don't silently reuse the previous account.
       return store.save(name, null).catchError((Object _) {});
+    });
+    _pending = write;
+    return write.whenComplete(() {
+      if (identical(write, _pending)) _pending = null;
     });
   }
 

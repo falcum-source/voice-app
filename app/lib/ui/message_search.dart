@@ -397,9 +397,9 @@ final _pages = [
     () => const NotificationSettings(),
   ),
   _Page(
-    'Privacy & safety',
+    'Privacy & Security',
     Icons.shield_outlined,
-    'block blocked privacy safety dms friend requests',
+    'block blocked privacy safety security dms friend requests 2fa two-factor authentication authenticator recovery codes',
     () => const SafetySettings(),
   ),
 ];

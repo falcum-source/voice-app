@@ -32,6 +32,13 @@ class LinkCards {
   final _pictures = <String, Future<Uint8List?>>{};
   final _pictureBytes = <String, int>{}; // the size of each one loaded
 
+  /// URLs, previews and image dimensions belong to the previous account.
+  void clear() {
+    _cards.clear();
+    _sizes.clear();
+    forgetPictures();
+  }
+
   /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
   void forgetPictures() {
     _pictures.clear();

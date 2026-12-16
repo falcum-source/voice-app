@@ -12,44 +12,53 @@ const _android = MethodChannel('destinova/updates');
 /// (res/xml/update_paths.xml).
 Future<File> _file() async {
   if (Platform.isAndroid) return File('${(await getTemporaryDirectory()).path}/updates/Destinova-update.apk');
-  return File('${Directory.systemTemp.path}${Platform.pathSeparator}DestinovaSetup-update.exe');
+  const test = bool.fromEnvironment('TEST_APP');
+  final name = test ? 'DestinovaTestSetup-update.exe' : 'DestinovaSetup-update.exe';
+  return File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
 }
 
 Future<String> _sha256Of(File file) async => (await sha256.bind(file.openRead()).first).toString();
 
 /// Downloads the update and checks it is exactly the file the server announced. Returns where it was saved.
 /// One downloaded earlier (the person tapped "Later") is used again.
-Future<String?> download(Uri url, String sha256Expected, void Function(double progress) onProgress) async {
-  final file = await _file();
+Future<String?> download(Uri url, String sha256Expected, void Function(double progress) onProgress) async =>
+    downloadTo(await _file(), url, sha256Expected, onProgress);
+
+/// Keep the last complete installer until its replacement has been fully written and verified.
+/// A temporary directory beside it also keeps two downloads from writing to the same file.
+Future<String> downloadTo(File file, Uri url, String sha256Expected, void Function(double) onProgress) async {
   if (await file.exists() && await _sha256Of(file) == sha256Expected) return file.path;
   await file.parent.create(recursive: true);
   final client = http.Client();
+  Directory? staging;
   try {
     final response = await client.send(http.Request('GET', url)).timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) throw HttpException('Download answered ${response.statusCode}');
+    staging = await file.parent.createTemp('destinova-');
+    final pending = File('${staging.path}${Platform.pathSeparator}download');
     final total = response.contentLength ?? 0;
-    final sink = file.openWrite();
     var received = 0;
-    late final Digest digest;
-    try {
-      // Gives up when no data has come for 30 seconds (a stalled connection), so the app opens instead of waiting
-      // on "Downloading update" for good.
-      digest = await sha256.bind(response.stream.timeout(const Duration(seconds: 30)).map((chunk) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) onProgress(received / total);
-        return chunk;
-      })).first.timeout(const Duration(minutes: 10));
-    } finally {
-      await sink.close();
-    }
-    if (digest.toString() != sha256Expected) {
-      await file.delete();
+    final elapsed = Stopwatch()..start();
+    await response.stream.timeout(const Duration(seconds: 30)).map((chunk) {
+      if (elapsed.elapsed > const Duration(minutes: 10)) throw const HttpException('Download timed out');
+      received += chunk.length;
+      if (total > 0) onProgress((received / total).clamp(0, 1));
+      return chunk;
+    }).pipe(pending.openWrite());
+    if (await _sha256Of(pending) != sha256Expected) {
       throw const FileSystemException('The downloaded update was damaged');
     }
+    await pending.rename(file.path);
     return file.path;
   } finally {
     client.close();
+    if (staging != null) {
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException {
+        // A temporary cache file should never prevent a verified update from starting.
+      }
+    }
   }
 }
 

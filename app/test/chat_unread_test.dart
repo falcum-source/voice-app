@@ -187,7 +187,7 @@ void main() {
       api.messagePage = _page([
         _message(4, deleted: true),
         _message(5),
-      ], read: 4);
+      ], read: 4, more: true); // The earlier messages are still on the server.
       await watch.refresh();
       expect(chat.messages.map((m) => m.seq), [1, 2, 3, 5, 0]);
       expect(chat.unread, (count: 1, first: first));
@@ -210,7 +210,7 @@ void main() {
     chat.messages.addAll([a, b]);
     final old = chat.messages;
     final replacement = _message(15000);
-    api.messagePage = _page([_message(14997, deleted: true), replacement, _message(15003)]);
+    api.messagePage = _page([_message(14997, deleted: true), replacement, _message(15003)], more: true);
     await watch.refresh();
     expect(chat.messages[4997], same(history[4997]));
     expect(chat.messages.skip(4998).map((m) => m.seq), [15000, 15003, 0, 0]);

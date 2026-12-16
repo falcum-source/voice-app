@@ -50,7 +50,7 @@ class ScreenShareService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Sharing your screen")
             .setContentText("Everyone in the call can see it")
             .setContentIntent(open)

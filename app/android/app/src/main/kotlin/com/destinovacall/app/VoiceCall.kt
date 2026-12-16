@@ -24,16 +24,31 @@ import android.telecom.TelecomManager
 object VoiceCall {
     private const val ACCOUNT_ID = "destinova-voice"
     private const val NAME_EXTRA = "com.destinovacall.app.ROOM_NAME"
+    private const val REQUEST_EXTRA = "com.destinovacall.app.CALL_REQUEST"
 
     /// The call that's going, once Android has made it.
     var connection: VoiceConnection? = null
 
-    /// Whether a call is wanted (asked for, and not ended since): a call Android makes after it was ended is dropped.
-    var wanted = false
+    // Android delivers connection callbacks asynchronously, sometimes after changing rooms.
+    var requestId: Int? = null
         private set
+    var onEndedElsewhere: ((Int) -> Unit)? = null
+    var onCallFailed: ((Int) -> Unit)? = null
 
-    /// Called when the call is ended from outside the app (a headset's button, a car, Android's call screen).
-    var onEndedElsewhere: (() -> Unit)? = null
+    fun current(request: ConnectionRequest?): Boolean {
+        val wanted = requestId ?: return false
+        // Some devices omit the app extras. Preserve their existing behaviour.
+        val extras = request?.extras ?: return true
+        val data = extras.getBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS) ?: extras
+        return data.getInt(REQUEST_EXTRA, wanted) == wanted
+    }
+
+    fun failed(request: ConnectionRequest?) {
+        if (!current(request) || connection != null) return
+        val id = requestId ?: return
+        requestId = null
+        onCallFailed?.invoke(id)
+    }
 
     /// The call's sound route changed (AudioRoutes.kt tells Dart, so an open device list is refreshed).
     var onRouteChanged: (() -> Unit)? = null
@@ -47,7 +62,7 @@ object VoiceCall {
         PhoneAccountHandle(ComponentName(context, VoiceConnectionService::class.java), ACCOUNT_ID)
 
     /// Asks Android to start the call; false if this phone can't (then the notification keeps voice going alone).
-    fun start(context: Context, roomName: String?): Boolean {
+    fun start(context: Context, roomName: String?, id: Int): Boolean {
         end()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CONNECTION_SERVICE)) return false
@@ -62,26 +77,27 @@ object VoiceCall {
             )
             // Another app's call is going and Android won't hold it for this one.
             if (!telecom.isOutgoingCallPermitted(handle)) return false
-            wanted = true
+            requestId = id
             telecom.placeCall(
                 Uri.fromParts(PhoneAccount.SCHEME_SIP, "destinova", null),
                 Bundle().apply {
                     putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
                     putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, Bundle().apply {
                         putString(NAME_EXTRA, roomName)
+                        putInt(REQUEST_EXTRA, id)
                     })
                 }
             )
             true
         } catch (e: Exception) {
-            wanted = false
+            requestId = null
             false
         }
     }
 
     /// Ends the call (you left voice).
     fun end() {
-        wanted = false
+        requestId = null
         val call = connection ?: return
         connection = null
         call.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
@@ -113,7 +129,7 @@ class VoiceConnectionService : ConnectionService() {
         call.audioModeIsVoip = true
         call.setAddress(request?.address, TelecomManager.PRESENTATION_ALLOWED)
         call.setCallerDisplayName(VoiceCall.nameOf(request) ?: "Destinova", TelecomManager.PRESENTATION_ALLOWED)
-        if (!VoiceCall.wanted) {
+        if (!VoiceCall.current(request)) {
             // Left voice before Android got round to making the call.
             call.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
             call.destroy()
@@ -129,7 +145,7 @@ class VoiceConnectionService : ConnectionService() {
     }
 
     override fun onCreateOutgoingConnectionFailed(account: PhoneAccountHandle?, request: ConnectionRequest?) {
-        VoiceCall.connection = null
+        VoiceCall.failed(request)
     }
 }
 
@@ -146,8 +162,9 @@ class VoiceConnection : Connection() {
             destroy()
             return
         }
+        val request = VoiceCall.requestId
         VoiceCall.end()
-        VoiceCall.onEndedElsewhere?.invoke()
+        if (request != null) VoiceCall.onEndedElsewhere?.invoke(request)
     }
 
     // A phone call answered while you're in voice: this call waits (voice itself keeps going), then carries on.

@@ -28,6 +28,7 @@ class CallActivity {
   Uint8List? _picture;
 
   String? _sent; // what was sent last, so the same state isn't sent again
+  DateTime? _connectingSince;
   Timer? _soon;
 
   /// Follows [voice] on iPhone (nothing elsewhere).
@@ -53,19 +54,25 @@ class CallActivity {
   // Voice notifies often (someone speaking, stream health): the state is gathered a moment later, at most every
   // half second, and only sent when what the activity shows has changed (iOS limits how often it redraws anyway).
   void _changed() {
-    if (_soon?.isActive ?? false) return;
-    _soon = Timer(const Duration(milliseconds: 500), _send);
-  }
-
-  void _send() {
-    final inCall = voice.connected || voice.connecting;
-    if (!inCall || voice.roomId == null) {
+    if ((!voice.connected && !voice.connecting) || voice.roomId == null) {
+      // End before iOS suspends the app. A pending throttled update must not revive the call.
+      _soon?.cancel();
+      _soon = null;
+      _connectingSince = null;
+      _pictureOf = null;
+      _picture = null;
       if (_sent != null) {
         _sent = null;
         unawaited(_channel.invokeMethod<void>('end').catchError((Object e) => debugPrint('Call activity: $e')));
       }
       return;
     }
+    _connectingSince ??= DateTime.now();
+    if (_soon?.isActive ?? false) return;
+    _soon = Timer(const Duration(milliseconds: 500), _send);
+  }
+
+  void _send() {
     final members = voice.members;
     final where = place();
     _fetchPicture(where.picture);
@@ -76,7 +83,7 @@ class CallActivity {
       'server': where.server,
       'dm': voice.dmCall,
       // Seconds since 1970, for the timer the activity counts up itself.
-      'since': (voice.since ?? DateTime.now()).millisecondsSinceEpoch / 1000,
+      'since': (voice.since ?? _connectingSince!).millisecondsSinceEpoch / 1000,
       'count': members.isEmpty ? 1 : members.length, // you, while connecting
       // The first few others in the call, by name (you're left out: you know you're there).
       'names': [for (final m in members.where((m) => !m.isYou).take(4)) m.name],

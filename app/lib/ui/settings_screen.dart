@@ -79,7 +79,7 @@ class SettingsScreen extends StatelessWidget {
             open(const VoiceSettings());
           }),
           SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
-          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & safety', onTap: () => open(const SafetySettings())),
+          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & Security', onTap: () => open(const SafetySettings())),
           // Only shows for those the server shows the shop to (Destinova's admins, for now).
           if (state.shop != null)
             SettingsNavRow(icon: Icons.storefront_outlined, title: 'Shop', onTap: () => open(const ShopScreen())),
@@ -433,8 +433,6 @@ class AccountSettings extends StatelessWidget {
         const SettingsSection('Your emojis', [MyEmojisList()]),
         SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
-          if (!RegExp(r'@(review\.invalid|guest\.test)$').hasMatch(state.user?.email ?? ''))
-            TwoFactorTile(api: state.api),
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
           ListTile(
@@ -880,11 +878,13 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ]),
         SettingsSection('Snow and sounds', [
-          ListTile(
+          SettingsControl(
             leading: const Icon(Icons.music_note_outlined),
             title: const Text('Sounds'),
             subtitle: const Text('The chimes for voice, messages and pings. Seasonal ones work with any look.'),
-            trailing: DropdownButton<String>(
+            control: (stacked) => DropdownButton<String>(
+              isExpanded: stacked,
+              itemHeight: null,
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
               value: look.seasonSounds,
@@ -1429,9 +1429,11 @@ class SafetySettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return SettingsPage(
-      title: 'Privacy & safety',
+      title: 'Privacy & Security',
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
+        if (state.user != null && !RegExp(r'@(review\.invalid|guest\.test)$', caseSensitive: false).hasMatch(state.user!.email ?? ''))
+          SettingsSection('Account security', [TwoFactorTile(api: state.api, account: state.user!.username)]),
         const SettingsSection('Who can message you', [_DmMode()]),
         // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
         // your screen.
@@ -1767,6 +1769,37 @@ class SettingsPage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A wide control gets its own line on a small screen or with enlarged text.
+class SettingsControl extends StatelessWidget {
+  const SettingsControl({super.key, required this.leading, required this.title, this.subtitle, required this.control});
+
+  final Widget leading;
+  final Widget title;
+  final Widget? subtitle;
+  final Widget Function(bool stacked) control;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final stacked = box.maxWidth < 32 * MediaQuery.textScalerOf(context).scale(16);
+      final description = ListTile(
+        leading: leading,
+        title: title,
+        subtitle: subtitle,
+        trailing: stacked ? null : control(false),
+      );
+      if (!stacked) return description;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          description,
+          Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: control(true)),
+        ],
+      );
+    },
+  );
 }
 
 /// A heading and a rounded card holding [children], with lines between them.
@@ -2250,7 +2283,10 @@ class _ProfileState extends State<_Profile> {
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
               const SizedBox(height: 10),
-              Row(
+              Wrap(
+                spacing: 14,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   CardStyleSample(
                     style: cardStyleOf(look.cardStyle),
@@ -2259,7 +2295,6 @@ class _ProfileState extends State<_Profile> {
                     selected: false,
                     onTap: () => _customiseCard(name),
                   ),
-                  const SizedBox(width: 14),
                   FilledButton.icon(
                     onPressed: () => _customiseCard(name),
                     icon: const Icon(Icons.palette_outlined),
@@ -2537,31 +2572,52 @@ class _NameEditorState extends State<_NameEditor> {
       if (shown.text.trim() == (_shownFrom ?? '')) shown.text = user.displayName ?? '';
       _shownFrom = user.displayName;
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // The name people see: anything, emoji and spaces too.
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: shown,
-                maxLength: 32,
-                decoration: InputDecoration(
-                  labelText: 'Display name',
-                  // Without one, people see your username: show that in the empty field, not just the label.
-                  hintText: user?.handle,
-                  floatingLabelBehavior: FloatingLabelBehavior.always,
-                  counterText: '',
-                ),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _saveShown(),
-              ),
-            ),
-            const SizedBox(width: 10),
-            _saveButton(savingShown, _shownChanged, _saveShown),
-          ],
-        ),
+    final display = TextField(
+      controller: shown,
+      maxLength: 32,
+      decoration: InputDecoration(
+        labelText: 'Display name',
+        hintText: user?.handle,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        counterText: '',
+      ),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => _saveShown(),
+    );
+    final username = TextField(
+      controller: name,
+      autocorrect: false,
+      maxLength: 24,
+      decoration: const InputDecoration(labelText: 'Username', counterText: ''),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => _saveName(),
+    );
+    final number = TextField(
+      controller: tag,
+      keyboardType: TextInputType.number,
+      maxLength: 4,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      decoration: const InputDecoration(labelText: 'Number', prefixText: '#', counterText: ''),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => _saveName(),
+    );
+    return LayoutBuilder(builder: (context, space) {
+      final unit = MediaQuery.textScalerOf(context).scale(16);
+      final saveShown = _saveButton(savingShown, _shownChanged, _saveShown);
+      final saveName = _saveButton(savingName, _nameChanged, _saveName);
+      Widget fieldAndSave(Widget field, Widget button) {
+        if (space.maxWidth < 16 * unit) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [field, const SizedBox(height: 6), button],
+          );
+        }
+        return Row(children: [Expanded(child: field), const SizedBox(width: 10), button]);
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+        fieldAndSave(display, saveShown),
         const SizedBox(height: 6),
         const Text(
           'What everyone sees in chats and lists. Spaces, capitals and emoji are fine. Leave it empty to show your '
@@ -2569,40 +2625,18 @@ class _NameEditorState extends State<_NameEditor> {
           style: TextStyle(color: mutedText, fontSize: 12),
         ),
         const SizedBox(height: 18),
-        // Your username (your ID): name#1234, what friends add you with and @mentions use.
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: name,
-                autocorrect: false,
-                maxLength: 24,
-                decoration: const InputDecoration(labelText: 'Username', counterText: ''),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _saveName(),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(8, 16, 8, 0),
-              child: Text('#', style: TextStyle(fontSize: 18, color: mutedText)),
-            ),
-            SizedBox(
-              width: 96,
-              child: TextField(
-                controller: tag,
-                keyboardType: TextInputType.number,
-                maxLength: 4,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(labelText: 'Number', counterText: ''),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _saveName(),
-              ),
-            ),
+        if (space.maxWidth < 25 * unit) ...[
+          username,
+          const SizedBox(height: 10),
+          fieldAndSave(number, saveName),
+        ] else
+          Row(children: [
+            Expanded(child: username),
             const SizedBox(width: 10),
-            Padding(padding: const EdgeInsets.only(top: 6), child: _saveButton(savingName, _nameChanged, _saveName)),
-          ],
-        ),
+            SizedBox(width: 7 * unit, child: number),
+            const SizedBox(width: 10),
+            saveName,
+          ]),
         const SizedBox(height: 6),
         const Text(
           'Your ID: what friends add you with and what @mentions use. Letters, numbers, dots and underscores; pick any '
@@ -2611,6 +2645,7 @@ class _NameEditorState extends State<_NameEditor> {
         ),
       ],
     );
+    });
   }
 }
 
@@ -2823,16 +2858,22 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Expanded(child: Text('App font')),
-                DropdownBox<String>(
-                  value: choice,
-                  items: [for (final (id, name, _) in choices) DropdownMenuItem(value: id, child: Text(name))],
-                  onChanged: _choose,
-                ),
-              ],
-            ),
+            LayoutBuilder(builder: (context, space) {
+              final stacked = space.maxWidth < 23 * MediaQuery.textScalerOf(context).scale(16);
+              final selector = DropdownBox<String>(
+                value: choice,
+                isExpanded: stacked,
+                items: [for (final (id, name, _) in choices) DropdownMenuItem(value: id, child: Text(name))],
+                onChanged: _choose,
+              );
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [const Text('App font'), const SizedBox(height: 8), selector],
+                );
+              }
+              return Row(children: [const Expanded(child: Text('App font')), selector]);
+            }),
             const SizedBox(height: 4),
             Text(about, style: const TextStyle(color: mutedText, fontSize: 12)),
             if (choice == 'installed') ...[
@@ -2854,16 +2895,15 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
             ],
             if (choice == 'file') ...[
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Text(
-                      look.ownFontName.isEmpty ? 'No file picked yet.' : look.ownFontName,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: look.ownFontName.isEmpty ? mutedText : null),
-                    ),
+                  Text(
+                    look.ownFontName.isEmpty ? 'No file picked yet.' : look.ownFontName,
+                    style: TextStyle(color: look.ownFontName.isEmpty ? mutedText : null),
                   ),
-                  const SizedBox(width: 10),
                   OutlinedButton.icon(
                     onPressed: picking ? null : _pickFile,
                     icon: const Icon(Icons.upload_file, size: 18),
@@ -3136,15 +3176,13 @@ class _SavedLooksState extends State<_SavedLooks> {
   /// Off or how often the looks switch by themselves (only with two or more of them, unless it's already on).
   Widget _cyclePicker(int count) {
     final cycle = this.cycle;
-    return Row(
-      children: [
-        const Icon(Icons.autorenew, size: 18, color: mutedText),
-        const SizedBox(width: 8),
-        const Flexible(child: Text('Switch looks by themselves', style: TextStyle(fontSize: 14))),
-        const SizedBox(width: 12),
-        DropdownButton<int>(
+    return LayoutBuilder(builder: (context, space) {
+      final stacked = space.maxWidth < 26 * MediaQuery.textScalerOf(context).scale(16);
+      final picker = DropdownButton<int>(
+          isExpanded: stacked,
+          itemHeight: null,
           value: cycle ?? 0,
-          isDense: true,
+          isDense: !stacked,
           underline: const SizedBox.shrink(),
           borderRadius: BorderRadius.circular(10),
           onChanged: count < 2 && cycle == null ? null : (v) => _setCycle(v == 0 ? null : v),
@@ -3154,9 +3192,20 @@ class _SavedLooksState extends State<_SavedLooks> {
             if (cycle != null && !_cycleChoices.any((c) => c.$1 == cycle))
               DropdownMenuItem(value: cycle, child: Text(_cycleLabel(cycle))),
           ],
-        ),
-      ],
-    );
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            const Icon(Icons.autorenew, size: 18, color: mutedText),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Switch looks automatically', style: TextStyle(fontSize: 14))),
+            if (!stacked) ...[const SizedBox(width: 12), picker],
+          ]),
+          if (stacked) picker,
+        ],
+      );
+    });
   }
 
   Future<void> _delete(ProfileSave save) async {
@@ -3680,7 +3729,7 @@ class _AppIcon extends StatelessWidget {
 }
 
 /// Asks for the text to show for an app (starting as [text]); null if cancelled or left empty.
-/// Privacy & safety → Activity: whether others see "Streaming now" on your profile card while you share your screen.
+/// Privacy & Security → Activity: whether others see "Streaming now" on your profile card while you share your screen.
 Widget _streamingSwitch(AppState state) => AppSwitchTile(
   value: state.shareStreaming,
   onChanged: state.setShareStreaming,
@@ -3692,7 +3741,7 @@ Widget _streamingSwitch(AppState state) => AppSwitchTile(
   ),
 );
 
-/// Privacy & safety → Activity: your Twitch and YouTube channels. While one is live, everyone who sees you sees "Live
+/// Privacy & Security → Activity: your Twitch and YouTube channels. While one is live, everyone who sees you sees "Live
 /// on Twitch" (or YouTube) on your profile card, with a button to watch; with the switch under them on, the channels
 /// are on your card all the time too.
 class _LiveChannels extends StatefulWidget {
@@ -3791,7 +3840,7 @@ class _LiveChannelsState extends State<_LiveChannels> {
   );
 }
 
-/// Privacy & safety → Activity: Spotify. What you're playing shows on your profile card and under your name
+/// Privacy & Security → Activity: Spotify. What you're playing shows on your profile card and under your name
 /// ("Listening to …") while you're online, unless the switch is off: in the Windows app, read from the Spotify app's
 /// window (activity.dart), and, where the server has Spotify's keys, from your linked account. Linking opens Spotify's
 /// sign-in in the browser; this looks every few seconds (and when the app comes back to the front) until it's done.

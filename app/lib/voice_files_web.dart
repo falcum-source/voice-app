@@ -7,8 +7,15 @@ import 'package:web/web.dart' as web;
 // The page's blobs of the voice messages played lately, by id.
 final _urls = <String, String>{};
 
+Future<void> clearPlaybackVoice() async {
+  for (final url in _urls.values) {
+    web.URL.revokeObjectURL(url);
+  }
+  _urls.clear();
+}
+
 /// The website records into a blob of its own (see VoiceRecorder): there's no file to name.
-Future<String> recordingPath() async => '';
+Future<String> recordingPath({bool wav = false}) async => '';
 
 /// A finished recording's bytes, from the blob address the recorder gave (null when there's none).
 Future<Uint8List?> readRecording(String? path) async {

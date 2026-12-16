@@ -147,7 +147,9 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 // A voice room as a call Android knows about (VoiceCall.kt), with game audio mode off.
-                "startCall" -> result.success(VoiceCall.start(applicationContext, call.argument<String>("name")))
+                "startCall" -> result.success(
+                    VoiceCall.start(applicationContext, call.argument<String>("name"), call.argument<Int>("request") ?: 0)
+                )
                 "endCall" -> {
                     VoiceCall.end()
                     result.success(null)
@@ -166,7 +168,8 @@ class MainActivity : FlutterActivity() {
             }
         }
         // The call ended from outside the app (a headset's button, a car): you leave voice.
-        VoiceCall.onEndedElsewhere = { voice.invokeMethod("callEnded", null) }
+        VoiceCall.onEndedElsewhere = { voice.invokeMethod("callEnded", it) }
+        VoiceCall.onCallFailed = { voice.invokeMethod("callFailed", it) }
         CrashRecorder.install(applicationContext)
         // The microphone's sound chain: boost, equaliser, automatic volume, compressor, limiter (MicChainPlugin.java).
         MicChainPlugin.start(this, flutterEngine.dartExecutor.binaryMessenger)

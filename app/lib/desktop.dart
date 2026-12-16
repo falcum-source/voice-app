@@ -87,10 +87,15 @@ class Desktop {
     );
   }
 
+  static int _badgeChange = 0;
+  static int _screenChange = 0;
+
   /// Shows [count] in a red dot on the taskbar button (none for 0). [inCall]: you're in a voice channel or call,
   /// shown as a green dot with headphones (a green ring round the red dot when there's unread too).
   static Future<void> badge(int count, {bool inCall = false}) async {
+    final change = ++_badgeChange;
     final problem = await _call<String>('badge', {'count': count, 'inCall': inCall});
+    if (change != _badgeChange) return;
     badgeProblem = problem == null || problem.isEmpty ? null : problem;
   }
 
@@ -99,9 +104,15 @@ class Desktop {
 
   /// The window covering the whole monitor, taskbar included, or back as it was.
   static Future<void> fullScreen(bool on) async {
-    await _call('fullScreen', {'on': on});
-    // Once Windows has answered (and never mid-build): the app's own title bar goes with it (window_frame.dart).
-    if (available) isFullScreen.value = on;
+    if (!available) return;
+    final change = ++_screenChange;
+    try {
+      await _channel.invokeMethod<void>('fullScreen', {'on': on});
+      // The title bar follows the last successful request, even if Windows replied out of order.
+      if (change == _screenChange) isFullScreen.value = on;
+    } catch (e) {
+      debugPrint('Desktop fullScreen: $e');
+    }
   }
 
   /// Whether the window is full screen now (see [fullScreen]).

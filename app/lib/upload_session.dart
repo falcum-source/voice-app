@@ -127,7 +127,7 @@ class UploadSessions {
       final data = jsonDecode(start.body) as Map<String, dynamic>;
       var id = data['id'] as String;
       // Original servers only support up to 64 KiB, with no offset.
-      final piece = math.min(size, data['piece'] as int);
+      final piece = math.min(size, data['piece'] as int? ?? (64 << 10));
       var next = data['offset'] as int? ?? 0;
       if (piece < 8000 ||
           next < 0 ||

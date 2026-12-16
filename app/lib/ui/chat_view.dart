@@ -138,8 +138,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (closing || open == chat) return;
     // After the frame: a change can come in the middle of building, or of another page closing.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || closing) return;
       final open = widget.state.chat;
-      if (!mounted || closing || open == chat) return;
+      if (open == chat) return;
       if (open != null && open.channelId == chat.channelId) {
         setState(() => chat = open);
         return;
@@ -386,7 +387,41 @@ class _ChatActions extends StatelessWidget {
         icon: const Icon(Icons.search),
         onPressed: () => showMessageSearch(context, state, chat),
       );
-      if (chat.isServer) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, MembersButton(state)]);
+      // On phones, keep the conversation's name and the call button visible. Less frequent actions
+      // share a menu, with the same labels and handlers as their desktop buttons.
+      final compact = _touchDevice && MediaQuery.sizeOf(context).width < 460;
+      Widget actions(Widget primary, [IconButton? extra]) {
+        if (!compact) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, primary, ?extra]);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            primary,
+            PopupMenuButton<VoidCallback>(
+              tooltip: 'More chat options',
+              icon: const Icon(Icons.more_vert),
+              onSelected: (action) {
+                if (context.mounted) action();
+              },
+              itemBuilder: (_) => [
+                for (final option in [search, pins, ?extra])
+                  PopupMenuItem(
+                    value: option.onPressed,
+                    enabled: option.onPressed != null,
+                    child: Row(
+                      children: [
+                        option.icon,
+                        const SizedBox(width: 12),
+                        Flexible(child: Text(option.tooltip!)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        );
+      }
+
+      if (chat.isServer) return actions(MembersButton(state));
       final dm = state.listedDm(chat.channelId);
       if (dm == null) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       final other = dm.other(state.user?.id ?? '');
@@ -416,7 +451,7 @@ class _ChatActions extends StatelessWidget {
               icon: const Icon(Icons.account_circle_outlined),
               onPressed: other == null ? null : () => personMenu(context, state, other),
             );
-      return Row(mainAxisSize: MainAxisSize.min, children: [search, pins, callButton, menuButton]);
+      return actions(callButton, menuButton);
     },
   );
 }
@@ -476,9 +511,13 @@ class _PinsDialogState extends State<_PinsDialog> {
 
   /// Closes the list and scrolls the chat to the pinned message, lighting it up (as a search result does).
   Future<void> _open(ChatMessage m) async {
+    final outer = widget.outer;
+    final chat = widget.chat;
     Navigator.pop(context);
-    final reached = await widget.chat.focusOn(m.id, m.seq);
-    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+    final reached = await chat.focusOn(m.id, m.seq);
+    if (!reached && outer.mounted && AppScope.of(outer).chat == chat) {
+      showMessage(outer, chat.olderFailed ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.');
+    }
   }
 
   @override
@@ -557,12 +596,20 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
+typedef _MessageDraft = ({String text, String? replyId, int? seq, ChatMessage? replyTo, bool? ping});
+
 class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
-  final scroll = ScrollController();
+  final scroll = ScrollController(keepScrollOffset: false);
   final input = TextEditingController();
   final focus = FocusNode();
   ChatMessage? replyTo;
   ChatMessage? editing;
+  bool _savingEdit = false;
+  String? _waitingForReply;
+  int? _waitingSeq;
+  int _replyTurn = 0;
+  bool _lookingUpReply = false;
+  String? _replyProblem;
 
   /// The @ in the reply bar, changed for the reply being written (by its message's id); otherwise Settings →
   /// Notifications says whether replies ping.
@@ -613,14 +660,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
   final attached = <OutgoingPicture>[];
-  int _preparations = 0;
-  bool get preparing => _preparations > 0;
+  int _preparingCount = 0;
+  bool get preparing => _preparingCount > 0;
 
   /// Files picked (or dropped, or pasted) to send with the next message, each as a message of its own.
   final attachedFiles = <OutgoingFile>[];
 
   /// Records a voice message from the mic button; at 15 minutes it stops and sends what it has.
   late final recorder = VoiceRecorder(onLimit: () => unawaited(_sendRecording()));
+  bool _recordWanted = false;
 
   /// Files are being dragged over the chat: it shows where to drop them.
   bool dropping = false;
@@ -674,43 +722,48 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// What's typed (and the message being replied to) in each chat not sent yet, kept while you're in another chat
   /// so it's still there when you come back. Also kept on the device (the text and the id of the message replied
   /// to), so it's still there after the app closes, the page reloads or a phone stops the app in the background.
-  static final _drafts = <String, ({String text, ChatMessage? replyTo})>{};
-  static Map<String, ({String text, String? replyId})>? _stored;
+  static final _stored = Expando<Map<String, _MessageDraft>>();
   static const _storedKey = 'chatDrafts';
   static const _storedMax = 100; // how many chats' drafts the device keeps
   static String _draftKey(ChannelChat c) => '${c.myId}/${c.channelId}';
   Timer? _draftTimer;
 
   /// The drafts kept on the device, read once.
-  static Map<String, ({String text, String? replyId})> get _storedDrafts {
-    final stored = _stored;
+  Map<String, _MessageDraft> get _storedDrafts {
+    final prefs = widget.state.prefs;
+    final stored = _stored[prefs];
     if (stored != null) return stored;
-    final read = <String, ({String text, String? replyId})>{};
-    final prefs = ChatCache.prefs;
-    if (prefs == null) return read; // not read yet: try again next time
+    final read = <String, _MessageDraft>{};
     try {
       final text = prefs.getString(_storedKey);
       if (text != null) {
         for (final e in (jsonDecode(text) as Map<String, dynamic>).entries) {
-          final d = e.value as Map<String, dynamic>;
-          read[e.key] = (text: d['text'] as String? ?? '', replyId: d['reply'] as String?);
+          final d = e.value;
+          if (d is! Map || d['text'] is! String || d['reply'] is! String? || d['ping'] is! bool?) continue;
+          read[e.key] = (
+            text: d['text'] as String,
+            replyId: d['reply'] as String?,
+            seq: d['seq'] is int ? d['seq'] as int : null,
+            replyTo: null,
+            ping: d['ping'] as bool?,
+          );
         }
       }
     } catch (_) {}
-    return _stored = read;
+    return _stored[prefs] = read;
   }
 
-  static void _writeStored() {
-    final p = ChatCache.prefs;
+  void _writeStored() {
+    final p = widget.state.prefs;
     final stored = _storedDrafts;
-    if (p == null) return;
     while (stored.length > _storedMax) {
       stored.remove(stored.keys.first);
     }
     unawaited(
       p
           .setString(_storedKey, jsonEncode({
-            for (final e in stored.entries) e.key: {'text': e.value.text, 'reply': ?e.value.replyId},
+            for (final e in stored.entries)
+              e.key: {'text': e.value.text, 'reply': ?e.value.replyId, 'seq': ?e.value.seq, 'ping': ?e.value.ping},
           }))
           .catchError((Object _) => false),
     );
@@ -719,27 +772,31 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Keeps what's in the message box for [c] (not a message being changed: that isn't a draft).
   void _keepDraft(ChannelChat c) {
     _draftTimer?.cancel();
-    final text = editing == null ? input.text : '';
-    final answering = replyTo;
+    if (editing != null) return;
+    final text = _picked.isEmpty
+        ? input.text
+        : input.text.replaceAllMapped(_emojiOrToken, (m) => _picked[m[1]]?.token ?? m[0]!);
+    final replyId = replyTo?.id ?? _waitingForReply;
+    final seq = replyTo?.seq ?? _waitingSeq;
+    final ping = _replyPingChoice?.id == replyId ? _replyPingChoice?.ping : null;
     final key = _draftKey(c);
     final stored = _storedDrafts;
     final before = stored[key];
-    if (text.trim().isEmpty && answering == null) {
-      _drafts.remove(key);
+    if (text.trim().isEmpty && replyId == null) {
       if (stored.remove(key) != null) _writeStored();
     } else {
-      _drafts[key] = (text: text, replyTo: answering);
-      if (before?.text != text || before?.replyId != answering?.id) {
-        stored.remove(key); // the newest last, so the oldest go first when there are too many
-        stored[key] = (text: text, replyId: answering?.id);
-        _writeStored();
-      }
+      final changed = before?.text != text || before?.replyId != replyId || before?.seq != seq || before?.ping != ping;
+      if (!changed && before?.replyTo == replyTo) return;
+      stored.remove(key); // the newest last, so the oldest go first when there are too many
+      stored[key] = (text: text, replyId: replyId, seq: seq, replyTo: replyTo, ping: ping);
+      if (changed) _writeStored();
     }
   }
 
   /// Keeps the draft on the device a moment after typing stops (not on every key).
   void _keepDraftSoon() {
     _draftTimer?.cancel();
+    if (editing != null) return;
     final c = chat;
     _draftTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted && chat == c) _keepDraft(c);
@@ -748,20 +805,44 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Puts back what was left in the message box for [c].
   void _restoreDraft(ChannelChat c) {
-    final key = _draftKey(c);
-    final draft = _drafts[key];
-    if (draft != null) {
-      replyTo = draft.replyTo;
-      _setDraftText(draft.text);
-      return;
+    _clearReply();
+    _picked.clear();
+    final draft = _storedDrafts[_draftKey(c)];
+    final id = draft?.replyId;
+    final ping = draft?.ping;
+    _replyPingChoice = id != null && ping != null ? (id: id, ping: ping) : null;
+    replyTo = draft?.replyTo;
+    _waitingForReply = replyTo == null ? id : null;
+    _waitingSeq = replyTo == null ? draft?.seq : null;
+    _setDraftText(_namesFor(draft?.text ?? ''));
+  }
+
+  /// Resolve a saved reply after loading the channel. Never silently send it as a new message.
+  Future<void> _recoverReply(ChannelChat target, String id, int turn) async {
+    bool current() => mounted && chat == target && _replyTurn == turn && _waitingForReply == id;
+    if (!current()) return;
+    try {
+      final original = await target.replyMessage(id, _waitingSeq);
+      if (!current()) return;
+      setState(() {
+        _lookingUpReply = false;
+        if (original == null) {
+          _replyProblem = 'Original message unavailable';
+        } else {
+          _waitingForReply = null;
+          _waitingSeq = null;
+          _replyProblem = null;
+          replyTo = original;
+        }
+      });
+      _keepDraft(target);
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _lookingUpReply = false;
+        _replyProblem = 'Couldn’t load the original message';
+      });
     }
-    final stored = _storedDrafts[key];
-    if (stored == null) return;
-    // After a restart: the message replied to, if the chat has it.
-    final reply = stored.replyId == null ? null : c.messages.where((m) => m.id == stored.replyId).firstOrNull;
-    if (stored.text.trim().isEmpty && reply == null) return;
-    replyTo = reply;
-    _setDraftText(stored.text);
   }
 
   void _setDraftText(String text) => input.value = TextEditingValue(
@@ -775,7 +856,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (now != null) return now.deleted ? null : now;
     // Not in the chat: deleted if it falls among the messages loaded (they skip deleted ones), else just older.
     final oldest = chat.messages.where((x) => x.seq > 0).firstOrNull?.seq;
-    if (chat.loaded && m.seq > 0 && oldest != null && m.seq >= oldest) return null;
+    if (chat.loaded && m.seq > 0 && (!chat.more || (oldest != null && m.seq >= oldest))) return null;
     return m;
   }
 
@@ -875,7 +956,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  int _scrollTurn = 0;
   bool _restoring = false;
+
+  /// A new jump, changing chat or scrolling by hand supersedes an unfinished jump.
+  void _cancelScroll() {
+    _scrollTurn++;
+    _restoring = false;
+    if (_jumpingToNew) setState(() => _jumpingToNew = false);
+  }
 
   @override
   void didUpdateWidget(ChatView old) {
@@ -885,15 +974,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _newestSeq = null;
       _lastPending = null;
       _lit.clear();
+      _pickBusy = false;
       _dragEnd();
-      replyTo = null;
       editing = null;
+      _savingEdit = false;
       attached.clear();
       attachedFiles.clear();
+      _preparingCount = 0;
+      _recordWanted = false;
       unawaited(recorder.cancel());
-      input.clear();
       _restoreDraft(widget.chat);
       _newSeen = false;
+      _jumpingToNew = false;
+      _restoring = false;
+      _scrolledTo = null;
+      _focusedRow = null;
+      _focusedRowId = null;
+      _scrollTurn++;
+      _showJump.value = false;
       _focusSoon();
       unawaited(_restoreScroll());
     }
@@ -936,7 +1034,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       unawaited(showMessageSearch(context, widget.state, chat));
       return true;
     }
-    if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets) return false;
+    if (!_hasKeyboard || event is! KeyDownEvent || focus.hasFocus || !mounted || _isTickets || _savingEdit) return false;
     // The mute and deafen shortcuts mute and deafen; they don't start a message.
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
     if (_isPaste(event)) {
@@ -994,7 +1092,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     input.dispose();
     focus.dispose();
     _keyboardNow.dispose();
-    unawaited(recorder.cancel());
     recorder.dispose();
     super.dispose();
   }
@@ -1040,7 +1137,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // Scrolled (the wheel) while dragging over messages: the drag reaches other messages now.
     if (_dragging) WidgetsBinding.instance.addPostFrameCallback((_) => _dragPick());
     // The list runs from the bottom: the top (older messages) is the far end.
-    if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder());
+    if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder(auto: true));
     _savePlace();
     _showJump.value = scroll.position.pixels > 400;
     _checkNewLine();
@@ -1063,20 +1160,31 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Scrolls up to the first message you hadn't read, loading older pages first if it isn't loaded yet.
   Future<void> _jumpToNew() async {
     if (_jumpingToNew) return;
-    _restoring = false;
+    _cancelScroll();
+    final target = chat;
+    final turn = _scrollTurn;
+    bool current() => mounted && turn == _scrollTurn && chat == target;
     setState(() => _jumpingToNew = true);
     try {
-      await chat.loadUnread();
+      final loaded = await target.loadUnread();
+      if (!mounted || !current() || _newSeen || target.unreadCount == 0) return;
+      if (!loaded) {
+        showMessage(context, target.olderFailed
+            ? 'Couldn’t load earlier messages. Tap Jump to retry.'
+            : 'More messages to load. Tap Jump to continue.');
+        return;
+      }
       // The list only builds what's near the screen, so the line may not exist yet: go up a screen at a time until it
       // does, then bring it near the top, with the new messages under it.
-      for (var i = 0; i < 200 && mounted && _newLine.currentContext == null && scroll.hasClients; i++) {
+      if (_newLine.currentContext == null && scroll.hasClients) scroll.jumpTo(0);
+      for (var i = 0; i < 200 && current() && _newLine.currentContext == null && scroll.hasClients; i++) {
         final position = scroll.position;
         if (position.pixels >= position.maxScrollExtent) break;
         scroll.jumpTo(math.min(position.pixels + position.viewportDimension, position.maxScrollExtent));
         await WidgetsBinding.instance.endOfFrame;
       }
       final line = _newLine.currentContext;
-      if (mounted && line != null && line.mounted) {
+      if (mounted && current() && line != null && line.mounted) {
         await Scrollable.ensureVisible(
           line,
           alignment: .9,
@@ -1085,11 +1193,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         );
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _jumpingToNew = false;
-          _newSeen = true;
-        });
+      if (current()) {
+        setState(() => _jumpingToNew = false);
+        _checkNewLine();
       }
     }
   }
@@ -1134,7 +1240,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         return KeyEventResult.handled;
       }
     }
-    if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null)) {
+    if (event.logicalKey == LogicalKeyboardKey.escape && (editing != null || replyTo != null || _waitingForReply != null)) {
       _cancelCompose();
       return KeyEventResult.handled;
     }
@@ -1148,11 +1254,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Puts one of your messages in the message box to change it (Enter saves, Escape stops).
   void _startEdit(ChatMessage message) {
+    if (_savingEdit || editing == message) return;
+    _keepDraft(chat);
+    chat.typingChanged(false);
     setState(() {
-      replyTo = null;
+      _clearReply();
       editing = message;
-      input.text = _namesFor(message.text);
-      input.selection = TextSelection.collapsed(offset: input.text.length);
+      _picked.clear();
+      _setDraftText(_namesFor(message.text));
     });
     focus.requestFocus();
   }
@@ -1162,30 +1271,62 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   static bool _editable(ChatMessage m) =>
       m.mine && !m.deleted && m.kind == null && m.poll == null && !m.pending && !m.failed;
 
+  void _clearReply() {
+    _replyTurn++;
+    _lookingUpReply = false;
+    _replyProblem = null;
+    _waitingSeq = null;
+    replyTo = null;
+    _waitingForReply = null;
+    _replyPingChoice = null;
+  }
+
+  void _finishEditing() {
+    editing = null;
+    _restoreDraft(chat);
+  }
+
   void _cancelCompose() {
+    if (_savingEdit) return;
+    setState(editing == null ? _clearReply : _finishEditing);
+    _keepDraft(chat);
+  }
+
+  void _reply(ChatMessage message) {
+    if (_savingEdit) return;
     setState(() {
-      if (editing != null) input.clear();
-      editing = null;
-      replyTo = null;
+      if (editing != null) _finishEditing();
+      _lit.clear();
+      _clearReply();
+      replyTo = message;
     });
+    _keepDraft(chat);
   }
 
   /// Picks a GIF and sends it (as its link, which shows as the GIF), answering the message being replied to. On a
   /// phone or tablet the GIFs show where the keyboard was.
   Future<void> _sendGif() async {
     if (_touchDevice) return _openPanel('gif');
-    final url = await pickGif(context, chat.api, server: _group);
-    if (url == null || !mounted) return;
+    final target = chat;
+    final url = await pickGif(context, target.api, server: _group);
+    if (url == null || !mounted || chat != target) return;
     await _sendGifUrl(url);
   }
 
   Future<void> _sendGifUrl(String url) async {
+    if (_waitingForReply != null) {
+      showMessage(context, 'Wait for the original message or cancel the reply.');
+      return;
+    }
+    final target = chat;
+    final session = target.api.token;
     final answering = replyTo;
     final ping = _replyPing;
-    setState(() => replyTo = null);
+    setState(_clearReply);
+    _keepDraft(target);
     try {
-      await chat.send(url, replyTo: answering, replyPing: ping);
-      unawaited(chat.api.gifEvent('sent', [url]));
+      await target.send(url, replyTo: answering, replyPing: ping);
+      if (session == target.api.token) unawaited(target.api.gifEvent('sent', [url]));
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -1195,7 +1336,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// stop the slide on the way, so the glide is dropped and, if the slide is cut short anyway, it jumps the rest.
   /// From far up it jumps straight there.
   void _toBottom() {
-    _restoring = false;
+    _cancelScroll();
+    final turn = _scrollTurn;
     _places.record(ChatCache.prefs, _placeKey, null, _placeGeneration);
     if (!scroll.hasClients) return;
     PacedBinding.stopWheels();
@@ -1207,18 +1349,36 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     unawaited(
       scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut).then((_) {
-        if (mounted && scroll.hasClients && scroll.offset > 0) scroll.jumpTo(0);
+        if (mounted && turn == _scrollTurn && scroll.hasClients && scroll.offset > 0) scroll.jumpTo(0);
       }),
     );
   }
 
   Future<void> _submit() async {
+    if (_savingEdit || chat.unavailable) return;
+    final target = chat;
     var words = _withTokens(input.text.trim());
-    final pictures = editing == null ? [...attached] : <OutgoingPicture>[];
-    final files = editing == null ? [...attachedFiles] : <OutgoingFile>[];
+    final editingNow = editing;
+    if (editingNow != null) {
+      if (words.isEmpty) return;
+      setState(() => _savingEdit = true);
+      try {
+        await target.edit(editingNow, words);
+        if (mounted && chat == target) setState(_finishEditing);
+      } catch (e) {
+        // Keep the edit in the box so it can be fixed or retried.
+        if (mounted && chat == target) showError(context, e);
+      } finally {
+        if (mounted && chat == target) setState(() => _savingEdit = false);
+      }
+      return;
+    }
+    if (preparing || _waitingForReply != null) return;
+    final pictures = [...attached];
+    final files = [...attachedFiles];
     if (words.isEmpty && pictures.isEmpty && files.isEmpty) return;
     // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
-    var command = editing == null && pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
+    var command = pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
     if (command?.name == 'crosshair') {
       // /crosshair CODE sends the code itself: every chat draws a message that's only a crosshair code.
       final code = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).firstOrNull;
@@ -1237,7 +1397,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (command != null) {
       input.clear();
       chat.typingChanged(false);
-      if (!await _run(command, words) && mounted && input.text.isEmpty) {
+      if (!await _run(command, words) && mounted && chat == target && input.text.isEmpty && editing == null) {
         input.value = TextEditingValue(
           text: words,
           selection: TextSelection.collapsed(offset: words.length),
@@ -1246,27 +1406,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     // Slow mode: nothing new goes until the wait is over (the Send button says how long).
-    if (editing == null && chat.slowModeLeft > Duration.zero) return;
-    final editingNow = editing;
+    if (chat.slowModeLeft > Duration.zero) return;
     final answering = replyTo;
     final ping = _replyPing;
     input.clear();
     setState(() {
-      editing = null;
-      replyTo = null;
+      _picked.clear();
+      _clearReply();
       attached.clear();
       attachedFiles.clear();
     });
-    if (editingNow != null) {
-      try {
-        await chat.edit(editingNow, words);
-      } catch (e) {
-        if (mounted) showError(context, e);
-      }
-      return;
-    }
-    // Posting clears typing on the server. Uploads can take a while, so
-    // clear it separately only when the post has to wait for media.
+    _keepDraft(target);
     if (pictures.isNotEmpty || files.isNotEmpty) chat.typingChanged(false);
     _toBottom();
     widget.state.usedEmojis(emojisIn(words));
@@ -1275,7 +1425,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       for (final m in _emojiOrToken.allMatches(words))
         if (m[1] == null || _group?.emoji(m[0]!) != null) m[0]!,
     ]);
-    return chat.send(
+    return target.send(
       words,
       replyTo: answering,
       replyPing: ping,
@@ -1291,8 +1441,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The + button: pictures and videos, any file, or (in a server's channel) a poll. DMs and group chats are
   /// end-to-end encrypted, and a poll wouldn't be.
-  Future<void> _attachMenu(BuildContext button) async {
-    final compact = _compact(context);
+  Future<void> _attachMenu(BuildContext button, {required bool compact}) async {
+    final target = chat;
     final box = button.findRenderObject() as RenderBox?;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (box == null || overlay == null) return _pickPictures();
@@ -1340,11 +1490,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ],
       ],
     );
-    if (!mounted) return;
+    if (!mounted || chat != target) return;
     if (choice == 'emoji' && _touchDevice) return _openPanel('emoji');
     if (choice == 'emoji') {
       final picked = await pickEmoji(context, group: _group, custom: true);
-      if (picked != null && mounted) _insertEmoji(picked);
+      if (picked != null && mounted && chat == target) _insertEmoji(picked);
       return;
     }
     if (choice == 'gif') return _sendGif();
@@ -1356,6 +1506,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Future<void> _pickFiles() async {
     if (!_canAttach()) return;
+    final target = chat;
     List<XFile> picked;
     try {
       picked = await openFiles();
@@ -1363,7 +1514,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open your files.');
       return;
     }
-    await _addFiles([for (final file in picked) (name: file.name, size: null, read: () => _readFile(file))]);
+    if (mounted && chat == target) {
+      await _addFiles([for (final file in picked) (name: file.name, size: null, read: () => _readFile(file))]);
+    }
   }
 
   /// A picked or dropped file's bytes; refused straight away when it's too big to send (so it isn't read first).
@@ -1375,7 +1528,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Files to send as they are (any kind, up to 25 MB each), added to the message box (up to [_maxFiles]).
   Future<void> _addFiles(List<({String name, int? size, Future<Uint8List> Function() read})> files) async {
     if (!mounted || files.isEmpty || !_canAttach()) return;
-    setState(() => _preparations++);
+    final target = chat;
+    setState(() => _preparingCount++);
     try {
       for (final file in files) {
         if (attachedFiles.length >= _maxFiles) {
@@ -1385,7 +1539,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         try {
           if ((file.size ?? 0) > maxFileBytes) throw ApiException(413, 'Files can be up to 25 MB.');
           final bytes = await file.read();
-          if (!mounted) return;
+          if (!mounted || chat != target) return;
           if (attachedFiles.length >= _maxFiles) {
             showMessage(context, 'You can send up to $_maxFiles files at a time.');
             break;
@@ -1394,40 +1548,58 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (bytes.isEmpty) throw ApiException(400, '${file.name} is empty.');
           setState(() => attachedFiles.add(OutgoingFile(bytes, file.name)));
         } catch (e) {
-          if (!mounted) return;
+          if (!mounted || chat != target) return;
           showError(context, e is ApiException ? e : '${file.name} couldn’t be opened.');
         }
       }
     } finally {
-      if (mounted) setState(() => _preparations--);
+      if (mounted && chat == target) setState(() => _preparingCount--);
     }
     focus.requestFocus();
   }
 
   // ---------- Voice messages ----------
   Future<void> _startRecording() async {
-    if (recorder.recording || !_canAttach()) return;
-    if (!await recorder.start()) {
-      if (mounted) showError(context, 'Couldn’t use your microphone. Check that $appName is allowed to use it.');
+    if (_recordWanted || recorder.recording || !_canAttach()) return;
+    final target = chat;
+    _recordWanted = true;
+    final started = await recorder.start();
+    if (!mounted || !_recordWanted || chat != target) return;
+    if (!started) {
+      _recordWanted = false;
+      showError(context, 'Couldn’t use your microphone. Check that $appName is allowed to use it.');
       return;
     }
-    if (mounted) setState(() {});
+    setState(() {});
   }
 
   /// Stops recording and sends it (as a reply, when you're replying to someone).
   Future<void> _sendRecording() async {
     if (!recorder.recording) return;
-    final voice = await recorder.stop();
-    if (!mounted) return;
+    _recordWanted = false;
+    final target = chat;
+    OutgoingFile? voice;
+    try {
+      voice = await recorder.stop();
+    } catch (e) {
+      if (mounted && chat == target) {
+        setState(() {});
+        showError(context, e);
+      }
+      return;
+    }
+    if (!mounted || chat != target) return;
     setState(() {});
     if (voice == null) return showMessage(context, 'That was too short to send. Hold the mic while you talk.');
     final answering = replyTo;
     final ping = _replyPing;
-    setState(() => replyTo = null);
+    setState(_clearReply);
+    _keepDraft(target);
     await chat.send('', replyTo: answering, replyPing: ping, file: voice);
   }
 
   Future<void> _cancelRecording() async {
+    _recordWanted = false;
     await recorder.cancel();
     if (mounted) setState(() {});
   }
@@ -1445,6 +1617,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Future<void> _pickPictures() async {
+    final target = chat;
     final room = _maxAttached - attached.length;
     if (room <= 0) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     List<XFile> files;
@@ -1458,19 +1631,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open your pictures and videos.');
       return;
     }
-    if (files.isEmpty || !mounted) return;
+    if (files.isEmpty || !mounted || chat != target) return;
     await _addPictures([for (final file in files) () => _read(file)], 0);
   }
 
   /// The camera: one picture, added to the message like a picked one.
   Future<void> _takePicture() async {
+    final target = chat;
     if (attached.length >= _maxAttached) return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     // Android refuses the camera to an app that lists the camera permission (for calls) but hasn't been given it.
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && !(await Permission.camera.request()).isGranted) {
       if (mounted) showError(context, 'Couldn’t open the camera. Check that $appName is allowed to use it.');
       return;
     }
-    if (!mounted) return;
+    if (!mounted || chat != target) return;
     XFile? file;
     try {
       file = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
@@ -1478,14 +1652,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open the camera. Check that $appName is allowed to use it.');
       return;
     }
-    if (file == null || !mounted) return;
+    if (file == null || !mounted || chat != target) return;
     final taken = file;
     await _addPictures([() => _read(taken)], 0);
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
   bool _canAttach() {
-    if (chat.error == 'This channel was deleted.') return false;
+    if (chat.unavailable) return false;
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
     if (here != null && !here.canSend) return false;
     if (editing != null) {
@@ -1505,7 +1679,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (attached.length >= _maxAttached) {
       return showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     }
-    setState(() => _preparations++);
+    final target = chat;
+    setState(() => _preparingCount++);
     var tooMany = false;
     for (final bytes in pictures) {
       if (attached.length >= _maxAttached) {
@@ -1514,7 +1689,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       try {
         final read = await bytes();
-        if (!mounted) return;
+        if (!mounted || chat != target) return;
         // A video goes as it is (up to 250 MB; the server makes it smaller), with its size from its own header (else
         // wide, as most are).
         final videoType = videoTypeOf(read);
@@ -1523,19 +1698,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         final picture = videoType != null
             ? OutgoingPicture(read, videoType, videoWidth, videoHeight)
             : await preparePicture(read);
-        if (!mounted) return;
+        if (!mounted || chat != target) return;
         if (attached.length >= _maxAttached) {
           tooMany = true;
           break;
         }
         setState(() => attached.add(picture));
       } catch (e) {
-        if (!mounted) return;
+        if (!mounted || chat != target) return;
         showError(context, e is ApiException ? e : 'That picture or video couldn’t be opened.');
       }
     }
     if (!mounted) return;
-    setState(() => _preparations--);
+    setState(() => _preparingCount--);
     if (tooMany) {
       showMessage(context, 'You can send up to $_maxAttached pictures at a time.');
     } else if (others > 0) {
@@ -1549,25 +1724,29 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The website gets its pastes from the browser instead (see browser_pictures.dart).
   Future<void> _pasteClipboard() async {
     if (kIsWeb) return;
+    final target = chat;
+    bool current() => mounted && chat == target && _newest == this;
     try {
       final desktop =
           defaultTargetPlatform == TargetPlatform.windows ||
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.linux;
       final files = desktop ? await Pasteboard.files() : const <String>[];
+      if (!current()) return;
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       final otherFiles = files.where((path) => !_pictureFile.hasMatch(path)).toList();
       if (pictureFiles.isNotEmpty || otherFiles.isNotEmpty) {
         if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) () => _read(XFile(path))], 0);
+        if (!current()) return;
         await _addFiles([
           for (final path in otherFiles) (name: XFile(path).name, size: null, read: () => _readFile(XFile(path))),
         ]);
         return;
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
-      if (words.trim().isNotEmpty) return;
+      if (!current() || words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (image != null && image.isNotEmpty) await _addPictures([() async => image], 0);
+      if (current() && image != null && image.isNotEmpty) await _addPictures([() => Future.value(image)], 0);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }
@@ -2317,23 +2496,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _replyPicked() {
     final message = _litMessages.singleOrNull;
     if (message == null || _pickBusy) return;
-    setState(() {
-      _lit.clear();
-      editing = null;
-      replyTo = message;
-    });
+    _reply(message);
     // The message box is back on the next frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) focus.requestFocus();
     });
   }
 
+  bool _stillHere(ChannelChat source) => mounted && chat == source && source.active;
+
   /// Forward, from the bar: every highlighted message, oldest first, to one other chat.
   Future<void> _forwardPicked() async {
     final messages = _litMessages;
     if (messages.isEmpty || _pickBusy) return;
+    final source = chat;
     final to = await _forwardWhere();
-    if (to == null || !mounted) return;
+    if (to == null || !_stillHere(source)) return;
     setState(() => _pickBusy = true);
     var sent = 0;
     try {
@@ -2341,7 +2519,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         // The server takes so many messages in ten seconds: past that, wait a little and go on.
         for (var tries = 0; ; tries++) {
           try {
-            await _forwardTo(to.$1, message);
+            if (!_stillHere(source)) return;
+            await _forwardTo(source, to.$1, message);
+            if (!_stillHere(source)) return;
             break;
           } on ApiException catch (e) {
             if (e.status != 429 || tries >= 6) rethrow;
@@ -2355,10 +2535,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showMessage(context, 'Forwarded ${sent == 1 ? '' : '$sent messages '}to ${to.$2}');
     } catch (e) {
       // Some went and one didn't: the rest stay highlighted, to try again.
-      if (mounted) showError(context, sent == 0 ? e : 'Forwarded $sent of ${messages.length}. $e');
+      if (mounted && chat == source) showError(context, sent == 0 ? e : 'Forwarded $sent of ${messages.length}. $e');
     } finally {
-      if (mounted) setState(() => _pickBusy = false);
-      if (mounted && !_picking) _focusSoon();
+      if (mounted && chat == source) {
+        setState(() => _pickBusy = false);
+        if (!_picking) _focusSoon();
+      }
     }
   }
 
@@ -2367,6 +2549,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final messages = _litMessages;
     if (messages.isEmpty || _pickBusy) return;
     final count = messages.length;
+    final source = chat;
     // Yours (and, for whoever can manage messages in a server, anyone's) can go for everyone.
     final forAll = messages.where(_canDeleteForAll).length;
     final where = '${chat.isServer ? '#' : ''}${chat.channelName}';
@@ -2402,21 +2585,23 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (choice == null || !mounted) return;
+    if (choice == null || !_stillHere(source)) return;
     setState(() => _pickBusy = true);
     try {
       for (final message in messages) {
-        await chat.delete(message, forEveryone: choice == 'everyone' && _canDeleteForAll(message));
-        if (!mounted) return;
+        await source.delete(message, forEveryone: choice == 'everyone' && _canDeleteForAll(message));
+        if (!_stillHere(source)) return;
         _lit.remove(message.id);
-        if (replyTo?.id == message.id) setState(() => replyTo = null);
+        if (replyTo?.id == message.id) _cancelCompose();
         if (editing?.id == message.id) _cancelCompose();
       }
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => _pickBusy = false);
-      if (mounted && !_picking) _focusSoon();
+      if (mounted && chat == source) {
+        setState(() => _pickBusy = false);
+        if (!_picking) _focusSoon();
+      }
     }
   }
 
@@ -2491,6 +2676,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// only the reactions.
   Future<void> _hold(ChatMessage message, GlobalKey bubbleKey, {bool reactOnly = false}) async {
     if (message.pending || message.failed || heldId != null || _picking || _dragging) return;
+    final source = chat;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
     // Measured from the page layer the held message is shown on, not the window: on a PC the title bar (and on the
@@ -2556,20 +2742,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     setState(() => heldId = null);
+    if (!_stillHere(source)) return;
     try {
       switch (picked) {
         case _seenList:
           _showSeen(message);
         case _moreEmoji:
           final emoji = await pickEmoji(context, group: _group, custom: true);
-          if (emoji != null) await _react(message, emoji);
+          if (emoji != null && _stillHere(source)) await _react(message, emoji);
         case String emoji:
           await _react(message, emoji);
         case _HoldAction.reply:
-          setState(() {
-            editing = null;
-            replyTo = message;
-          });
+          _reply(message);
           focus.requestFocus();
         case _HoldAction.forward:
           await _forward(message);
@@ -2694,7 +2878,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           title: 'Report sent',
           message:
               'Thanks. ${hidden ? 'It’s hidden for everyone while an admin looks at it. You' : 'An admin will look at it; you'} '
-              'can see what came of it in Settings → Privacy & safety. '
+              'can see what came of it in Settings → Privacy & Security. '
               '${failed > 0 ? '$failed of your pictures couldn’t be sent. ' : ''}Block $person too?',
           action: 'Block',
         ) &&
@@ -2762,6 +2946,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Deletes a level-up line for everyone (someone who can manage messages), after asking.
   Future<void> _deleteNotice(ChatMessage message) async {
     if (message.deleted || message.pending) return;
+    final source = chat;
     unawaited(HapticFeedback.mediumImpact());
     final ok = await confirm(
       context,
@@ -2769,9 +2954,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       message: '“${message.text}” goes away for everyone in #${chat.channelName}.',
       action: 'Delete',
     );
-    if (!ok || !mounted) return;
+    if (!ok || !_stillHere(source)) return;
     try {
-      await chat.delete(message, forEveryone: true);
+      await source.delete(message, forEveryone: true);
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -2780,10 +2965,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Sends a copy of the message (its words and picture) to another chat: a DM, a group chat or a channel of any of
   /// your servers. It shows there as forwarded.
   Future<void> _forward(ChatMessage message) async {
+    final source = chat;
     final to = await _forwardWhere();
-    if (to == null || !mounted) return;
-    await _forwardTo(to.$1, message);
-    if (mounted) showMessage(context, 'Forwarded to ${to.$2}');
+    if (to == null || !_stillHere(source)) return;
+    await _forwardTo(source, to.$1, message);
+    if (mounted && chat == source && source.active) showMessage(context, 'Forwarded to ${to.$2}');
   }
 
   /// Asks where to forward to: the chat's channel id and its name (null: nowhere after all).
@@ -2792,11 +2978,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     builder: (context) => _ForwardDialog(state: widget.state, from: chat.channelId, myId: chat.myId),
   );
 
-  Future<void> _forwardTo(String channelId, ChatMessage message) async {
-    final api = chat.api;
+  Future<void> _forwardTo(ChannelChat source, String channelId, ChatMessage message) async {
+    final api = source.api;
+    void check() {
+      if (!source.active) throw ApiException(0, 'This chat is no longer open.');
+    }
+
     // Its pictures and videos (all of an album) are downloaded and sent up again there.
     Future<ChatPicture> resend(ChatPicture sent) async {
+      check();
       final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
+      check();
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
       // A video keeps the first frame it already has, rather than one made again (which can fail).
       final frame = sent.posterPicture;
@@ -2821,6 +3013,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final (file, voice) = (message.file, message.voice);
     OutgoingFile? again;
     if (file != null || voice != null) {
+      check();
       final bytes = await api.attachment(
         file?.id ?? voice!.id,
         chatId: file?.chatId ?? voice?.chatId,
@@ -2833,7 +3026,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           ? OutgoingFile(bytes, file.name, type: file.type)
           : OutgoingFile(bytes, 'voice-message', voice: true, duration: voice!.duration, wave: voice.wave);
     }
+    check();
     final (sentFile, sentVoice) = again == null ? (null, null) : await api.uploadFile(channelId, again);
+    check();
     await api.sendMessage(
       channelId,
       message.text,
@@ -2845,6 +3040,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
+    final source = chat;
     final everyoneLabel = message.mine ? 'Delete for everyone' : 'Delete for everyone (owner)';
     final choice = await showAppDialog<String>(
       context: context,
@@ -2867,10 +3063,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (choice == null) return;
-    await chat.delete(message, forEveryone: choice == 'everyone');
-    if (!mounted) return;
-    if (replyTo?.id == message.id) setState(() => replyTo = null);
+    if (choice == null || !_stillHere(source)) return;
+    await source.delete(message, forEveryone: choice == 'everyone');
+    if (!_stillHere(source)) return;
+    if (replyTo?.id == message.id) _cancelCompose();
     if (editing?.id == message.id) _cancelCompose();
   }
 
@@ -2971,39 +3167,69 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             ),
           if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId, keyboard: _keyboardNow),
           if (!chat.isServer) _SecurityBar(widget.state, chat),
-          if (chat.error != null && (chat.error != 'Reconnecting…' || _isTickets))
+          if (chat.error != null && chat.loaded)
             Container(
               width: double.infinity,
-              color: chat.error == 'Reconnecting…' ? cardColor : danger.withValues(alpha: .25),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Text(chat.error!, style: const TextStyle(fontSize: 13)),
+              color: cardColor,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(child: Text(chat.error!, style: const TextStyle(fontSize: 13))),
+                  TextButton(onPressed: chat.retryLoading, child: const Text('Retry')),
+                ],
+              ),
             ),
           // An updates channel, the first time: whether to get a notification for each update.
           if (_updatesChannel?.follow == null && _updatesChannel != null)
             _FollowUpdatesBar(widget.state, _updatesChannel!),
           // A guess-the-rank channel shows its clips as a game (guess_view.dart).
-          if (_isGuess)
+          if (_isGuess && !chat.unavailable)
             Expanded(child: GuessView(widget.state, chat, key: ValueKey('guess:${chat.channelId}')))
           // A tickets channel shows its tickets instead of messages (tickets_view.dart).
-          else if (_isTickets)
+          else if (_isTickets && !chat.unavailable)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
-          else ...[
+          else
+            Expanded(child: LayoutBuilder(builder: (context, space) => _conversation(context, space, unread))),
+        ],
+      );
+
+  Widget _conversation(BuildContext context, BoxConstraints space, ({int count, ChatMessage? first}) unread) {
+    return Column(
+      children: [
             Expanded(
               child: Stack(
                 children: [
                   // On a phone, a tap on the chat closes the keyboard (a tap on something that does its own thing,
                   // like a link or a picture, still does just that).
-                  if (!chat.loaded)
+                  if (!chat.loaded && chat.error != null)
+                    Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(chat.error!, textAlign: TextAlign.center),
+                              if (!chat.unavailable) ...[
+                                const SizedBox(height: 8),
+                                TextButton.icon(
+                                  onPressed: chat.retryLoading,
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (!chat.loaded)
                     const ChannelLoading()
                   else
                     _history(unread.first),
                   // Keep connection status out of the list layout, so a
                   // brief outage never resizes the viewport or moves messages.
-                  if (chat.error == 'Reconnecting…')
-                    const Positioned(
-                      left: 12, right: 68, bottom: 12,
-                      child: IgnorePointer(child: ReconnectNotice()),
-                    ),
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
                   if (chat.loaded && !_newSeen && unread.count > 0)
                     Positioned(
@@ -3015,7 +3241,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           text: _newText(unread.count, unread.first),
                           busy: _jumpingToNew,
                           onJump: () => unawaited(_jumpToNew()),
-                          onClose: () => setState(() => _newSeen = true),
+                          onClose: () {
+                            _cancelScroll();
+                            setState(() => _newSeen = true);
+                          },
                         ),
                       ),
                     ),
@@ -3024,24 +3253,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     bottom: 12,
                     child: ValueListenableBuilder<bool>(
                       valueListenable: _showJump,
-                      builder: (context, visible, child) => AnimatedScale(
-                        scale: visible ? 1 : 0,
-                        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 200),
-                        curve: _spring,
-                        child: child,
+                      builder: (context, visible, child) => AnimatedSwitcher(
+                        duration: Motion.time(context, 200),
+                        switchInCurve: _spring,
+                        transitionBuilder: _scaleJump,
+                        child: visible ? child : null,
                       ),
                       child: FloatingActionButton.small(
                         tooltip: 'Newest messages',
                         backgroundColor: cardColor,
                         foregroundColor: accent,
-                        onPressed: () {
-                          _restoring = false;
-                          if (MediaQuery.disableAnimationsOf(context)) {
-                            scroll.jumpTo(0);
-                          } else {
-                            unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Motion.enter));
-                          }
-                        },
+                        onPressed: _toBottom,
                         child: const Icon(Icons.keyboard_arrow_down),
                       ),
                     ),
@@ -3049,10 +3271,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            if (chat.error != 'This channel was deleted.')
+            if (!chat.unavailable)
+              // Keep Send above the keyboard even in landscape. A tall reply or attachment strip can scroll
+              // out of the way, without moving the editor when there's room for everything.
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: space.maxHeight),
+                child: SingleChildScrollView(
+                  primary: false,
+                  reverse: true,
               // Messages are highlighted: what to do with them, over the message box. The box stays (hidden) and
               // keeps its height, so the messages don't jump under the mouse when the first one is highlighted.
-              Stack(
+              child: Stack(
                 alignment: Alignment.bottomCenter,
                 children: [
                   Visibility(
@@ -3074,11 +3303,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             RestrictedBar(widget.state, widget.state.openRestricted!),
-                            ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
+                            ListenableBuilder(listenable: input, builder: (context, _) => _composer(space)),
                           ],
                         ),
                         // Cursor moves and typing only affect the composer and its suggestions.
-                        _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(context)),
+                        _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(space)),
                       },
                     ),
                   ),
@@ -3089,9 +3318,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   ],
                 ],
               ),
-          ],
-        ],
-      );
+                ),
+              ),
+      ],
+    );
+  }
 
   TextChannel? get _updatesChannel => chat.isServer
       ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
@@ -3208,10 +3439,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
           onHold: _hold,
           onReply: () {
-            setState(() {
-              editing = null;
-              replyTo = m;
-            });
+            _reply(m);
             focus.requestFocus();
           },
           onReactions: () => _showReactions(m),
@@ -3233,13 +3461,23 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
 
     if (chat.focusId != null && chat.focusTurn != _scrolledTo) {
-      _scrolledTo = chat.focusTurn;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToFocus());
+      final target = chat;
+      final focusTurn = _scrolledTo = target.focusTurn;
+      final turn = _scrollTurn;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && turn == _scrollTurn && chat == target && target.focusTurn == focusTurn && target.focusId != null) {
+          unawaited(_scrollToFocus(target));
+        }
+      });
     }
     // Dragging the mouse over the messages highlights them (see _dragDown).
     return Listener(
       key: _listBox,
-      onPointerDown: _dragDown,
+      onPointerSignal: (_) => _cancelScroll(),
+      onPointerDown: (event) {
+        _cancelScroll();
+        _dragDown(event);
+      },
       onPointerMove: _dragMove,
       onPointerUp: _dragEnd,
       onPointerCancel: _dragEnd,
@@ -3298,9 +3536,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
   /// A row already built (a reply to a message close by) was found in the frame that lit it up: it's scrolled to
   /// straight away, as it isn't built again while scrolling and the search below would run on to the top.
-  Future<void> _scrollToFocus() async {
-    final id = chat.focusId;
-    final turn = chat.focusTurn;
+  Future<void> _scrollToFocus(ChannelChat target) async {
+    _cancelScroll();
+    final id = target.focusId;
+    final turn = _scrollTurn;
+    final focusTurn = target.focusTurn;
+    bool current() => mounted && turn == _scrollTurn && chat == target && target.focusId == id &&
+        target.focusTurn == focusTurn && scroll.hasClients;
     final built = _focusedRow;
     if (id != null && _focusedRowId == id && built != null && built.mounted && scroll.hasClients) {
       await Scrollable.ensureVisible(built, alignment: .5, duration: const Duration(milliseconds: 300));
@@ -3309,8 +3551,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _focusedRow = null;
     _focusedRowId = null;
     if (scroll.hasClients) scroll.jumpTo(0);
-    for (var i = 0; i < 200 && mounted && chat.focusId == id && chat.focusTurn == turn && scroll.hasClients; i++) {
+    for (var i = 0; i < 200 && current(); i++) {
       await WidgetsBinding.instance.endOfFrame;
+      if (!current()) return;
       final row = _focusedRow;
       if (row != null && row.mounted && _focusedRowId == id) {
         await Scrollable.ensureVisible(row, alignment: .5, duration: const Duration(milliseconds: 300));
@@ -3360,6 +3603,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   });
 
   void _insertEmoji(String picked) {
+    if (_savingEdit) return;
     final emoji = _named(picked);
     final value = input.value;
     final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
@@ -3368,7 +3612,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       text: text,
       selection: TextSelection.collapsed(offset: at.start + emoji.length),
     );
-    chat.typingChanged(true);
+    if (editing == null) chat.typingChanged(true);
     // From the panel in the keyboard's place: the keyboard stays away, so more can be picked.
     if (_panel == null) focus.requestFocus();
   }
@@ -3697,7 +3941,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ),
   );
 
-  /// A phone (or as narrow a window): the composer's emoji and GIF buttons go into its + menu.
+  static Widget _scaleJump(Widget child, Animation<double> animation) => ScaleTransition(scale: animation, child: child);
+
   bool _compact(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
 
   Widget _sendButton(bool canSend, Duration wait) => AnimatedOpacity(
@@ -3725,10 +3970,28 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _composer(BuildContext context) {
-    final compact = _compact(context);
-    // The message being replied to was deleted meanwhile (or changed): the reply bar goes (or shows it as it is now).
-    if (replyTo != null) replyTo = _currentReply(replyTo!);
+  Widget _composer(BoxConstraints space) {
+    // Narrow chat panes and phones put their emoji and GIF buttons in the + menu.
+    final compact = _compact(context) || space.maxWidth < 430;
+    final lineHeight = MediaQuery.textScalerOf(context).scale(23);
+    final lines = ((space.maxHeight * .55 - 24) / lineHeight).floor().clamp(1, 6);
+    // On a cold start the saved draft may be ready before the messages have arrived.
+    final waiting = _waitingForReply;
+    if (waiting != null && chat.loaded && !_lookingUpReply && _replyProblem == null) {
+      final target = chat;
+      final turn = _replyTurn;
+      _lookingUpReply = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _recoverReply(target, waiting, turn));
+    }
+    final original = replyTo;
+    if (original != null) {
+      replyTo = _currentReply(original);
+      if (replyTo == null) {
+        _waitingForReply = original.id;
+        _waitingSeq = original.seq;
+        _replyProblem = 'Original message unavailable';
+      }
+    }
     // A channel only some roles can write in: no message box, just why.
     final here = _group?.channels.where((c) => c.id == chat.channelId).firstOrNull;
     // Joined while the server has onboarding and haven't gone through it: a button to finish joining.
@@ -3787,7 +4050,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ),
       );
     }
-    final banner = editing != null
+    final banner = _waitingForReply != null
+        ? (icon: Icons.reply, title: _replyProblem ?? 'Restoring reply…',
+            text: _replyProblem == null ? 'Waiting for messages' : 'Retry or cancel the reply')
+        : editing != null
         ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
         : replyTo != null
         ? (
@@ -3797,12 +4063,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           )
         : null;
     final wait = editing == null ? _slowWait() : Duration.zero;
-    final canSend = wait == Duration.zero &&
+    final canSend = !_savingEdit &&
+        _waitingForReply == null &&
+        (editing != null || !preparing) &&
+        wait == Duration.zero &&
         (input.text.trim().isNotEmpty || (editing == null && (attached.isNotEmpty || attachedFiles.isNotEmpty)));
     // With nothing to send yet, the send button is the mic. On a phone it stays while you hold it to record; on a
     // computer the recording bar has its own Send button.
     final recording = recorder.recording;
-    final mic = editing == null && wait == Duration.zero && (recording ? _touchDevice : !canSend);
+    final mic = editing == null && !preparing && _waitingForReply == null && wait == Duration.zero &&
+        (recording ? _touchDevice : !canSend);
     return Container(
       color: panelColor,
       child: BottomBarSafeArea(
@@ -3811,7 +4081,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           children: [
             MotionSize(
               alignment: Alignment.bottomCenter,
-              child: attached.isNotEmpty || attachedFiles.isNotEmpty || preparing ? _attachedStrip() : null,
+              child: editing == null && (attached.isNotEmpty || attachedFiles.isNotEmpty || preparing) ? _attachedStrip() : null,
             ),
             MotionSize(
               milliseconds: 160,
@@ -3854,14 +4124,26 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 ),
                                 icon: const Icon(Icons.alternate_email, size: 16),
                                 label: Text(_replyPing ? 'ON' : 'OFF', style: const TextStyle(fontWeight: FontWeight.w700)),
-                                onPressed: () => setState(() => _replyPingChoice = (id: replyTo!.id, ping: !_replyPing)),
+                                onPressed: () {
+                                  setState(() => _replyPingChoice = (id: replyTo!.id, ping: !_replyPing));
+                                  _keepDraft(chat);
+                                },
                               ),
+                            ),
+                          if (_replyProblem != null)
+                            IconButton(
+                              tooltip: 'Retry restoring reply',
+                              onPressed: () {
+                                setState(() => _replyProblem = null);
+                                _focusSoon();
+                              },
+                              icon: const Icon(Icons.refresh, size: 18),
                             ),
                           IconButton(
                             tooltip: 'Cancel',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.close, size: 18),
-                            onPressed: _cancelCompose,
+                            onPressed: _savingEdit ? null : _cancelCompose,
                           ),
                         ],
                       ),
@@ -3919,7 +4201,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                   : chat.isServer
                                   ? 'Send pictures, videos, files or a poll'
                                   : 'Send pictures, videos or files',
-                              onPressed: (editing == null || compact) && !preparing ? () => unawaited(_attachMenu(button)) : null,
+                              onPressed: (editing == null || compact) && !preparing && !_savingEdit
+                                  ? () => unawaited(_attachMenu(button, compact: compact))
+                                  : null,
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -3931,11 +4215,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           Expanded(
                             child: SnowLedge(
                               radius: 22,
-                              child: TextField(
+                              child: Semantics(
+                                container: true,
+                                child: TextField(
                                 controller: input,
+                                readOnly: _savingEdit,
                                 focusNode: focus,
                                 minLines: 1,
-                                maxLines: 6,
+                                maxLines: lines,
                                 maxLength: 2000,
                                 buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
                                 textCapitalization: TextCapitalization.sentences,
@@ -3946,10 +4233,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 ),
                                 // A command isn't a message: nobody sees you "typing" it.
                                 onChanged: (value) => chat.typingChanged(
-                                  value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
+                                  editing == null && value.trim().isNotEmpty && !(value.startsWith('/') && _myCommands.isNotEmpty),
                                 ),
                                 decoration: InputDecoration(
                                   isDense: true,
+                                  hintMaxLines: 1,
                                   hintText:
                                       _mutedHint ??
                                       'Message ${switch (chat.kind) {
@@ -3968,6 +4256,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                     borderRadius: BorderRadius.circular(22),
                                     borderSide: BorderSide(color: accent),
                                   ),
+                                ),
                                 ),
                               ),
                             ),
@@ -4703,6 +4992,15 @@ class _OlderMessages extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (chat.olderFailed && !chat.loadingOlder) {
+      return Center(
+        child: TextButton.icon(
+          onPressed: () => chat.loadOlder(),
+          icon: const Icon(Icons.refresh),
+          label: const Text('Retry loading older messages'),
+        ),
+      );
+    }
     if (!chat.loadingOlder) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) unawaited(chat.loadOlder(auto: true));
@@ -6920,7 +7218,7 @@ class _EmojiButtonState extends State<_EmojiButton> {
         menuChildren: [PanelEntrance(child: _QuickEmojis(group: widget.group, onPick: widget.onPick, onMore: _more))],
         builder: (context, controller, _) => _SmoothCircleButton(
           onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-          child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22),
+          child: const Icon(Icons.sentiment_satisfied_alt_outlined, size: 22, semanticLabel: 'Emojis'),
         ),
       ),
     );
@@ -7320,7 +7618,11 @@ class _RoundButton extends StatelessWidget {
     radius: 21,
     child: Tooltip(
       message: tooltip,
-      child: _SmoothCircleButton(onPressed: onPressed, child: MotionIcon(icon, size: 22)),
+      excludeFromSemantics: true,
+      child: _SmoothCircleButton(
+        onPressed: onPressed,
+        child: Semantics(label: tooltip, child: MotionIcon(icon, size: 22)),
+      ),
     ),
   );
 }
@@ -7328,66 +7630,44 @@ class _RoundButton extends StatelessWidget {
 /// A 42-pixel round button (the composer's +, GIF and emoji buttons) whose fill and ring are painted with a soft
 /// one-pixel edge, so the circle looks smooth even where the renderer draws round shapes without antialiasing
 /// (they came out jagged on Windows).
-class _SmoothCircleButton extends StatefulWidget {
+class _SmoothCircleButton extends StatelessWidget {
   const _SmoothCircleButton({required this.onPressed, required this.child});
   final VoidCallback? onPressed;
   final Widget child;
 
   @override
-  State<_SmoothCircleButton> createState() => _SmoothCircleButtonState();
-}
-
-class _SmoothCircleButtonState extends State<_SmoothCircleButton> {
-  final states = WidgetStatesController();
-
-  @override
-  void dispose() {
-    states.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) => SizedBox(
     width: 42,
     height: 42,
-    child: ValueListenableBuilder<Set<WidgetState>>(
-      valueListenable: states,
-      builder: (context, s, child) {
-        final disabled = widget.onPressed == null;
-        // The same shades the app's outlined buttons use, with their hover and press tints folded in.
-        var fill = Colors.white.withValues(alpha: disabled ? .05 : .11);
-        if (!disabled && s.contains(WidgetState.pressed)) {
-          fill = Color.alphaBlend(Colors.black.withValues(alpha: .14), fill);
-        } else if (!disabled && (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))) {
-          fill = Colors.white.withValues(alpha: .18);
-        }
-        final ratio = MediaQuery.devicePixelRatioOf(context);
-        return TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: fill),
-          duration: Motion.time(context, 100),
-          curve: Motion.enter,
-          builder: (context, color, child) => CustomPaint(
-            painter: _SmoothCirclePainter(fill: color!, ring: _theirBorder, ratio: ratio),
+    child: OutlinedButton(
+      onPressed: onPressed,
+      clipBehavior: Clip.none,
+      style: OutlinedButton.styleFrom(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(42, 42),
+        shape: const CircleBorder(),
+        side: BorderSide.none,
+        backgroundColor: Colors.transparent,
+        disabledBackgroundColor: Colors.transparent,
+        overlayColor: Colors.transparent,
+        foregroundColor: accent,
+        // Use the button's own states. Listening to a child controller would trigger a rebuild
+        // during layout when editing disables the attachment and GIF buttons.
+        backgroundBuilder: (context, states, child) {
+          final disabled = states.contains(WidgetState.disabled);
+          var fill = Colors.white.withValues(alpha: disabled ? .05 : .11);
+          if (!disabled && states.contains(WidgetState.pressed)) {
+            fill = Color.alphaBlend(Colors.black.withValues(alpha: .14), fill);
+          } else if (!disabled && (states.contains(WidgetState.hovered) || states.contains(WidgetState.focused))) {
+            fill = Colors.white.withValues(alpha: .18);
+          }
+          return CustomPaint(
+            painter: _SmoothCirclePainter(fill: fill, ring: _theirBorder, ratio: MediaQuery.devicePixelRatioOf(context)),
             child: child,
-          ),
-          child: child,
-        );
-      },
-      child: OutlinedButton(
-        onPressed: widget.onPressed,
-        statesController: states,
-        style: OutlinedButton.styleFrom(
-          padding: EdgeInsets.zero,
-          minimumSize: const Size(42, 42),
-          shape: const CircleBorder(),
-          side: BorderSide.none,
-          backgroundColor: Colors.transparent,
-          disabledBackgroundColor: Colors.transparent,
-          overlayColor: Colors.transparent,
-          foregroundColor: accent,
-        ),
-        child: widget.child,
+          );
+        },
       ),
+      child: child,
     ),
   );
 }

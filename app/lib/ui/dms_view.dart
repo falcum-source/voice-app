@@ -194,7 +194,7 @@ class HomeSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onFriends = state.chat == null;
+    final onFriends = state.showFriends && state.chat == null;
     final requests = state.friends.incoming.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -267,7 +267,7 @@ class DmList extends StatelessWidget {
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
             ),
-          // Message requests (from people who aren't friends, when you've chosen that in Privacy & safety), above.
+          // Message requests (from people who aren't friends, when you've chosen that in Privacy & Security), above.
           if (state.dmRequests.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 6, 0, 4),

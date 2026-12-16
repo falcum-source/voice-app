@@ -374,7 +374,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
       fail(403, 'You can’t message this person.');
     }
-    // They only take messages from friends (Privacy & safety), and this person isn't one.
+    // They only take messages from friends (Privacy & Security), and this person isn't one.
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => q.friendsOnlyBlocks.get(o.user_id, userId))) {
       fail(403, 'This person only takes messages from friends.');
     }

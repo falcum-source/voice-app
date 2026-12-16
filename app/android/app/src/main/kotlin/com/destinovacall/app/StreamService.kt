@@ -309,7 +309,7 @@ class StreamService : Service(), ConnectChecker {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(text)
             .setContentText(if (local) "Your screen and sound are being recorded on this phone" else "Your screen and sound are being streamed")
             .setContentIntent(open)

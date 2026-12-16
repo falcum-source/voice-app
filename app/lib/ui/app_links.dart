@@ -14,6 +14,7 @@ import '../open_in_app.dart';
 import '../state.dart';
 import '../web_address.dart';
 import 'custom_emoji.dart' show ServerAvatar;
+import 'home_screen.dart' show openChannel;
 import 'server_banner.dart';
 import 'theme.dart';
 import 'window_active.dart' show SlowClock, whileShown;
@@ -32,31 +33,21 @@ String friendLinkOf(Api api, String code) => '${_base(api)}/add/$code';
 /// The invite or friend link [url] is, or null when it's some other address. Links to this app's own server count,
 /// and to destinovacall.com.
 AppLink? appLinkOf(String url, Api api) {
-  final uri = Uri.tryParse(url.trim());
-  if (uri == null || uri.pathSegments.length != 2) return null;
-  final own = Uri.tryParse(api.baseUrl)?.host;
-  final host = uri.host.replaceFirst('www.', '');
-  if (host != own && host != 'destinovacall.com') return null;
-  final code = uri.pathSegments[1];
-  if (!RegExp(r'^[A-Za-z0-9-]{4,40}$').hasMatch(code)) return null;
-  return switch (uri.pathSegments[0]) {
-    'invite' => (invite: true, code: code),
-    'add' => (invite: false, code: code),
-    _ => null,
-  };
+  final parts = appLinkParts(url, server: api.baseUrl, webOnly: true);
+  return parts == null ? null : (invite: parts.$1 == 'invite', code: parts.$2);
 }
 
 /// The invite or friend link the website was opened with (…/invite/CODE or …/add/CODE), or null.
 AppLink? startLink() {
   final address = Uri.tryParse(webAddress() ?? '');
-  if (address == null || address.pathSegments.length != 2) return null;
-  return appLinkOf('${address.origin}/${address.pathSegments.join('/')}', Api(address.origin));
+  if (address == null || (address.scheme != 'https' && address.scheme != 'http') || address.host.isEmpty) return null;
+  return appLinkOf(address.toString(), Api(address.origin));
 }
 
 /// An invite or friend link that opened the app from outside it (a link pressed in another app or the browser, see
 /// incoming_links.dart), or null. It's for this app's own server: each app only gets its own site's links.
 AppLink? incomingAppLink(String address) {
-  final parts = appLinkParts(address);
+  final parts = appLinkParts(address, server: builtInServer);
   return parts == null ? null : (invite: parts.$1 == 'invite', code: parts.$2);
 }
 
@@ -161,6 +152,19 @@ class _OpenInAppBarState extends State<OpenInAppBar> {
   );
 }
 
+/// The server may have picked a channel for new members. On phones the server list
+/// and the channel are separate pages, so return to the list before opening it.
+Future<void> joinFromInvite(BuildContext context, AppState state, String code) async {
+  final session = state.api.token;
+  final navigator = Navigator.of(context);
+  final channel = await state.joinGroup(code);
+  if (!navigator.mounted || session != state.api.token) return;
+  final root = navigator.overlay?.context;
+  if (root == null || !root.mounted) return;
+  if (MediaQuery.sizeOf(root).width < 820) navigator.popUntil((r) => r.isFirst);
+  if (channel != null) openChannel(root, state, channel);
+}
+
 // Only one "Join …?" / "Add …?" at a time: pressing again while one is loading or open does nothing.
 bool _asking = false;
 
@@ -177,17 +181,11 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
         final navigator = Navigator.of(context);
         final phone = MediaQuery.sizeOf(context).width < 820;
         await state.openGroup(info.groupId);
-        if (phone) navigator.popUntil((r) => r.isFirst);
+        if (phone && navigator.mounted && state.group?.id == info.groupId) navigator.popUntil((r) => r.isFirst);
         return;
       }
       final go = await showAppDialog<bool>(context: context, builder: (_) => _AskDialog.invite(info));
-      if (go == true && context.mounted) {
-        final navigator = Navigator.of(context);
-        final phone = MediaQuery.sizeOf(context).width < 820;
-        await state.joinGroup(info.code);
-        // On a phone a chat (or another page) covers the server list: go back to it, where the server now shows.
-        if (phone) navigator.popUntil((r) => r.isFirst);
-      }
+      if (go == true && context.mounted) await joinFromInvite(context, state, info.code);
     } else {
       final (user, friend) = known is (User, String?) ? known : await state.api.friendLinkInfo(link.code);
       if (!context.mounted) return;
@@ -199,8 +197,12 @@ Future<void> openAppLink(BuildContext context, AppState state, AppLink link, {Ob
         showMessage(context, 'You and ${user.name} are already friends.');
         return;
       }
+      if (friend == 'outgoing') {
+        showMessage(context, 'You already sent ${user.name} a friend request.');
+        return;
+      }
       final go = await showAppDialog<bool>(context: context, builder: (_) => _AskDialog.friend(user, friend));
-      if (go != true) return;
+      if (go != true || !context.mounted) return;
       final message = await state.addByFriendLink(link.code);
       if (context.mounted) showMessage(context, message);
     }
@@ -228,8 +230,6 @@ class _AskDialog extends StatelessWidget {
     title: user.name,
     text: friend == 'incoming'
         ? '${user.name} already sent you a friend request.'
-        : friend == 'outgoing'
-        ? 'You already sent ${user.name} a friend request.'
         : '${user.name} invited you to be friends.',
     action: friend == 'incoming' ? 'Accept' : 'Send friend request',
   );
@@ -245,16 +245,17 @@ class _AskDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Dialog(
     clipBehavior: Clip.antiAlias,
+    insetPadding: const EdgeInsets.all(16),
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 380),
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?banner,
           Padding(padding: EdgeInsets.fromLTRB(24, banner == null ? 28 : 0, 24, 20), child: _body(context)),
         ],
-      ),
+      )),
     ),
   );
 
@@ -348,15 +349,21 @@ class AppLinkCard extends StatefulWidget {
   State<AppLinkCard> createState() => _AppLinkCardState();
 }
 
+enum _LinkError { expired, temporary }
+
 class _AppLinkCardState extends State<AppLinkCard> {
-  // Keep recent lookups without retaining every link ever displayed.
-  static final _seen = <String, Future<Object?>>{};
-  static const _gone = Object(); // the link doesn't work anymore
+  // Whether an invite was accepted or a request was sent belongs to this signed-in account.
+  static final _cache = Expando<Map<String, Future<Object?>>>();
+  static const _gone = _LinkError.expired;
+  static const _failed = _LinkError.temporary;
 
-  Object? data; // InviteInfo, (User, String?), _gone, or null while it first loads
+  Object? data;
   bool busy = false;
-
-  String get _key => '${widget.link.invite}/${widget.link.code.toUpperCase()}';
+  int _loadId = 0;
+  Object? _owner;
+  String? _lastKey;
+  String get _key => '${widget.state.api.baseUrl}/${widget.link.invite}/${widget.link.code.toUpperCase()}';
+  Object get _account => widget.state.user ?? widget.state.api;
 
   @override
   void initState() {
@@ -364,41 +371,53 @@ class _AppLinkCardState extends State<AppLinkCard> {
     unawaited(_load());
   }
 
-  // Keeps showing what it had while it looks again, so the card never vanishes and comes back.
+  @override
+  void didUpdateWidget(AppLinkCard old) {
+    super.didUpdateWidget(old);
+    if (_lastKey != _key || !identical(_owner, _account)) {
+      data = null;
+      busy = false;
+      unawaited(_load());
+    }
+  }
+
+  // Keep showing the previous result on a failed refresh. Only a missing link is expired.
   Future<void> _load({bool fresh = false}) async {
-    final key = _key;
-    final cached = _seen.remove(key);
-    final l = widget.link;
+    final load = ++_loadId;
+    final key = _lastKey = _key;
+    final owner = _owner = _account;
+    final seen = _cache[owner] ??= {};
+    final cached = seen.remove(key);
+    final link = widget.link;
+    final api = widget.state.api;
     late final Future<Object?> future;
-    future = (fresh ? null : cached) ?? (l.invite ? widget.state.api.inviteInfo(l.code) : widget.state.api.friendLinkInfo(l.code))
-        .then<Object?>((v) => v)
-        .catchError((Object e) {
-          if (identical(_seen[key], future)) _seen.remove(key);
-          // Only a link that's really gone says so; a dropped connection keeps what was shown.
-          return e is ApiException && e.status == 404 ? _gone : null;
+    future = (fresh ? null : cached) ??
+        (link.invite ? api.inviteInfo(link.code) : api.friendLinkInfo(link.code)).then<Object?>((v) => v).catchError((Object e) {
+          if (identical(seen[key], future)) seen.remove(key);
+          return e is ApiException && e.status == 404 ? _gone : _failed;
         });
-    _seen[key] = future;
-    if (_seen.length > 128) _seen.remove(_seen.keys.first);
+    seen[key] = future;
+    if (seen.length > 128) seen.remove(seen.keys.first);
     final result = await future;
-    if (!mounted) return;
-    if (result != null || data == null) setState(() => data = result ?? _gone);
+    if (!mounted || load != _loadId || !identical(owner, _account)) return;
+    if (result != _failed || data == null) setState(() => data = result);
   }
 
   Future<void> _press() async {
     if (busy) return;
+    final key = _key;
+    final owner = _account;
     setState(() => busy = true);
     try {
-      final key = _key;
-      await openAppLink(context, widget.state, widget.link, known: data);
-      // Joined or asked: look again so the button says what's next ("Open", "Request sent"). On a phone the chat
-      // may have closed (it goes back to the server just joined): the card is then looked up again when it's next shown.
-      if (mounted) {
+      if (data != _failed) await openAppLink(context, widget.state, widget.link, known: data);
+      // A joined server may have closed this page. In that case look up the link next time.
+      if (mounted && _key == key && identical(owner, _account)) {
         await _load(fresh: true);
       } else {
-        _seen.remove(key);
+        _cache[owner]?.remove(key);
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && _key == key && identical(owner, _account)) setState(() => busy = false);
     }
   }
 
@@ -462,7 +481,12 @@ class _AppLinkCardState extends State<AppLinkCard> {
       final (user, friend) = data;
       picture = Avatar(user.username, size: 48);
       title = user.name;
-      subtitle = Text(friend == 'you' ? 'Your friend link' : 'Wants to be friends', style: muted);
+      subtitle = Text(
+        friend == 'you' ? 'Your friend link' : friend == 'incoming' ? 'Sent you a request' : user.username,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: muted,
+      );
       switch (friend) {
         case 'you':
           break;
@@ -475,11 +499,26 @@ class _AppLinkCardState extends State<AppLinkCard> {
         default:
           action = 'Add friend';
       }
+    } else if (data == _failed) {
+      picture = const CircleAvatar(radius: 24, child: Icon(Icons.cloud_off_outlined));
+      title = 'Couldn’t load the link';
+      subtitle = Text('Check your connection.', style: muted);
+      action = 'Retry';
     } else {
       picture = const CircleAvatar(radius: 24, child: Icon(Icons.link_off));
       title = invite ? 'Invite link expired' : 'Friend link expired';
       subtitle = Text('Ask for a new one.', style: muted);
     }
+    final Widget? control = action != null
+        ? InviteActionButton(style: button, label: action, busy: busy, onPressed: _press)
+        : done == null ? null : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF3BA55C)),
+              const SizedBox(width: 6),
+              Flexible(child: Text(done, style: const TextStyle(fontWeight: FontWeight.w700))),
+            ],
+          );
     return Padding(
       padding: EdgeInsets.only(top: widget.bare ? 0 : 6),
       child: Container(
@@ -496,37 +535,31 @@ class _AppLinkCardState extends State<AppLinkCard> {
             ),
             const SizedBox(height: 10),
             if (banner != null) ...[banner, const SizedBox(height: 12)],
-            Row(
-              children: [
-                picture,
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 2),
-                      subtitle,
-                    ],
+            LayoutBuilder(builder: (context, space) {
+              final stacked = space.maxWidth < 300 || MediaQuery.textScalerOf(context).scale(14) > 17;
+              final details = Row(
+                children: [
+                  if (space.maxWidth >= MediaQuery.textScalerOf(context).scale(156)) ...[picture, const SizedBox(width: 12)],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, maxLines: stacked ? 2 : 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        subtitle,
+                      ],
+                    ),
                   ),
-                ),
-                if (action != null) ...[
-                  const SizedBox(width: 12),
-                  InviteActionButton(style: button, label: action, busy: busy, onPressed: _press),
-                ] else if (done != null) ...[
-                  const SizedBox(width: 12),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF3BA55C)),
-                      const SizedBox(width: 6),
-                      Text(done, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    ],
-                  ),
+                  if (!stacked && control != null) ...[const SizedBox(width: 12), control],
                 ],
-              ],
-            ),
+              );
+              if (!stacked || control == null) return details;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [details, const SizedBox(height: 12), control],
+              );
+            }),
           ],
         ),
       ),
@@ -578,7 +611,7 @@ class InviteActionButton extends StatelessWidget {
         ? accentInk
         : (base.computeLuminance() > .45 ? Colors.black : Colors.white);
     Widget button = Container(
-      constraints: const BoxConstraints(minWidth: 84, minHeight: 40),
+      constraints: const BoxConstraints(minWidth: 84, minHeight: 48),
       decoration: BoxDecoration(
         color: rainbow ? null : base.withValues(alpha: onPressed == null ? .6 : 1),
         gradient: fill,
@@ -618,9 +651,15 @@ class InviteActionButton extends StatelessWidget {
       ),
     );
     if (style.effect == 'pulse') button = Transform.scale(scale: 1 + .06 * wave, child: button);
-    return MouseRegion(
-      cursor: onPressed == null || busy ? MouseCursor.defer : SystemMouseCursors.click,
-      child: GestureDetector(onTap: busy ? null : onPressed, child: button),
+    return Semantics(
+      button: true,
+      enabled: !busy && onPressed != null,
+      label: busy ? label : null,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: busy ? null : onPressed,
+        child: button,
+      ),
     );
   }
 }

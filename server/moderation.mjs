@@ -6,7 +6,7 @@
 //   encrypted chat the server can't read messages, so the reporter's app sends what it showed them.
 // - The admins (ADMIN_EMAILS) get an email about each new report, and see them all in the app (Settings → Moderation):
 //   they can remove the message, suspend the account for some days or for good, or dismiss the report. The reporter
-//   sees what came of it (Settings → Privacy & safety); someone suspended is told why, until when, and how to appeal
+//   sees what came of it (Settings → Privacy & Security); someone suspended is told why, until when, and how to appeal
 //   when they try to sign in. For each reported person the admins can open their log: every report about them and
 //   what came of it, and their recent messages in servers (DMs and group chats are encrypted, so not those).
 // - A child at risk (category 'child') is handled at once: a reported message with pictures or videos is hidden for
@@ -18,7 +18,7 @@
 // - Pictures (and videos, from a few of their frames) are checked when they're sent (see scanner.mjs). In a server
 //   channel, any that look sexual (clearly or borderline) are removed: never shown, kept with an automatic report,
 //   and the sender can appeal. An appeal goes to the admins, who either let it through (that picture or video can then
-//   be sent by them) or keep it removed; the sender is emailed either way and sees it in Settings → Privacy & safety.
+//   be sent by them) or keep it removed; the sender is emailed either way and sees it in Settings → Privacy & Security.
 //   Elsewhere (DMs, profile pictures, emoji...) clearly sexual ones are refused, borderline ones go through and are
 //   reported for an admin to look at.
 import { createHash, randomUUID } from 'node:crypto';

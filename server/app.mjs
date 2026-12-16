@@ -967,7 +967,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
     if (requireAdminFactor && moderation.isAdmin(user) && !factors.enabled(user.id)
         && !/^\/api\/(?:me(?:\/(?:2fa(?:\/(?:start|confirm))?|keys|chat-keys))?|logout)\/?$/i.test(req.path)) {
-      return next(new ApiError(403, 'Set up two-factor sign-in in Your account to continue as an admin.'));
+      return next(new ApiError(403, 'Set up two-factor authentication in Settings → Privacy & Security to continue as an admin.'));
     }
     req.user = user;
     req.tokenHash = tokenHash;
@@ -1745,7 +1745,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const likeName = name => name.replace(/[\\%_]/g, '\\$&') + '#____';
   const validPassword = value => {
     const password = typeof value === 'string' ? value : '';
-    if (password.length < 8 || password.length > 200) fail(400, 'Passwords must be at least 8 characters.');
+    if (password.length < 8 || password.length > 200) fail(400, 'Use 8 to 200 characters for your password.');
     return password;
   };
 
@@ -1770,14 +1770,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     }
     if (!mayMail('signup')) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
     const code = newCode();
-    q.putPending.run(email, username, await hashPassword(password), codeHash(email, 'signup', code), now() + CODE_MINUTES * 60e3, termsAt);
-    for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
-    const before = signupFrom.get(email);
-    const from = addressKey(req.ip);
-    signupFrom.delete(email);
-    // Remembered for a day, not only while the code works: someone still on the code screen from an hour ago
-    // mustn't finish with a code a stranger asked for since.
-    signupFrom.set(email, { from, mixed: Boolean(before && (before.mixed || before.from !== from)), until: now() + 864e5 });
+    const hashed = await hashPassword(password);
+    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -1787,6 +1781,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       console.error('Sign-up email failed:', error.code);
       fail(502, 'We couldn’t send the email. Check the address and try again.');
     }
+    // A failed resend mustn't invalidate the code already in the person's inbox.
+    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    q.putPending.run(email, username, hashed, codeHash(email, 'signup', code), now() + CODE_MINUTES * 60e3, termsAt);
+    for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
+    const before = signupFrom.get(email);
+    const from = addressKey(req.ip);
+    signupFrom.delete(email);
+    // Remembered for a day, not only while the code works: someone still on the code screen from an hour ago
+    // mustn't finish with a code a stranger asked for since.
+    signupFrom.set(email, { from, mixed: Boolean(before && (before.mixed || before.from !== from)), until: now() + 864e5 });
     return { verify: true, email };
   }));
 
@@ -1795,7 +1799,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const pending = q.pending.get(email);
     const from = signupFrom.get(email);
     if (!pending || pending.expires_at < now() || pending.attempts >= CODE_ATTEMPTS || (from?.mixed && from.from !== addressKey(req.ip))) {
-      fail(400, 'That code has expired. Go back and send a new one.');
+      fail(400, 'That code has expired. Ask for a new one.');
     }
     if (!codeMatches(email, 'signup', req.body.code, pending.code_hash)) {
       q.pendingTry.run(email);
@@ -1821,12 +1825,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     // (Over what the server sends in an hour: the same answer, no email, and the code they may have stays good.)
     if (user && mayMail('reset')) {
       const code = newCode();
-      q.putReset.run(user.id, codeHash(email, 'reset', code), now() + CODE_MINUTES * 60e3);
       // SMTP latency should not reveal whether the address has an account.
       void mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova reset code`, heading: `Hi ${seenName(user.username)}, here’s the code to choose a new password.`,
         code, note: `The code works for ${CODE_MINUTES} minutes. If you didn’t ask for this, you can ignore this email: your password stays the same.`,
-      })).catch(error => console.error('Reset email failed:', error.code));
+      })).then(() => {
+        // Keep the last delivered code after a failed resend. Ignore a late response if the password changed.
+        if (q.passwordOf.get(user.id)?.password === user.password) {
+          q.putReset.run(user.id, codeHash(email, 'reset', code), now() + CODE_MINUTES * 60e3);
+        }
+      }).catch(error => console.error('Reset email failed:', error.code));
     }
     return { sent: true };
   }));
@@ -3260,7 +3268,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
     const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
-    const title = seenName(sender.username);
+    // iOS can hide the subtitle of a communication notification.
+    const source = group.kind === 'dm' ? 'DM' : group.kind === 'server' ? 'Server' : 'Group chat';
+    const title = `${source} · ${seenName(sender.username)}`;
     // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
     const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
@@ -3337,7 +3347,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const state = q.requestState.get(group.id, viewerId)?.state;
     return state === 'accepted' ? null : state === 'declined' ? 'declined' : 'pending';
   }
-  // A DM with someone [viewerId] restricted: it goes in their Restricted list (Privacy & safety), not their DMs, with
+  // A DM with someone [viewerId] restricted: it goes in their Restricted list (Privacy & Security), not their DMs, with
   // no notification or ring. The other person isn't told: for them it's an ordinary DM.
   const restrictedDm = (group, viewerId, members) => group.kind === 'dm' && Boolean(restrictedSets.get(viewerId)?.size)
     && (members ?? q.members.all(group.id)).some(m => m.id !== viewerId && restricted(viewerId, m.id));
@@ -5917,11 +5927,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     // gets squeezed on the fly: browsers that can open them get those, which makes the site load faster.
     const root = resolve(webDir);
     app.use((req, res, next) => {
-      if ((req.method !== 'GET' && req.method !== 'HEAD') || !/\bbr\b/.test(req.get('accept-encoding') ?? '')) return next();
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       let path;
       try { path = resolve(root, '.' + decodeURIComponent(req.path)); } catch { return next(); }
       if (!path.startsWith(root + sep) || !/\.(wasm|m?js|json|otf|ttf)$/.test(path) || !existsSync(path + '.br')) return next();
-      res.set({ 'content-encoding': 'br', vary: 'Accept-Encoding', 'cache-control': cacheControl(path) });
+      // Vary on both responses so a shared cache never serves the wrong one.
+      res.vary('Accept-Encoding');
+      if (req.acceptsEncodings('br', 'identity') !== 'br') return next();
+      res.set({ 'content-encoding': 'br', 'cache-control': cacheControl(path) });
       res.type(extname(path));
       res.sendFile(path + '.br', { cacheControl: false }, error => error && next(error));
     });
@@ -5983,7 +5996,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     // A download that isn't there (the apps weren't built for this site yet) says so, instead of opening the site.
     app.get('/downloads/{*path}', (_req, res) => res.status(404).type('text')
       .send('This download isn’t available yet. Try again in a few minutes, or ask whoever runs this site.'));
-    app.get('/{*path}', (_req, res) => res.sendFile('index.html', { root: webDir }));
+    app.get('/{*path}', (_req, res) => res.set('cache-control', 'no-cache').sendFile('index.html', { root: webDir }));
   }
 
   app.use((error, req, res, _next) => {

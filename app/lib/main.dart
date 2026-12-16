@@ -58,7 +58,7 @@ Future<void> main(List<String> args) async {
   // Windows: the drawing's own cache kept smaller too (graphics_cache.dart).
   GraphicsCache.start();
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).
-  IncomingLinks.instance.start();
+  IncomingLinks.instance.start(server: builtInServer);
   // Phones: how hot the device is; the app does less while it's hot (device_heat.dart).
   DeviceHeat.start();
   // Windows and phones adjust media caches for visibility and memory pressure.
@@ -85,10 +85,17 @@ Future<void> main(List<String> args) async {
   // The Windows app: asks whether there's a newer version while it gets ready, at the same time. A newer version is
   // installed first (like Discord); otherwise the app opens as soon as the answer comes.
   runApp(const UpdateScreen());
-  final server = prefs.getString('server') ?? builtInServer;
+  // Installers must come from the release channel baked into this copy. A custom chat server
+  // selected on the sign-in screen only provides the chat API.
+  const server = builtInServer;
   final preparing = prepare();
   final asking = Stopwatch()..start();
-  final update = await findUpdate(server);
+  AvailableUpdate? update;
+  try {
+    update = await findUpdate(server);
+  } catch (e) {
+    debugPrint('Update check failed: $e');
+  }
   StartTime.updateCheck = asking.elapsed;
   if (update != null) {
     // The website's download page, for when the update gets stuck.
@@ -178,7 +185,9 @@ void launch(AppState state) {
   // Windows: who's in your call, over the game you're playing.
   GameOverlay.instance.start(state.prefs, state.voice);
   // Windows: its shortcut opens your messages over the game.
-  state.voice.onChatKey = () => unawaited(GameChat.instance.toggle());
+  state.voice.onChatKey = () {
+    if (state.signedIn) unawaited(GameChat.instance.toggle());
+  };
   // Alone in voice for 5 minutes: "Still there?" a minute before, and why you left afterwards.
   state.voice
     ..onAloneWarning = app.askStillThere
@@ -193,10 +202,9 @@ void launch(AppState state) {
   unawaited(CrashReports.check(state.prefs, state.api).then((report) {
     if (report != null && defaultTargetPlatform != TargetPlatform.windows) app.showCrash(report);
   }));
-  // Android: looks for a newer version in the background and offers to install it once it's downloaded. With none, asks
-  // once (the first start) to allow Destinova to install its updates.
-  unawaited(checkForAndroidUpdate(state.api.baseUrl, state.prefs, app.showUpdate, app.askForInstallPermission));
-  // Android: the copy from before the app id changed is still on the phone (it installed this one): offers to remove it.
+  // Android only asks for permission to install updates when the person chooses Install.
+  unawaited(checkForAndroidUpdate(builtInServer, app.showUpdate));
+  // Users who installed the app before the Android package name changed may have both copies.
   unawaited(checkForOldAndroidApp(app.askToRemoveOldApp));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();
@@ -208,7 +216,16 @@ void launch(AppState state) {
 
 /// Shown while the Windows app starts: its icon, and when there's a newer version, its download (then it installs).
 class UpdateScreen extends StatefulWidget {
-  const UpdateScreen({super.key, this.update, this.downloadPage, this.onFailed});
+  const UpdateScreen({
+    super.key,
+    this.update,
+    this.downloadPage,
+    this.onFailed,
+    this.download = downloadUpdate,
+    this.install = runUpdate,
+  });
+  final UpdateDownload download;
+  final Future<void> Function(String) install;
   final AvailableUpdate? update;
 
   /// The website's download page (destinovacall.com/download), offered when the update gets stuck.
@@ -228,6 +245,8 @@ class _UpdateScreenState extends State<UpdateScreen> {
 
   /// The download gave up: the person chooses between the website and this version.
   bool failed = false;
+  bool continuing = false;
+  bool installing = false;
   Timer? _watch;
   double? _seen;
 
@@ -251,26 +270,44 @@ class _UpdateScreenState extends State<UpdateScreen> {
     super.dispose();
   }
 
+  Future<void> _continue() async {
+    if (!mounted || continuing || installing) return;
+    _watch?.cancel();
+    setState(() => continuing = true);
+    await widget.onFailed?.call();
+  }
+
   Future<void> run(AvailableUpdate update) async {
     // The bar moves on its own (null) until the download's size and first bytes are known.
     try {
-      final path = await downloadUpdate(update, (p) {
-        if (mounted) setState(() => progress = p);
+      final path = await widget.download(update, (p) {
+        if (mounted && !continuing) setState(() => progress = p);
       });
-      if (path != null) await runUpdate(path);
+      if (!mounted || continuing) return;
+      if (path != null) {
+        _watch?.cancel();
+        setState(() => installing = true);
+        await widget.install(path);
+        return;
+      }
     } catch (e) {
       debugPrint('Update failed: $e');
     }
     _watch?.cancel();
-    // Without the website to point to, opens this version as before; else lets the person choose.
-    if (widget.downloadPage == null || !mounted) {
-      await widget.onFailed?.call();
-      return;
-    }
+    if (!mounted || continuing) return;
+    installing = false;
+    if (widget.downloadPage == null) return _continue();
     setState(() => failed = stuck = true);
   }
 
-  Future<void> _openWebsite() => launchUrl(widget.downloadPage!, mode: LaunchMode.externalApplication);
+  Future<void> _openWebsite() async {
+    try {
+      if (await launchUrl(widget.downloadPage!, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    if (mounted) setState(() => openFailed = true);
+  }
+
+  bool openFailed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -283,52 +320,61 @@ class _UpdateScreenState extends State<UpdateScreen> {
       home: Scaffold(
         backgroundColor: railColor,
         body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const AppLogo(size: 88),
-              if (widget.update case final update?) ...[
-                const SizedBox(height: 24),
-                Text('Downloading update ${update.version}…', style: const TextStyle(color: mutedText)),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: 220,
-                  child: LinearProgressIndicator(value: progress, color: accent, backgroundColor: cardColor),
-                ),
-                if (stuck && widget.downloadPage != null) ...[
-                  const SizedBox(height: 22),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 380),
-                    child: Text(
-                      failed
-                          ? 'The update couldn’t be downloaded. Get it from the website instead: '
-                                '${widget.downloadPage!.host}${widget.downloadPage!.path}'
-                          : 'Update stuck? Get it from the website instead: '
-                                '${widget.downloadPage!.host}${widget.downloadPage!.path}',
-                      textAlign: TextAlign.center,
-                    ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const AppLogo(size: 88),
+                if (widget.update case final update?) ...[
+                  const SizedBox(height: 24),
+                  Text(
+                    continuing ? 'Opening $appName…' : installing ? 'Starting the installer…' :
+                        failed ? 'Couldn’t install the update.' : 'Downloading update ${update.version}…',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: mutedText),
                   ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: _openWebsite,
-                        icon: const Icon(Icons.open_in_new, size: 18),
-                        label: const Text('Open the download page'),
+                  if (!failed) ...[
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: 220,
+                      child: LinearProgressIndicator(
+                        value: continuing || installing ? null : progress,
+                        color: accent,
+                        backgroundColor: cardColor,
                       ),
-                      if (failed)
-                        OutlinedButton(
-                          onPressed: () => widget.onFailed?.call(),
-                          child: const Text('Use this version for now'),
+                    ),
+                  ],
+                  if (stuck && !continuing && !installing && widget.downloadPage != null) ...[
+                    const SizedBox(height: 22),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 380),
+                      child: SelectableText(
+                        openFailed ? 'Copy this address into your browser to get the update.\n${widget.downloadPage}'
+                            : failed ? 'You can download the update from the website or keep using this version.'
+                            : 'This is taking longer than usual. You can try the website or open $appName now.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _openWebsite,
+                          icon: const Icon(Icons.open_in_new, size: 18),
+                          label: const Text('Open the download page'),
                         ),
-                    ],
-                  ),
+                        if (widget.onFailed != null)
+                          OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
+                      ],
+                    ),
+                  ],
                 ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -337,7 +383,12 @@ class _UpdateScreenState extends State<UpdateScreen> {
 }
 
 class DestinovaApp extends StatelessWidget {
-  DestinovaApp(this.state, {super.key});
+  DestinovaApp(this.state, {super.key}) {
+    state.onSessionEnded = () {
+      if (GameOverlay.available) unawaited(GameChat.instance.endSession());
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+    };
+  }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
 
@@ -346,10 +397,13 @@ class DestinovaApp extends StatelessWidget {
     if (context != null) unawaited(showCrashReport(context, report));
   });
 
-  void showUpdate(AvailableUpdate update, String path) => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final context = _navigator.currentState?.overlay?.context;
-    if (context != null) unawaited(showAndroidUpdate(context, update, path));
-  });
+  void showUpdate(AvailableUpdate update, String path) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context != null) unawaited(showAndroidUpdate(context, update, path));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   /// Windows: "Check for updates" from the tray icon's menu (one at a time).
   void checkForUpdates() {
@@ -380,12 +434,6 @@ class DestinovaApp extends StatelessWidget {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(showRemoveOldApp(context));
   });
-
-  void askForInstallPermission() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final context = _navigator.currentState?.overlay?.context;
-    if (context != null) unawaited(askInstallPermission(context));
-  });
-
   /// Opens the download page, with its own address (…/download) in the address bar while it's open, to share.
   void openDownloads() {
     replaceWebAddress('/download');
@@ -439,12 +487,45 @@ class DestinovaApp extends StatelessWidget {
               ))))),
         home: ListenableBuilder(
           listenable: state,
-          builder: (context, _) => MotionIn(
-            change: state.signedIn,
-            onMount: false,
-            fade: !Appearance.instance.glassy,
-            child: state.signedIn ? const HomeScreen() : const AuthScreen(),
-          ),
+          builder: (context, _) {
+            if (state.signedIn || (!state.starting && !state.reconnecting)) {
+              return MotionIn(
+                change: state.signedIn,
+                onMount: false,
+                fade: !Appearance.instance.glassy,
+                child: state.signedIn ? const HomeScreen() : const AuthScreen(),
+              );
+            }
+            // A saved session with no cached profile: give feedback immediately
+            // instead of leaving the startup screen up for a network timeout.
+            return Scaffold(
+              body: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const AppLogo(size: 48),
+                        const SizedBox(height: 20),
+                        if (state.reconnecting) ...[
+                          const Text('Can’t reach the server. We’ll keep trying.', textAlign: TextAlign.center),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: state.retryConnection,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry'),
+                          ),
+                          TextButton(onPressed: state.signOut, child: const Text('Sign out')),
+                        ] else
+                          const CircularProgressIndicator(semanticsLabel: 'Restoring your session'),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
         ),
       )),
     );

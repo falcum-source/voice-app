@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android tints the alpha mask. Use the D and waves from app_logo.dart without the launcher background. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="712" android:viewportHeight="712">
+    <group android:translateX="-222" android:translateY="-156">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M330,256 H410 A256,256 0,0 1,410 768 H330 A54,54 0,0 1,276 714 V310 A54,54 0,0 1,330 256 Z M368,348 H410 A164,164 0,0 1,410 676 H368 Z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="58"
+            android:pathData="M665.86,297.31 A334,334 0,0 1,665.86 726.69" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="56"
+            android:pathData="M748.59,227.89 A442,442 0,0 1,748.59 796.11" />
+    </group>
+</vector>

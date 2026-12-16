@@ -803,7 +803,10 @@ Future<T?> showAppDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   Color? barrierColor,
-}) => showDialog<T>(
+}) {
+  // A toast from the previous screen can cover a new dialog's action buttons on phones.
+  _dismissToast();
+  return showDialog<T>(
   context: context,
   animationStyle: MediaQuery.disableAnimationsOf(context)
       ? AnimationStyle.noAnimation
@@ -811,7 +814,8 @@ Future<T?> showAppDialog<T>({
   barrierDismissible: barrierDismissible,
   barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
   builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
-);
+  );
+}
 
 // A medium blur on its own. Stronger ones (sigma 32, or two passes of 14, with a colour boost) came out as blocky
 // squares on Windows: the graphics engine blurs a much smaller copy of the screen and stretches it back up.
@@ -1624,18 +1628,23 @@ void showMessage(BuildContext context, String message) => _showToast(context, me
 
 OverlayEntry? _toast;
 
+void _dismissToast() {
+  final entry = _toast;
+  _toast = null;
+  entry?.remove();
+}
+
 void _showToast(BuildContext context, String message, {bool error = false}) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
-  _toast?.remove(); // one at a time: the newest replaces the last
+  _dismissToast(); // one at a time: the newest replaces the last
   late final OverlayEntry entry;
   entry = OverlayEntry(
     builder: (context) => _Toast(
       message: message,
       error: error,
       onDone: () {
-        if (_toast == entry) _toast = null;
-        if (entry.mounted) entry.remove();
+        if (_toast == entry) _dismissToast();
       },
     ),
   );

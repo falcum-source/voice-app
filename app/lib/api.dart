@@ -18,8 +18,31 @@ import 'pictures.dart';
 import 'video_poster.dart';
 import 'upload_session.dart';
 
+/// A custom server can include a port and a base path. Plain host names
+/// default to HTTPS. Never store credentials or an invite's query string.
+String? serverAddress(String value) {
+  final text = value.trim();
+  if (text.isEmpty || RegExp(r'[\s\\]').hasMatch(text) || text.endsWith(':')) return null;
+  final uri = Uri.tryParse(text.contains('://') ? text : 'https://$text');
+  if (uri == null ||
+      (uri.scheme != 'https' && uri.scheme != 'http') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      uri.port < 1 ||
+      uri.port > 65535) {
+    return null;
+  }
+  return uri.toString().replaceAll(RegExp(r'/+$'), '');
+}
+
 class ApiException implements Exception {
-  ApiException(this.status, this.message, {this.appeal});
+  ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false});
+  ApiException.unreachable() : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true);
+
+  /// Local validation and encryption errors can also have status zero.
+  final bool connectionFailed;
   final int status;
   final String message;
 
@@ -2383,10 +2406,16 @@ class Api {
   String? get token => _token;
   set token(String? value) {
     if (value == _token) return;
+    final signedIn = _token != null;
     _token = value;
+    if (signedIn) e2ee.forget();
     _retryServer = null;
     _lastDms = null;
     _pollCache.clear();
+  }
+
+  void _checkSession(String? expected) {
+    if (expected != token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
   }
 
   // At most the sidebar and one recent group. Always ask the server again,
@@ -2406,7 +2435,12 @@ class Api {
     bool closeGiven = false,
   ]) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final sentWith = token;
+    final sentWith = token, server = baseUrl;
+    void current() {
+      _checkSession(sentWith);
+      if (server != baseUrl) throw ApiException(0, 'Your server has changed. Please try again.');
+    }
+
     final request = http.Request(method, uri)
       ..headers['content-type'] = 'application/json'
       // Tells the server this app can open encrypted messages (older apps get a note to update instead).
@@ -2447,15 +2481,17 @@ class Api {
         kept.retire();
         if (identical(_kept, kept)) _kept = null;
         if (e is! TimeoutException && kept.usedBefore) {
+          current();
           return _send(method, path, body, timeout, http.Client(), onText, true);
         }
       }
-      throw ApiException(0, 'Can’t reach the server. Check your connection.');
+      throw ApiException.unreachable();
     } finally {
       own?.close();
       if (closeGiven) client?.close();
       kept?.done();
     }
+    current();
     Map<String, dynamic> json = {};
     try {
       final text = validate && response.statusCode == 304 ? cached.body : response.body;
@@ -2469,7 +2505,12 @@ class Api {
           _pollCache.remove(sidebar);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // A captive portal can return its own HTML with status 200.
+      if (response.statusCode < 400 && response.statusCode != 204) {
+        throw ApiException(0, 'Unexpected server response. Check your connection and server address.', connectionFailed: true);
+      }
+    }
     if (response.statusCode >= 400) {
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
       // another account) mustn't sign out the one now in use.
@@ -2478,8 +2519,8 @@ class Api {
       }
       throw ApiException(
         response.statusCode,
-        json['error'] as String? ?? 'Something went wrong (${response.statusCode}).',
-        appeal: json['appeal'] as String?,
+        json['error'] is String ? json['error'] as String : 'Something went wrong (${response.statusCode}).',
+        appeal: json['appeal'] is String ? json['appeal'] as String : null,
       );
     }
     learnNames(json);
@@ -2488,6 +2529,12 @@ class Api {
 
   // ---------- Kept connection ----------
   _KeptConnection? _kept;
+
+  /// A phone can wake up on a different network before the idle timeout.
+  void refreshConnection() {
+    _kept?.retire();
+    _kept = null;
+  }
 
   /// The connection to read over, or null for one of its own as before: on the website (the browser keeps its own),
   /// and until this network is known not to cut connections after a few KB (see Pieces: a kept one would hang there).
@@ -2548,8 +2595,10 @@ class Api {
     Uint8List? body, {
     Duration timeout = const Duration(seconds: 20),
     int tries = 4,
+    void Function()? check,
   }) async {
     for (var attempt = 1; ; attempt++) {
+      check?.call();
       final client = http.Client();
       try {
         final request = http.Request(method, uri)..headers.addAll(headers);
@@ -2572,7 +2621,19 @@ class Api {
     Duration timeout,
   ) async {
     final took = Stopwatch()..start();
-    final response = await _fetchAnyway(method, uri, headers, body, timeout);
+    final session = token;
+    final base = _base;
+    void check() {
+      _checkSession(session);
+      if (base != _base) throw ApiException(0, 'The server has changed. Please try again.');
+    }
+
+    // A probe, transfer, or retry can outlive a sign-in. Keep the original credentials
+    // and stop before sending anything else if the account or server changes.
+    final cut = await _inPieces;
+    check();
+    final response = await _fetchAnyway(method, uri, headers, body, timeout, cut, check);
+    check();
     PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
     return response;
   }
@@ -2583,31 +2644,40 @@ class Api {
     Map<String, String> headers,
     Uint8List? body,
     Duration timeout,
+    bool cut,
+    void Function() check,
   ) async {
-    final cut = await _inPieces;
     final attachment = method == 'POST' && RegExp(r'/api/channels/[^/]+/(pictures|videos|files|voice)$').hasMatch(uri.path);
     if (body != null && headers.containsKey('authorization') &&
         ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
       return _upInPieces(method, uri, headers, body, timeout, cut);
     }
     if (cut) {
-      if (method == 'GET') return _downInPieces(uri, headers);
+      if (method == 'GET') return _downInPieces(uri, headers, check);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
     final request = http.Request(method, uri)..headers.addAll(headers);
     if (body != null) request.bodyBytes = body;
-    return http.Response.fromStream(await _pictureClient.send(request).timeout(timeout));
+    return _pictureClient.send(request).then(http.Response.fromStream).timeout(timeout);
   }
 
   /// One client kept for pictures and uploads, so they reuse their connections to the server: a new connection for
   /// each picture (a full secure handshake each time) made a screen of profile pictures slow to fill, mostly on phones.
   static final _pictureClient = http.Client();
 
-  Future<http.Response> _downInPieces(Uri uri, Map<String, String> headers) async {
-    final first = await _fresh('GET', uri, {...headers, 'range': 'bytes=0-${_piece - 1}'}, null);
+  Future<http.Response> _downInPieces(Uri uri, Map<String, String> headers, void Function() check) async {
+    final first = await _fresh('GET', uri, {...headers, 'range': 'bytes=0-${_piece - 1}'}, null, check: check);
+    if (first.statusCode != 206) return first; // not modified, gone, or small enough to come whole
+    check();
     final range = first.headers['content-range'];
-    if (first.statusCode != 206 || range == null) return first; // not modified, gone, or small enough to come whole
-    final total = int.parse(range.split('/').last);
+    final total = int.tryParse(range?.split('/').last ?? '');
+    final length = first.bodyBytes.length;
+    // Check offsets as well as sizes. A proxy may have returned a different piece of the same length.
+    if (total == null || total > 300 * 1024 * 1024 || length == 0 || length > math.min(_piece, total) ||
+        range != 'bytes 0-${length - 1}/$total') {
+      throw ApiException(0, 'Couldn’t load it all.');
+    }
+    final version = first.headers['etag'];
     final whole = Uint8List(total)..setRange(0, first.bodyBytes.length, first.bodyBytes);
     final rest = Map.of(headers)..remove('if-none-match');
     var next = first.bodyBytes.length;
@@ -2615,8 +2685,13 @@ class Api {
       while (next < total) {
         final at = next, end = math.min(at + _piece, total);
         next = end;
-        final part = await _fresh('GET', uri, {...rest, 'range': 'bytes=$at-${end - 1}'}, null);
-        if (part.statusCode != 206 || part.bodyBytes.length != end - at) throw ApiException(0, 'Couldn’t load it all.');
+        final part = await _fresh('GET', uri, {...rest, 'range': 'bytes=$at-${end - 1}'}, null, check: check);
+        if (part.statusCode != 206 || part.bodyBytes.length != end - at ||
+            part.headers['content-range'] != 'bytes $at-${end - 1}/$total' ||
+            (version != null && version != part.headers['etag'])) {
+          next = total;
+          throw ApiException(0, 'Couldn’t load it all.');
+        }
         whole.setRange(at, end, part.bodyBytes);
       }
     }
@@ -2678,6 +2753,8 @@ class Api {
     late http.Response response;
     try {
       response = await _fetch(method, uri, headers, body, timeout);
+    } on ApiException {
+      rethrow;
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -2708,6 +2785,8 @@ class Api {
         null,
         const Duration(seconds: 30),
       );
+    } on ApiException {
+      rethrow;
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
@@ -2927,7 +3006,7 @@ class Api {
       'username': username,
       'password': password,
       'acceptedTerms': true, // the sign-up screen only goes on once they're ticked
-    });
+    }, const Duration(seconds: 45));
     if (json['verify'] == true) return null;
     return _session(json);
   }
@@ -2942,17 +3021,24 @@ class Api {
   Future<(String, User)> verifySignUp(String email, String code) async =>
       _session(await _send('POST', '/api/signup/verify', {'email': email, 'code': code}));
 
-  Future<void> forgotPassword(String email) => _send('POST', '/api/password/forgot', {'email': email});
+  Future<void> forgotPassword(String email) =>
+      _send('POST', '/api/password/forgot', {'email': email}, const Duration(seconds: 45));
 
   Future<(String, User)> resetPassword(String email, String code, String password, {String? factor}) async =>
       _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password, 'factor': ?factor}));
 
-  (String, User) _session(Map<String, dynamic> json) =>
-      (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
+  (String, User) _session(Map<String, dynamic> json) {
+    final token = json['token'];
+    final user = json['user'];
+    if (token is! String || token.isEmpty || user is! Map<String, dynamic> || user['id'] is! String || user['username'] is! String) {
+      throw ApiException(0, 'Couldn’t verify your sign-in. Check the server address and try again.');
+    }
+    return (token, User.fromJson(user));
+  }
 
   Future<(String, User)> signIn(String login, String password, {String? factor}) async {
     final json = await _send('POST', '/api/login', {'login': login, 'password': password, 'factor': ?factor});
-    return (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
+    return _session(json);
   }
 
   Future<void> signOutEverywhere(String password) => _send('POST', '/api/logout-all', {'password': password});
@@ -3041,7 +3127,7 @@ class Api {
       'GET',
       '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}',
       null,
-      const Duration(seconds: 40),
+      Duration(seconds: mark.isEmpty ? 15 : 40),
     );
     final group = json['group'] as Map<String, dynamic>;
     return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
@@ -3770,12 +3856,19 @@ class Api {
       const Duration(seconds: 40),
       client,
     );
-    return {for (final e in (json['marks'] as Map<String, dynamic>).entries) e.key: e.value as String?};
+    final current = json['marks'];
+    if (current is! Map<String, dynamic> ||
+        !marks.keys.every(current.containsKey) ||
+        current.values.any((value) => value != null && value is! String)) {
+      throw ApiException.unreachable();
+    }
+    return {for (final e in current.entries) e.key: e.value as String?};
   }
 
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+    final session = token;
     final query = [
       if (before != null) 'before=$before',
       if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
@@ -3786,13 +3879,15 @@ class Api {
       null,
       Duration(seconds: mark != null ? 45 : 15),
     );
+    final channel = json['channel'];
+    if (channel is! Map<String, dynamic> || json['messages'] is! List) throw ApiException.unreachable();
     _retryServer = json['retrySafe'] == true ? baseUrl : null;
-    final channel = json['channel'] as Map<String, dynamic>;
     if (channel['kind'] != 'server' && channel['groupId'] is String) {
       final chatId = channel['groupId'] as String;
       e2ee.remember(channelId, chatId);
       unawaited(e2ee.check(chatId));
       await e2ee.openMessages(chatId, json['messages'] as List? ?? const []);
+      _checkSession(session);
     }
     return ChannelPage.fromJson(json);
   }
@@ -3804,14 +3899,20 @@ class Api {
     if (chatId == null) return null;
     // Your conversations may be encrypted (your key is on another device): nothing goes out unencrypted until this
     // device is unlocked.
-    if (e2ee.needsPassword) {
-      throw ApiException(0, 'Enter your password to unlock encrypted messages on this device first.');
+    void requireUnlocked() {
+      if (e2ee.needsPassword) {
+        throw ApiException(0, 'Enter your password to unlock encrypted messages on this device first.');
+      }
     }
+
+    requireUnlocked();
     final key = await e2ee.keyToSend(chatId);
-    if (key == null && e2ee.security[chatId] == ChatSecurity.encrypted) {
-      throw ApiException(0, 'Couldn’t encrypt the message. Try again.');
+    if (key != null) return (chatId, key);
+    requireUnlocked();
+    if (e2ee.security[chatId] == ChatSecurity.waitingForOthers) {
+      return null;
     }
-    return key == null ? null : (chatId, key);
+    throw ApiException(0, 'Couldn’t encrypt the message. Try again.');
   }
 
   final MessageOutbox _outbox;
@@ -3894,7 +3995,9 @@ class Api {
       _outbox.forget(scope, sendTag);
       return message;
     } on ApiException catch (e) {
-      if (e.status >= 400 && e.status < 500) _outbox.forget(scope, sendTag);
+      if (e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429) {
+        _outbox.forget(scope, sendTag);
+      }
       rethrow;
     } finally {
       _outbox.end(scope, sendTag);
@@ -3902,10 +4005,13 @@ class Api {
   }
 
   Future<ChatMessage> _postMessage(String channelId, Map<String, dynamic> body) async {
+    final session = token;
     final json = await _send('POST', '/api/channels/$channelId/messages', body);
-    final message = json['message'] as Map<String, dynamic>;
+    final message = json['message'];
+    if (message is! Map<String, dynamic> || message['id'] is! String) throw ApiException.unreachable();
     final chatId = e2ee.chatOf(channelId);
     if (chatId != null) await e2ee.openMessage(chatId, message);
+    _checkSession(session);
     return ChatMessage.fromJson(message);
   }
 
@@ -3917,7 +4023,7 @@ class Api {
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
     // while it uploads.
     final poster = lock != null && picture.video
-        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type))
+        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type).catchError((Object _) => null))
         : null;
     final body = await _bytes(
       'POST',
@@ -3931,14 +4037,17 @@ class Api {
     if (lock != null) json['chat'] = lock.$1;
     if (lock != null && poster != null && json['poster'] != true) {
       // Scrambled like the video. Sending the video doesn't wait on it working.
-      final frame = await poster.catchError((Object _) => null);
+      final frame = await poster;
+      _checkSession(session.$2);
       if (frame != null) {
         try {
+          final encrypted = await e2ee.encryptBytes(lock.$1, lock.$2, frame);
+          _checkSession(session.$2);
           await _bytes(
             'PUT',
             '/api/pictures/${json['id']}/poster',
             session: session,
-            body: await e2ee.encryptBytes(lock.$1, lock.$2, frame),
+            body: encrypted,
             type: 'application/octet-stream',
             timeout: const Duration(minutes: 1),
           );
@@ -3947,6 +4056,7 @@ class Api {
         } catch (_) {}
       }
     }
+    _checkSession(session.$2);
     return ChatPicture.fromJson(json, video: picture.video);
   }
 
@@ -3970,11 +4080,13 @@ class Api {
       if (lock != null) 'enc=${lock.$2.$2}',
     ].join('&');
     final what = file.voice ? 'voice' : 'file';
+    final data = lock == null ? file.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, file.bytes);
+    _checkSession(session.$2);
     final body = await _bytes(
       'POST',
       '/api/channels/$channelId/${file.voice ? 'voice' : 'files'}?$query',
       session: session,
-      body: lock == null ? file.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, file.bytes),
+      body: data,
       type: lock == null ? file.type : 'application/octet-stream',
       timeout: const Duration(minutes: 10),
     );
@@ -4081,15 +4193,18 @@ class Api {
   Future<void> setTyping(String channelId, bool typing) =>
       _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {
+    final session = token;
     final lock = await _lockFor(channelId);
-    await _send('PATCH', '/api/messages/$messageId', {
+    final body = <String, dynamic>{
       if (lock == null)
         'text': text
       else ...{
         'cipher': await e2ee.encryptText(lock.$1, lock.$2, text),
         'enc': lock.$2.$2,
       },
-    });
+    };
+    _checkSession(session);
+    await _send('PATCH', '/api/messages/$messageId', body);
   }
 
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) =>
@@ -4208,10 +4323,12 @@ class Api {
 
   /// A channel's pinned messages, newest pin first (opened when they're encrypted).
   Future<List<ChatMessage>> pins(String channelId) async {
+    final session = token;
     final json = await _send('GET', '/api/channels/$channelId/pins');
     final list = json['messages'] as List? ?? const [];
     final chatId = e2ee.chatOf(channelId);
     if (chatId != null) await e2ee.openMessages(chatId, list);
+    _checkSession(session);
     return [for (final m in list) ChatMessage.fromJson(m as Map<String, dynamic>)];
   }
 
@@ -4264,13 +4381,20 @@ class Api {
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
     // conversation's last message again.
     final last = _lastDms;
-    if (session == token && last != null && last.$3 == raw) return last;
+    _checkSession(session);
+    if (last != null && last.$3 == raw) return last;
+    Future<DmChat> open(Object? dm) {
+      _checkSession(session);
+      return _dm(dm as Map<String, dynamic>);
+    }
+
     final made = (
-      [for (final d in json['dms'] as List) await _dm(d as Map<String, dynamic>)],
-      [for (final d in json['requests'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
+      [for (final d in json['dms'] as List) await open(d)],
+      [for (final d in json['requests'] as List? ?? []) await open(d)],
       raw,
-      [for (final d in json['restricted'] as List? ?? []) await _dm(d as Map<String, dynamic>)],
+      [for (final d in json['restricted'] as List? ?? []) await open(d)],
     );
+    _checkSession(session);
     // One that couldn't be opened yet (its key comes later) is opened again next time.
     if (session == token) {
       final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
@@ -4289,10 +4413,12 @@ class Api {
 
   /// A DM list entry: its channel noted as encrypted-capable, and its last message opened.
   Future<DmChat> _dm(Map<String, dynamic> json) async {
+    final session = token;
     final chatId = json['id'] as String;
     e2ee.remember(json['channelId'] as String, chatId);
     final last = json['last'];
     if (last is Map<String, dynamic>) await e2ee.openMessage(chatId, last);
+    _checkSession(session);
     return DmChat.fromJson(json);
   }
 
@@ -4518,7 +4644,7 @@ class MyChannels {
   }
 }
 
-/// Your Spotify link (Settings → Privacy & safety → Activity).
+/// Your Spotify link (Settings → Privacy & Security → Activity).
 class MySpotify {
   const MySpotify({this.ready = false, this.linked = false, this.name, this.show = true, this.listening});
 
@@ -4593,7 +4719,7 @@ class Profile {
   final String? friend;
   final bool blocked;
 
-  /// You restricted them: their DM goes to Restricted (Privacy & safety), and they can't see your status.
+  /// You restricted them: their DM goes to Restricted (Privacy & Security), and they can't see your status.
   final bool restricted;
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
@@ -4676,6 +4802,7 @@ class DmChat {
     required this.channelId,
     required this.unread,
     this.lastText,
+    this.lastAt,
     this.lastKind,
     this.lastFrom,
     this.lastFromName,
@@ -4701,6 +4828,7 @@ class DmChat {
   final String channelId;
   final int unread;
   final String? lastText;
+  final int? lastAt;
 
   /// Set when the newest line is one the server wrote rather than a message: 'call' for a call's.
   final String? lastKind;
@@ -4724,6 +4852,7 @@ class DmChat {
     channelId: channelId,
     unread: 0,
     lastText: lastText,
+    lastAt: lastAt,
     lastKind: lastKind,
     lastFrom: lastFrom,
     lastFromName: lastFromName,
@@ -4745,6 +4874,7 @@ class DmChat {
       channelId: json['channelId'] as String,
       unread: (json['unread'] as num?)?.toInt() ?? 0,
       lastText: last == null ? null : (last['deleted'] == true ? 'Message deleted' : last['text'] as String?),
+      lastAt: (last?['at'] as num?)?.toInt(),
       lastKind: last?['kind'] as String?,
       lastFrom: last?['username'] as String?,
       lastFromName: last?['displayName'] as String?,

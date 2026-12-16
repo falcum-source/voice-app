@@ -76,30 +76,55 @@ bool isNewer(String a, String b) {
   return false;
 }
 
-/// The newer version of this app on [server], or null if this copy is up to date (or the server can't be reached).
+/// Returns null for a current or unmanaged copy. A failed check is different: keep any cached
+/// installer, and let a person who asked for a check retry it.
 Future<AvailableUpdate?> findUpdate(String server) async {
-  if (!(canAutoUpdate || canUpdateInBackground) || server.isEmpty) return null;
+  if (!(canAutoUpdate || canUpdateInBackground)) return null;
+  return fetchUpdate(server, android: canUpdateInBackground, currentVersion: appVersion, currentBuild: appBuild);
+}
+
+Future<AvailableUpdate?> fetchUpdate(
+  String server, {
+  required bool android,
+  required String currentVersion,
+  required int currentBuild,
+}) async {
+  final base = Uri.parse(server.endsWith('/') ? server : '$server/');
+  final client = http.Client();
   try {
-    final base = Uri.parse(server.endsWith('/') ? server : '$server/');
-    final response = await http.get(base.resolve('downloads/latest.json')).timeout(const Duration(seconds: 6));
-    if (response.statusCode != 200) return null;
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    // Android has its own version: a build can leave Android out. "version" at the top is the Windows app's.
-    final android = canUpdateInBackground;
-    final entry = json[android ? 'android' : 'windows'] as Map<String, dynamic>?;
-    final version = (android ? (entry?['version']) : json['version']) as String? ?? '';
-    final about = android ? entry : json; // where the build number and name are
-    final build = (about?['build'] as num?)?.toInt();
-    final name = about?['name'] as String? ?? version;
-    final sha256 = entry?['sha256'] as String?;
-    final newer = build != null && appBuild > 0 ? build > appBuild : isNewer(version, appVersion);
-    if (entry == null || sha256 == null || !newer) return null;
-    return AvailableUpdate(name, base.resolve(entry['url'] as String), sha256.toLowerCase());
-  } catch (e) {
-    debugPrint('Update check failed: $e');
-    return null;
+    final response = await client.get(base.resolve('downloads/latest.json')).timeout(const Duration(seconds: 6));
+    if (response.statusCode != 200) throw http.ClientException('Update check failed (${response.statusCode})');
+    final json = jsonDecode(response.body);
+    if (json is! Map) throw const FormatException('Invalid update information');
+    // Android has its own version: a build can leave Android out. The top-level version is Windows'.
+    final entry = json[android ? 'android' : 'windows'];
+    if (entry is! Map) throw const FormatException('Missing platform information');
+    final about = android ? entry : json;
+    final version = about['version'];
+    final build = about['build'];
+    final hash = entry['sha256'];
+    final location = entry['url'];
+    if (version is! String || !RegExp(r'^\d+(?:\.\d+)*$').hasMatch(version) ||
+        (build != null && (build is! int || build < 1)) ||
+        hash is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash) ||
+        location is! String || location.trim().isEmpty) {
+      throw const FormatException('Invalid platform information');
+    }
+    final url = base.resolve(location);
+    if (url.host.isEmpty || url.userInfo.isNotEmpty ||
+        !(url.scheme == 'https' || (url.scheme == 'http' && url.origin == base.origin))) {
+      throw const FormatException('Invalid update URL');
+    }
+    final newer = build is int && currentBuild > 0 ? build > currentBuild : isNewer(version, currentVersion);
+    if (!newer) return null;
+    final name = about['name'];
+    return AvailableUpdate(name is String && name.trim().isNotEmpty ? name : version, url, hash.toLowerCase());
+  } finally {
+    client.close();
   }
 }
+
+typedef UpdateDownload = Future<String?> Function(AvailableUpdate update, void Function(double progress) onProgress);
 
 /// Downloads the installer or APK (checking its fingerprint; one already downloaded is used again). Returns where it was saved, to [runUpdate] it.
 Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double progress)? onProgress]) =>
