@@ -3166,7 +3166,6 @@ class _RoomTile extends StatelessWidget {
           color: current ? cardColor : Colors.transparent,
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
-            onHover: current || !room.canJoin ? null : (over) => state.hoverVoice(room.id, over, () => context.mounted),
             // A narrow layout has no call panel behind the channel list.
             // Reopen the current room there without starting another join.
             onTap: current

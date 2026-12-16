@@ -1,9 +1,13 @@
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/audio_mode.dart';
+import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/mic_chain.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/window_active.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -38,7 +42,7 @@ void main() {
     expect(bodies.last, isEmpty);
   });
 
-  testWidgets('only a sustained eligible hover loads plugins, without opening the microphone', (tester) async {
+  testWidgets('hover stays light and a join dialog only prepares plugins', (tester) async {
     final calls = <String>[];
     for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/mic', 'destinova/desktop']) {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
@@ -66,19 +70,23 @@ void main() {
         ],
       );
     addTearDown(state.dispose);
-    state.hoverVoice('open', true, () => true);
-    await tester.pump(const Duration(milliseconds: 100));
-    state.hoverVoice('open', false, () => true);
-    await tester.pump(const Duration(milliseconds: 300));
-    state.hoverVoice('full', true, () => true);
-    await tester.pump(const Duration(milliseconds: 300));
-    state.hoverVoice('open', true, () => false);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(home: Scaffold(body: RoomsPanel(state, state.group!))),
+    ));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('voice')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await mouse.removePointer();
     expect(calls, isNot(contains('loadVoice')));
-    state.hoverVoice('open', true, () => true);
+    await tester.tap(find.text('voice'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Join voice?'), findsOneWidget);
     expect(calls.where((c) => c == 'loadVoice'), hasLength(1));
+    expect(calls, isNot(contains('set')));
     expect(calls, isNot(contains('getUserMedia')));
     expect(state.voice.connecting, isFalse);
     expect(state.voice.connected, isFalse);
@@ -88,6 +96,45 @@ void main() {
     expect(calls.where((c) => c == 'chain'), hasLength(count));
     await setMicChain(state.voice.processing.copyWith(eq: true));
     expect(calls.where((c) => c == 'chain'), hasLength(count + 1));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+  }, variant: windows);
+
+  testWidgets('Windows applies saved settings at capture and lets go on a long mute or leave', (tester) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('destinova/mic'), (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(await SharedPreferences.getInstance(), Api('https://test.invalid'));
+    addTearDown(state.dispose);
+    final voice = state.voice;
+    await voice.setProcessing(voice.processing.copyWith(noiseEngine: 1, noiseStrength: 3));
+    expect(calls, isNot(contains('set')));
+    calls.clear();
+    await setAppMicCleanup(3, 1);
+    releaseWindowsMicCleanup(standby: true);
+    await tester.pump(const Duration(seconds: 3));
+    await setAppMicCleanup(3, 1);
+    await tester.pump(const Duration(seconds: 13));
+    expect(calls, ['set']);
+    releaseWindowsMicCleanup(standby: true);
+    await tester.pump(const Duration(seconds: 13));
+    expect(calls, ['set', 'releaseCleanup']);
+    await setAppMicCleanup(3, 1);
+    await voice.leave();
+    expect(calls, ['set', 'releaseCleanup', 'set', 'releaseCleanup']);
+    calls.clear();
+    // Cancel while the selected model's folder lookup is pending.
+    await tester.runAsync(() async {
+      final opening = setAppMicCleanup(2, 2);
+      releaseWindowsMicCleanup();
+      await opening;
+    });
+    expect(calls, ['releaseCleanup']);
+    await tester.pump(const Duration(seconds: 1));
   }, variant: windows);
 
   testWidgets('desktop animations stop outside a scroll viewport and when covered', (tester) async {

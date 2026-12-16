@@ -36,6 +36,7 @@ import 'voice_files.dart' show clearPlaybackVoice;
 import 'voice.dart';
 import 'voice_messages.dart';
 import 'ui/link_card.dart' show LinkCards;
+import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/window_active.dart' show windowActive;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -1171,7 +1172,6 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _screenAdminRequest++;
-    _voiceHover?.cancel();
     _stopPolls();
     windowActive.removeListener(_backInFront);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
@@ -1326,6 +1326,7 @@ class AppState extends ChangeNotifier {
     profileCards.clear();
     ChatCache.clear();
     Pictures.instance.forget();
+    iconPictures.clear();
     LinkCards.instance.clear();
     unawaited(clearChatPictures());
     unawaited(clearPlaybackVideos());
@@ -2395,31 +2396,6 @@ class AppState extends ChangeNotifier {
     group = null;
     closeChannel(notify: false);
     await refreshGroups(openFirst: true);
-  }
-
-  Timer? _voiceHover;
-  String? _hoveredRoom;
-
-  // Passing over a row while moving through the sidebar shouldn't load
-  // WebRTC. Recheck the selected server and permissions after the dwell.
-  void hoverVoice(String id, bool over, bool Function() mounted) {
-    if (!Desktop.available || (!over && id != _hoveredRoom)) return;
-    _voiceHover?.cancel();
-    _hoveredRoom = over ? id : null;
-    if (!over || voice.connected || voice.connecting || voice.windowsAudioPrepared) return;
-    final session = api.token;
-    _voiceHover = Timer(const Duration(milliseconds: 220), () {
-      if (!mounted() || !signedIn || session != api.token || showFriends || !windowActive.value ||
-          MemoryTrim.constrained || voice.connected || voice.connecting) {
-        return;
-      }
-      final room = group?.rooms.where((r) => r.id == id).firstOrNull;
-      if (room == null || !room.canJoin ||
-          (room.userLimit > 0 && room.inVoice.length >= room.userLimit)) {
-        return;
-      }
-      unawaited(voice.prepareWindowsAudio());
-    });
   }
 
   Future<void> joinVoice(VoiceRoom room) async {

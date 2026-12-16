@@ -14,5 +14,7 @@ RS
 cc -O2 -c rnnoise2_all.c -o "$out/noise.o"
 c++ -std=c++17 -O2 -ffp-contract=off -I. test/cleanup_rs.cpp "$out/libcleanup.a" "$out/noise.o" -lpthread -ldl -lm -o "$out/check"
 "$out/check"
+c++ -std=c++17 -O2 -pthread -I. test/cleanup_lifetime.cpp -o "$out/lifetime"
+"$out/lifetime"
 cc -std=c99 -O2 test/run_mic.c -lm -o "$out/check_gate"
 "$out/check_gate"

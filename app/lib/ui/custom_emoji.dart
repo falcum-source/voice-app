@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatars.dart' show isGif, stillOf, stillReady;
+import '../desktop.dart';
 import '../main.dart' show AppScope;
 import '../picture_cache.dart';
 import 'theme.dart';
@@ -15,9 +16,9 @@ import 'window_active.dart';
 import 'settled.dart';
 import 'small_picture.dart';
 
-/// Shared by custom emoji, server icons and folder pictures. A few animated
-/// files can fill the phone budget long before the 300 entry limit.
-final iconPictures = IconPictureCache(maxBytes: mobilePictures ? 16 << 20 : null);
+/// Roles, custom emoji, servers and folders share one budget. Animated
+/// files can fill it long before the 300 entry limit.
+final iconPictures = IconPictureCache(maxBytes: Desktop.available ? 12 << 20 : mobilePictures ? 16 << 20 : null);
 
 /// An icon (a server's, a role's, a folder's, a custom emoji) from this device if it was kept, else fetched and kept.
 Future<Uint8List?> keptIcon(String server, String key, Future<Uint8List?> Function() fetch) async {
@@ -31,9 +32,17 @@ Future<Uint8List?> keptIcon(String server, String key, Future<Uint8List?> Functi
 class IconPictureCache {
   IconPictureCache({required this.maxBytes});
   final int? maxBytes;
-  final _pictures = <String, Future<Uint8List?>>{};
-  final _sizes = <String, int>{};
+  final _pictures = <(String?, String), Future<Uint8List?>>{};
+  final _sizes = <(String?, String), int>{};
   int _bytes = 0;
+  bool _constrained = false;
+
+  int get keptBytes => _bytes;
+
+  void setConstrained(bool value) {
+    _constrained = value;
+    _trim();
+  }
 
   void clear() {
     _pictures.clear();
@@ -44,18 +53,19 @@ class IconPictureCache {
   /// [server]: the picture is also kept on this device under [key] (which must change when the picture does), so it
   /// shows at once the next time the app opens instead of downloading again.
   Future<Uint8List?> load(String key, Future<Uint8List?> Function() fetch, {String? server}) {
-    final had = _pictures.remove(key);
+    final id = (server, key);
+    final had = _pictures.remove(id);
     final picture = had ??
         keepSettled((server == null ? fetch() : keptIcon(server, key, fetch)).catchError((Object _) => null));
-    _pictures[key] = picture;
+    _pictures[id] = picture;
     if (had == null) {
       picture.then((bytes) {
         // A download can finish after memory pressure or a new request.
-        if (!identical(_pictures[key], picture)) return;
+        if (!identical(_pictures[id], picture)) return;
         if (bytes == null) {
-          _pictures.remove(key);
-        } else if (maxBytes != null) {
-          _sizes[key] = bytes.length;
+          _pictures.remove(id);
+        } else {
+          _sizes[id] = bytes.length;
           _bytes += bytes.length;
           _trim();
         }
@@ -66,7 +76,8 @@ class IconPictureCache {
   }
 
   void _trim() {
-    while (_pictures.length > 300 || (maxBytes != null && _bytes > maxBytes!)) {
+    final limit = _constrained ? 4 << 20 : maxBytes;
+    while (_pictures.length > 300 || (limit != null && _bytes > limit)) {
       final oldest = _pictures.keys.first;
       _pictures.remove(oldest);
       _bytes -= _sizes.remove(oldest) ?? 0;

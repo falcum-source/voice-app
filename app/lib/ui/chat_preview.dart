@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../pictures.dart' show pictureType;
 import 'settled.dart';
+import 'small_picture.dart';
 import 'window_active.dart';
 
 /// Flutter delays image decoding during a fast fling. Apply the same decision
@@ -67,11 +68,11 @@ class _PreviewBytesState extends State<PreviewBytes> {
 ResizeImage previewProvider(Uint8List bytes, int width, {required bool animated}) {
   final limit = animated ? 1024 : 1600;
   final pixels = width.clamp(1, limit);
-  return ResizeImage(
-    MemoryImage(bytes),
+  return sizedPreview(
+    bytes,
     width: pixels <= 320 ? pixels : ((pixels + 31) ~/ 32) * 32,
     height: limit,
-    policy: ResizeImagePolicy.fit,
+    animated: animated,
   );
 }
 
