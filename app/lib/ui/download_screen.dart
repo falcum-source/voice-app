@@ -16,6 +16,10 @@ const testFlightUrl = 'https://testflight.apple.com/join/WqpY9mzN';
 /// through Microsoft's review first).
 const microsoftStoreUrl = 'https://apps.microsoft.com/detail/9MZLQPJ8DD1Z';
 
+/// The Google Play closed test: join the group first (it's the tester list), then opt in on the test page.
+const playTestGroupUrl = 'https://groups.google.com/g/destinova-testers';
+const playTestOptInUrl = 'https://play.google.com/apps/testing/com.destinovacall.app';
+
 /// The thin bar along the top of the website: "Get Destinova …  [Download]  ✕".
 class DownloadBar extends StatefulWidget {
   const DownloadBar({super.key, required this.onOpen, required this.onClose});
@@ -153,11 +157,22 @@ class _DownloadScreenState extends State<DownloadScreen> {
       detail: 'Android 7 and newer. Keeps your game sound on.',
       button: 'Download for Android',
       onDownload: () => open(androidUrl),
+      secondButton: 'Join the Google Play test',
+      onSecond: () => launchUrl(Uri.parse(playTestGroupUrl)),
+      secondNote: 'Testers on Google Play help us get Destinova into the Play Store for everyone.',
       steps: const [
         'Open this page on your phone and tap the button.',
         'Open Destinova.apk. If asked, allow your browser to install apps.',
         'Tap Install, then Open.',
       ],
+      moreTitle: 'Google Play test',
+      moreSteps: const [
+        'Tap Join the Google Play test and join the group with the Google account on your phone.',
+        'Open the Google Play test page and tap Become a tester.',
+        'Install Destinova from Google Play and keep it for 14 days.',
+      ],
+      moreButton: 'Open the Google Play test page',
+      onMore: () => launchUrl(Uri.parse(playTestOptInUrl)),
     );
     final ios = _PlatformCard(
       icon: Icons.phone_iphone,
@@ -233,6 +248,10 @@ class _PlatformCard extends StatelessWidget {
     this.secondButton,
     this.onSecond,
     this.secondNote,
+    this.moreTitle,
+    this.moreSteps = const [],
+    this.moreButton,
+    this.onMore,
   });
   final IconData icon;
   final String name;
@@ -244,6 +263,38 @@ class _PlatformCard extends StatelessWidget {
   final String? secondButton;
   final VoidCallback? onSecond;
   final String? secondNote;
+  // A second set of steps under its own title (the Google Play test), with a link button after them.
+  final String? moreTitle;
+  final List<String> moreSteps;
+  final String? moreButton;
+  final VoidCallback? onMore;
+
+  Widget _steps(List<String> steps) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final (i, step) in steps.indexed)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 22,
+                height: 22,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: cardColor, shape: BoxShape.circle),
+                child: Text(
+                  '${i + 1}',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(step, style: const TextStyle(fontSize: 13, height: 1.4))),
+            ],
+          ),
+        ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -270,27 +321,18 @@ class _PlatformCard extends StatelessWidget {
             ],
           ],
           const SizedBox(height: 18),
-          for (final (i, step) in steps.indexed)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 22,
-                    height: 22,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: cardColor, shape: BoxShape.circle),
-                    child: Text(
-                      '${i + 1}',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(step, style: const TextStyle(fontSize: 13, height: 1.4))),
-                ],
+          _steps(steps),
+          if (moreTitle != null) ...[
+            const SizedBox(height: 12),
+            Text(moreTitle!, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            _steps(moreSteps),
+            if (moreButton != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(onPressed: onMore, child: Text(moreButton!)),
               ),
-            ),
+          ],
         ],
       ),
     );
