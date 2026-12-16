@@ -28,12 +28,9 @@ class SampleUploader {
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
     private var lastSent = CMTime.invalid
-  
-    private let serialQueue: DispatchQueue
-    
+
     init(connection: SocketConnection) {
         self.connection = connection
-        self.serialQueue = DispatchQueue(label: "org.jitsi.meet.broadcast.sampleUploader")
       
         setupConnection()
     }
@@ -54,7 +51,7 @@ class SampleUploader {
             isReady = true
             return false
         }
-        serialQueue.async { [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dataToSend = message
             self.byteIndex = 0
@@ -72,7 +69,7 @@ private extension SampleUploader {
             self?.isReady = true
         }
         connection.streamHasSpaceAvailable = { [weak self] in
-            self?.serialQueue.async { [weak self] in self?.sendDataChunk() }
+            self?.sendDataChunk()
         }
     }
     
@@ -90,8 +87,8 @@ private extension SampleUploader {
                 byteIndex = 0
                 isReady = true
             }
-        } else {
-            os_log(.debug, log: broadcastLogger, "writeBufferToStream failure")
+        } else if length < 0 {
+            os_log(.error, log: broadcastLogger, "writeBufferToStream failure")
         }
       
     }
@@ -125,7 +122,7 @@ private extension SampleUploader {
     func jpegData(from buffer: CVPixelBuffer, scale scaleTransform: CGAffineTransform) -> Data? {
         let image = CIImage(cvPixelBuffer: buffer).transformed(by: scaleTransform)
         
-        guard let colorSpace = image.colorSpace else {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
             return nil
         }
       
