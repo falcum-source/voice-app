@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
@@ -23,19 +24,44 @@ Future<void> setUpWindow() async {
   final options = WindowOptions(
     title: appName,
     titleBarStyle: TitleBarStyle.hidden,
-    minimumSize: Size(380, 520),
     backgroundColor: railColor,
   );
-  await windowManager.waitUntilReadyToShow(options, () async {
-    await windowManager.show();
-    await windowManager.focus();
-    // window_manager's set-up and show can drop the see-through glass: it goes back on once they're done, and again
-    // once the first screens have drawn (the first start's blur broke without it).
-    await reapplySeeThrough();
-    for (final wait in const [Duration(milliseconds: 500), Duration(seconds: 2)]) {
-      Timer(wait, () => unawaited(reapplySeeThrough()));
-    }
-  });
+  // The runner shows the window on the first rendered frame.
+  await windowManager.waitUntilReadyToShow(options);
+  await windowManager.setResizable(false);
+  await windowManager.setMaximizable(false);
+}
+
+Future<void> openMainWindow() async {
+  await windowManager.setResizable(true);
+  await windowManager.setMaximizable(true);
+  await windowManager.setMinimumSize(const Size(380, 520));
+  await const MethodChannel('destinova/desktop').invokeMethod<void>('openMainWindow');
+  // window_manager's set-up and show can drop the see-through glass: it goes back on once they're done, and again
+  // once the first screens have drawn (the first start's blur broke without it).
+  await reapplySeeThrough();
+  for (final wait in const [Duration(milliseconds: 500), Duration(seconds: 2)]) {
+    Timer(wait, () => unawaited(reapplySeeThrough()));
+  }
+}
+
+class LauncherControls extends StatelessWidget {
+  const LauncherControls({super.key});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onPanStart: (_) => windowManager.startDragging(),
+          child: const SizedBox(height: 34),
+        ),
+      ),
+      _CaptionButton(icon: Icons.remove, tooltip: 'Minimise', onTap: windowManager.minimize),
+      _CaptionButton(icon: Icons.close, tooltip: 'Close', onTap: windowManager.close, hoverColor: danger),
+    ],
+  );
 }
 
 /// Closing the Windows window waits for [beforeClose] (hanging up voice) before the app quits; with "Close to the
