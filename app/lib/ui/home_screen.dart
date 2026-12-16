@@ -685,7 +685,7 @@ class _RailServer extends StatelessWidget {
                       bottom: -2,
                       child: CircleAvatar(
                         radius: 9,
-                        backgroundColor: speakingGreen,
+                        backgroundColor: accent,
                         child: Icon(Icons.volume_up, size: 12, color: accentInk),
                       ),
                     ),
@@ -1092,7 +1092,7 @@ class _RailFolder extends StatelessWidget {
                         bottom: -2,
                         child: CircleAvatar(
                           radius: 9,
-                          backgroundColor: speakingGreen,
+                          backgroundColor: accent,
                           child: Icon(Icons.volume_up, size: 12, color: accentInk),
                         ),
                       ),
@@ -1504,7 +1504,7 @@ class GroupList extends StatelessWidget {
                 ),
           title: Text(g.name, style: TextStyle(fontWeight: g.unread ? FontWeight.w700 : null)),
           selected: state.group?.id == g.id,
-          trailing: state.voice.groupId == g.id ? const Icon(Icons.volume_up, color: speakingGreen) : null,
+          trailing: state.voice.groupId == g.id ? Icon(Icons.volume_up, color: accent) : null,
           onTap: () {
             onPicked?.call();
             state.openGroup(g.id).catchError((Object e) {
