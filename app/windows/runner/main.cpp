@@ -95,6 +95,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // Use Flutter's GPU-backed Skia renderer on Windows. The default Impeller
+  // compositor keeps 4x multisampled color and depth surfaces for the whole
+  // window and bypasses the Skia cache budget in GraphicsCache.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
