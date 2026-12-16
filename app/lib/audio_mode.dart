@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
 
+import 'desktop.dart';
 import 'noise_models.dart';
 
 bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -258,11 +259,43 @@ const _mic = MethodChannel('destinova/mic');
 /// strength (0 off, 1 light, 2 normal, 3 strong), with the noise removal [engine] (0 Lighter: DeepFilterNet 3, 1
 /// Speed: RNNoise, 2 Standard: low latency and RNNoise). Windows and Android fetch DeepFilterNet's model the first time
 /// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
-Future<void> setAppMicCleanup(int strength, int engine, {bool localOnly = false}) async {
-  final windowsOrAndroid = !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.android);
-  if (!isIOS && !windowsOrAndroid) return;
-  _cleanup = (strength, engine);
+Future<void> setAppMicCleanup(int strength, int engine) {
+  if (!appMicrophone) return Future.value();
+  if (!Desktop.available) return _applyCleanup(strength, engine);
+  _releaseCleanup?.cancel();
+  _releaseCleanup = null;
+  final active = _windowsCleanup;
+  if (active != null && active.strength == strength && active.engine == engine) return active.ready;
+  final ready = _applyCleanup(strength, engine);
+  _windowsCleanup = (strength: strength, engine: engine, ready: ready);
+  return ready;
+}
+
+Object? _cleanup;
+({int strength, int engine, Future<void> ready})? _windowsCleanup;
+Timer? _releaseCleanup;
+
+/// Keep the filter warm through a short mute or room switch. A hang-up
+/// cancels pending model loads immediately, even before the first block.
+void releaseWindowsMicCleanup({bool standby = false}) {
+  if (_windowsCleanup == null) return;
+  if (standby) {
+    _releaseCleanup ??= Timer(const Duration(seconds: 12), releaseWindowsMicCleanup);
+    return;
+  }
+  _releaseCleanup?.cancel();
+  _releaseCleanup = null;
+  _windowsCleanup = null;
+  _cleanup = null;
+  unawaited(_mic.invokeMethod<void>('releaseCleanup').catchError((Object error) {
+    debugPrint('Releasing mic clean-up: $error');
+  }));
+}
+
+Future<void> _applyCleanup(int strength, int engine) async {
+  // Two calls can have identical settings. Only the current request owns
+  // the result of a late file lookup or download.
+  final request = _cleanup = Object();
   Future<void> send(String? modelDir) async {
     try {
       await _mic.invokeMethod('set', {
@@ -278,18 +311,16 @@ Future<void> setAppMicCleanup(int strength, int engine, {bool localOnly = false}
 
   if (isIOS || strength == 0) return send(null);
   final here = await noiseModelDirIfHere(engine);
-  if (_cleanup != (strength, engine)) return;
+  if (_cleanup != request) return;
   await send(here);
-  if (localOnly || here != null || engine == 1) return;
+  if (_cleanup != request || here != null || engine == 1) return;
   // Fetched meanwhile (joining voice doesn't wait for it), then sent again if the settings haven't changed.
   unawaited(
     fetchNoiseModel(engine).then((dir) async {
-      if (dir != null && _cleanup == (strength, engine)) await send(dir);
+      if (dir != null && _cleanup == request) await send(dir);
     }),
   );
 }
-
-(int, int)? _cleanup;
 
 /// Windows app, for the performance report: what the microphone's clean-up cost since the last call. [blocks] 10 ms
 /// blocks went through it; the noise removal and gate took [cleanupMs] in all (its slowest block [worstMs]) and the

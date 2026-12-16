@@ -77,6 +77,26 @@ class MicCleanup {
   // The platform takes the same lock here as for Process.
   void SetLevel(const MicAutoLevelSettings& level) { level_settings_ = level; }
 
+  // Called with capture locked, including when no more audio blocks will
+  // arrive. A loader already working may finish, but cannot publish its
+  // result after this point. Never wait here for model initialization.
+  void ReleaseModel() {
+#ifdef DESTINOVA_DFN
+    Box* ready;
+    {
+      std::lock_guard<std::mutex> lock(shared_->dir_mutex);
+      ++shared_->request;
+      shared_->asked.store(0);
+      ready = shared_->ready.exchange(nullptr);
+    }
+    FreeBox(ready);
+    FreeBox(dfn_box_);
+    dfn_box_ = nullptr;
+    dfn_atten_ = -1;
+    running_.store(0);
+#endif
+  }
+
   /// What cleans the sound right now, for the performance report: 0 nothing (off), 1 RNNoise, 2 DeepFilterNet 3,
   /// 3 DeepFilterNet's low-latency model then RNNoise. RNNoise while DeepFilterNet's model isn't there yet.
   int Running() const { return running_.load(); }
@@ -207,7 +227,7 @@ class MicCleanup {
     std::atomic<int> asked{0};        // the model asked for last, plus 1 (0: none)
     std::atomic<unsigned> request{0}; // counts the asks: only the newest is made
     std::mutex making;                // one at a time
-    std::mutex dir_mutex;
+    std::mutex dir_mutex;             // also serializes publication with ReleaseModel
     std::string dir;                  // the models' folder
   };
 
@@ -249,14 +269,17 @@ class MicCleanup {
       Dfn* dfn = dir.empty() ? nullptr : dfn_create_from_path(path.c_str(), 100);
       if (dfn == nullptr || dfn_frame_length(dfn) != 480 || dfn_sample_rate(dfn) != 48000) {
         dfn_free(dfn);
+        std::lock_guard<std::mutex> dir_lock(shared->dir_mutex);
         if (shared->request.load() == id) shared->asked.store(0); // asked again next time
         return;
       }
-      if (shared->request.load() != id || shared->asked.load() != model + 1) {
-        dfn_free(dfn);
-        return;
+      Box* old = new Box{dfn, model};
+      {
+        std::lock_guard<std::mutex> dir_lock(shared->dir_mutex);
+        if (shared->request.load() == id && shared->asked.load() == model + 1) {
+          old = shared->ready.exchange(old);
+        }
       }
-      Box* old = shared->ready.exchange(new Box{dfn, model});
       if (old != nullptr) {
         dfn_free(old->dfn);
         delete old;
