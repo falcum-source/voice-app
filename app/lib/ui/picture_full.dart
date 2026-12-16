@@ -16,6 +16,7 @@ import '../picture_clipboard.dart';
 import '../pictures.dart';
 import 'gif_picker.dart' show favouriteGifFrom, favouriteGifPicture, isLoneGifLink;
 import 'media_download.dart';
+import 'small_picture.dart';
 import 'theme.dart';
 
 /// One picture of several sent together (an album), for [showPictureFull]'s `gallery`: loaded when it's shown.
@@ -606,11 +607,10 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
               child: Image(
                 key: _image,
                 // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
-                image: ResizeImage(
-                  MemoryImage(widget.bytes),
+                image: sizedPreview(
+                  widget.bytes,
                   width: (size.width * 2 * ratio).ceil(),
                   height: (size.height * 2 * ratio).ceil(),
-                  policy: ResizeImagePolicy.fit,
                 ),
                 fit: BoxFit.contain,
               ),

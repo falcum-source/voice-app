@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../pictures.dart' show pictureType;
 import 'settled.dart';
 import 'small_picture.dart';
 import 'window_active.dart';
@@ -76,29 +75,9 @@ ResizeImage previewProvider(Uint8List bytes, int width, {required bool animated}
   );
 }
 
-// An animated PNG must declare acTL before the first image data chunk.
-bool _mayAnimate(Uint8List bytes) {
-  switch (pictureType(bytes)) {
-    case 'image/jpeg':
-      return false;
-    case 'image/webp':
-      return bytes.length > 20 && bytes[12] == 0x56 && bytes[15] == 0x58 && (bytes[20] & 2) != 0;
-    case 'image/png':
-      final data = ByteData.sublistView(bytes);
-      for (var i = 8; i + 8 <= bytes.length && i < 4096; i += data.getUint32(i) + 12) {
-        final type = data.getUint32(i + 4);
-        if (type == 0x49444154) return false; // IDAT
-        if (type == 0x6163544c) return true; // acTL
-      }
-      return true;
-    default:
-      return true;
-  }
-}
-
 /// Static pictures don't need scroll listeners or animation timers.
 Widget chatPreviewImage(Uint8List bytes, int width, {required BoxFit fit, ImageErrorWidgetBuilder? errorBuilder}) {
-  final animated = _mayAnimate(bytes);
+  final animated = mayAnimate(bytes);
   final image = Image(
     image: previewProvider(bytes, width, animated: animated),
     fit: fit,

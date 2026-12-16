@@ -49,11 +49,56 @@ void main() {
         second.removeListener(b);
         expect(cache.statusForKey(key).untracked, isTrue);
       }
-      final tall = img.encodeGif(img.Image(width: 256, height: 1024));
+      final animated = img.Image(width: 256, height: 1024)
+        ..addFrame(img.Image(width: 256, height: 1024)..setPixelRgb(4, 4, 0, 180, 255));
+      final tall = img.encodeGif(animated);
       expect(pictureSizeOf(await stillOf(tall)), (128, 512));
       expect(pictureSizeOf(tall), (256, 1024));
     });
     await tester.pump();
+  }, variant: windows);
+
+  testWidgets('a failed or cancelled preview does not block the rest of the grid or stop GIF playback', (tester) async {
+    final png = img.encodePng(img.Image(width: 64, height: 64));
+    final animation = img.Image(width: 16, height: 16)..frameDuration = 40;
+    animation.addFrame(img.Image(width: 16, height: 16)
+      ..frameDuration = 40
+      ..setPixelRgb(4, 4, 0, 180, 255));
+    final images = [
+      for (int i = 0; i < 4; i++) Uint8List(70 << 10),
+      for (int i = 0; i < 6; i++) Uint8List(70 << 10)..setAll(0, png),
+      img.encodeGif(animation),
+    ];
+    final frames = List.filled(images.length, 0);
+    final failed = <int>{};
+    final remove = <VoidCallback>[];
+    final cache = PaintingBinding.instance.imageCache;
+    await tester.runAsync(() async {
+      for (int i = 0; i < images.length; i++) {
+        final stream = previewProvider(images[i], 32, animated: i == images.length - 1).resolve(ImageConfiguration.empty);
+        final listener = ImageStreamListener((info, _) {
+          info.dispose();
+          frames[i]++;
+        }, onError: (_, _) => failed.add(i));
+        stream.addListener(listener);
+        remove.add(() => stream.removeListener(listener));
+      }
+      remove[4]();
+      cache.clear();
+    });
+    for (var i = 0; i < 100 && (frames.last < 2 || frames[9] == 0); ++i) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    for (var i = 0; i < remove.length; i++) {
+      if (i != 4) remove[i]();
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(failed, {0, 1, 2, 3});
+    expect(frames.sublist(4, 10), [0, 1, 1, 1, 1, 1]);
+    expect(frames.last, greaterThanOrEqualTo(2));
+    expect(cache.pendingImageCount, 0);
+    expect(cache.liveImageCount, 0);
   }, variant: windows);
 
   testWidgets(
