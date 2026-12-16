@@ -732,12 +732,9 @@ class VoiceSettings extends StatelessWidget {
               boost: processing.inputVolume,
               onBoost: (v) => state.setMicProcessing(processing.copyWith(inputVolume: v)),
             ),
-          // The phone and Windows apps' strength is fixed for now (noiseLocked): Normal. The iPhone's noise removal is
-          // fixed too (Test); on Windows and Android it's a choice (below). Unlocked, the browser version and those
-          // apps have their own clean-up (RNNoise; in the apps DeepFilterNet too) with strengths; any other app's
-          // built-in one is only on or off.
-          if (!noiseLocked && (kIsWeb || isIOS || isAndroid || Desktop.available))
+          if (kIsWeb || appMicrophone)
             ListTile(
+              titleAlignment: ListTileTitleAlignment.top,
               leading: const Icon(Icons.graphic_eq),
               title: const Text('Noise suppression'),
               subtitle: Padding(
@@ -746,53 +743,24 @@ class VoiceSettings extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(switch (processing.noiseStrength) {
-                      0 => 'Off: friends hear everything your microphone picks up.',
-                      1 => 'Light: takes out steady noise like fans and hiss.',
-                      3 when isIOS =>
-                        'Strong: also takes out button clicks, taps on the screen and a finger sliding over it. Speak '
-                            'up a little if words get cut.',
-                      3 when Desktop.available =>
-                        'Strong: also takes out key presses and mouse clicks. Speak up a little if words get cut.',
-                      3 when isAndroid =>
-                        'Strong: also takes out button clicks and taps on the screen. Speak up a little if words get '
-                            'cut.',
-                      3 => 'Strong: also keeps out loud typing and clicks. Speak up a little if words get cut.',
-                      _ => 'Normal: takes out fans, hiss and typing, and stays silent between your words.',
+                      0 => 'Friends hear what the microphone picks up.',
+                      1 => 'Reduces steady noise such as fans and hiss.',
+                      3 when isPhone => 'Filters taps and button clicks. Try Normal if soft words get cut off.',
+                      3 => 'Filters loud typing and clicks. Try Normal if soft words get cut off.',
+                      _ => 'Reduces fans, hiss and typing while keeping speech clear.',
                     }),
                     const SizedBox(height: 10),
-                    SegmentedButton<int>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 0, label: Text('Off')),
-                        ButtonSegment(value: 1, label: Text('Light')),
-                        ButtonSegment(value: 2, label: Text('Normal')),
-                        ButtonSegment(value: 3, label: Text('Strong')),
-                      ],
-                      selected: {processing.noiseStrength},
-                      onSelectionChanged: (picked) =>
-                          state.setMicProcessing(processing.copyWith(noiseStrength: picked.first)),
+                    MicChoice<int>(
+                      labels: const {0: 'Off', 1: 'Light', 2: 'Normal', 3: 'Strong'},
+                      value: processing.noiseStrength,
+                      onChanged: (v) => state.setMicProcessing(processing.copyWith(noiseStrength: v)),
                     ),
-                    if (!kIsWeb && processing.noiseSuppression) _NoiseRemovalChoice(state, processing),
+                    if (processing.noiseSuppression && canChooseNoiseEngine) _NoiseRemovalChoice(state, processing),
                   ],
                 ),
               ),
             )
-          else if (noiseLocked && !isIOS)
-            ListTile(
-              leading: const Icon(Icons.graphic_eq),
-              title: const Text('Noise suppression'),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Normal: takes out fans, hiss and typing, and stays silent between your words.'),
-                    _NoiseRemovalChoice(state, processing),
-                  ],
-                ),
-              ),
-            )
-          else if (!noiseLocked)
+          else
             AppSwitchTile(
               value: processing.noiseSuppression,
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
@@ -828,6 +796,8 @@ class VoiceSettings extends StatelessWidget {
               ),
             ),
           ...autoVolumeTiles(state, processing),
+          if (appMicrophone) micSoundsTile(state),
+          if (appMicrophone) recommendedMicTile(state),
         ]),
         equaliserSection(state, processing),
         compressorSection(state, processing),
@@ -856,7 +826,7 @@ class AppearanceSettings extends StatelessWidget {
               trailing: look.season == theme?.id ? Icon(Icons.check, color: accent) : null,
               onTap: () {
                 look.setSeason(theme?.id);
-                if (look.seasonSounds == 'theme') Sounds.instance.joined(); // a taste of its sounds
+                if (look.seasonSounds == 'theme') Sounds.instance.previewJoin(); // a taste of its sounds
               },
             ),
         ]),
@@ -910,7 +880,7 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: (choice) {
                 if (choice == null) return;
                 look.setSeasonSounds(choice);
-                Sounds.instance.joined(); // a taste of them
+                Sounds.instance.previewJoin(); // a taste of them
               },
             ),
           ),
@@ -3699,23 +3669,19 @@ class _NoiseRemovalChoice extends StatelessWidget {
       Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 4),
       Text(switch (processing.noiseEngine) {
-        1 => 'Speed: RNNoise. Less work for your ${isPhone ? 'phone' : 'computer'} and less delay, but noise under '
-            'your voice stays while you talk.',
-        2 => 'Standard: DeepFilterNet’s low-latency model with a light RNNoise pass after it. Cleans noise out from '
-            'under your voice too.${isIOS ? '' : ' Downloaded the first time (36 MB); Speed until then.'}',
-        _ => 'Lighter: DeepFilterNet 3. Cleans noise out from under your voice too, for about a third of the work, '
-            'with a little more delay.${isIOS ? '' : ' Downloaded the first time (8 MB); Speed until then.'}',
+        1 => 'Uses the least processing power and adds the least delay.',
+        2 => isIOS
+            ? 'Balances clarity and noise reduction, including calls on speaker.'
+            : 'Reduces noise while you speak. Uses Speed during the first 36 MB download.',
+        _ => isIOS
+            ? 'Uses less power than Standard and adds a little delay.'
+            : 'Uses less power than Standard. Uses Speed during the first 8 MB download.',
       }),
       const SizedBox(height: 10),
-      SegmentedButton<int>(
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(value: 2, label: Text('Standard')),
-          ButtonSegment(value: 0, label: Text('Lighter')),
-          ButtonSegment(value: 1, label: Text('Speed')),
-        ],
-        selected: {processing.noiseEngine},
-        onSelectionChanged: (picked) => state.setMicProcessing(processing.copyWith(noiseEngine: picked.first)),
+      MicChoice<int>(
+        labels: const {2: 'Standard', 0: 'Lighter', 1: 'Speed'},
+        value: processing.noiseEngine,
+        onChanged: (v) => state.setMicProcessing(processing.copyWith(noiseEngine: v)),
       ),
     ],
   );

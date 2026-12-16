@@ -82,6 +82,7 @@ public final class MicChain {
   private float expEnv = 1e-9f, expGainDb = 0, expHold = 0, levEnv = -1, levGainDb = 0, compEnvDb = -120, limGain = 1;
   private final float[] la;
   private int laPos = 0;
+  private float peak = 0;
   private final float kExpEnv, kExpOpen, kExpClose, expHoldSamples, kLevEnv, levUpDb, levDownDb, kCompAtt, kCompRel,
       kLimAtt, kLimRel;
 
@@ -166,10 +167,13 @@ public final class MicChain {
       final float out = la[laPos];
       la[laPos] = x;
       laPos = (laPos + 1) % la.length;
-      float peak = 0;
-      for (float v : la) {
-        final float a = Math.abs(v);
-        if (a > peak) peak = a;
+      // Only rescan when the limiting peak leaves the window. Below the ceiling the target is always unity.
+      final float a = Math.abs(x);
+      if (a >= peak) {
+        peak = a;
+      } else if (peak > ceiling && Math.abs(out) >= peak) {
+        peak = 0;
+        for (float v : la) peak = Math.max(peak, Math.abs(v));
       }
       final float target = peak > ceiling ? ceiling / peak : 1;
       limGain += (target < limGain ? kLimAtt : kLimRel) * (target - limGain);

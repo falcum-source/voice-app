@@ -6,18 +6,19 @@
 //  1. A low cut at 120 Hz: thumps and knocks are mostly below the voice.
 //  1b. Strong only: the declicker (native/dfn/src/declick.rs) takes out clicks and taps (buttons, a nail or finger on the
 //     screen) before RNNoise smears them; see gTouchUntil below.
-//  2. The noise removal chosen in Settings (gEngine below): DeepFilterNet 3 (Standard), RNNoise (Speed), or the
-//     test one. Takes out typing, clicks, fingers on the screen, fans and hiss, while keeping the voice. RNNoise
+//  2. The noise removal chosen in Settings (gEngine below): DeepFilterNet 3 (Lighter), RNNoise (Speed), or the
+//     low-latency model plus RNNoise (Standard). Takes out typing, clicks, fingers on the screen, fans and hiss, while keeping the voice. RNNoise
 //     (the 2025 model, native/dfn/src/cleanup.rs) runs once, and also says when you're talking (for the gate).
-//  3. A noise gate that only opens for voice: sound that lasts (30 ms in a row), is loud enough in the voice's range
+//  3. A noise gate that only opens for voice: sound that lasts (20 ms in a row), is loud enough in the voice's range
 //     (200 Hz to 4 kHz), has most of its energy there, and that RNNoise takes for a voice (normal and strong). A bump
 //     is mostly low rumble and rubbing is mostly hiss, so neither opens it. Once open it stays open while you talk,
 //     and closes 300 ms after you stop. Strong opens only for louder sound.
-//  4. The sound is held back 20 ms, so the gate can open before the start of a word and nothing gets cut.
+//  4. The sound is held back 10 ms, so the gate can open before the start of a word and nothing gets cut.
 //
 // It also picks which of the iPhone's microphones is used (pickMic, below).
 //
-// After it, the microphone's sound chain (boost, equaliser, automatic volume, compressor, limiter) runs: MicChain below,
+// Automatic volume follows detected speech. Then the microphone's sound chain (boost, equaliser,
+// compressor, limiter) runs: MicChain below,
 // from app/native/dfn/src/mic_chain.rs, set from Dart with the channel's "chain" call (lib/mic_chain.dart).
 //
 // Last, while you share your screen, its sound (ScreenSoundMixer below) is mixed in, with your voice silenced while
@@ -44,6 +45,7 @@
 
 #include "../../native/mic_chain_rs.h"
 #include "../../native/mic_cleanup_rs.h"
+#include "../../native/mic_auto_level.h"
 #include "../../native/screen_echo.h"
 #include "../../native/app_core.h"
 #include "../../native/gif_palette.h"
@@ -56,16 +58,15 @@
 static _Atomic uint64_t gTouchUntil; // uptime in nanoseconds
 static void noteTouch(double seconds);
 
-// Call mode (no headphones, or the callMode fix): Apple's call processing does the clean-up (echo and steady noise).
-// It lets taps on the screen and button clicks through, so RNNoise still runs on its sound, at the noise
-// suppression's strength. The rest of the app's own clean-up (the low cut, the gate and its hold-back, the sound
-// chain but its boost and limiter, the fixes) is left out: on top of Apple's it broke the sound. Set from Dart with the channel's "callMode"
-// call (lib/audio_mode.dart, applyAudioMode). The shared screen's sound is still mixed in.
+// Call mode uses Apple's echo and noise processing. The startup gate adds no buffering and hands off once
+// the mic has settled. Leave out the low cut, ongoing gate, EQ and compressor.
+// Stacking these on Apple's processing spoiled the voice. Shared screen audio is still mixed in.
 static atomic_bool gCallMode;
 
 /// The sound chain on the microphone's first channel (others get the same sound).
 @interface MicChainProcessor : NSObject <ExternalAudioProcessingDelegate>
 - (void)setSettings:(MicChainSettings)settings;
+- (void)reset;
 @end
 
 @implementation MicChainProcessor {
@@ -93,42 +94,45 @@ static atomic_bool gCallMode;
   _settings = settings;
   if (_ready) {
     MicChainSettings used = _settings;
-    if (_readyForCall) used.eq = used.level = used.comp = 0;
+    used.level = 0; // the speech detector controls automatic volume before this chain
+    if (_readyForCall) used.eq = used.comp = 0;
     mic_chain_rs_set(_chain, &used);
   }
   os_unfair_lock_unlock(&_lock);
 }
 
-- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+- (void)reset {
   os_unfair_lock_lock(&_lock);
   _ready = NO;
   os_unfair_lock_unlock(&_lock);
+}
+
+- (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
+  [self reset];
 }
 
 - (void)audioProcessingRelease {
-  os_unfair_lock_lock(&_lock);
-  _ready = NO;
-  os_unfair_lock_unlock(&_lock);
+  [self reset];
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
-  // Call mode: only the boost (the mic level slider) and the limiter after it. The equaliser, automatic volume and
-  // compressor on top of Apple's call processing broke the sound, but without the boost an iPad with a quiet mic was
-  // hard to hear even at 500%.
+  // Keep the limiter after both the speech-aware level and the manual boost. Don't stack the
+  // original expander, EQ or compressor on top of Apple's call processing.
   const BOOL call = atomic_load(&gCallMode);
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
   const float rate = frames * 100.0f; // blocks are 10 ms
   float *first = [audioBuffer rawBufferForChannel:0];
   os_unfair_lock_lock(&_lock);
-  if (call && _settings.boost <= 1.001f) {
+  if (call && !_settings.level && _settings.boost <= 1.001f) {
     _ready = NO; // nothing to do; starts fresh when it's used again
     os_unfair_lock_unlock(&_lock);
     return;
   }
   if (!_ready || mic_chain_rs_rate(_chain) != rate || call != _readyForCall) {
     MicChainSettings used = _settings;
-    if (call) used.eq = used.level = used.comp = 0;
+    used.level = 0;
+    if (call) used.eq = used.comp = 0;
     if (_chain) mic_chain_rs_reset(_chain, rate, &used);
     else _chain = mic_chain_rs_new(rate, 32768, &used);
     _ready = YES;
@@ -636,15 +640,19 @@ static void hushFor(double seconds) {
 }
 
 @interface PhoneFixes : NSObject <ExternalAudioProcessingDelegate>
+- (void)reset;
 @end
 
 @implementation PhoneFixes {
   PhoneFixesRs *_fixes;
-  BOOL _reset;
+  atomic_bool _reset;
 }
 
 - (instancetype)init {
-  if (self = [super init]) _fixes = phone_fixes_new();
+  if (self = [super init]) {
+    _fixes = phone_fixes_new();
+    atomic_init(&_reset, YES);
+  }
   return self;
 }
 
@@ -653,11 +661,15 @@ static void hushFor(double seconds) {
 }
 
 - (void)audioProcessingInitializeWithSampleRate:(size_t)sampleRateHz channels:(size_t)channels {
-  _reset = YES;
+  [self reset];
 }
 
 - (void)audioProcessingRelease {
-  _reset = YES;
+  [self reset];
+}
+
+- (void)reset {
+  atomic_store(&_reset, YES);
 }
 
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
@@ -672,8 +684,7 @@ static void hushFor(double seconds) {
   float *left = [audioBuffer rawBufferForChannel:0];
   float *right = audioBuffer.channels > 1 ? [audioBuffer rawBufferForChannel:1] : NULL;
   const BOOL mute = hushing && uptimeNs() < atomic_load(&gHushUntil);
-  phone_fixes_process(_fixes, left, right, (int)frames, _reset, hiss, hushing, mute);
-  _reset = NO;
+  phone_fixes_process(_fixes, left, right, (int)frames, atomic_exchange(&_reset, NO), hiss, hushing, mute);
 }
 
 @end
@@ -802,10 +813,10 @@ static void watchTouches(void) {
 }
 
 // The noise removal chosen in Settings → Voice & audio (lib/audio_mode.dart, sent with the "set" call):
-//  0 Standard: DeepFilterNet 3 (native/dfn): also cleans under the voice while you talk, about 30 ms of delay. RNNoise
+//  0 Lighter: DeepFilterNet 3 (native/dfn): also cleans under the voice while you talk, about 30 ms of delay. RNNoise
 //    only listens, to say when you're talking (the gate and the declicker use that).
-//  1 Speed: RNNoise alone (the 2025 model): less work for the phone and about 10 ms of delay.
-//  2 Test: DeepFilterNet 3's low-latency model (about 10 ms), then one RNNoise pass.
+//  1 Speed: RNNoise alone (the 2025 model): less work for the phone and about 20 ms of delay.
+//  2 Standard: DeepFilterNet 3's low-latency model (about 10 ms), then one RNNoise pass (detection only in call mode).
 // DeepFilterNet takes about half a second to set up, so it's made on a queue of its own and handed to the audio thread;
 // until it's there (or if it can't be made), RNNoise cleans.
 static atomic_int gEngine;
@@ -850,10 +861,21 @@ static void askForDfn(int engine) {
     if (dfn == NULL || dfn_frame_length(dfn) != 480 || dfn_sample_rate(dfn) != 48000) {
       NSLog(@"DeepFilterNet: model %d couldn't be set up", model);
       dfn_free(dfn);
-      atomic_store(&gDfnAsked, 0); // asked again next time
+      int expected = model + 1;
+      atomic_compare_exchange_strong(&gDfnAsked, &expected, 0); // retry if still wanted
+      return;
+    }
+    if (atomic_load(&gDfnAsked) != model + 1) {
+      dfn_free(dfn);
       return;
     }
     DfnBox *box = malloc(sizeof(DfnBox));
+    if (box == NULL) {
+      dfn_free(dfn);
+      int expected = model + 1;
+      atomic_compare_exchange_strong(&gDfnAsked, &expected, 0);
+      return;
+    }
     box->dfn = dfn;
     box->model = model;
     DfnBox *old = atomic_exchange(&gDfnReady, box);
@@ -865,6 +887,7 @@ static void askForDfn(int engine) {
 }
 
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
+- (void)setLevel:(MicChainSettings)settings;
 @end
 
 @implementation MicCleanup {
@@ -873,10 +896,14 @@ static void askForDfn(int engine) {
   atomic_int _strength; // 0 off, 1 light, 2 normal, 3 strong (set from Dart)
   int _usedStrength;    // what the gate and RNNoise were last set up for (on the audio thread)
   MicCleanupRs *_cleanup;
+  _Atomic uint64_t _chimeUntil;
+  os_unfair_lock _levelLock;
+  MicAutoLevelSettings _levelSettings;
+  MicAutoLevel _level;
   size_t _rate;
   BOOL _wasCall;
   int _usedEngine;     // the noise removal set up (on the audio thread)
-  DfnUse _dfnUse;      // DeepFilterNet, for the Standard and Test engines
+  DfnUse _dfnUse;      // DeepFilterNet, for the Lighter and Standard engines
   float _dfnAtten;     // how far it was last told it may turn noise down, in dB
 }
 
@@ -935,6 +962,18 @@ static void askForDfn(int engine) {
       }
       if (atomic_exchange(&cleanup->_on, next) != next) atomic_store(&cleanup->_reset, YES);
       result(nil);
+    } else if ([call.method isEqualToString:@"settle"]) {
+      const BOOL guarded = atomic_load(&cleanup->_on) && atomic_load(&cleanup->_strength) > 0 &&
+                           AudioManager.sharedInstance.capturePostProcessingAdapter != nil;
+      const BOOL wait = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
+      atomic_store(&cleanup->_chimeUntil, guarded && wait ? uptimeNs() + 2000000000ULL : 0);
+      atomic_store(&cleanup->_reset, YES);
+      [chain reset];
+      [fixes reset];
+      result(@(guarded));
+    } else if ([call.method isEqualToString:@"chimeDone"]) {
+      atomic_store(&cleanup->_chimeUntil, 0);
+      result(nil);
     } else if ([call.method isEqualToString:@"callMode"]) {
       atomic_store(&gCallMode, [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]);
       dispatch_async(dispatch_get_main_queue(), ^{
@@ -942,7 +981,10 @@ static void askForDfn(int engine) {
       });
       result(nil);
     } else if ([call.method isEqualToString:@"chain"]) {
-      [chain setSettings:MicSettingsFrom(call.arguments)];
+      MicChainSettings settings = MicSettingsFrom(call.arguments);
+      mic_chain_clean(&settings);
+      [cleanup setLevel:settings];
+      [chain setSettings:settings];
       result(@YES);
     } else if ([call.method isEqualToString:@"screenSound"]) {
       const BOOL on = [call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue];
@@ -1031,9 +1073,17 @@ static void askForDfn(int engine) {
     atomic_init(&_on, NO);
     atomic_init(&_reset, YES);
     atomic_init(&_strength, 0);
+    atomic_init(&_chimeUntil, 0);
+    _levelLock = OS_UNFAIR_LOCK_INIT;
     _cleanup = mic_cleanup_new(1);
   }
   return self;
+}
+
+- (void)setLevel:(MicChainSettings)s {
+  os_unfair_lock_lock(&_levelLock);
+  _levelSettings = (MicAutoLevelSettings){s.level, s.level_target_db, s.level_max_db, s.gate_db, s.boost};
+  os_unfair_lock_unlock(&_levelLock);
 }
 
 - (void)dealloc {
@@ -1070,7 +1120,9 @@ static void askForDfn(int engine) {
   if (reset || changed) _dfnAtten = -1;
   // DeepFilterNet: a newly made one is taken, one the engine no longer wants is let go, and Light lets it turn noise
   // down only 20 dB (the others all the way).
-  DfnBox *ready = atomic_exchange(&gDfnReady, NULL);
+  if (reset) mic_auto_level_reset(&_level);
+  // A cold model initially outputs silence. Wait for a pause in speech.
+  DfnBox *ready = !reset && mic_cleanup_in_word(_cleanup) ? NULL : atomic_exchange(&gDfnReady, NULL);
   if (ready != NULL) {
     freeDfnBox(_dfnUse.box);
     _dfnUse.box = ready;
@@ -1080,7 +1132,7 @@ static void askForDfn(int engine) {
     freeDfnBox(_dfnUse.box);
     _dfnUse.box = NULL;
   }
-  const float atten = _usedStrength == 1 ? 20 : 100;
+  const float atten = mic_denoise_attenuation((int)rate, strength, engine == 2 && !call);
   if (_dfnUse.box != NULL && atten != _dfnAtten) {
     dfn_set_atten_lim(_dfnUse.box->dfn, atten);
     _dfnAtten = atten;
@@ -1088,8 +1140,14 @@ static void askForDfn(int engine) {
 
   float *first = [audioBuffer rawBufferForChannel:0];
   Dfn *model = _dfnUse.box ? _dfnUse.box->dfn : NULL;
-  mic_cleanup_process(_cleanup, first, (int)frames, strength, reset, changed, model,
-                      engine == 2, call, strength >= 3 && touching());
+  const uint64_t until = atomic_load(&_chimeUntil);
+  const BOOL blocked = until && uptimeNs() < until;
+  const float speech = mic_cleanup_process(_cleanup, first, (int)frames, strength, reset, changed, model,
+                                           engine == 2, call, strength >= 3 && touching(), blocked);
+  os_unfair_lock_lock(&_levelLock);
+  const MicAutoLevelSettings settings = _levelSettings;
+  os_unfair_lock_unlock(&_levelLock);
+  mic_auto_level_process(&_level, &settings, speech, first, (int)frames);
   const size_t copies = call ? audioBuffer.channels : channels;
   for (size_t c = 1; c < copies; c++) {
     memcpy([audioBuffer rawBufferForChannel:c], first, frames * sizeof(float));

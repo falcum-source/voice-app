@@ -65,10 +65,18 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
             break;
           case "settle":
             synchronized (shared.lock) {
-              shared.openedUntil = System.nanoTime() + 10_000_000_000L;
+              final long now = System.nanoTime();
+              shared.openedUntil = now + 10_000_000_000L;
+              shared.chimeUntil = Boolean.TRUE.equals(call.arguments()) ? now + 2_000_000_000L : 0;
               shared.settleLocked();
             }
             result.success(shared.attach());
+            break;
+          case "chimeDone":
+            synchronized (shared.lock) {
+              shared.chimeUntil = 0;
+            }
+            result.success(null);
             break;
           case "voice":
             shared.voice = !Boolean.FALSE.equals(call.arguments());
@@ -118,6 +126,9 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
     s.compThreshold = num(map, "compThreshold", s.compThreshold);
     s.compRatio = num(map, "compRatio", s.compRatio);
     synchronized (lock) {
+      s.clean();
+      MicCleanupNative.setLevel(s);
+      s.level = false; // already applied where the speech detector is available
       settings = s;
       MicCleanupNative.setChain(s);
       if (chain != null) chain.set(s);
@@ -147,12 +158,15 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private static final long SILENT_NANOS = 1_500_000_000L;
   private static final long FADE_NANOS = 500_000_000L;
   private long settleUntil = 0;
+  private long chimeUntil = 0;
   private boolean settling = false;
   private long lastSound = 0;
   private long openedUntil = 0;
   private static final long BREAK_NANOS = 300_000_000L;
 
   private void settleLocked() {
+    restartChain = true;
+    chain = null; // discard the limiter's last 1.5 ms even if the driver didn't reinitialize
     MicCleanupNative.startOver(); // the noise suppression starts fresh too, its gate closed
     settleUntil = System.nanoTime() + SILENT_NANOS + FADE_NANOS;
     settling = true;
@@ -177,8 +191,6 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   @Override
   public void initialize(int sampleRateHz, int numChannels) {
     synchronized (lock) {
-      chain = null;
-      restartChain = true;
       settleLocked();
     }
   }
@@ -186,8 +198,6 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   @Override
   public void reset(int newRate) {
     synchronized (lock) {
-      chain = null;
-      restartChain = true;
       settleLocked();
     }
   }
@@ -208,19 +218,20 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       final float rate = numFrames * 100f; // blocks are 10 ms
       if (buffer.remaining() < numFrames * 4 || buffer.isReadOnly()) return;
       buffer.order(ByteOrder.nativeOrder());
-      int flags = MicCleanupNative.processDirect(buffer, numFrames, restartChain);
+      final boolean chime = chimeUntil != 0 && now - chimeUntil < 0;
+      int flags = MicCleanupNative.processDirect(buffer, numFrames, restartChain, chime);
       if (flags >= 0) {
         restartChain = false;
         if ((flags & MicCleanupNative.CLEANED) != 0) settling = false;
         // The usual call needs neither a FloatBuffer view nor a round trip
         // through a Java array. Check mute and capture after native processing.
-        if ((flags & MicCleanupNative.CHAINED) != 0 && !settling && voice
+        if ((flags & MicCleanupNative.CHAINED) != 0 && !settling && !chime && voice
             && !StreamSound.needsTap() && !screenSound.active()) return;
       }
       final FloatBuffer samples = buffer.asFloatBuffer();
       samples.get(block, 0, numFrames);
       if (flags < 0) {
-        flags = MicCleanupNative.process(block, numFrames, restartChain);
+        flags = MicCleanupNative.process(block, numFrames, restartChain, chime);
         restartChain = false;
       }
       if ((flags & MicCleanupNative.CHAINED) == 0) {
@@ -232,7 +243,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       } else {
         settle(numFrames);
       }
-      if (!voice) Arrays.fill(block, 0, numFrames, 0f);
+      if (!voice || chime) Arrays.fill(block, 0, numFrames, 0f);
       // Your voice on a stream to Twitch or YouTube (StreamSound.kt), as the call hears it.
       StreamSound.tap(block, numFrames, (int) rate);
       screenSound.mixInto(block, numFrames, (int) rate);

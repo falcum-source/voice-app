@@ -243,6 +243,40 @@ class AppState extends ChangeNotifier {
     return own == middle ? EffectProfile.middle : EffectProfile.custom;
   }
 
+  static MicProcessing savedMicProcessing(SharedPreferences prefs, {required bool echoCancellation}) {
+    final defaults = MicProcessing.recommended(echoCancellation: echoCancellation);
+    // Keep explicit choices, including the old noise suppression switch. Use speech-aware
+    // volume unless the user already chose a setting for it. Ignore the old WebRTC gain switch.
+    final strength = prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0);
+    final engine = prefs.getInt('noiseEngine');
+    final own = defaults.copyWith(
+      noiseStrength: strength >= 0 && strength <= 3 ? strength : defaults.noiseStrength,
+      noiseEngine: canChooseNoiseEngine && engine != null && engine >= 0 && engine <= 2 ? engine : defaults.noiseEngine,
+      autoGain: prefs.getBool('autoGain.v2') ?? defaults.autoGain,
+      // The browser's input volume went from 0% to 200%; the boost goes from 100%.
+      inputVolume: (prefs.getDouble('micVolume') ?? 1).clamp(1.0, MicProcessing.maxInputVolume),
+      levelTarget: prefs.getDouble('micLevelTarget') ?? -20,
+      levelMax: prefs.getDouble('micLevelMax') ?? defaults.levelMax,
+      gate: prefs.getDouble('micGate') ?? -55,
+      eq: prefs.getBool('micEq') ?? true,
+      eqLow: prefs.getDouble('micEqLow') ?? MicProcessing.defaultEqLow,
+      eqMid: prefs.getDouble('micEqMid') ?? MicProcessing.defaultEqMid,
+      eqHigh: prefs.getDouble('micEqHigh') ?? MicProcessing.defaultEqHigh,
+      compressor: prefs.getBool('micCompressor') ?? false,
+      compThreshold: prefs.getDouble('micCompThreshold') ?? -24,
+      compRatio: prefs.getDouble('micCompRatio') ?? 3,
+    );
+    // Before there were strengths, everyone had their own settings: the standard ones are Middle, changed ones Custom.
+    return own.copyWith(
+      autoGainProfile: _effectProfile(prefs, 'micLevelProfile', (own.levelTarget, own.levelMax, own.gate),
+          MicProcessing.recommendedAutoGain),
+      eqProfile: _effectProfile(prefs, 'micEqProfile', (own.eqLow, own.eqMid, own.eqHigh),
+          MicProcessing.eqProfiles[EffectProfile.middle]),
+      compProfile: _effectProfile(prefs, 'micCompProfile', (own.compThreshold, own.compRatio),
+          MicProcessing.compProfiles[EffectProfile.middle]),
+    );
+  }
+
   static Future<AppState> load() async {
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
@@ -271,39 +305,10 @@ class AppState extends ChangeNotifier {
       state.serverLayout = ServerLayout.fromJson(jsonDecode(prefs.getString('serverFolders') ?? '[]'));
     } catch (_) {}
     state.voice.windowsEcho = prefs.getBool('windowsEcho') ?? true;
-    state.voice.processing = MicProcessing(
-      // Before there were strengths, noise suppression was only on or off.
-      // The phone and Windows apps' strength is fixed for now (noiseLocked), and the iPhone's noise removal.
-      noiseStrength: noiseLocked
-          ? lockedNoiseStrength
-          : prefs.getInt('noiseStrength') ?? ((prefs.getBool('noiseSuppression') ?? true) ? 2 : 0),
-      noiseEngine: noiseLocked && isIOS ? lockedIphoneNoiseEngine : _savedNoiseEngine(prefs),
-      // Off with headphones, on without (VoiceController.checkHeadphones); in the Windows app a setting.
+    state.voice.micSounds = MicSounds.values.asNameMap()[prefs.getString('micSounds')] ?? MicSounds.automatic;
+    state.voice.processing = savedMicProcessing(
+      prefs,
       echoCancellation: Desktop.available ? state.voice.windowsEcho : !state.voice.headphones,
-      // Automatic mic volume used to be on for everyone; now it starts off (it made microphones hiss).
-      autoGain: prefs.getBool('autoGain.v2') ?? false,
-      // The browser's input volume went from 0% to 200%; the boost goes from 100%.
-      inputVolume: (prefs.getDouble('micVolume') ?? 1).clamp(1.0, MicProcessing.maxInputVolume),
-      levelTarget: prefs.getDouble('micLevelTarget') ?? -20,
-      levelMax: prefs.getDouble('micLevelMax') ?? 12,
-      gate: prefs.getDouble('micGate') ?? -55,
-      eq: prefs.getBool('micEq') ?? true,
-      eqLow: prefs.getDouble('micEqLow') ?? MicProcessing.defaultEqLow,
-      eqMid: prefs.getDouble('micEqMid') ?? MicProcessing.defaultEqMid,
-      eqHigh: prefs.getDouble('micEqHigh') ?? MicProcessing.defaultEqHigh,
-      compressor: prefs.getBool('micCompressor') ?? false,
-      compThreshold: prefs.getDouble('micCompThreshold') ?? -24,
-      compRatio: prefs.getDouble('micCompRatio') ?? 3,
-    );
-    // Before there were strengths, everyone had their own settings: the standard ones are Middle, changed ones Custom.
-    final own = state.voice.processing;
-    state.voice.processing = own.copyWith(
-      autoGainProfile: _effectProfile(prefs, 'micLevelProfile', (own.levelTarget, own.levelMax, own.gate),
-          MicProcessing.autoGainProfiles[EffectProfile.middle]),
-      eqProfile: _effectProfile(prefs, 'micEqProfile', (own.eqLow, own.eqMid, own.eqHigh),
-          MicProcessing.eqProfiles[EffectProfile.middle]),
-      compProfile: _effectProfile(prefs, 'micCompProfile', (own.compThreshold, own.compRatio),
-          MicProcessing.compProfiles[EffectProfile.middle]),
     );
     state.downloadBarClosed = prefs.getBool('downloadBarClosed') ?? false;
     state.showMembers = prefs.getBool('showMembers') ?? true;
@@ -1390,17 +1395,56 @@ class AppState extends ChangeNotifier {
     if (_prefs.getString(key) != value) await _prefs.setString(key, value);
   }
 
+  Future<void> setMicSounds(MicSounds sounds) async {
+    voice.micSounds = sounds;
+    notifyListeners();
+    await _prefs.setString('micSounds', sounds.name);
+  }
+
+  // Restore the active profiles, leaving the sliders in Custom and the system devices alone.
+  MicProcessing get recommendedMic {
+    final own = voice.processing;
+    return MicProcessing.recommended(echoCancellation: Desktop.available || !voice.headphones).copyWith(
+      levelTarget: own.levelTarget,
+      levelMax: own.levelMax,
+      gate: own.gate,
+      eqLow: own.eqLow,
+      eqMid: own.eqMid,
+      eqHigh: own.eqHigh,
+      compThreshold: own.compThreshold,
+      compRatio: own.compRatio,
+    );
+  }
+
+  bool get usingRecommendedMic {
+    final own = voice.processing;
+    final recommended = recommendedMic;
+    return voice.micSounds == MicSounds.automatic &&
+        own.noiseStrength == recommended.noiseStrength &&
+        own.noiseEngine == recommended.noiseEngine &&
+        own.echoCancellation == recommended.echoCancellation &&
+        own.autoGainProfile == recommended.autoGainProfile &&
+        own.eqProfile == recommended.eqProfile &&
+        own.compProfile == recommended.compProfile &&
+        mapEquals(own.chain, recommended.chain);
+  }
+
+  Future<void> restoreMicSettings() async {
+    if (voice.micSounds != MicSounds.automatic) unawaited(setMicSounds(MicSounds.automatic));
+    if (Desktop.available) {
+      voice.windowsEcho = true;
+      unawaited(_prefs.setBool('windowsEcho', true));
+    }
+    await setMicProcessing(recommendedMic);
+  }
+
   Future<void> setMicProcessing(MicProcessing next) async {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
     final applying = voice.setProcessing(next);
     notifyListeners();
-    // Fixed in the phone and Windows apps for now: keep the person's own choice saved for when it's a setting again.
-    // Windows and Android still choose their noise removal.
-    if (!noiseLocked) {
-      await _keepInt('noiseStrength', next.noiseStrength);
-      await _keepBool('noiseSuppression', next.noiseSuppression);
-    }
-    if (!(noiseLocked && isIOS)) await _keepInt('noiseEngine', next.noiseEngine);
+    await _keepInt('noiseStrength', next.noiseStrength);
+    await _keepBool('noiseSuppression', next.noiseSuppression);
+    if (canChooseNoiseEngine) await _keepInt('noiseEngine', next.noiseEngine);
     await _keepBool('autoGain.v2', next.autoGain);
     await _keepDouble('micVolume', next.inputVolume);
     await _keepDouble('micLevelTarget', next.levelTarget);
@@ -2527,23 +2571,4 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
-}
-
-/// The noise removal saved on this device (MicProcessing.noiseEngine). In the Windows app the low-latency
-/// DeepFilterNet with RNNoise after it (2, "Test" before) is now the standard one, as on the iPhone: once, everyone
-/// who had the old standard (0: DeepFilterNet 3, saved along with any other microphone setting, so rarely a choice)
-/// moves to it. Whoever picked Speed keeps it, and "Lighter" in Settings brings DeepFilterNet 3 back. Android keeps
-/// DeepFilterNet 3 unless chosen otherwise: the low-latency model is three times the work, too much to give every
-/// phone unasked.
-int _savedNoiseEngine(SharedPreferences prefs) {
-  final saved = prefs.getInt('noiseEngine');
-  if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return (saved ?? 0).clamp(0, 2);
-  if (prefs.getBool('noiseEngine.lowLatencyStandard') != true) {
-    unawaited(prefs.setBool('noiseEngine.lowLatencyStandard', true));
-    if (saved == null || saved == 0) {
-      unawaited(prefs.setInt('noiseEngine', 2));
-      return 2;
-    }
-  }
-  return (saved ?? 2).clamp(0, 2);
 }

@@ -2,6 +2,7 @@
 // at 48 and 16 kHz, with DeepFilterNet set up as the apps do it (on its own thread, taken by the audio thread when it's
 // ready). On a recording of someone talking (raw 16-bit mono at 48 kHz, the first argument) with hiss added, or without
 // one on the test signal (signal.h, whose tones the noise removal doesn't take for a voice: only the hiss is checked).
+// Also checks the first two seconds with the built-in fallback and after reopening a mic mid-word.
 // Prints the level of the hiss in the pauses and of the talking, before and after. Exits 1 if anything comes out as
 // NaN or louder than it went in, or (with a recording) the talking loses more than 6 dB or the pauses don't get
 // 20 dB quieter. From app/native, after DeepFilterNet is built (native/dfn: cargo build --release, once build-ios.sh or
@@ -22,6 +23,30 @@
 
 static double Db(double energy) { return 10 * std::log10(energy / 32768 / 32768 + 1e-20); }
 
+static bool QuietStart(MicCleanup& mic, int rate, int strength, bool chime) {
+  const int block = rate / 100;
+  float x[480];
+  mic.Reset();
+  test_seed = 1;
+  for (int b = 0; b < 200; b++) {
+    for (int i = 0; i < block; i++) {
+      const float t = (b * block + i) / static_cast<float>(rate);
+      float sample = (0.12f * std::exp(-2 * t) + 0.005f) * test_noise();
+      if (chime && b < 50) sample += 0.25f * std::sin(2 * 3.14159265f * 880 * t);
+      x[i] = sample * 32768;
+    }
+    if (!mic.Process(x, block, chime && b < 65)) return false;
+    for (int i = 0; i < block; i++) {
+      if (x[i] != 0) {
+        std::fprintf(stderr, "%d Hz strength %d: %s escaped at %d ms\n", rate, strength,
+                     chime ? "join sound or hiss" : "hiss", b * 10);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 static std::vector<float> ReadRaw(const char* path) {
   std::vector<float> x;
   FILE* f = std::fopen(path, "rb");
@@ -33,11 +58,20 @@ static std::vector<float> ReadRaw(const char* path) {
 }
 
 int main(int argc, char** argv) {
-  const char* engines[3] = {"Standard", "Speed", "Test"};
+  const char* engines[3] = {"Lighter", "Speed", "Standard"};
   std::vector<float> talk48 = argc > 1 ? ReadRaw(argv[1]) : std::vector<float>();
   if (argc > 1 && talk48.empty()) return 2;
   const bool real = !talk48.empty();
   int bad = 0;
+  for (int rate : {8000, 12000, 16000, 24000, 32000, 44100, 48000}) {
+    for (int strength = 1; strength <= 3; strength++) {
+      MicCleanup mic;
+      mic.Set(strength, 1, "");
+      for (bool chime : {false, true}) {
+        if (!QuietStart(mic, rate, strength, chime)) bad = 1;
+      }
+    }
+  }
   for (int rate : {48000, 16000}) {
     const int step = 48000 / rate, block = rate / 100;
     // The talking alone (a recording, or the test signal's tones) and what goes in: with hiss (about -52 dB).
@@ -58,22 +92,26 @@ int main(int argc, char** argv) {
       }
     }
     const int len = static_cast<int>(in.size()) / block * block;
-    // Each 10 ms block: talking (the clean sound above -30 dB) or a pause (below -38 dB, and 350 ms from any talking,
-    // as the gate stays open that long), skipping the first second.
+    // Measure clear speech above -30 dB. A pause must be 350 ms from even a quiet syllable
+    // (-38 dB), otherwise the end of a word in the clean recording gets counted as hiss.
     std::vector<int> kind(len / block, 0);
     for (int b = 0; b < len / block; b++) {
       double e = 0;
       for (int i = b * block; i < (b + 1) * block; i++) e += static_cast<double>(clean[i]) * clean[i];
       const double db = Db(e / block);
-      kind[b] = db > -30 ? 1 : db < -38 ? 2 : 0;
+      kind[b] = db > -30 ? 1 : db < -38 ? 2 : 3;
     }
     for (int b = 0; b < len / block; b++) {
-      if (kind[b] != 1) continue;
+      if (kind[b] != 1 && kind[b] != 3) continue;
       for (int k = std::max(0, b - 35); k < std::min(len / block, b + 35); k++) {
         if (kind[k] == 2) kind[k] = 0;
       }
     }
     for (int b = 0; b < 100 && b < len / block; b++) kind[b] = 0;
+    if (std::count(kind.begin(), kind.end(), 1) == 0 || std::count(kind.begin(), kind.end(), 2) == 0) {
+      std::fprintf(stderr, "Need a recording with both speech and pauses after the first second.\n");
+      return 2;
+    }
     auto levels = [&](const std::vector<float>& x, int lag, double* talking, double* pauses) {
       double t = 0, p = 0;
       int tn = 0, pn = 0;
@@ -116,7 +154,7 @@ int main(int argc, char** argv) {
         }
 #endif
         bool nan = false;
-        for (float v : out) nan = nan || v != v;
+        for (float v : out) nan = nan || !std::isfinite(v);
         // Lined up with what went in (the clean-up holds the sound back).
         int lag = 0;
         double best = -1e300;
@@ -127,7 +165,16 @@ int main(int argc, char** argv) {
         }
         double talk, pause;
         levels(out, lag, &talk, &pause);
-        const bool ok = !nan && pause <= inPause + 0.5 && (!real || (talk > inTalk - 6 && pause < inPause - 20));
+        // Stop at a loud block, then reopen without unloading the model. The previous
+        // voice mustn't open the gate on the new mic's background noise.
+        const auto peak = std::max_element(in.begin(), in.begin() + len,
+            [](float a, float b) { return std::abs(a) < std::abs(b); });
+        const int end = (static_cast<int>(peak - in.begin()) / block + 1) * block;
+        const int start = std::max(0, end - rate);
+        std::vector<float> word(in.begin() + start, in.begin() + end);
+        for (int i = 0; i < end - start; i += block) cleanup.Process(word.data() + i, block);
+        const bool ok = QuietStart(cleanup, rate, strength, false) && !nan && pause <= inPause + 0.5 &&
+                        (!real || (talk > inTalk - 6 && pause < inPause - 20));
         if (!ok) bad = 1;
         std::printf("%5d Hz %-8s strength %d: talking %6.1f dB, pauses %6.1f dB, held back %4.1f ms  %s\n", rate,
                     engines[engine], strength, talk, pause, lag * 1000.0 / rate, ok ? "ok" : "FAIL");

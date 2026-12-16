@@ -22,6 +22,13 @@ class MicLevel {
     }
   };
 
+  // Called under the same processor lock as Listen when a device changes.
+  void Reset() {
+    previous_loud_ = false;
+    loud_ms_.store(0, std::memory_order_relaxed);
+    heard_ms_.store(0, std::memory_order_release);
+  }
+
   void Listen(const float* samples, size_t count, Clock::time_point now) {
 #ifdef DESTINOVA_DFN
     const bool loud = mic_loud_rs(samples, count) != 0;

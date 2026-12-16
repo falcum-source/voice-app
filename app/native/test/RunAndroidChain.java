@@ -11,10 +11,10 @@ public final class RunAndroidChain {
     MicChain.Settings s = new MicChain.Settings();
     float worst = 0;
     ByteBuffer direct = ByteBuffer.allocateDirect(962 * 4).order(ByteOrder.nativeOrder());
-    if (MicCleanupNative.processDirect(ByteBuffer.allocate(1920), 480, false) != -1 ||
-        MicCleanupNative.processDirect(direct.asReadOnlyBuffer(), 480, false) != -1 ||
-        MicCleanupNative.processDirect(direct.position(1), 480, false) != -1 ||
-        MicCleanupNative.processDirect(direct.position(4).limit(1920), 480, false) != -1) {
+    if (MicCleanupNative.processDirect(ByteBuffer.allocate(1920), 480, false, false) != -1 ||
+        MicCleanupNative.processDirect(direct.asReadOnlyBuffer(), 480, false, false) != -1 ||
+        MicCleanupNative.processDirect(direct.position(1), 480, false, false) != -1 ||
+        MicCleanupNative.processDirect(direct.position(4).limit(1920), 480, false, false) != -1) {
       throw new AssertionError("invalid direct input accepted");
     }
     for (int n : new int[]{480, 160, 441, 320, 960, 480}) {
@@ -46,7 +46,7 @@ public final class RunAndroidChain {
           direct.putInt(4 + n * 4, 321);
           direct.position(4).limit(4 + n * 4);
           direct.asFloatBuffer().put(block, 0, n);
-          flags = MicCleanupNative.processDirect(direct, n, b == 160);
+          flags = MicCleanupNative.processDirect(direct, n, b == 160, false);
           if ((flags >= 0) != nativeLoaded || direct.position() != 4 || direct.limit() != 4 + n * 4) {
             throw new AssertionError("direct buffer contract");
           }
@@ -54,53 +54,82 @@ public final class RunAndroidChain {
           direct.clear();
           if (direct.getInt(0) != 123 || direct.getInt(4 + n * 4) != 321) throw new AssertionError("overrun");
         }
-        if (flags < 0) flags = MicCleanupNative.process(block, n, b == 160);
+        if (flags < 0) flags = MicCleanupNative.process(block, n, b == 160, false);
         if (flags != (rust ? MicCleanupNative.CHAINED : 0)) throw new AssertionError("chain flags " + flags);
         if (rust) reference.process(expected, n);
         for (int i = 0; i < n; i++) worst = Math.max(worst, Math.abs(block[i] - expected[i]) / 32768);
       }
     }
     if (!(worst < 1e-3f)) throw new AssertionError("output difference " + worst);
+    s.level = true;
+    MicCleanupNative.setLevel(s);
     MicCleanupNative.setCleanup(3, 1, "");
     MicCleanupNative.startOver();
     float[] silence = new float[480];
-    int flags = MicCleanupNative.process(silence, 480, true);
+    int flags = MicCleanupNative.process(silence, 480, true, false);
     if (flags != (nativeLoaded ? MicCleanupNative.CLEANED : 0) + (rust ? MicCleanupNative.CHAINED : 0)) {
       throw new AssertionError("cleanup flags " + flags);
     }
     for (float sample : silence) if (sample != 0) throw new AssertionError("stale sound after reset");
     direct.clear();
     direct.asFloatBuffer().put(silence);
-    if (MicCleanupNative.processDirect(direct, 480, true) != (nativeLoaded ? flags : -1)) {
+    if (MicCleanupNative.processDirect(direct, 480, true, false) != (nativeLoaded ? flags : -1)) {
       throw new AssertionError("direct cleanup flags");
     }
-    if (MicCleanupNative.process(silence, 481, false) != 0) throw new AssertionError("short buffer");
+    if (MicCleanupNative.process(silence, 481, false, false) != 0) throw new AssertionError("short buffer");
     if (nativeLoaded) {
       MicCleanupNative.setCleanup(1, 1, "");
-      final float[][] expected = new float[120][];
-      boolean audible = false;
+      final float[][] expected = new float[160][];
+      boolean audible48 = false, audible16 = false;
       for (int pass = 0; pass < 2; ++pass) {
         MicCleanupNative.startOver();
         for (int b = 0; b < expected.length; ++b) {
-          final int n = b < 60 ? 480 : 160;
+          final int n = b < 80 ? 480 : 160;
           final float[] input = new float[n];
-          for (int i = 0; i < n; ++i) {
-            input[i] = (float) (8000 * Math.sin((b * n + i) * 0.12) + 6000 * Math.sin((b * n + i) * 0.19));
+          // A sustained two-tone signal is deliberately rejected by the
+          // speech gate. Give both paths the same changing vowel and pauses.
+          if (b % 80 >= 10 && b % 80 <= 65) {
+            for (int i = 0; i < n; ++i) {
+              double t = (b * n + i) / (n * 100.0);
+              double p = 2 * Math.PI * (141 * t + 1.12 * Math.sin(15 * t));
+              double vowel = Math.sin(p) + 0.4 * Math.sin(2 * p) + 0.7 * Math.sin(3 * p)
+                  + 0.51 * Math.sin(5 * p) + 0.11 * Math.sin(10 * p);
+              input[i] = (float) (4000 * (1 + 0.9 * Math.sin(27 * t)) * vowel);
+            }
           }
           if (pass == 0) {
-            if (MicCleanupNative.process(input, n, b == 0) != flags) throw new AssertionError("array flags");
+            if (MicCleanupNative.process(input, n, b == 0, false) != flags) throw new AssertionError("array flags");
             expected[b] = input;
-            for (float sample : input) if (Math.abs(sample) > 1) audible = true;
+            for (float sample : input) {
+              if (Math.abs(sample) > 1) {
+                if (n == 480) audible48 = true;
+                else audible16 = true;
+              }
+            }
           } else {
             direct.clear();
             direct.asFloatBuffer().put(input);
-            if (MicCleanupNative.processDirect(direct, n, b == 0) != flags) throw new AssertionError("direct flags");
+            if (MicCleanupNative.processDirect(direct, n, b == 0, false) != flags) throw new AssertionError("direct flags");
             direct.asFloatBuffer().get(input);
             if (!java.util.Arrays.equals(input, expected[b])) throw new AssertionError("cleanup mismatch " + b);
           }
         }
       }
-      if (!audible) throw new AssertionError("silent cleanup comparison");
+      if (!audible48 || !audible16) throw new AssertionError("silent cleanup comparison");
+      MicCleanupNative.startOver();
+      for (int b = 0; b < 80; ++b) {
+        final float[] input = new float[480];
+        for (int i = 0; i < input.length; ++i) input[i] = (float) (16000 * Math.sin((b * 480 + i) * 0.1));
+        if (b % 2 == 0) {
+          MicCleanupNative.process(input, 480, b == 0, true);
+        } else {
+          direct.clear();
+          direct.asFloatBuffer().put(input);
+          MicCleanupNative.processDirect(direct, 480, false, true);
+          direct.asFloatBuffer().get(input);
+        }
+        for (float sample : input) if (sample != 0) throw new AssertionError("join chime escaped");
+      }
     }
     System.out.println(args[0] + ": OK, peak difference relative to full scale " + worst);
   }

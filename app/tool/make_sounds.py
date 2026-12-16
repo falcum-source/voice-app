@@ -89,6 +89,19 @@ save(f'{out}/mute.wav', chime([E4, A3], 0.065, decay=0.12))
 save(f'{out}/unmute.wav', chime([A3, E4], 0.065, decay=0.12))
 save(f'{out}/deafen.wav', chime([A4, E4, A3], 0.07, decay=0.12))
 save(f'{out}/undeafen.wav', chime([A3, E4, A4], 0.07, decay=0.12))
+
+# On speakers the mic waits out its own opening sound. Keep the notes and the
+# smooth fade, but remove the room echo and the long ring (118–194 ms total).
+def short_chime(name, notes, ratio=1.0):
+    sound = chime(notes, 0.038, dur=0.08, decay=0.025, wet=0, bright=1, ratio=ratio)
+    save(f'{out}/short_{name}.wav', sound)
+
+short_chime('join', [C4, G4])
+short_chime('winter_join', [D4, A4, D5], ratio=3.5)
+short_chime('christmas_join', [C4, E4, G4, C5], ratio=2)
+short_chime('unmute', [A3, E4])
+short_chime('undeafen', [A3, E4, A4])
+
 save(f'{out}/message.wav', chime([G4, C5], 0.06, decay=0.12, bright=1.2))
 save(f'{out}/ping.wav', chime([E4, A4, E5], 0.075, decay=0.14, bright=1.5))
 

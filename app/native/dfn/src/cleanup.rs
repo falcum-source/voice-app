@@ -1,6 +1,6 @@
 //! One 10 ms microphone block at a time. The platform owns model loading
 //! and hands us a borrowed 48 kHz DeepFilterNet model for this block only.
-use crate::{declick::Declick, dfn_process_mic, dfn_set_quiet, Dfn};
+use crate::{declick::Declick, dfn_set_quiet, process_mic_scaled, Dfn};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -50,39 +50,45 @@ impl Band {
     fn new(rate: f64) -> Self {
         Self(
             Filter::new(true, 200.0, rate),
-            Filter::new(false, 4000.0, rate),
+            Filter::new(false, 4000f64.min(rate * 0.45), rate),
         )
     }
-    fn measure(&mut self, x: &[f32]) -> (f32, f64) {
+    fn energy(&mut self, x: &[f32]) -> (f64, f64) {
         let (mut voice, mut all) = (0.0, 0.0);
         for &y in x {
             let v = self.1.run(self.0.run(y)) as f64;
             voice += v * v;
             all += y as f64 * y as f64;
         }
-        (
-            ((voice / x.len() as f64) as f32).sqrt(),
-            if all > 0.0 { voice / all } else { 0.0 },
-        )
+        (voice, all)
     }
 }
+
+// Match the RNNoise-only fallback in mic_gate.h. Keep a single 10 ms
+// block so that confirming speech doesn't cut the start off the word.
+const START_BLOCKS: u32 = 200;
+const HOLD_BLOCKS: u32 = 30;
 
 #[derive(Default)]
 struct Gate {
     low: Filter,
     input: Band,
     output: Band,
+    energy: [f64; 5],
     quiet: u32,
+    frames: u32,
+    after_chime: u32,
     above: u32,
     hold: u32,
+    residual: u32,
     gain: f32,
     touch_gain: f32,
     attack: f32,
     release: f32,
     open_level: f32,
     close_level: f32,
-    write: usize,
     voice_left: u32,
+    starting: bool,
 }
 
 impl Gate {
@@ -94,6 +100,7 @@ impl Gate {
             attack: 1.0 - (-1.0 / (0.003 * rate)).exp(),
             release: 1.0 - (-1.0 / (0.06 * rate)).exp(),
             touch_gain: 1.0,
+            starting: true,
             ..Self::default()
         }
     }
@@ -101,44 +108,111 @@ impl Gate {
     fn set_levels(&mut self, ios: bool, strong: bool) {
         let (open, close) = match (ios, strong) {
             (true, true) => (-40.0, -50.0),
-            (true, false) | (false, true) => (-46.0, -54.0),
-            (false, false) => (-54.0, -62.0),
+            (false, true) => (-46.0, -54.0),
+            (_, false) => (-54.0, -62.0),
         };
         self.open_level = 32768.0 * 10f32.powf(open / 20.0);
         self.close_level = 32768.0 * 10f32.powf(close / 20.0);
     }
 
-    fn apply(&mut self, x: &mut [f32], ring: &mut [f32], vad: f32, strength: usize) {
-        let (level, share) = self.output.measure(x);
-        let voice = level > self.open_level
-            && share > 0.4f32 as f64
-            && vad >= [0.0, 0.0, 0.3, 0.5][strength];
-        self.above = if voice {
-            self.above.saturating_add(1)
+    fn in_word(&self) -> bool {
+        self.hold > HOLD_BLOCKS - 10
+    }
+
+    fn record(&mut self, energy: f64) {
+        self.energy.copy_within(0..4, 1);
+        self.energy[0] = energy;
+    }
+
+    fn detect(
+        &mut self,
+        x: &[f32],
+        input: f64,
+        delay: usize,
+        chance: f32,
+        strength: usize,
+        blocked: bool,
+    ) {
+        let original = self.energy[delay - 1];
+        self.record(input);
+        let (voice, all) = self.output.energy(x);
+        let starting = self.frames < 20;
+        self.frames = self.frames.saturating_add(1);
+        if blocked {
+            self.above = 0;
+            self.hold = 0;
+            self.after_chime = 20;
+            self.gain = 0.0;
+            return;
+        }
+
+        // A fan or a join sound can initially get a high speech score.
+        // Look for both a plausible spectrum and enough surviving energy.
+        let clear = all > original * 0.32
+            || (chance >= 0.98 && all > original * 0.04)
+            || (voice > all * 0.85 && all > original * 0.08);
+        let threshold = if self.after_chime > 0 {
+            0.9
         } else {
-            0
+            [0.0, 0.0, 0.3, 0.5][strength]
         };
-        // Three consecutive voice blocks open the gate. Hold for 300 ms.
-        if (self.hold == 0 && self.above >= 3) || (self.hold > 0 && level > self.close_level) {
-            self.hold = 30;
+        self.after_chime = self.after_chime.saturating_sub(1);
+        let share = if starting || strength >= 3 { 0.5 } else { 0.4 };
+        let speech = voice > (self.open_level as f64).powi(2) * x.len() as f64
+            && voice > all * share
+            && clear
+            && chance >= threshold
+            && (!starting || (original > 0.0 && chance >= 0.95));
+        self.above = if speech { (self.above + 1).min(2) } else { 0 };
+        let onset = (x.len() >= 160 && strength < 3)
+            || self.frames > 10
+            || voice > all * 0.8
+            || input > original * 4.0;
+        let confirmed = !starting || (chance >= 0.99 && onset);
+        if (self.above >= 2 && confirmed)
+            || (self.hold > 0
+                && voice > (self.close_level as f64).powi(2) * x.len() as f64
+                && chance > 0.1)
+        {
+            self.hold = HOLD_BLOCKS;
         } else {
             self.hold = self.hold.saturating_sub(1);
         }
-        let target = if self.hold > 0 { 1.0 } else { 0.0 };
-        // Read two blocks behind, so the start of the word gets through.
-        let n = x.len();
-        // Each slot holds the delayed block until its replacement arrives.
-        for (i, s) in x.iter_mut().enumerate() {
-            let delayed = std::mem::replace(&mut ring[self.write * n + i], *s);
-            self.gain += (target - self.gain)
-                * if target > self.gain {
-                    self.attack
-                } else {
-                    self.release
-                };
-            *s = delayed * self.gain;
+    }
+
+    fn fade(&mut self, x: &mut [f32]) {
+        let (target, step) = if self.hold > 0 {
+            (1.0, self.attack)
+        } else {
+            (0.0, self.release)
+        };
+        for s in x {
+            self.gain += (target - self.gain) * step;
+            *s *= self.gain;
         }
-        self.write ^= 1;
+        if self.gain < 1e-5 {
+            self.gain = 0.0;
+        }
+    }
+
+    // Apple's call mode has its own processing. Gate only at startup,
+    // with no lookahead, and blend back to normal over at most 40 ms.
+    fn call_start(&mut self, x: &mut [f32], residual: bool) {
+        self.residual = if residual {
+            5
+        } else {
+            self.residual.saturating_sub(1)
+        };
+        if self.frames <= START_BLOCKS || (self.residual > 0 && self.gain == 0.0) {
+            self.fade(x);
+            return;
+        }
+        let step = 0.25 / x.len() as f32;
+        for s in x {
+            self.gain = (self.gain + step).min(1.0);
+            *s *= self.gain;
+        }
+        self.starting = self.gain < 0.9999;
     }
 
     fn touch(&mut self, x: &mut [f32], touch: bool) {
@@ -162,15 +236,115 @@ impl Gate {
     }
 }
 
+// Windowed-sinc conversion for the 10 ms microphone pipeline. Match
+// mic_resample.h on 32-bit Android, including history across frames.
+// Only a device rate change needs to build the coefficients.
+const TAPS: usize = 32;
+const PHASES: usize = 32;
+
+struct Converter {
+    taps: [[f32; TAPS]; PHASES + 1],
+    history: [f32; TAPS],
+    cycle: usize,
+}
+
+impl Converter {
+    fn new() -> Self {
+        Self {
+            taps: [[0.0; TAPS]; PHASES + 1],
+            history: [0.0; TAPS],
+            cycle: 0,
+        }
+    }
+
+    fn set_rate(&mut self, from: usize, to: usize) {
+        use std::f64::consts::PI;
+        self.history.fill(0.0);
+        let cutoff = if to < from {
+            0.94 * to as f64 / from as f64
+        } else {
+            1.0
+        };
+        let (mut gcd, mut divisor) = (from, to);
+        while divisor > 0 {
+            (gcd, divisor) = (divisor, gcd % divisor);
+        }
+        let cycle = to / gcd;
+        self.cycle = if cycle <= PHASES { cycle } else { 0 };
+        let count = if self.cycle == 0 { PHASES + 1 } else { cycle };
+        for (p, taps) in self.taps[..count].iter_mut().enumerate() {
+            let offset = if self.cycle == 0 {
+                p as f64 / PHASES as f64
+            } else {
+                (p * from % to) as f64 / to as f64
+            };
+            let mut sum = 0.0;
+            for (k, tap) in taps.iter_mut().enumerate() {
+                let x = k as f64 - (TAPS / 2 - 1) as f64 - offset;
+                let angle = PI * cutoff * x;
+                let sinc = if x == 0.0 { 1.0 } else { angle.sin() / angle };
+                let window = 0.5 + 0.5 * (PI * x / (TAPS / 2) as f64).cos();
+                *tap = (sinc * window) as f32;
+                sum += *tap as f64;
+            }
+            for tap in taps {
+                *tap /= sum as f32;
+            }
+        }
+    }
+
+    fn convert(&mut self, input: &[f32], output: &mut [f32]) {
+        let from = input.len();
+        let to = output.len();
+        let mut edge = [0.0; TAPS * 2];
+        let count = TAPS.min(from);
+        edge[..TAPS].copy_from_slice(&self.history);
+        edge[TAPS..TAPS + count].copy_from_slice(&input[..count]);
+        for (i, out) in output.iter_mut().enumerate() {
+            let pos = i * from;
+            let end = pos / to;
+            let samples = if end < TAPS {
+                &edge[end + 1..]
+            } else {
+                &input[end + 1 - TAPS..]
+            };
+            let samples = &samples[..TAPS];
+            let dot = |taps: &[f32; TAPS]| -> f32 {
+                taps.iter()
+                    .zip(samples)
+                    .fold(0.0, |sum, (&t, &s)| sum + t * s)
+            };
+            *out = if self.cycle != 0 {
+                dot(&self.taps[i % self.cycle])
+            } else {
+                let phase = (pos % to) * PHASES;
+                let p = phase / to;
+                let t = (phase % to) as f32 / to as f32;
+                let a = dot(&self.taps[p]);
+                a + t * (dot(&self.taps[p + 1]) - a)
+            };
+        }
+        self.history.copy_from_slice(if from < TAPS {
+            &edge[from..from + TAPS]
+        } else {
+            &input[from - TAPS..]
+        });
+    }
+}
+
 pub struct Cleanup {
     ios: bool,
     block: usize,
     strength: usize,
     gate: Gate,
-    ring: [f32; 2 * MAX],
+    previous: [f32; MAX],
+    pending: [f32; MAX],
     declick: Declick,
     noise: *mut c_void,
-    last: f32,
+    up: Converter,
+    down: Converter,
+    current_model: usize,
+    relearning: bool,
 }
 
 impl Drop for Cleanup {
@@ -181,18 +355,35 @@ impl Drop for Cleanup {
     }
 }
 
+fn energy(samples: &[f32]) -> f64 {
+    samples.iter().map(|&s| s as f64 * s as f64).sum()
+}
+
+struct Detection {
+    vad: f32,
+    filtered: bool,
+    clean_energy: f64,
+}
+
 impl Cleanup {
     fn configure(&mut self, n: usize, strength: usize, reset: bool, changed: bool) {
         let rate = n * 100;
         let restart = reset || self.block != n;
         if restart {
             self.gate = Gate::new(rate as f32);
-            self.ring.fill(0.0);
+            self.previous.fill(0.0);
+            self.pending.fill(0.0);
+            self.relearning = self.current_model != 0;
         }
         if restart || changed || self.strength != strength {
-            // iOS retains the declick delay across same-rate route resets.
-            if strength == 3 && (self.strength != 3 || self.block != n || (reset && !self.ios)) {
+            // Clear the declicker and filter histories even for a same-rate
+            // device switch. Do not replay samples from another microphone.
+            if strength == 3 && (self.strength != 3 || restart) {
                 self.declick = Declick::new(rate);
+            }
+            if n != FRAME {
+                self.up.set_rate(n, FRAME);
+                self.down.set_rate(FRAME, n);
             }
             self.gate.set_levels(self.ios, strength == 3);
             unsafe {
@@ -203,58 +394,88 @@ impl Cleanup {
             }
             self.strength = strength;
         }
-        if self.block != n {
-            self.last = 0.0;
-            self.block = n;
-        }
+        self.block = n;
     }
 
-    fn denoise(&mut self, x: &mut [f32], model: *mut Dfn, then_clean: bool, quiet: bool) -> f32 {
-        // A 48 kHz block is already the model's frame. Only other rates
-        // need a separate buffer and interpolation across block boundaries.
+    fn denoise(
+        &mut self,
+        x: &mut [f32],
+        model: *mut Dfn,
+        low_latency: bool,
+        call: bool,
+        quiet: bool,
+    ) -> Detection {
+        // At the normal 48 kHz rate the model operates in place.
         if let Ok(frame) = <&mut [f32; FRAME]>::try_from(&mut *x) {
-            return self.denoise_frame(frame, model, then_clean, quiet);
+            return self.denoise_frame(frame, model, low_latency, call, quiet);
         }
         let mut frame = [0.0; FRAME];
-        crate::mic_resample::to_48(x, self.last, &mut frame);
-        self.last = x[x.len() - 1];
-        let vad = self.denoise_frame(&mut frame, model, then_clean, quiet);
-        crate::mic_resample::from_48(&frame, x);
-        vad
+        self.up.convert(x, &mut frame);
+        let detection = self.denoise_frame(&mut frame, model, low_latency, call, quiet);
+        self.down.convert(&frame, x);
+        detection
     }
 
-    fn denoise_frame(&mut self, frame: &mut [f32; FRAME], model: *mut Dfn, then_clean: bool, quiet: bool) -> f32 {
+    fn denoise_frame(
+        &mut self,
+        frame: &mut [f32; FRAME],
+        model: *mut Dfn,
+        low_latency: bool,
+        call: bool,
+        quiet: bool,
+    ) -> Detection {
         let mut filtered = false;
         if !model.is_null() {
-            // During quiet blocks keep the encoder current, but let RNNoise
-            // hear the original input so the gate reacts to the next word.
-            if !self.ios {
-                dfn_set_quiet(model, quiet as i32);
-            }
-            filtered = dfn_process_mic(model, frame.as_mut_ptr(), quiet as i32) != 0;
+            // A close microphone can saturate DeepFilterNet, especially at
+            // Bluetooth rates. Undo this scale before feeding RNNoise.
+            let scale = match (self.block <= 240, low_latency) {
+                (true, false) => 98304.0,
+                (true, true) => 131072.0,
+                (false, false) => 65536.0,
+                (false, true) => 32768.0,
+            };
+            dfn_set_quiet(model, quiet as i32);
+            filtered = process_mic_scaled(
+                model,
+                frame.as_mut_ptr(),
+                (quiet || self.relearning) as i32,
+                scale,
+            ) != 0;
         }
         let mut vad = 0.0;
+        let mut clean_energy = 0.0;
         if !self.noise.is_null() {
+            // On Apple call routes, never stack a third noise removal
+            // pass. Only the detector hears RNNoise's output.
             let mut listen;
-            let ptr = if filtered && !then_clean {
+            let source = if filtered && (!low_latency || call) {
                 listen = *frame;
-                listen.as_mut_ptr()
+                &mut listen
             } else {
-                frame.as_mut_ptr()
+                frame
             };
+            let ptr = source.as_mut_ptr();
             vad = unsafe { rnnoise_process_frame(self.noise, ptr, ptr) };
+            if call && filtered {
+                clean_energy = energy(source) * self.block as f64 / FRAME as f64;
+            }
         }
-        vad
+        Detection {
+            vad,
+            filtered,
+            clean_energy,
+        }
     }
 
     fn process(
         &mut self,
         x: &mut [f32],
         model: *mut Dfn,
-        then_clean: bool,
+        low_latency: bool,
         call: bool,
         touch: bool,
-    ) {
+        blocked: bool,
+    ) -> f32 {
         if !call {
             for s in &mut *x {
                 *s = self.gate.low.run(*s);
@@ -264,23 +485,88 @@ impl Cleanup {
             self.declick.process(x, self.gate.voice_left > 0, touch);
         }
         let g = &mut self.gate;
-        let quiet = !self.ios
+        let input = energy(x);
+        // Keep a reused model learning the new room in the background,
+        // waiting for a pause in speech before switching back to it.
+        if call || model as usize != self.current_model || (g.frames >= 40 && !g.in_word()) {
+            self.relearning = false;
+        }
+        self.current_model = model as usize;
+        let quiet = !call
             && !model.is_null()
             && g.hold == 0
-            && g.input.measure(x).0 < g.open_level * 0.5;
+            && g.gain == 0.0
+            && if self.ios {
+                input < 0.49 * (g.open_level as f64).powi(2) * x.len() as f64
+            } else {
+                g.input.energy(x).0 < 0.25 * (g.open_level as f64).powi(2) * x.len() as f64
+            };
         g.quiet = if quiet { g.quiet.saturating_add(1) } else { 0 };
         let listen_only = g.quiet > 10;
-        let vad = self.denoise(x, model, then_clean && !call, listen_only);
+        let Detection {
+            vad,
+            filtered,
+            clean_energy,
+        } = self.denoise(x, model, low_latency, call, listen_only);
         let g = &mut self.gate;
         g.voice_left = if vad > 0.5 {
             20
         } else {
             g.voice_left.saturating_sub(1)
         };
-        if !call {
-            g.apply(x, &mut self.ring, vad, self.strength);
-        } else if self.strength == 3 {
+        let gating = !call || g.starting;
+        // Match the clean frame with its own input. During an Apple call
+        // the copy heard by the detector trails the output by 20 ms.
+        let delay = if !filtered {
+            2
+        } else if call && low_latency {
+            1
+        } else {
+            3
+        };
+        let original = g.energy[delay - 1 + if call && filtered { 2 } else { 0 }];
+        let mostly_noise = call && filtered && (original <= 0.0 || clean_energy < original * 0.10);
+        let blocked = blocked || self.noise.is_null();
+        if gating {
+            let mut chance = vad;
+            let mut residual = false;
+            if call && g.hold == 0 {
+                residual = original > (g.open_level as f64).powi(2) * x.len() as f64
+                    && if filtered {
+                        mostly_noise
+                    } else {
+                        energy(x) < original * 0.04
+                    };
+                if low_latency && filtered && (original <= 0.0 || clean_energy < original * 0.25) {
+                    chance = 0.0;
+                }
+            }
+            g.detect(x, input, delay, chance, self.strength, blocked);
+            if call {
+                g.call_start(x, residual);
+            } else {
+                // Temporarily align RNNoise with the reused model's extra
+                // frame, so switching at a pause can't repeat a syllable.
+                if self.relearning {
+                    self.pending[..x.len()].swap_with_slice(x);
+                }
+                self.previous[..x.len()].swap_with_slice(x);
+                g.fade(x);
+            }
+        } else {
+            g.record(input);
+        }
+        if call && self.strength == 3 {
             g.touch(x, touch);
+        }
+        if blocked {
+            x.fill(0.0);
+            return 0.0;
+        }
+        if !mostly_noise && (!gating || g.hold > 0) {
+            vad
+        } else {
+            0.0
         }
     }
 }
@@ -292,11 +578,27 @@ pub extern "C" fn mic_cleanup_new(ios: i32) -> *mut Cleanup {
         block: 0,
         strength: 0,
         gate: Gate::default(),
-        ring: [0.0; 2 * MAX],
+        previous: [0.0; MAX],
+        pending: [0.0; MAX],
         declick: Declick::new(48000),
         noise: null_mut(),
-        last: 0.0,
+        up: Converter::new(),
+        down: Converter::new(),
+        current_model: 0,
+        relearning: false,
     }))
+}
+
+// Only the audio thread queries this before adopting a newly loaded model.
+#[no_mangle]
+pub unsafe extern "C" fn mic_cleanup_in_word(c: *const Cleanup) -> i32 {
+    c.as_ref().is_some_and(|c| {
+        if c.ios {
+            c.gate.voice_left > 10
+        } else {
+            c.gate.in_word()
+        }
+    }) as i32
 }
 
 // Safety: a live, exclusively borrowed cleanup and n writable samples.
@@ -310,22 +612,26 @@ pub unsafe extern "C" fn mic_cleanup_process(
     reset: i32,
     changed: i32,
     model: *mut Dfn,
-    then_clean: i32,
+    low_latency: i32,
     call: i32,
     touch: i32,
-) {
+    wait_for_chime: i32,
+) -> f32 {
     if samples.is_null() || !(1..=MAX as i32).contains(&n) || !(1..=3).contains(&strength) {
-        return;
+        return 0.0;
     }
     if let Some(c) = c.as_mut() {
         c.configure(n as usize, strength as usize, reset != 0, changed != 0);
         c.process(
             std::slice::from_raw_parts_mut(samples, n as usize),
             model,
-            then_clean != 0,
+            low_latency != 0,
             call != 0,
             touch != 0,
-        );
+            wait_for_chime != 0,
+        )
+    } else {
+        0.0
     }
 }
 

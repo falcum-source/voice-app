@@ -29,6 +29,11 @@ int main() {
   level.Listen(quiet, 1, start + 40ms);
   assert(level.Read(start + 340ms).ForDart() == 310);
   assert(level.Read(start + 341ms).ForDart() == -2);
+  level.Listen(loud, 1, start + 350ms);
+  level.Reset();
+  assert(level.Read(start + 350ms).ForDart() == -2);
+  level.Listen(loud, 1, start + 360ms);
+  assert(level.Read(start + 360ms).ForDart() == -1);
 
   std::mt19937 random(31);
   float x[960];

@@ -76,7 +76,7 @@ typedef struct {
   /* limiter */
   float la[MIC_CHAIN_MAX_LOOKAHEAD];
   int la_len, la_pos;
-  float lim_gain;
+  float lim_gain, peak;
   /* time constants (per-sample smoothing factors) */
   float k_exp_env, k_exp_open, k_exp_close, k_lev_env, k_comp_att, k_comp_rel, k_lim_att, k_lim_rel;
   float exp_hold_samples, lev_up_db, lev_down_db;
@@ -246,12 +246,18 @@ static inline void mic_chain_process(MicChain *c, float *samples, int n) {
     const float out = c->la[c->la_pos];
     c->la[c->la_pos] = x;
     c->la_pos = (c->la_pos + 1) % c->la_len;
-    float peak = 0;
-    for (int j = 0; j < c->la_len; j++) {
-      const float a = fabsf(c->la[j]);
-      if (a > peak) peak = a;
+    /* Only rescan when the limiting peak leaves the window. Below the ceiling the target is always unity. */
+    const float a = fabsf(x);
+    if (a >= c->peak) {
+      c->peak = a;
+    } else if (c->peak > ceiling && fabsf(out) >= c->peak) {
+      c->peak = 0;
+      for (int j = 0; j < c->la_len; j++) {
+        const float v = fabsf(c->la[j]);
+        if (v > c->peak) c->peak = v;
+      }
     }
-    const float want = peak > ceiling ? ceiling / peak : 1;
+    const float want = c->peak > ceiling ? ceiling / c->peak : 1;
     c->lim_gain += (want < c->lim_gain ? c->k_lim_att : c->k_lim_rel) * (want - c->lim_gain);
     float y = out * c->lim_gain;
     y = mic_clamp(y, -ceiling, ceiling);

@@ -45,6 +45,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_re
   Cleanup().Reset();
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_level(
+    JNIEnv*, jclass, jboolean on, jfloat target, jfloat max_db, jfloat floor_db, jfloat boost) {
+  Cleanup().SetLevel({on == JNI_TRUE, target, max_db, floor_db, boost});
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_configure(
     JNIEnv*, jclass, jfloat boost, jboolean eq, jfloat low, jfloat mid, jfloat high, jboolean level,
     jfloat target, jfloat max_gain, jfloat gate, jboolean comp, jfloat threshold, jfloat ratio) {
@@ -56,13 +61,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_co
 
 // The same stages and flags for WebRTC's direct memory and the array fallback.
 // The caller serializes all access to the chain and lends the block for this call only.
-static jint Process(float* x, jint n, jboolean restart, bool clean) {
+static jint Process(float* x, jint n, jboolean restart, bool clean, jboolean wait) {
 #ifdef DESTINOVA_RUST_CHAIN
   auto* chain = Chain();
   const float rate = n * 100.0f;
   if (restart || mic_chain_rs_rate(chain) != rate) mic_chain_rs_reset(chain, rate, nullptr);
 #endif
-  int flags = clean && Cleanup().Process(x, n) ? 1 : 0;
+  int flags = clean && Cleanup().Process(x, n, wait == JNI_TRUE) ? 1 : 0;
 #ifdef DESTINOVA_RUST_CHAIN
   mic_chain_rs_process(chain, x, n);
   flags |= 2;
@@ -71,16 +76,16 @@ static jint Process(float* x, jint n, jboolean restart, bool clean) {
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBuffer(
-    JNIEnv* env, jclass, jobject buffer, jint offset, jint n, jboolean restart) {
+    JNIEnv* env, jclass, jobject buffer, jint offset, jint n, jboolean restart, jboolean wait) {
   if (!buffer || offset < 0 || n <= 0 || n > MicCleanup::kMaxBlock ||
       env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(offset) + n * 4) return -1;
   auto* bytes = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
   if (!bytes || reinterpret_cast<uintptr_t>(bytes + offset) % alignof(float)) return -1;
-  return Process(reinterpret_cast<float*>(bytes + offset), n, restart, Cleanup().on());
+  return Process(reinterpret_cast<float*>(bytes + offset), n, restart, Cleanup().on(), wait);
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_processBlock(
-    JNIEnv* env, jclass, jfloatArray block, jint n, jboolean restart) {
+    JNIEnv* env, jclass, jfloatArray block, jint n, jboolean restart, jboolean wait) {
   if (!block || n <= 0 || n > MicCleanup::kMaxBlock || env->GetArrayLength(block) < n) return 0;
   const bool clean = Cleanup().on();
 #ifndef DESTINOVA_RUST_CHAIN
@@ -91,7 +96,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_destinovacall_app_MicCleanupNative_pr
   float x[MicCleanup::kMaxBlock];
   env->GetFloatArrayRegion(block, 0, n, x);
   if (env->ExceptionCheck()) return 0;
-  const int flags = Process(x, n, restart, clean);
+  const int flags = Process(x, n, restart, clean, wait);
   if (flags) env->SetFloatArrayRegion(block, 0, n, x);
   return flags;
 }

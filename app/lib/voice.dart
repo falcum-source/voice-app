@@ -39,6 +39,7 @@ import 'desktop.dart';
 import 'device_heat.dart';
 import 'headphones.dart';
 import 'mic_chain.dart';
+import 'mic_publication.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
 import 'screen_adaptation.dart';
@@ -295,6 +296,14 @@ class MicProcessing {
     this.compProfile = EffectProfile.middle,
   });
 
+  /// New installations and the restore button use the same device-specific defaults.
+  factory MicProcessing.recommended({bool echoCancellation = true}) => MicProcessing(
+    noiseEngine: recommendedNoiseEngine,
+    autoGain: appMicrophone,
+    levelMax: recommendedAutoGain.$2,
+    echoCancellation: echoCancellation,
+  );
+
   /// Which strength each effect uses. Middle is the standard settings; the fields above ([levelTarget], [eqLow],
   /// [compRatio], ...) are the person's own (Custom) ones, kept while another strength is picked.
   final EffectProfile autoGainProfile;
@@ -308,6 +317,12 @@ class MicProcessing {
     EffectProfile.middle: (-20.0, 12.0, -55.0),
     EffectProfile.hard: (-16.0, 18.0, -48.0),
   };
+
+  // Soft iPhone and iPad mics can need a little more lift. This raises only
+  // the ceiling for detected speech, leaving the target and manual boost alone.
+  static (double, double, double) get recommendedAutoGain =>
+      isIOS ? (-20.0, 15.0, -55.0) : autoGainProfiles[EffectProfile.middle]!;
+
   static const eqProfiles = {
     EffectProfile.soft: (-1.0, 1.0, 0.5),
     EffectProfile.middle: (defaultEqLow, defaultEqMid, defaultEqHigh),
@@ -320,7 +335,9 @@ class MicProcessing {
   };
 
   /// The settings each effect actually uses: its strength's, or the person's own for Custom.
-  (double, double, double) get autoGainValues => autoGainProfiles[autoGainProfile] ?? (levelTarget, levelMax, gate);
+  (double, double, double) get autoGainValues => autoGainProfile == EffectProfile.middle
+      ? recommendedAutoGain
+      : autoGainProfiles[autoGainProfile] ?? (levelTarget, levelMax, gate);
   (double, double, double) get eqValues => eqProfiles[eqProfile] ?? (eqLow, eqMid, eqHigh);
   (double, double) get compValues => compProfiles[compProfile] ?? (compThreshold, compRatio);
 
@@ -337,8 +354,8 @@ class MicProcessing {
   final bool echoCancellation;
 
   /// Automatic volume: brings your voice to the same loudness ([levelTarget] dB, turning you up by at most [levelMax]
-  /// dB), and turns sound below [gate] dB down further, so the room stays quiet between words. Off by default. (It
-  /// used to be the voice engine's own automatic gain, which made microphones hiss; that's always off now.)
+  /// dB). On the apps only detected speech above [gate] can raise the level. This needs noise suppression.
+  /// The voice engine's separate automatic gain stays off because it also raised the room noise.
   final bool autoGain;
   final double levelTarget;
   final double levelMax;
@@ -415,7 +432,7 @@ class MicProcessing {
       'eqLow': low,
       'eqMid': mid,
       'eqHigh': high,
-      'level': autoGain,
+      'level': autoGain && (!appMicrophone || noiseSuppression),
       'levelTarget': target,
       'levelMax': most,
       'gate': quietBelow,
@@ -691,6 +708,10 @@ class VoiceController extends ChangeNotifier {
   /// can't hear the call, and the canceller only spoils your voice), on otherwise; the Windows app has [windowsEcho].
   bool headphones = false;
 
+  /// This device's own join, unmute and undeafen cues. Other people's sounds
+  /// and the previews in Appearance always use the selected theme in full.
+  MicSounds micSounds = MicSounds.automatic;
+
   /// The Windows app: whether echo cancellation is on (a setting, on to start with). Without it, a friend's voice
   /// coming out of your speakers, or loud headphones, gets back into your mic and they hear themselves late.
   bool windowsEcho = true;
@@ -783,7 +804,7 @@ class VoiceController extends ChangeNotifier {
     });
   }
 
-  MicProcessing processing = const MicProcessing();
+  MicProcessing processing = MicProcessing.recommended();
 
   // ---- Push to talk. Kept on this device only (another device has other keys), not synced with the account. ----
 
@@ -1096,7 +1117,7 @@ class VoiceController extends ChangeNotifier {
     try {
       if (serverMuted) {
         // LiveKit has taken the microphone off already; stop recording too. Nothing may be published meanwhile.
-        if (local.isMicrophoneEnabled()) await local.setMicrophoneEnabled(false);
+        await closeMicrophone(local, stopped: _micStopped);
         _micStopped = true;
         return;
       }
@@ -1116,12 +1137,21 @@ class VoiceController extends ChangeNotifier {
         if (_room != room || !micOn || deafened || serverMuted || want != sending) return;
       }
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      // An ordinary unmute reopens capture. Some audio drivers keep the same
+      // processor, including its old open gate. Push-to-talk keeps capture live.
+      final reopening = _micStopped && publication?.muted == true && (want || _screenSoundOn);
+      // When sharing the phone's sound the track can already be live at unmute.
+      final liveCue = _screenSoundOn && want && publication != null && _micStartup.waitingForSound;
+      if (!kIsWeb && processing.noiseSuppression && (reopening || liveCue)) {
+        await _micStartup.settle();
+        if (_room != room || serverMuted || want != sending) return;
+      }
       unawaited(setVoiceGoesOut(!_screenSoundOn || want));
       if (_screenSoundOn) {
         // A phone sharing its screen's sound: it goes out in the microphone's stream, so the microphone stays on and
         // only your voice is silenced (above) while you're muted, deafened or not holding the talk key.
         if (publication == null) {
-          await _publishMic(room, local, live: true);
+          await _publishMic(room, local);
         } else if (publication.muted) {
           await publication.unmute(stopOnMute: _micStopped);
         }
@@ -1132,23 +1162,28 @@ class VoiceController extends ChangeNotifier {
         // In push to talk the microphone stays open between presses and is only silenced, so your first word isn't
         // lost while it reopens. Joining publishes it silenced, ready for the key.
         if (publication == null) {
-          await _publishMic(room, local, live: want);
+          await _publishMic(room, local);
         } else if (want) {
           await publication.unmute(stopOnMute: _micStopped);
         } else {
           await publication.mute(stopOnMute: false);
+          // A mic closed by a previous regular mute still needs a restart on the next press.
+          return;
         }
         _micStopped = false;
         return;
       }
       if (publication == null && want) {
-        await _publishMic(room, local, live: true);
+        await _publishMic(room, local);
         _micStopped = false;
         return;
       }
-      if (local.isMicrophoneEnabled() != want) {
-        await local.setMicrophoneEnabled(want);
-        _micStopped = !want;
+      if (!want) {
+        await closeMicrophone(local, stopped: _micStopped);
+        _micStopped = true;
+      } else if (!local.isMicrophoneEnabled()) {
+        await local.setMicrophoneEnabled(true);
+        _micStopped = false;
       }
     } catch (e) {
       debugPrint('Microphone: $e');
@@ -1164,51 +1199,56 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  // How long a newly opened microphone sends silence. Joining plays your join chime out loud, and the microphone's
-  // noise suppression (and echo cancelling) needs a moment to learn your room; until then the chime and a burst of
+  // How long a newly opened microphone without its own startup gate sends silence. Joining plays a chime, and
+  // noise suppression and echo cancelling need a moment to learn your room. Until then the chime and a burst of
   // hiss went out. Worse, the voice service's silence saving (DTX) then had the others' apps keep playing that hiss
   // as "comfort noise" until you next spoke, for seconds. The microphone records (and learns) meanwhile.
-  static const _micSettle = Duration(seconds: 2);
+  static const _micSettle = MicStartup.settling;
+  final _micStartup = MicStartup();
 
-  /// Opens and publishes the microphone, silent for [_micSettle]; [live] false publishes it muted (push to talk).
-  Future<void> _publishMic(Room room, LocalParticipant local, {required bool live}) async {
+  void _openingSound(MicCue cue) {
+    final mode = appMicrophone ? micSounds : MicSounds.full;
+    final chime = Sounds.instance.opening(cue, mode, headphones: headphones);
+    if (cue == MicCue.join) _filter?.joining(chime);
+    _micStartup.opening(chime, headphones: headphones);
+  }
+
+  /// Opens and publishes the microphone, already silent if waiting for the push-to-talk key.
+  Future<void> _publishMic(Room room, LocalParticipant local) async {
+    MicTarget target() {
+      if (_room != room || serverMuted) return MicTarget.closed;
+      if (sending || _screenSoundOn) return MicTarget.live;
+      if (pushToTalk && micOn && !deafened) return MicTarget.standby;
+      return MicTarget.closed;
+    }
+
+    if (target() == MicTarget.closed) return;
     final filter = _filters[room];
     filter?.set(strength: processing.noiseStrength, chain: processing.chain);
+    // Arm the guard before getUserMedia opens capture. The processor can be
+    // replaced while permission is pending, so confirm again after startup.
+    final armed = await _micStartup.settle();
+    if (target() == MicTarget.closed) return;
     final track = await LocalAudioTrack.create(processing.captureOptions(deviceId: _micId, filter: filter));
-    if (_room != room) {
-      await track.stop();
-      return;
-    }
-    final LocalTrackPublication<LocalAudioTrack> published;
-    // In the Windows and Android apps the sound chain holds it back and the track stays on: a track turned off stops
-    // the voice engine learning, so the hiss came when it was turned back on (see [settleMic]).
-    final settled = await settleMic();
-    final switchAtStart = _micSwitches;
     try {
-      // Started here (publishing would start it) so it can be silenced before its first sound goes out.
+      if (target() == MicTarget.closed) {
+        await track.stop();
+        await track.dispose();
+        return;
+      }
       await track.start();
-      if (settled) await settleMic(); // again, as the microphone has just opened
-      if (!settled) await track.disable();
-      if (_room != room) {
-        await track.stop();
-        return;
-      }
-      published = await local.publishAudioTrack(track);
-      if (_room != room) {
-        await track.stop();
-        return;
-      }
+      final nativeGate = armed && target() != MicTarget.closed && await _micStartup.settle();
+      await publishMicrophone(
+        local: local,
+        track: track,
+        target: target,
+        guarded: nativeGate || (filter?.guardsStart ?? false),
+        unsilence: () => _unsilenceMic(room, track),
+      );
     } catch (_) {
       await track.stop();
       rethrow;
     }
-    if (!live) await published.mute(stopOnMute: false);
-    if (settled) return;
-    Timer(_micSettle, () {
-      // Muted meanwhile: unmuting turns it on then. (A push to talk press before this already turned it on.)
-      if (_room != room || switchAtStart != _micSwitches || published.muted || !(sending || _screenSoundOn)) return;
-      unawaited(track.enable().catchError((Object _) {}));
-    });
   }
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
@@ -1275,8 +1315,7 @@ class VoiceController extends ChangeNotifier {
     // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
     // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
     final mic = (input || !kIsWeb) && room != null ? _localMic(room.localParticipant) : null;
-    // In the Windows and Android apps the sound chain holds it back with the microphone left on (see [settleMic]).
-    final settled = mic != null && await settleMic();
+    final settled = mic != null && await _micStartup.settle();
     if (mic != null && !settled) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
@@ -1300,10 +1339,19 @@ class VoiceController extends ChangeNotifier {
       await mic?.stop();
       return;
     }
-    if (settled) {
-      unawaited(settleMic()); // from when the new device is open
-    } else if (mic != null) {
-      _unsilenceMic(room!, mic);
+    if (_room != room) return;
+    // The device switch may have replaced the native processor. Confirm it is still guarding the mic.
+    final guarded = settled && await _micStartup.settle();
+    if (_room != room) return;
+    if (mic != null && !guarded) {
+      if (_filters[room!]?.guardsStart == true && !mic.muted && sending) {
+        // A fresh worklet starts closed and can open on speech. A device
+        // selected twice may have kept the same (disabled) track.
+        _micSwitches++;
+        await mic.enable();
+      } else {
+        _unsilenceMic(room, mic);
+      }
     }
     unawaited(checkHeadphones()); // echo cancellation follows the new device
   }
@@ -1785,7 +1833,7 @@ class VoiceController extends ChangeNotifier {
       final old = local.getTrackPublicationBySource(TrackSource.microphone);
       if (old != null) await local.removePublishedTrack(old.sid);
       if (_room != room || !sending) return;
-      await _publishMic(room, local, live: true);
+      await _publishMic(room, local);
       _micStopped = false;
     } catch (e) {
       debugPrint('Microphone (opening again): $e');
@@ -3892,9 +3940,10 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
-    final session = api.token;
+    final session = (api.baseUrl, api.token, api.device);
+    bool changed() => session != (api.baseUrl, api.token, api.device);
     final pass = await _passes.warm(api, roomIds);
-    if (session != api.token || pass == null || connected || connecting) return;
+    if (changed() || pass == null || connected || connecting) return;
     if (_canReusePrepared) return;
     await audioEngineReady;
     // Only with the voice library already there: opening a server doesn't start it (voice_library.dart).
@@ -3903,7 +3952,7 @@ class VoiceController extends ChangeNotifier {
       if (inputId == null) _refreshWindowsMic().then((_) => null),
       _headphonesCheck ?? checkHeadphones(),
     ]);
-    if (session != api.token || connected || connecting || _canReusePrepared) return;
+    if (changed() || connected || connecting || _canReusePrepared) return;
     final room = _newRoom();
     _discardPrepared();
     _prepared = room;
@@ -3928,13 +3977,16 @@ class VoiceController extends ChangeNotifier {
     iceRestart: const Duration(seconds: 20),
   );
 
-  static final _connectOptions = ConnectOptions(timeouts: _timeouts());
+  static final _connectOptions = ConnectOptions(
+    rtcConfiguration: const RTCConfiguration(isDscpEnabled: true),
+    timeouts: _timeouts(),
+  );
 
   // Windows test builds can start gathering network candidates as soon
   // as LiveKit creates the peers, while it negotiates media. Keep all
   // server-provided relays, network-change handling and timeout values.
   static final _windowsConnectOptions = _connectOptions.copyWith(
-    rtcConfiguration: const RTCConfiguration(iceCandidatePoolSize: 1),
+    rtcConfiguration: const RTCConfiguration(iceCandidatePoolSize: 1, isDscpEnabled: true),
   );
 
   // Compare one ICE/DTLS transport with LiveKit's separate send and receive
@@ -3955,7 +4007,14 @@ class VoiceController extends ChangeNotifier {
     final roomOptions = RoomOptions(
       defaultAudioCaptureOptions: processing.captureOptions(deviceId: _micId, filter: filter),
       defaultAudioOutputOptions: AudioOutputOptions(deviceId: outputId),
-      defaultAudioPublishOptions: const AudioPublishOptions(dtx: true),
+      // Give conversation first claim on bandwidth while a screen or camera
+      // is live. Keep Opus redundancy, quiet-time savings and the SDK's 48 kbps
+      // ceiling. A shared screen's stereo audio has its own options.
+      defaultAudioPublishOptions: const AudioPublishOptions(
+        encoding: AudioEncoding(maxBitrate: 48000, bitratePriority: Priority.high, networkPriority: Priority.high),
+        dtx: true,
+        red: true,
+      ),
       // Shared screens: each viewer gets them at the size they're shown, and nothing while they aren't on screen
       // (another page open, the app in the background), which keeps the voice service's data use down.
       adaptiveStream: true,
@@ -4043,6 +4102,7 @@ class VoiceController extends ChangeNotifier {
     Room? made;
     var opened = false; // connecting has started: the voice server may know of you in the room from here on
     try {
+      prepareNoiseFilter();
       final cleared = startCleared.then((_) => timing.mark('previous session cleared'));
       if (overlap) cleared.ignore(); // A cancelled join may never reach the second wait.
       await Future.wait([
@@ -4301,7 +4361,7 @@ class VoiceController extends ChangeNotifier {
       if (!_micPermission) micOn = false;
       since = DateTime.now();
       _checkAlone();
-      Sounds.instance.joined();
+      _openingSound(MicCue.join);
       _live = _liveNow(room); // streams already on make no sound
       // You're in: show it now, and finish the rest without making you wait.
       connecting = false;
@@ -4315,9 +4375,10 @@ class VoiceController extends ChangeNotifier {
       if (denied) onMicError?.call('You joined muted. Allow microphone access in your phone’s settings to talk.');
       if (kIsWeb) {
         silenceVideoPlayers();
-        await room.startAudio();
+        // A remote audio element waiting for its first packet mustn't hold up our microphone.
+        unawaited(room.startAudio());
       }
-      // Left (or switched rooms) while starting the sound: the timers below would run on outside the call.
+      // Left (or switched rooms) while notifying listeners.
       if (_room != room) return;
       _applyListening();
       unawaited(_useChosenOutput());
@@ -4468,6 +4529,7 @@ class VoiceController extends ChangeNotifier {
     _lossTotals = null;
     _lossLevel = null;
     _mediaPing = null;
+    _micStartup.leave();
     _talking = {};
     _micStopped = false;
     serverMuted = false;
@@ -4565,10 +4627,18 @@ class VoiceController extends ChangeNotifier {
     _toggleDone = null;
     try {
       if (from != null && from.deafened != deafened) {
-        Sounds.instance.deafened(deafened);
+        if (deafened) {
+          Sounds.instance.deafened();
+        } else {
+          _openingSound(MicCue.undeafen);
+        }
         _applyListening();
       } else if (from != null && from.micOn != micOn) {
-        Sounds.instance.muted(!micOn);
+        if (micOn) {
+          _openingSound(MicCue.unmute);
+        } else {
+          Sounds.instance.muted();
+        }
       }
       await _applyMic();
     } finally {

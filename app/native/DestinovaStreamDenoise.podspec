@@ -11,6 +11,6 @@ Pod::Spec.new do |s|
   s.platform = :ios, '15.0'
   s.source_files = 'stream_denoise.h', 'stream_denoise.c', 'stream_rnnoise.c'
   s.public_header_files = 'stream_denoise.h'
-  s.preserve_paths = 'mic_denoise.h', 'rnnoise2_all.c', 'rnnoise/**/*', 'rnnoise2/**/*'
+  s.preserve_paths = 'mic_denoise.h', 'mic_resample.h', 'rnnoise2_all.c', 'rnnoise/**/*', 'rnnoise2/**/*'
   s.pod_target_xcconfig = { 'GCC_OPTIMIZATION_LEVEL' => '3', 'GCC_WARN_INHIBIT_ALL_WARNINGS' => 'YES' }
 end

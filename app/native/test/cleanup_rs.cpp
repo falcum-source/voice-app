@@ -21,8 +21,9 @@ int main() {
         float y = block % 80 < 40 ? 8000 * std::sin(1900 * t) : 0;
         a[i] = b[i] = block % 20 == 5 && i == 17 ? 31000 : y;
       }
-      assert(fallback.Process(a, n));
-      mic_cleanup_process(rust, b, n, strength, reset, 0, nullptr, 0, 0, 0);
+      const bool chime = block < 4;
+      assert(fallback.Process(a, n, chime));
+      mic_cleanup_process(rust, b, n, strength, reset, 0, nullptr, 0, 0, 0, chime);
       for (int i = 0; i < n; ++i) {
         if (a[i] != b[i]) {
           std::fprintf(stderr, "%d Hz block %d sample %d: %g != %g\n", n * 100, block, i, a[i], b[i]);
@@ -43,8 +44,8 @@ int main() {
   mic_denoise_set(&noise, 1);
   int voice = 0;
   float gain = 1;
-  for (int block = 0; block < 180; ++block) {
-    bool touch = block >= 20 && block < 90;
+  for (int block = 0; block < 410; ++block) {
+    bool touch = block >= 240 && block < 310;
     for (int i = 0; i < 480; ++i) {
       a[i] = b[i] = block % 25 == 0 && i == 40 ? 30000 : 100 * std::sin(i * 0.1);
     }
@@ -57,7 +58,13 @@ int main() {
       a[i] *= gain;
     }
     if (std::abs(gain - 1) < 0.001f) gain = 1;
-    mic_cleanup_process(rust, b, 480, 3, block == 0, 0, nullptr, 0, 1, touch);
+    mic_cleanup_process(rust, b, 480, 3, block == 0, 0, nullptr, 0, 1, touch, block < 25);
+    // During startup the detector keeps the quiet tone and clicks out.
+    // Once it hands off, check every sample against the touch attenuator.
+    if (block < 200) {
+      for (int i = 0; i < 480; ++i) assert(b[i] == 0);
+    }
+    if (block < 205) continue;
     for (int i = 0; i < 480; ++i) assert(a[i] == b[i]);
   }
   assert(clicks.clicks > 0);

@@ -23,7 +23,7 @@ final class MicCleanupNative {
   private MicCleanupNative() {}
 
   /**
-   * The strength (0 off, 1 light, 2 normal, 3 strong), the noise removal (0 Standard, 1 Speed, 2 Test) and the folder
+   * The strength (0 off, 1 light, 2 normal, 3 strong), the noise removal (0 Lighter, 1 Speed, 2 Standard) and the folder
    * with DeepFilterNet's models (lib/noise_models_io.dart fetches them there; empty while there's none yet).
    */
   static void setCleanup(int strength, int engine, String modelDir) {
@@ -38,19 +38,24 @@ final class MicCleanupNative {
   static final int CLEANED = 1;
   static final int CHAINED = 2;
 
+  /** Apply level control where we know the speech probability, before manual boost. */
+  static void setLevel(MicChain.Settings s) {
+    if (loaded) level(s.level, s.levelTarget, s.levelMax, s.gate, s.boost);
+  }
+
   static void setChain(MicChain.Settings s) {
     if (loaded) configure(s.boost, s.eq, s.eqLow, s.eqMid, s.eqHigh, s.level, s.levelTarget,
         s.levelMax, s.gate, s.comp, s.compThreshold, s.compRatio);
   }
 
   // -1 means no processing took place. Fall back to the array path.
-  static int processDirect(java.nio.ByteBuffer buffer, int n, boolean restart) {
+  static int processDirect(java.nio.ByteBuffer buffer, int n, boolean restart, boolean waitForChime) {
     if (!loaded || !buffer.isDirect() || buffer.isReadOnly() || n <= 0 || n > 960 || buffer.remaining() < n * 4) return -1;
-    return processBuffer(buffer, buffer.position(), n, restart);
+    return processBuffer(buffer, buffer.position(), n, restart, waitForChime);
   }
 
-  static int process(float[] block, int n, boolean restart) {
-    return loaded ? processBlock(block, n, restart) : 0;
+  static int process(float[] block, int n, boolean restart, boolean waitForChime) {
+    return loaded ? processBlock(block, n, restart, waitForChime) : 0;
   }
 
   static boolean mixStream(short[] stereo, float[] mono, byte[] output) {
@@ -69,6 +74,7 @@ final class MicCleanupNative {
       boolean level, float target, float maxGain, float gate, boolean comp, float threshold, float ratio);
   private static native void set(int strength, int engine, String modelDir);
   private static native void reset();
-  private static native int processBuffer(java.nio.ByteBuffer buffer, int offset, int n, boolean restart);
-  private static native int processBlock(float[] block, int n, boolean restart);
+  private static native void level(boolean on, float target, float maxDb, float floorDb, float boost);
+  private static native int processBuffer(java.nio.ByteBuffer buffer, int offset, int n, boolean restart, boolean waitForChime);
+  private static native int processBlock(float[] block, int n, boolean restart, boolean waitForChime);
 }

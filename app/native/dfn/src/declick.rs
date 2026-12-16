@@ -106,11 +106,21 @@ impl Declick {
             } else if self.watching > 12 {
                 // During speech keep the voice audible. Between words also
                 // suppress the low-frequency tail for up to 40 ms.
-                let gain = if voice {
+                let mut gain = if voice {
                     ((self.before.high * 4.0 / self.peak).sqrt() as f32).clamp(0.1, 1.0)
                 } else {
                     0.03
                 };
+                // Speech detection can lag the beginning of a word. Protect
+                // a vowel that becomes audible in the 5 ms after the tap.
+                let nearby = (1..=4).fold(e.full, |peak, k| {
+                    peak.max(self.past[self.ms.wrapping_sub(k) % HISTORY].full)
+                });
+                let voice = voice || nearby > 32768.0 * 32768.0 * 1e-4;
+                if voice {
+                    let floor = (0.5 * self.before.full.max(nearby) / self.peak).sqrt() as f32;
+                    gain = gain.max(floor).min(1.0);
+                }
                 let end = if voice { self.watching - 4 } else { 0 };
                 for k in end * self.step + 1..=(self.watching + 1) * self.step {
                     let t = &mut self.target[self.written.wrapping_sub(k) % RING];

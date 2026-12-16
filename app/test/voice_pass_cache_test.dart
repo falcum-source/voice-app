@@ -71,4 +71,31 @@ void main() {
     expect(await old, isNull);
     expect((await cache.take(api, 'room')).token, 'replacement');
   });
+
+  test('sign-out discards an unfinished warm-up even if the same account signs back in', () async {
+    final api = _Api();
+    final cache = VoicePassCache();
+    final old = cache.warm(api, ['room']);
+    cache.clear();
+    final fresh = cache.warm(api, ['room']);
+    api.requests.first.complete(VoicePass('url', 'old', 'room'));
+    expect(await old, isNull);
+    api.requests.last.complete(VoicePass('url', 'new', 'room', muted: true));
+    final ready = await fresh;
+    expect(ready?.muted, isTrue);
+    expect(await cache.take(api, 'room'), same(ready));
+    expect(api.requests, hasLength(2));
+  });
+
+  test('a failed warm-up never retries under the next account', () async {
+    final api = _Api();
+    final cache = VoicePassCache();
+    final warm = cache.warm(api, ['room']);
+    final join = cache.take(api, 'room');
+    api.token = 'new session';
+    api.requests.single.completeError(StateError('offline'));
+    await expectLater(join, throwsStateError);
+    expect(await warm, isNull);
+    expect(api.requests, hasLength(1));
+  });
 }

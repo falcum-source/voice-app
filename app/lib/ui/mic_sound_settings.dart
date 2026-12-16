@@ -1,7 +1,8 @@
-// Voice & audio settings for the microphone's sound chain (native/mic_chain.h): mic boost, automatic volume (an
-// expander and a leveller, with a limiter so you never clip), the three-band equaliser and the compressor.
+// Voice & audio settings for microphone effects and opening sounds.
 import 'package:material_ui/material_ui.dart';
 
+import '../audio_mode.dart';
+import '../sounds.dart';
 import '../state.dart';
 import '../voice.dart';
 import 'level_scale.dart';
@@ -55,6 +56,48 @@ class _SliderTile extends StatelessWidget {
   );
 }
 
+/// Keep the four choices on one row where they fit. Make room for whole
+/// words and larger accessibility text without shrinking the user's font.
+class MicChoice<T> extends StatelessWidget {
+  const MicChoice({super.key, required this.labels, required this.value, required this.onChanged});
+
+  final Map<T, String> labels;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final labelWidth = MediaQuery.textScalerOf(context).scale(13) * (labels.length == 4 ? 4 : 5);
+      if (box.maxWidth / labels.length < labelWidth + 4) {
+        return Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final entry in labels.entries)
+              ChoiceChip(
+                selected: entry.key == value,
+                label: Text(entry.value),
+                onSelected: (_) => onChanged(entry.key),
+              ),
+          ],
+        );
+      }
+      return SegmentedButton<T>(
+        showSelectedIcon: false,
+        expandedInsets: EdgeInsets.zero,
+        style: const ButtonStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 2)),
+          minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+        ),
+        segments: [for (final entry in labels.entries) ButtonSegment(value: entry.key, label: Text(entry.value))],
+        selected: {value},
+        onSelectionChanged: (picked) => onChanged(picked.first),
+      );
+    },
+  );
+}
+
 /// The Soft / Middle / Hard / Custom picker for one effect; the sliders show only for Custom.
 class _ProfilePicker extends StatelessWidget {
   const _ProfilePicker({required this.value, required this.hints, required this.onChanged});
@@ -66,16 +109,12 @@ class _ProfilePicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     leading: const SizedBox(width: 24),
-    title: SegmentedButton<EffectProfile>(
-      showSelectedIcon: false,
-      segments: [for (final p in EffectProfile.values) ButtonSegment(value: p, label: Text(p.label))],
-      selected: {value},
-      onSelectionChanged: (picked) => onChanged(picked.first),
+    title: MicChoice<EffectProfile>(
+      labels: {for (final p in EffectProfile.values) p: p.label},
+      value: value,
+      onChanged: onChanged,
     ),
-    subtitle: Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: Text(hints[value] ?? 'Your own settings, below.'),
-    ),
+    subtitle: Padding(padding: const EdgeInsets.only(top: 6), child: Text(hints[value] ?? 'Your own settings, below.')),
   );
 }
 
@@ -85,7 +124,7 @@ const _boostScale = LevelScale(min: 1, max: MicProcessing.maxInputVolume, highSt
 Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
   icon: Icons.mic_none_rounded,
   title: 'Microphone level',
-  text: 'Turns your microphone up if friends hear you too quietly. The limiter keeps loud sounds from distorting.',
+  text: 'Raises a quiet mic. Turn off automatic volume for a fixed boost. A limiter protects loud sounds.',
   value: _boostScale.position(p.inputVolume),
   min: 0,
   max: _boostScale.divisions.toDouble(),
@@ -95,61 +134,68 @@ Widget micBoostTile(AppState state, MicProcessing p) => _SliderTile(
 );
 
 /// Automatic volume, and while it's on, its three settings.
-List<Widget> autoVolumeTiles(AppState state, MicProcessing p) => [
-  AppSwitchTile(
-    value: p.autoGain,
-    onChanged: (on) => state.setMicProcessing(p.copyWith(autoGain: on)),
-    secondary: const Icon(Icons.tune),
-    title: const Text('Automatic volume'),
-    subtitle: const Text(
-      'Keeps your voice at the same loudness: turns you up when you’re quiet and down when you’re loud, and keeps the '
-      'room quiet between your words. A limiter always stops you clipping.',
+List<Widget> autoVolumeTiles(AppState state, MicProcessing p) {
+  final available = !appMicrophone || p.noiseSuppression;
+  return [
+    AppSwitchTile(
+      value: available && p.autoGain,
+      onChanged: available ? (on) => state.setMicProcessing(p.copyWith(autoGain: on)) : null,
+      secondary: const Icon(Icons.tune),
+      title: const Text('Automatic volume'),
+      subtitle: Text(
+        !available
+            ? 'Turn on noise suppression to let the app detect your voice and adjust its volume.'
+            : appMicrophone
+            ? 'Raises soft speech and softens loud peaks. Pauses won’t turn up background noise.'
+            : 'Keeps your voice at a steady volume and turns down the room between words.',
+      ),
     ),
-  ),
-  if (p.autoGain)
-    _ProfilePicker(
-      value: p.autoGainProfile,
-      hints: const {
-        EffectProfile.soft: 'Gentle: evens you out a little and only turns quiet rooms down slightly.',
-        EffectProfile.middle: 'The standard settings.',
-        EffectProfile.hard: 'Strong: keeps you loud and steady, and the room quiet between words.',
-      },
-      onChanged: (v) => state.setMicProcessing(p.copyWith(autoGainProfile: v)),
-    ),
-  if (p.autoGain && p.autoGainProfile == EffectProfile.custom) ...[
-    _SliderTile(
-      title: 'Loudness',
-      text: 'How loud your voice is kept.',
-      value: p.levelTarget,
-      min: -30,
-      max: -12,
-      divisions: 18,
-      label: _db(p.levelTarget),
-      onChanged: (v) => state.setMicProcessing(p.copyWith(levelTarget: v)),
-    ),
-    _SliderTile(
-      title: 'Most it turns you up',
-      text: 'Lower it if your room’s noise comes up when you talk quietly.',
-      value: p.levelMax,
-      min: 0,
-      max: 24,
-      divisions: 24,
-      label: _db(p.levelMax),
-      onChanged: (v) => state.setMicProcessing(p.copyWith(levelMax: v)),
-    ),
-    _SliderTile(
-      title: 'Quiet below',
-      text: 'Sound quieter than this (room noise, hiss) is turned down further. Raise it if friends hear your room; '
-          'lower it if the ends of your words get cut.',
-      value: p.gate,
-      min: -75,
-      max: -35,
-      divisions: 40,
-      label: _db(p.gate),
-      onChanged: (v) => state.setMicProcessing(p.copyWith(gate: v)),
-    ),
-  ],
-];
+    if (available && p.autoGain)
+      _ProfilePicker(
+        value: p.autoGainProfile,
+        hints: const {
+          EffectProfile.soft: 'Gentle adjustment for close microphones.',
+          EffectProfile.middle: 'Recommended for most voices and microphones.',
+          EffectProfile.hard: 'Extra help for very quiet voices or distant microphones.',
+        },
+        onChanged: (v) => state.setMicProcessing(p.copyWith(autoGainProfile: v)),
+      ),
+    if (available && p.autoGain && p.autoGainProfile == EffectProfile.custom) ...[
+      _SliderTile(
+        title: 'Loudness',
+        text: 'How loud your voice is kept.',
+        value: p.levelTarget,
+        min: -30,
+        max: -12,
+        divisions: 18,
+        label: _db(p.levelTarget),
+        onChanged: (v) => state.setMicProcessing(p.copyWith(levelTarget: v)),
+      ),
+      _SliderTile(
+        title: 'Most it turns you up',
+        text: 'Lower it if your room’s noise comes up when you talk quietly.',
+        value: p.levelMax,
+        min: 0,
+        max: 24,
+        divisions: 24,
+        label: _db(p.levelMax),
+        onChanged: (v) => state.setMicProcessing(p.copyWith(levelMax: v)),
+      ),
+      _SliderTile(
+        title: 'Quiet below',
+        text: appMicrophone
+            ? 'Sounds below this level won’t raise the volume. Lower it if soft words are missed.'
+            : 'Sound quieter than this is turned down further. Lower it if the ends of words get cut.',
+        value: p.gate,
+        min: -75,
+        max: -35,
+        divisions: 40,
+        label: _db(p.gate),
+        onChanged: (v) => state.setMicProcessing(p.copyWith(gate: v)),
+      ),
+    ],
+  ];
+}
 
 /// The three-band equaliser.
 Widget equaliserSection(AppState state, MicProcessing p) => SettingsSection('Equaliser', [
@@ -158,9 +204,10 @@ Widget equaliserSection(AppState state, MicProcessing p) => SettingsSection('Equ
     onChanged: (on) => state.setMicProcessing(p.copyWith(eq: on)),
     secondary: const Icon(Icons.equalizer),
     title: const Text('Equaliser'),
-    subtitle: const Text(
-      'Shapes how your voice sounds. Middle gives a little less boom and a little more clarity, which suits most '
-      'microphones.',
+    subtitle: Text(
+      isIOS
+          ? 'Shapes your voice in Game audio mode with headphones. In call mode Apple handles the sound.'
+          : 'Shapes how your voice sounds. Middle reduces boom and adds a little clarity.',
     ),
   ),
   if (p.eq)
@@ -234,8 +281,10 @@ Widget compressorSection(AppState state, MicProcessing p) => SettingsSection('Co
     onChanged: (on) => state.setMicProcessing(p.copyWith(compressor: on)),
     secondary: const Icon(Icons.compress),
     title: const Text('Compressor'),
-    subtitle: const Text(
-      'Evens out loud and quiet words, for a fuller, steadier voice, like on a stream. Off by default.',
+    subtitle: Text(
+      isIOS
+          ? 'Evens out loud and quiet words in Game audio mode with headphones. In call mode Apple handles the sound.'
+          : 'Evens out loud and quiet words for a fuller, steadier voice. Off by default.',
     ),
   ),
   if (p.compressor)
@@ -271,3 +320,43 @@ Widget compressorSection(AppState state, MicProcessing p) => SettingsSection('Co
     ),
   ],
 ]);
+
+Widget micSoundsTile(AppState state) {
+  final sounds = state.voice.micSounds;
+  return ListTile(
+    titleAlignment: ListTileTitleAlignment.top,
+    leading: const Icon(Icons.music_note_outlined),
+    title: const Text('Mic opening sounds'),
+    subtitle: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(switch (sounds) {
+          MicSounds.automatic =>
+            'Short sounds on speakers when you join, unmute or undeafen. Full sounds on headphones.',
+          MicSounds.full => 'Always play the full sound. On speakers your mic waits for it to finish.',
+          MicSounds.off => 'Start listening for speech without playing a sound when you join, unmute or undeafen.',
+        }),
+        const SizedBox(height: 10),
+        MicChoice<MicSounds>(
+          labels: const {MicSounds.automatic: 'Auto', MicSounds.full: 'Full', MicSounds.off: 'Off'},
+          value: sounds,
+          onChanged: state.setMicSounds,
+        ),
+      ],
+    ),
+  );
+}
+
+Widget recommendedMicTile(AppState state) {
+  final recommended = state.usingRecommendedMic;
+  return ListTile(
+    leading: Icon(recommended ? Icons.check_circle_outline : Icons.restore),
+    title: Text(recommended ? 'Recommended settings in use' : 'Restore recommended settings'),
+    subtitle: Text(
+      recommended
+          ? 'Normal noise suppression and automatic volume are on.'
+          : 'Resets mic effects, boost and opening sounds. Your devices and Custom sliders stay saved.',
+    ),
+    onTap: recommended ? null : state.restoreMicSettings,
+  );
+}

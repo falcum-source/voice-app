@@ -69,9 +69,19 @@ impl MicDeclick {
             } else if self.watching > 12 {
                 // Isolated burst. Preserve the voice level during speech.
                 let start = self.watching;
-                if voice {
-                    let g = ((self.before * 4.0 / self.peak).sqrt() as f32).clamp(0.1, 1.0);
-                    self.mark(start + 1, start - 4, g);
+                // Account for speech that began under the click, before
+                // the detector could signal it (as in mic_declick.h).
+                let nearby = (1..=4).fold(full, |peak, k| {
+                    peak.max(self.full[self.ms.wrapping_sub(k) as usize & (PAST - 1)])
+                });
+                if voice || nearby > 32768.0 * 32768.0 * 1e-4 {
+                    let g = if voice {
+                        ((self.before * 4.0 / self.peak).sqrt() as f32).max(0.1)
+                    } else {
+                        0.03
+                    };
+                    let floor = (0.5 * self.full_before.max(nearby) / self.peak).sqrt() as f32;
+                    self.mark(start + 1, start - 4, g.max(floor).min(1.0));
                 } else {
                     self.mark(start + 1, 0, 0.03);
                     if full > self.full_before * 2.0 {

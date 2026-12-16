@@ -8,6 +8,21 @@ import 'package:flutter/foundation.dart';
 
 import 'audio_mode.dart';
 
+enum MicCue { join, unmute, undeafen }
+
+enum MicSounds {
+  automatic,
+  full,
+  off;
+
+  String? asset(MicCue cue, {required bool headphones, String? theme}) {
+    if (this == off) return null;
+    final short = this == automatic && !headphones;
+    final seasonal = cue == MicCue.join && Sounds._soundSets.contains(theme);
+    return 'sounds/${short ? 'short_' : ''}${seasonal ? '${theme}_' : ''}${cue.name}.wav';
+  }
+}
+
 class Sounds {
   Sounds._();
   static final instance = Sounds._();
@@ -77,10 +92,33 @@ class Sounds {
   String? soundSet;
 
   static const _soundSets = {'winter', 'christmas'};
-  String _sound(String name) =>
-      _soundSets.contains(soundSet) ? 'sounds/${soundSet}_$name.wav' : 'sounds/$name.wav';
+  String _sound(String name) => _soundSets.contains(soundSet) ? 'sounds/${soundSet}_$name.wav' : 'sounds/$name.wav';
 
-  void joined() => _play(_sound('join'));
+  /// Speakers can feed the opening sound right back to the microphone. Report
+  /// completion to the speech gate without holding up capture or publishing.
+  Future<bool> opening(MicCue cue, MicSounds mode, {required bool headphones}) async {
+    final asset = mode.asset(cue, headphones: headphones, theme: soundSet);
+    if (asset == null) return true;
+    final player = _player;
+    if (player == null) return true; // no sound was started
+    try {
+      // Some cues are under 200 ms. The completion event can reach Dart
+      // before play() returns on a busy device.
+      final finished = player.onPlayerComplete
+          .timeout(const Duration(seconds: 2))
+          .first
+          .then((_) => true, onError: (Object _) => false);
+      await player.play(AssetSource(asset));
+      if (!await finished) return false;
+      // Leave space for the output buffer, room echo and the filter's last frames.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void previewJoin() => _play(_sound('join'));
   void left() => _play(_sound('leave'));
   void otherJoined() {
     if (voiceSounds) _play(_sound('join'));
@@ -108,10 +146,9 @@ class Sounds {
     if (voiceSounds) _play('sounds/viewer_leave.wav');
   }
 
-  /// You muted or unmuted your mic, deafened or undeafened (falling notes off, rising notes on). Same set for every
-  /// theme.
-  void muted(bool on) => _play(on ? 'sounds/mute.wav' : 'sounds/unmute.wav');
-  void deafened(bool on) => _play(on ? 'sounds/deafen.wav' : 'sounds/undeafen.wav');
+  /// Falling notes when closing the microphone. The rising notes use [opening].
+  void muted() => _play('sounds/mute.wav');
+  void deafened() => _play('sounds/deafen.wav');
 
   /// Someone mentioned you or replied to you in a server.
   void pinged() => _play(_sound('ping'), alert: true);

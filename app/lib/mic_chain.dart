@@ -1,27 +1,25 @@
 // The apps' microphone sound chain (boost, equaliser, automatic volume, compressor, limiter): native/mic_chain.h in the
 // Windows and iPhone apps, MicChain.java in the Android app. The website's copy runs in its noise filter instead
 // (web/noise/voice-worklet.js, set through noise_filter_web.dart).
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'audio_mode.dart' show appMicrophone, isIOS, isPhone;
 import 'mic_level_stub.dart' if (dart.library.ffi) 'mic_level_io.dart';
 import 'voice.dart' show MicProcessing;
 
 const _mic = MethodChannel('destinova/mic');
 
 // The Windows processor is retained for the app's lifetime. Its attachment
-// is refreshed separately by setAppMicCleanup and settleMic on each join.
+// is refreshed separately by setAppMicCleanup and MicStartup.settle on each join.
 MicProcessing? _appliedChain;
 int _chainRevision = 0;
 
 /// Sends [processing]'s sound chain settings to the app's voice engine; they apply straight away, also mid-call.
 Future<void> setMicChain(MicProcessing processing) async {
-  if (kIsWeb) return;
-  if (defaultTargetPlatform != TargetPlatform.windows &&
-      defaultTargetPlatform != TargetPlatform.android &&
-      defaultTargetPlatform != TargetPlatform.iOS) {
-    return;
-  }
+  if (!appMicrophone) return;
   try {
     final windows = defaultTargetPlatform == TargetPlatform.windows;
     if (windows && identical(processing, _appliedChain)) return;
@@ -34,20 +32,47 @@ Future<void> setMicChain(MicProcessing processing) async {
   }
 }
 
-/// Windows and Android: for the microphone's next 2 seconds, while the voice engine's noise suppression and echo
-/// cancelling learn the room (the microphone stays on so they do learn), the app's own noise suppression keeps the hiss
-/// out (native/mic_cleanup.h; its gate starts closed). With that off, Windows cleans it with RNNoise and a voice gate
-/// instead, so you can talk straight away without the hiss, and Android sends silence then fades in.
-/// False where the app's own sound chain isn't there or not running yet: then the caller silences the track instead.
-Future<bool> settleMic() async {
-  if (kIsWeb || (defaultTargetPlatform != TargetPlatform.windows && defaultTargetPlatform != TargetPlatform.android)) {
-    return false;
+/// Let the echo canceller and noise suppression learn from a live mic while
+/// the native gate checks for speech. Only speakers need to wait for playback.
+class MicStartup {
+  static const settling = Duration(seconds: 2);
+  Timer? _chime;
+
+  bool get waitingForSound => _chime != null;
+
+  void opening(Future<bool> playback, {required bool headphones}) {
+    leave();
+    if (!appMicrophone || headphones) return;
+    // A missing completion mustn't hold back later microphone switches.
+    // The audio thread independently caps the wait, even if Dart is suspended.
+    final guard = _chime = Timer(settling, leave);
+    unawaited(
+      playback.then((played) async {
+        if (!played || _chime != guard) return;
+        leave();
+        try {
+          await _mic.invokeMethod<void>('chimeDone');
+        } catch (error) {
+          debugPrint('Mic chime: $error');
+        }
+      }),
+    );
   }
-  try {
-    return await _mic.invokeMethod<bool>('settle') ?? false;
-  } catch (error) {
-    debugPrint('Mic settle: $error');
-    return false;
+
+  /// If the native guard isn't available, the caller silences the track.
+  Future<bool> settle() async {
+    if (!appMicrophone) return false;
+    try {
+      return await _mic.invokeMethod<bool>('settle', _chime != null) ?? false;
+    } catch (error) {
+      debugPrint('Mic settle: $error');
+      return false;
+    }
+  }
+
+  void leave() {
+    _chime?.cancel();
+    _chime = null;
   }
 }
 
@@ -70,13 +95,10 @@ Future<int?> micLoudAgo() async {
   }
 }
 
-bool get _phoneApp =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
-
 /// Phones: starts (or stops) mixing your shared screen's sound into the microphone's stream (ScreenSound.java on
 /// Android 10 and newer, ScreenSoundMixer in MicCleanup.m on the iPhone). True if it's going.
 Future<bool> setScreenSound(bool on) async {
-  if (!_phoneApp) return false;
+  if (!isPhone) return false;
   try {
     return await _mic.invokeMethod<bool>('screenSound', on) ?? false;
   } catch (error) {
@@ -98,7 +120,7 @@ Future<void> setScreenSpeaker(bool active) async {
 /// iPhone, for the performance report: how taking the call's own voices out of your shared screen's sound went since
 /// the last call (native/screen_echo.h). Null while the screen's sound isn't shared, and elsewhere.
 Future<String?> iphoneScreenEchoStatus() async {
-  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return null;
+  if (!isIOS) return null;
   try {
     return await _mic.invokeMethod<String>('screenEcho');
   } catch (error) {
@@ -109,7 +131,7 @@ Future<String?> iphoneScreenEchoStatus() async {
 /// Phones: whether your voice goes out in the microphone's stream; false silences it while the stream stays on to
 /// carry your shared screen's sound.
 Future<void> setVoiceGoesOut(bool on) async {
-  if (!_phoneApp) return;
+  if (!isPhone) return;
   try {
     await _mic.invokeMethod<void>('voice', on);
   } catch (error) {

@@ -1,9 +1,16 @@
+import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
-import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrack, MediaStreamTrackWeb;
+import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrack, MediaStreamTrackWeb, navigator;
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart';
+
+/// Fetches the noise model while the call connects. No media capture or audio context yet.
+void prepareNoiseFilter() {
+  final noise = _noise;
+  if (noise != null && noise.has('prepare')) noise.callMethod('prepare'.toJS);
+}
 
 /// A new clean-up for the microphone, at [strength] (0 off, 1 light, 2 normal, 3 strong), followed by the sound [chain]
 /// (MicProcessing.chain); null if the page couldn't load it.
@@ -11,6 +18,12 @@ NoiseFilter? newNoiseFilter({required int strength, required Map<String, Object>
     _noise == null ? null : _WebNoiseFilter(strength, chain);
 
 abstract class NoiseFilter implements TrackProcessor<AudioProcessorOptions> {
+  /// Don't let the join sound open the gate, even if the microphone is restarted.
+  void joining(Future<bool> chime);
+
+  /// True only for a running filter with its own startup protection.
+  bool get guardsStart;
+
   /// Changes the strength and the sound chain straight away, while the microphone keeps going.
   void set({required int strength, required Map<String, Object> chain});
 }
@@ -25,6 +38,14 @@ class _WebNoiseFilter implements NoiseFilter {
   MediaStreamTrackWeb? _sent;
   int _generation = 0;
   int _settingsVersion = 0;
+  bool _browser = false;
+  Future<bool>? _chime;
+
+  @override
+  void joining(Future<bool> chime) => _chime = chime;
+
+  @override
+  bool get guardsStart => _sent != null && !_browser && _strength > 0 && (_noise?.has('chimeDone') ?? false);
 
   @override
   String get name => 'noise-filter';
@@ -33,40 +54,86 @@ class _WebNoiseFilter implements NoiseFilter {
   MediaStreamTrack? get processedTrack => _sent;
 
   @override
-  Future<void> init(AudioProcessorOptions options) async {
-    _stop();
-    final generation = _generation;
+  Future<void> init(AudioProcessorOptions options) => _start(options, joining: true);
+
+  Future<void> _start(AudioProcessorOptions options, {required bool joining}) async {
+    final generation = ++_generation;
     final version = _settingsVersion;
+    await _stop();
+    if (_generation != generation) return;
     final mic = options.track;
     if (mic is! MediaStreamTrackWeb) return;
     try {
-      final sent = await _noise!.callMethod<JSPromise<JSObject>>('start'.toJS, mic.jsTrack, _settings).toDart;
+      final noise = _noise!;
+      final chime = _chime;
+      final settings = _settings..['joining'] = (joining || chime != null).toJS;
+      final sent = await noise.callMethod<JSPromise<JSObject>>('start'.toJS, mic.jsTrack, settings).toDart;
       // Loading the worklets may outlast a device switch or leaving the call.
       if (generation != _generation) {
-        _noise?.callMethod('stop'.toJS, sent);
+        noise.callMethod('stop'.toJS, sent);
         return;
       }
       // An extension type over the browser's track: the same object, seen as the type the voice engine wants.
+      // Own it before applying pending changes so a failed update also tears down the graph.
       _sent = MediaStreamTrackWeb(sent as dynamic);
-      if (version != _settingsVersion) _noise?.callMethod('set'.toJS, sent, _settings);
+      if (version != _settingsVersion) noise.callMethod('set'.toJS, sent, _settings);
+      if (chime != null && noise.has('chimeDone')) {
+        unawaited(
+          chime.then((done) {
+            if (done && _sent?.jsTrack == sent) noise.callMethod('chimeDone'.toJS, sent);
+            if (_chime == chime) _chime = null;
+          }),
+        );
+      }
     } catch (e) {
-      // Without it the microphone is sent as it is (with the browser's own clean-up off, so a bit noisier).
       debugPrint('Noise filter: $e');
-      if (generation == _generation) _stop();
+      if (generation != _generation) return;
+      await _stop();
+      if (generation != _generation) return;
+      if (_strength == 0) return;
+      // Capture started with browser suppression off because we expected RNNoise.
+      // Chromium accepts applyConstraints but keeps the old audio processing
+      // until the device is closed. Check the actual setting before reopening.
+      final constraints = {...mic.getConstraints(), 'noiseSuppression': true};
+      try {
+        await mic.applyConstraints(constraints);
+      } catch (_) {}
+      if (generation != _generation || _strength == 0) return;
+      if (mic.getSettings()['noiseSuppression'] == false) {
+        await mic.stop();
+        if (generation != _generation) return;
+        final stream = await navigator.mediaDevices.getUserMedia({'audio': constraints, 'video': false});
+        if (generation != _generation) {
+          for (final track in stream.getTracks()) {
+            await track.stop();
+          }
+          return;
+        }
+        _sent = stream.getAudioTracks().first as MediaStreamTrackWeb;
+        _browser = true;
+      }
     }
   }
 
   @override
-  Future<void> restart(AudioProcessorOptions options) => init(options);
+  Future<void> restart(AudioProcessorOptions options) => _start(options, joining: false);
 
   @override
-  Future<void> destroy() async => _stop();
-
-  void _stop() {
+  Future<void> destroy() {
     _generation++;
+    return _stop();
+  }
+
+  Future<void> _stop() async {
     final sent = _sent;
     _sent = null;
-    if (sent != null) _noise?.callMethod('stop'.toJS, sent.jsTrack);
+    if (sent == null) return;
+    if (_browser) {
+      _browser = false;
+      await sent.stop();
+    } else {
+      _noise?.callMethod('stop'.toJS, sent.jsTrack);
+    }
   }
 
   @override
@@ -75,7 +142,7 @@ class _WebNoiseFilter implements NoiseFilter {
     _strength = strength;
     _chain = chain;
     final sent = _sent;
-    if (sent != null) _noise?.callMethod('set'.toJS, sent.jsTrack, _settings);
+    if (sent != null && !_browser) _noise?.callMethod('set'.toJS, sent.jsTrack, _settings);
   }
 
   @override

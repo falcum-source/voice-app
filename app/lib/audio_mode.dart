@@ -23,15 +23,17 @@ bool get isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android
 bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 bool get isPhone => isAndroid || isIOS;
 
-/// For now the phone and Windows apps have no choice of noise suppression strength: always Normal (strength 2), and on
-/// the iPhone always the Test noise removal (engine 2: DeepFilterNet's low-latency model, then RNNoise); Windows and
-/// Android choose their noise removal (Standard, Speed, Test). Saved strengths are left alone (not used), so they come
-/// back if this is turned off.
-bool get phoneNoiseLocked => true;
-const lockedNoiseStrength = 2;
-const lockedIphoneNoiseEngine = 2;
-bool get noiseLocked =>
-    phoneNoiseLocked && (isPhone || (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows));
+/// The apps with a native speech detector and microphone sound chain.
+bool get appMicrophone => isPhone || (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows);
+bool get canChooseNoiseEngine => appMicrophone && (!isAndroid || androidNoiseModels);
+
+/// Standard on iOS and Windows. Android uses the smaller model to save power,
+/// or the built-in Speed filter on phones without DeepFilterNet.
+const standardNoiseEngine = 2;
+int get recommendedNoiseEngine {
+  if (isAndroid) return androidNoiseModels ? 0 : 1;
+  return appMicrophone ? standardNoiseEngine : 0;
+}
 
 /// For now the phone apps have no input mode setting (push to talk): always voice activity.
 bool get phoneInputMode => false;

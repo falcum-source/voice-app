@@ -5,7 +5,7 @@
 //
 // It takes the voice engine's 10 ms blocks (16-bit values held as floats, one channel) at any rate the engine uses:
 // RNNoise itself works on 10 ms at 48 kHz, so other rates are brought up to 48 kHz and back. No delay is added on top
-// of RNNoise's own.
+// of RNNoise's own at 48 kHz. At other rates conversion adds 16 samples at each rate (e.g. 0.7 ms at 44.1 kHz).
 //
 // The RNNoise source: the 2025 one in native/rnnoise2/, built from native/rnnoise2_all.c (all the apps), or the older
 // native/rnnoise/ (xiph/rnnoise 1cbdbcf, BSD, see native/rnnoise/COPYING), from native/rnnoise_all.c (now only in
@@ -21,6 +21,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "mic_resample.h"
 #include "rnnoise/rnnoise.h"
 
 #ifdef __cplusplus
@@ -34,13 +35,14 @@ typedef struct {
   DenoiseState *pass[2];
   int strength;   /* 0 off, 1 light, 2 normal, 3 strong */
   int block;      /* samples per 10 ms at the engine's rate; 0 until the first block */
-  float last;     /* the previous block's last sample, to join blocks when bringing them up to 48 kHz */
+  MicResampler to48, from48;
   float vad;      /* RNNoise's last guess (0 to 1) that the block holds voice */
   /* Another cleaner run first on each 48 kHz frame (in place, 16-bit values held as floats; returns 0 if it couldn't,
      and RNNoise then cleans instead), and whether RNNoise then runs on the sound (1) or only listens for a voice (0). */
   int (*filter)(void *ctx, float *frame);
   void *filterCtx;
   int filterThenClean;
+  int filtered; /* whether the other cleaner ran on the last block */
   float listen[MIC_DENOISE_FRAME]; /* a copy RNNoise listens to */
   float frame[MIC_DENOISE_FRAME];
 } MicDenoise;
@@ -69,7 +71,10 @@ static inline void mic_denoise_set(MicDenoise *d, int strength) {
     }
   }
   d->strength = strength;
-  if (strength == 0) d->vad = 1;
+  if (strength == 0) {
+    d->vad = 1;
+    d->filtered = d->block = 0;
+  }
 }
 
 /// Sets the cleaner run first on each 48 kHz frame (NULL: none), and whether RNNoise then also cleans (1) or only
@@ -80,39 +85,25 @@ static inline void mic_denoise_set_filter(MicDenoise *d, int (*filter)(void *, f
   d->filterThenClean = thenClean;
 }
 
-#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
-void mic_to_48_rs(const float *x, size_t n, float last, float *frame);
-void mic_from_48_rs(const float *frame, float *x, size_t n);
-#endif
-
 /// Cleans up one 10 ms block ([n] samples, so the rate is n × 100) in place. Returns 0 if it left it as it was.
 static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
-  if (d->strength == 0 || n <= 0 || n > MIC_DENOISE_MAX_BLOCK) return 0;
+  if (d->strength == 0 || !d->pass[0] || n <= 0 || n > MIC_DENOISE_MAX_BLOCK) return 0;
   if (n != d->block) {
     d->block = n;
-    d->last = 0;
+    if (n != MIC_DENOISE_FRAME) {
+      mic_resample_init(&d->to48, n, MIC_DENOISE_FRAME);
+      mic_resample_init(&d->from48, MIC_DENOISE_FRAME, n);
+    }
   }
-  // Both filters work in place. At 48 kHz the engine already provides exactly
-  // one frame, so there's no need to copy it in and out of the scratch buffer.
+  // At 48 kHz we can process the caller's frame in place.
   float *f = x;
   if (n != MIC_DENOISE_FRAME) {
     f = d->frame;
-#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
-    mic_to_48_rs(x, (size_t)n, d->last, f);
-#else
-    for (int i = 0; i < MIC_DENOISE_FRAME; i++) {
-      const float at = (float)(i + 1) * n / MIC_DENOISE_FRAME - 1; /* -1 is the last block's final sample */
-      const int k = (int)floorf(at);
-      const float t = at - k;
-      const float a = k < 0 ? d->last : x[k];
-      const float b = k + 1 < n ? x[k + 1] : x[n - 1];
-      f[i] = a + (b - a) * t;
-    }
-#endif
-    d->last = x[n - 1];
+    mic_resample(&d->to48, x, n, f, MIC_DENOISE_FRAME);
   }
   float vad = 0;
   const int filtered = d->filter != NULL && d->filter(d->filterCtx, f);
+  d->filtered = filtered;
   if (filtered && !d->filterThenClean && d->pass[0] != NULL) {
     memcpy(d->listen, f, sizeof(d->listen));
     vad = rnnoise_process_frame(d->pass[0], d->listen, d->listen);
@@ -123,18 +114,8 @@ static inline int mic_denoise_process(MicDenoise *d, float *x, int n) {
     if (p == 0) vad = v;
   }
   d->vad = vad;
-  // Back to the engine's rate: each sample is the average of the 48 kHz samples it covers.
   if (n != MIC_DENOISE_FRAME) {
-#if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)
-    mic_from_48_rs(f, x, (size_t)n);
-#else
-    for (int k = 0; k < n; k++) {
-      const int a = k * MIC_DENOISE_FRAME / n, b = (k + 1) * MIC_DENOISE_FRAME / n;
-      float sum = 0;
-      for (int i = a; i < b; i++) sum += f[i];
-      x[k] = b > a ? sum / (b - a) : f[a < MIC_DENOISE_FRAME ? a : MIC_DENOISE_FRAME - 1];
-    }
-#endif
+    mic_resample(&d->from48, f, MIC_DENOISE_FRAME, x, n);
   }
   return 1;
 }

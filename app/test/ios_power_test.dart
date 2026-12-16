@@ -31,7 +31,7 @@ void main() {
       addTearDown(() => DeviceHeat.state.value = 0);
       for (final thermal in [0, 1, 2, 3, 2, 1, 0]) {
         DeviceHeat.state.value = thermal;
-        for (final selected in [lockedIphoneNoiseEngine, 0, 1]) {
+        for (final selected in [standardNoiseEngine, 0, 1]) {
           expect(DeviceHeat.micEngine(selected), thermal >= 2 ? 1 : selected);
         }
       }
