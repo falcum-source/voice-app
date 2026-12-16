@@ -46,6 +46,8 @@ class Device {
           )
           ..serverFolders = (() => servers)
           ..applyServerFolders = ((json) => servers = [...(json as List).cast<Object>()])
+          ..hiddenStreaks = (() => hidden)
+          ..applyHiddenStreaks = ((ids) => hidden = ids)
           ..pinnedDms = (() => pins)
           ..applyPinnedDms = ((ids) => pins = ids);
   }
@@ -54,6 +56,7 @@ class Device {
   late final SettingsSync sync;
   Map<String, dynamic> look = {'accent': 1};
   List<Object> servers = [];
+  List<String> hidden = [];
   List<String> pins = [];
 
   void move(List<Object> order) {
@@ -120,6 +123,20 @@ void main() {
       pc.seen();
       async.flushMicrotasks();
       expect(pc.pins, ['dm1']);
+
+      phone.hidden = ['dm2'];
+      phone.sync.hiddenStreaksChanged();
+      async.elapse(second);
+      pc.seen();
+      async.flushMicrotasks();
+      expect(pc.hidden, ['dm2']);
+      pc.hidden = [];
+      pc.sync.hiddenStreaksChanged();
+      async.elapse(second);
+      phone.seen();
+      async.flushMicrotasks();
+      expect(phone.hidden, isEmpty);
+      expect(phone.pins, ['dm1']);
       expect(pc.servers, phone.servers);
     });
   });

@@ -206,7 +206,7 @@ class _ChannelTitle extends StatelessWidget {
             live: other.live.firstOrNull,
             listening: other.listening,
             person: other.username,
-            streak: dm?.streak ?? 0,
+            streak: state.visibleStreak(dm),
             onTap: () => personMenu(context, state, other),
           );
         },

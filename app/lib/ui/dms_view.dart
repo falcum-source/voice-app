@@ -521,7 +521,7 @@ class DmTile extends StatelessWidget {
                             ),
                           ),
                           // Your streak with them: days in a row you've both talked here (from 3).
-                          if (dm.streak > 0) ...[const SizedBox(width: 4), StreakFlame(dm.streak, size: 15)],
+                          if (state.visibleStreak(dm) > 0) ...[const SizedBox(width: 4), StreakFlame(dm.streak, size: 15)],
                           if (dm.isGroup ? null : dm.other(me) case final other?)
                             if (state.customStatusOf(other) case final custom?) ...[
                               const SizedBox(width: 6),
@@ -790,13 +790,15 @@ Future<void> newMessage(BuildContext context, AppState state) async {
 Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
   final me = state.user?.id ?? '';
   final other = dm.other(me);
+  final hidden = state.isStreakHidden(dm);
   final pinned = state.isDmPinned(dm);
   final choice = await showModalBottomSheet<String>(
+    isScrollControlled: true,
     sheetAnimationStyle: sheetMotion(context),
     context: context,
     builder: (context) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: ListView(
+        shrinkWrap: true,
         children: [
           ListTile(
             leading: DmAvatar(dm, myId: me, size: 40),
@@ -809,6 +811,13 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
             onTap: () => Navigator.pop(context, 'pin'),
           ),
           _muteTile(context, state, dm),
+          if (dm.streak > 0 || hidden)
+            ListTile(
+              leading: const Icon(Icons.local_fire_department_outlined),
+              title: Text(hidden ? 'Show streak' : 'Hide streak'),
+              subtitle: const Text('Only affects what you see. Your streak keeps counting.'),
+              onTap: () => Navigator.pop(context, 'streak'),
+            ),
           if (other != null)
             ListTile(
               leading: const Icon(Icons.person_outline),
@@ -841,6 +850,8 @@ Future<void> dmMenu(BuildContext context, AppState state, DmChat dm) async {
     switch (choice) {
       case 'pin':
         state.togglePinDm(dm);
+      case 'streak':
+        state.setStreakHidden(dm, !hidden);
       case 'mute':
         _toggleMute(context, state, dm);
       case 'profile':
