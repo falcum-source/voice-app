@@ -966,6 +966,20 @@ class StreamViewersRow extends StatelessWidget {
   }
 }
 
+// Just the readings from the sender, so a user can copy them without including
+// the call, the source title, graphics driver, addresses or anyone's name.
+String _startupReading(int seconds, StreamHealth h) => [
+  seconds == 0 ? 'Start' : '+${seconds}s',
+  if (h.codec != null) h.codec!,
+  if (h.width != null && h.height != null) '${h.width} × ${h.height}',
+  if (h.fps != null) '${h.fps!.round()} fps',
+  if (h.kbps != null) '${_mbps(h.kbps!)} sent',
+  if (h.requestedKbps != null) '${_mbps(h.requestedKbps!)} target',
+  if (h.targetKbps != null) '${_mbps(h.targetKbps!.toDouble())} limit',
+  if (h.heldBack == 'upload') 'Upload limited',
+  if (h.heldBack == 'computer') 'CPU limited',
+].join(' · ');
+
 /// Your stream's details, kept up to date while open: what's sent, whether it keeps up, and what helps.
 Future<void> showStreamHealth(BuildContext context, VoiceController voice) => showAppDialog<void>(
   context: context,
@@ -985,8 +999,10 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
       );
       final h = health;
       final sending = h != null && h.level != StreamLevel.waiting;
+      final startup = voice.screenStartup.samples;
       return AlertDialog(
         scrollable: true,
+        insetPadding: const EdgeInsets.all(16),
         title: Row(
           children: [
             Icon(Icons.circle, size: 14, color: _streamColor(h?.level)),
@@ -1008,6 +1024,7 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 line('Frame rate', '${h.fps?.round() ?? '?'} of ${h.targetFps} fps'),
                 if (h.kbps != null)
                   line('Bitrate', '${_mbps(h.kbps!)} now${h.targetKbps == null ? '' : ', limit ${_mbps(h.targetKbps!.toDouble())}'}'),
+                if (h.requestedKbps case final target?) line('WebRTC target', _mbps(target)),
                 line(
                   'Encoded on',
                   switch (h.onGraphicsCard) {
@@ -1037,6 +1054,24 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
                 'Movement needs more bitrate than a still picture. The stream is checked every 5 seconds.',
                 style: TextStyle(color: mutedText, fontSize: 12),
               ),
+              if (startup.isNotEmpty)
+                ExpansionTile(
+                  key: const ValueKey('stream-startup'),
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('First minute'),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Time starts at the first reading. WebRTC can adjust its target below the limit.',
+                      style: TextStyle(color: mutedText, fontSize: 12),
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText(
+                      startup.map((s) => _startupReading(s.seconds, s.health)).join('\n\n'),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),

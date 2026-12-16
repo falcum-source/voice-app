@@ -163,6 +163,7 @@ void main() {
         'kind': 'video',
         'rid': 'f',
         'bytesSent': '4100000',
+        'targetBitrate': '10800000',
         'packetsSent': 1800,
         'framesPerSecond': '60',
         'frameWidth': '1920',
@@ -180,6 +181,7 @@ void main() {
         'mediaType': 'video',
         'rid': 'q',
         'bytesSent': 'NaN',
+        'targetBitrate': 'Infinity',
         'framesPerSecond': 'Infinity',
       }),
     ]);
@@ -192,12 +194,64 @@ void main() {
     expect(main.packetsLost, 0);
     expect(main.packetsSent, 1800);
     expect(main.bytesSent, 4100000);
+    expect(main.requestedKbps, 10800);
     expect((main.frameWidth, main.frameHeight, main.framesPerSecond), (1920, 1080, 60));
     expect(layers.last.mimeType, 'video/H264');
     expect(layers.last.bytesSent, isNull);
+    expect(layers.last.requestedKbps, isNull);
     expect(layers.last.framesPerSecond, isNull);
     expect(layers.last.packetsLost, isNull);
   });
+
+  test('first-minute readings start when sending, stay bounded, and reset for the next stream', () {
+    final startup = StreamStartup();
+    const waiting = StreamHealth(level: StreamLevel.waiting, targetFps: 60);
+    const good = StreamHealth(level: StreamLevel.good, targetFps: 60, kbps: 11000);
+    startup.add(Duration.zero, waiting);
+    expect(startup.samples, isEmpty);
+    for (var t = 100; t < 300; t += 5) {
+      startup.add(Duration(seconds: t), good);
+      startup.add(Duration(seconds: t + 1), good); // extra check from a room event
+    }
+    expect(startup.samples.map((s) => s.seconds), [for (var i = 0; i < 60; i += 5) i]);
+    startup.clear();
+    expect(startup.samples, isEmpty);
+    startup.add(const Duration(seconds: 301), good);
+    startup.add(const Duration(seconds: 361), good);
+    expect(startup.samples.single.seconds, 0);
+  });
+
+  testWidgets('a sharer can review an early drop after the stream has recovered', (tester) async {
+    final voice = await _mount(tester, size: const Size(360, 540), scale: 1.35);
+    const slow = StreamHealth(
+      level: StreamLevel.fair, heldBack: 'upload', codec: 'AV1',
+      width: 1920, height: 1080, fps: 45, targetFps: 60, kbps: 1600,
+      requestedKbps: 2000, targetKbps: 12000,
+    );
+    const normal = StreamHealth(
+      level: StreamLevel.good, codec: 'AV1', width: 1920, height: 1080,
+      fps: 60, targetFps: 60, kbps: 11000, requestedKbps: 11400, targetKbps: 12000,
+    );
+    voice.screenStartup.add(const Duration(seconds: 10), slow);
+    voice.screenStartup.add(const Duration(seconds: 15), normal);
+    voice.screenHealth.value = normal;
+    await _tap(tester, find.text('Stats'));
+    expect(find.text('WebRTC target'), findsOneWidget);
+    expect(find.text('11.4 Mbit/s'), findsOneWidget);
+    await tester.ensureVisible(find.text('First minute'));
+    await _tap(tester, find.text('First minute'));
+    final text = tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+    expect(text, contains('1.6 Mbit/s sent · 2.0 Mbit/s target · 12.0 Mbit/s limit · Upload limited'));
+    expect(text, contains('+5s · AV1 · 1920 × 1080 · 60 fps'));
+    expect(text, isNot(contains('Display 1')));
+    expect(tester.takeException(), isNull);
+    voice.screenStartup.clear();
+    voice.screenHealth.value = null;
+    await tester.pumpAndSettle();
+    expect(find.text('First minute'), findsNothing);
+    expect(find.byType(SelectableText), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: windows);
 
   test('health reads the actual codec and skips unknown or malformed counters', () {
     expect(StreamHealth.sentCodec('video/H265;profile-id=1', 'WMF_AV1'), 'H.265');

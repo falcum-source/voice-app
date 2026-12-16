@@ -200,6 +200,7 @@ class StreamHealth {
     required this.targetFps,
     this.kbps,
     this.targetKbps,
+    this.requestedKbps,
     this.width,
     this.height,
     this.onGraphicsCard,
@@ -215,6 +216,7 @@ class StreamHealth {
   final int targetFps;
   final double? kbps;
   final int? targetKbps;
+  final double? requestedKbps;
   final int? width;
   final int? height;
   final bool? onGraphicsCard;
@@ -282,6 +284,30 @@ class StreamHealth {
           'capture: capping the game’s frame rate a little below your screen’s helps.';
     }
     return null;
+  }
+}
+
+/// Keep the opening minute of the existing five-second sender checks in memory.
+/// Nothing is polled more often or retained after the stream ends.
+class StreamStartup {
+  final _samples = <({int seconds, StreamHealth health})>[];
+  Duration? _start;
+  Duration? _last;
+
+  List<({int seconds, StreamHealth health})> get samples => List.unmodifiable(_samples);
+
+  void add(Duration now, StreamHealth health) {
+    if (health.level == StreamLevel.waiting || health.kbps == null || _samples.length >= 12) return;
+    if (_last != null && now - _last! < const Duration(seconds: 4)) return;
+    final elapsed = now - (_start ??= now);
+    if (elapsed >= const Duration(minutes: 1)) return;
+    _last = now;
+    _samples.add((seconds: elapsed.inSeconds, health: health));
+  }
+
+  void clear() {
+    _samples.clear();
+    _start = _last = null;
   }
 }
 
@@ -2941,6 +2967,7 @@ class VoiceController extends ChangeNotifier {
   /// How your live stream is doing, checked every 5 seconds while live (null before the first check, and when not
   /// live). Its own notifier, so the numbers changing don't redraw everything that follows the call.
   final screenHealth = ValueNotifier<StreamHealth?>(null);
+  final screenStartup = StreamStartup();
 
   // Each copy's bytes sent at the check before, for the bitrate since (by rid).
   final _healthBytes = <String, ({num bytes, num at})>{};
@@ -2993,6 +3020,7 @@ class VoiceController extends ChangeNotifier {
         fps: fps,
         targetFps: targetFps,
         kbps: bestKbps,
+        requestedKbps: best.requestedKbps,
         targetKbps: encoding?.maxBitrate == null ? null : encoding!.maxBitrate! ~/ 1000,
         width: best.frameWidth?.toInt(),
         height: best.frameHeight?.toInt(),
@@ -3018,6 +3046,7 @@ class VoiceController extends ChangeNotifier {
     } else {
       _traffic.reset();
     }
+    screenStartup.add(_shareClock.elapsed, health);
     screenHealth.value = health;
   }
 
@@ -3531,6 +3560,7 @@ class VoiceController extends ChangeNotifier {
     _sourceSize = null;
     _limitChanged = DateTime(0);
     screenHeldBack = null;
+    screenStartup.clear();
     screenHealth.value = null;
     _pressure.reset();
     _traffic.reset();

@@ -48,6 +48,12 @@ class ScreenSenderStats {
   String? get rid => _text(_out.values['rid']);
   String? get qualityLimitationReason => _text(_out.values['qualityLimitationReason']);
   String? get encoderImplementation => _text(_out.values['encoderImplementation']);
+  /// WebRTC's current encoder target, which can be below the configured ceiling.
+  double? get requestedKbps {
+    final rate = _number(_out.values['targetBitrate']);
+    return rate != null && rate > 0 ? rate / 1000 : null;
+  }
+
   num? get packetsSent => _number(_out.values['packetsSent']);
   num? get bytesSent => _number(_out.values['bytesSent']);
   num? get framesPerSecond => _number(_out.values['framesPerSecond']);
