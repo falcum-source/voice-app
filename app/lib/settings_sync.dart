@@ -49,6 +49,7 @@ class SettingsSync {
   static const _emojis = 'emojis';
   static const _folders = 'serverFolders';
   static const _pins = 'pinnedDms';
+  static const _hidden = 'hiddenStreaks';
 
   final Api api;
 
@@ -78,6 +79,11 @@ class SettingsSync {
   List<String> Function() pinnedDms = () => const [];
   void Function(List<String>) applyPinnedDms = (_) {};
   void pinnedDmsChanged() => _changed(_pins);
+
+  /// DM ids whose streaks you chose to hide.
+  List<String> Function() hiddenStreaks = () => const [];
+  void Function(List<String>) applyHiddenStreaks = (_) {};
+  void hiddenStreaksChanged() => _changed(_hidden);
 
   /// The account's settings as last fetched or saved.
   Map<String, dynamic> _settings = {};
@@ -187,6 +193,7 @@ class SettingsSync {
     _notifications => notifications(),
     _emojis => {if (saved is Map<String, dynamic>) ...saved, 'favorites': favorites()},
     _folders => serverFolders(),
+    _hidden => hiddenStreaks(),
     _ => pinnedDms(),
   };
 
@@ -202,11 +209,13 @@ class SettingsSync {
     final favoritesNow = emojis is Map<String, dynamic> ? emojis['favorites'] : null;
     final folders = fresh[_folders];
     final pins = fresh[_pins];
+    final hidden = fresh[_hidden];
     if (lookNow is Map<String, dynamic> && isNew(_look)) applyLook(lookNow);
     if (notificationsNow is Map<String, dynamic> && isNew(_notifications)) applyNotifications(notificationsNow);
     if (favoritesNow is List && isNew(_emojis)) applyFavorites([for (final e in favoritesNow) if (e is String) e]);
     if (folders is List && isNew(_folders)) applyServerFolders(folders);
     if (pins is List && isNew(_pins)) applyPinnedDms([for (final p in pins) if (p is String) p]);
+    if (hidden is List && isNew(_hidden)) applyHiddenStreaks([for (final p in hidden) if (p is String) p]);
     if (_loaded) return;
     _loaded = true;
     if (lookNow is! Map<String, dynamic>) _unsaved.add(_look);
@@ -214,6 +223,7 @@ class SettingsSync {
     if (favoritesNow is! List) _unsaved.add(_emojis);
     if (folders is! List && serverFolders().isNotEmpty) _unsaved.add(_folders);
     if (pins is! List && pinnedDms().isNotEmpty) _unsaved.add(_pins);
+    if (hidden is! List && hiddenStreaks().isNotEmpty) _unsaved.add(_hidden);
   }
 
   static bool _same(Object? a, Object? b) {

@@ -165,7 +165,9 @@ class AppState extends ChangeNotifier {
       ..serverFolders = (() => serverLayout.toJson())
       ..applyServerFolders = _applyServerLayout
       ..pinnedDms = (() => pinnedDms)
-      ..applyPinnedDms = _applyPinnedDms;
+      ..applyPinnedDms = _applyPinnedDms
+      ..hiddenStreaks = (() => _hiddenStreaks.toList())
+      ..applyHiddenStreaks = _applyHiddenStreaks;
     alerts.addListener(notifyListeners); // muting a server shows on its icon
     // Being in a voice channel or call shows on the Windows app's taskbar button.
     voice.addListener(() => alerts.inCall = voice.connected);
@@ -299,6 +301,7 @@ class AppState extends ChangeNotifier {
     state.activityApps = ActivityApp.listFrom(prefs.getString('activityApps'));
     state.emojiHistory = prefs.getStringList('emojiHistory') ?? [];
     state.favoriteEmojis = prefs.getStringList('favoriteEmojis') ?? [];
+    state._hiddenStreaks = prefs.getStringList('hiddenStreaks')?.toSet() ?? {};
     state.pinnedDms = prefs.getStringList('pinnedDms') ?? [];
     state.seenFriendRequests = (prefs.getStringList('friendRequestsSeen') ?? const []).toSet();
     try {
@@ -776,6 +779,29 @@ class AppState extends ChangeNotifier {
 
   /// The pinned conversations you're still in, newest pin first.
   List<DmChat> get pinnedDmChats => [for (final id in pinnedDms) ?dms.where((d) => d.id == id).firstOrNull];
+
+  Set<String> _hiddenStreaks = {};
+
+  bool isStreakHidden(DmChat dm) => _hiddenStreaks.contains(dm.id);
+
+  int visibleStreak(DmChat? dm) => dm == null || isStreakHidden(dm) ? 0 : dm.streak;
+
+  void setStreakHidden(DmChat dm, bool hidden) {
+    final ids = {..._hiddenStreaks};
+    if (hidden) {
+      ids.add(dm.id);
+    } else {
+      ids.remove(dm.id);
+    }
+    _applyHiddenStreaks(ids.toList());
+    settingsSync.hiddenStreaksChanged();
+  }
+
+  void _applyHiddenStreaks(List<String> ids) {
+    _hiddenStreaks = ids.toSet();
+    unawaited(_prefs.setStringList('hiddenStreaks', ids));
+    notifyListeners();
+  }
 
   void _applyPinnedDms(List<String> ids) {
     pinnedDms = [...ids.toSet()].take(maxPinnedDms).toList();
@@ -1347,6 +1373,8 @@ class AppState extends ChangeNotifier {
     unawaited(_prefs.remove('favoriteEmojis'));
     serverLayout = ServerLayout();
     unawaited(_prefs.remove('serverFolders'));
+    _hiddenStreaks.clear();
+    unawaited(_prefs.remove('hiddenStreaks'));
     pinnedDms = [];
     unawaited(_prefs.remove('pinnedDms'));
     showFriends = false;
