@@ -26,6 +26,7 @@
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
+#include "src/win/wmf_av1_recovery.h"
 #include "src/win/wmf_rate_cap.h"
 #include "src/win/wmf_video_io.h"
 
@@ -66,6 +67,7 @@ class WmfAv1Encoder : public VideoEncoder {
     int64_t timestamp_us = 0;
     int64_t ntp_time_ms = 0;
     uint32_t rtp_timestamp = 0;
+    uint32_t encoder_bps = 0;
     std::optional<ColorSpace> color_space;
   };
 
@@ -105,7 +107,8 @@ class WmfAv1Encoder : public VideoEncoder {
   bool settings_first_ = false;
   bool delivered_ = false;
   std::string start_note_;
-  uint32_t asked_bps_ = 0;
+  WmfEncoderRate rate_;
+  WmfAv1Recovery recovery_;
   bool key_frame_owed_ = false;
   std::string cap_note_;
   int cap_noted_ = 0;

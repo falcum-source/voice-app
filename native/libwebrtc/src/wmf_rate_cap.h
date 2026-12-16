@@ -20,11 +20,37 @@
 
 namespace webrtc {
 
+// A transform can temporarily reject a bitrate change. Remember only
+// successful writes, and avoid retrying a failed COM call on every frame.
+class WmfEncoderRate {
+ public:
+  explicit WmfEncoderRate(uint32_t initial_bps = 0) : applied_(initial_bps) {}
+
+  bool Due(int64_t now_ms, uint32_t bps) const {
+    return bps != applied_ && now_ms >= retry_ms_;
+  }
+
+  void Record(int64_t now_ms, uint32_t bps, bool accepted) {
+    if (accepted) applied_ = bps;
+    retry_ms_ = accepted ? 0 : now_ms + 250;
+  }
+
+  uint32_t applied() const { return applied_; }
+
+ private:
+  uint32_t applied_;
+  int64_t retry_ms_ = 0;
+};
+
 class WmfRateCap {
  public:
   // What may go out, in bits a second (0: no limit yet).
   void SetLimit(uint32_t bps, uint32_t wanted_bps) {
+    // A lower network allocation is not encoder overshoot. Preserve
+    // every byte of real debt, but don't amplify old feedback on a drop.
+    const double before = Room();
     limit_bps_ = bps;
+    if (Room() < before) pressure_bits_ *= Room() / before;
     wanted_bps_ = wanted_bps;
   }
 
@@ -32,7 +58,7 @@ class WmfRateCap {
   // of the two corrections once, so a 50% allocation and a 50% cap still give 50%.
   uint32_t EncoderRate(uint32_t allocation_bps) const {
     if (step_ == 0) return allocation_bps;
-    static constexpr int kSteps[] = {100, 70, 50, 35, 25, 15};
+    static constexpr int kSteps[] = {100, 85, 70, 50, 35, 25, 15};
     const uint64_t ceiling = static_cast<uint64_t>(wanted_bps_) * kSteps[step_] / 100;
     return std::min(allocation_bps, static_cast<uint32_t>(ceiling));
   }
@@ -52,10 +78,18 @@ class WmfRateCap {
   void Sent(size_t bytes, bool key_frame) {
     const double bits = static_cast<double>(bytes) * 8.0;
     level_bits_ += bits;
-    // Count every byte for frame admission. For bitrate feedback, a single large key frame
-    // should stay below the first reduction threshold even if it fills the entire bucket.
-    const bool isolated_key = key_frame && pressure_bits_ < Room() * 0.1;
-    pressure_bits_ += isolated_key ? std::min(bits, Room() * 0.4) : bits;
+    new_output_ = true;
+    // Every byte still counts for admission. One refresh uses part of
+    // the burst allowance, but it does not mean that ordinary frames are
+    // too large. Count repeated key frames in full to catch a stuck driver.
+    const bool isolated = key_frame && pressure_bits_ < Room() * 0.5 &&
+                          (!saw_key_ || last_ms_ - key_ms_ >= 500);
+    if (key_frame) {
+      key_ms_ = last_ms_;
+      saw_key_ = true;
+    }
+    const double added = isolated ? std::min(bits, std::max(0.0, Room() * 0.4 - pressure_bits_)) : bits;
+    pressure_bits_ += added;
   }
 
   // For the encoder's name (the performance report shows it): what the limit had to do so far, empty when nothing.
@@ -67,24 +101,33 @@ class WmfRateCap {
     return text;
   }
 
+  // A discretionary refresh must fit without displacing normal frames.
+  bool HasHeadroom() const {
+    return limit_bps_ != 0 && step_ == 0 && level_bits_ < Room() * 0.2;
+  }
+
   // Changes when [Note] would say something new.
   int Count() const { return left_out_ + turned_down_; }
 
  private:
   // Adjust only for sustained excess. Keep the lower rate until the pressure drains.
   void Adjust(int64_t now_ms) {
-    static constexpr int kLast = 5;
+    static constexpr int kLast = 6;
     if (limit_bps_ == 0) return;
-    const double full = pressure_bits_ / Room();
-    int want = full >= 1.0 ? 3 : full >= 0.75 ? 2 : full >= 0.5 ? 1 : 0;
-    if (full >= 1.0 && step_ >= 3 && now_ms - stepped_ms_ >= 250) want = std::min(step_ + 1, kLast);
-    if (want > step_) {
+    // Even a discounted key frame occupies space. Start gently when
+    // the bucket is almost full. Only fresh output can warrant a deeper
+    // cut, never the same queued bytes on every skipped frame.
+    const double full = std::max(pressure_bits_ / Room(), std::min(1.0, level_bits_ / Room()) - 0.4);
+    int want = full >= 1.0 ? 4 : full >= 0.75 ? 3 : full >= 0.65 ? 2 : full >= 0.5 ? 1 : 0;
+    if (full >= 1.0 && step_ >= 4 && now_ms - stepped_ms_ >= 250) want = std::min(step_ + 1, kLast);
+    if (new_output_ && want > step_) {
       if (step_ == 0) ++turned_down_;
       step_ = want;
       stepped_ms_ = now_ms;
     } else if (full < 0.25) {
       step_ = 0;
     }
+    new_output_ = false;
   }
 
   // Half a second of the limit: a key frame or a busy moment fits, seconds of too much don't.
@@ -104,6 +147,9 @@ class WmfRateCap {
   double pressure_bits_ = 0;
   double level_bits_ = 0;
   int64_t last_ms_ = 0;
+  bool new_output_ = false;
+  bool saw_key_ = false;
+  int64_t key_ms_ = 0;
   int step_ = 0;
   int64_t stepped_ms_ = 0;
   int left_out_ = 0;

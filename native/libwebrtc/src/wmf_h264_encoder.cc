@@ -84,12 +84,12 @@ std::string FriendlyName(IMFActivate* activate) {
   return result;
 }
 
-void SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
+HRESULT SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
   VARIANT var;
   VariantInit(&var);
   var.vt = VT_UI4;
   var.ulVal = value;
-  api->SetValue(&key, &var);
+  return api->SetValue(&key, &var);
 }
 
 void SetCodecBool(ICodecAPI* api, const GUID& key, bool value) {
@@ -292,7 +292,7 @@ HRESULT WmfH264Encoder::StartEncoder(bool settings_first) {
   }
   settings_first_ = settings_first;
   delivered_ = false;
-  asked_bps_ = std::max<uint32_t>(target_bitrate_bps_, 100000);
+  rate_ = WmfEncoderRate(std::max<uint32_t>(target_bitrate_bps_, 100000));
   start_note_ = settings_first ? "; settings first" : "; formats first";
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
@@ -314,12 +314,12 @@ uint32_t WmfH264Encoder::CapLimit(uint32_t wanted_bps) const {
 
 void WmfH264Encoder::UpdateEncoderRate() {
   const uint32_t bps = std::max<uint32_t>(cap_.EncoderRate(target_bitrate_bps_), 100000);
-  if (bps == asked_bps_ || !encoder_) return;
+  const int64_t now_ms = webrtc::TimeMillis();
+  if (!encoder_ || !rate_.Due(now_ms, bps)) return;
   Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
-    asked_bps_ = bps;
-  }
+  const bool accepted = SUCCEEDED(encoder_.As(&api)) &&
+                        SUCCEEDED(SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps));
+  rate_.Record(now_ms, bps, accepted);
 }
 
 int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,

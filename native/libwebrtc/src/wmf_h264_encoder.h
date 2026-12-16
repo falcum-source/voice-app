@@ -105,7 +105,7 @@ class WmfH264Encoder : public VideoEncoder {
   bool settings_first_ = false;
   bool delivered_ = false;
   std::string start_note_;
-  uint32_t asked_bps_ = 0;
+  WmfEncoderRate rate_;
   bool key_frame_owed_ = false;
   std::string cap_note_;
   int cap_noted_ = 0;

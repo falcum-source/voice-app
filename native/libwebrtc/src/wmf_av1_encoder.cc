@@ -96,12 +96,12 @@ std::string FriendlyName(IMFActivate* activate) {
   return result;
 }
 
-void SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
+HRESULT SetCodecValue(ICodecAPI* api, const GUID& key, UINT32 value) {
   VARIANT var;
   VariantInit(&var);
   var.vt = VT_UI4;
   var.ulVal = value;
-  api->SetValue(&key, &var);
+  return api->SetValue(&key, &var);
 }
 
 void SetCodecBool(ICodecAPI* api, const GUID& key, bool value) {
@@ -258,7 +258,8 @@ void WmfAv1Encoder::ConfigureCodecApi() {
                 std::max<uint32_t>(target_bitrate_bps_, 100000));
   SetCodecBool(api.Get(), CODECAPI_AVLowLatencyMode, true);
   SetCodecValue(api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-  // Key frames only when WebRTC asks (a viewer joins or loses packets), not every second or two: they are big.
+  // Keep the long GOP. Apart from WebRTC requests (joins or loss), only
+  // refresh after a low bitrate spell and a sustained recovery.
   SetScreenGop(api.Get());
 }
 
@@ -303,7 +304,8 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   }
   settings_first_ = settings_first;
   delivered_ = false;
-  asked_bps_ = std::max<uint32_t>(target_bitrate_bps_, 100000);
+  rate_ = WmfEncoderRate(std::max<uint32_t>(target_bitrate_bps_, 100000));
+  recovery_ = WmfAv1Recovery();
   start_note_ = settings_first ? "; settings first" : "; formats first";
   Microsoft::WRL::ComPtr<ICodecAPI> api;
   if (SUCCEEDED(encoder_.As(&api))) {
@@ -325,12 +327,12 @@ uint32_t WmfAv1Encoder::CapLimit(uint32_t wanted_bps) const {
 
 void WmfAv1Encoder::UpdateEncoderRate() {
   const uint32_t bps = std::max<uint32_t>(cap_.EncoderRate(target_bitrate_bps_), 100000);
-  if (bps == asked_bps_ || !encoder_) return;
+  const int64_t now_ms = webrtc::TimeMillis();
+  if (!encoder_ || !rate_.Due(now_ms, bps)) return;
   Microsoft::WRL::ComPtr<ICodecAPI> api;
-  if (SUCCEEDED(encoder_.As(&api))) {
-    SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps);
-    asked_bps_ = bps;
-  }
+  const bool accepted = SUCCEEDED(encoder_.As(&api)) &&
+                        SUCCEEDED(SetCodecValue(api.Get(), CODECAPI_AVEncCommonMeanBitRate, bps));
+  rate_.Record(now_ms, bps, accepted);
 }
 
 int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
@@ -418,6 +420,7 @@ HRESULT WmfAv1Encoder::ProcessInput(const VideoFrame& frame) {
   timing.timestamp_us = frame.timestamp_us();
   timing.ntp_time_ms = frame.ntp_time_ms();
   timing.rtp_timestamp = frame.rtp_timestamp();
+  timing.encoder_bps = rate_.applied();
   timing.color_space = frame.color_space();
   frame_timing_[sample_time] = timing;
   last_timing_ = timing;
@@ -580,6 +583,9 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
     info.template_structure = std::move(structure);
   }
   cap_.Sent(image.size(), is_keyframe);
+  if (is_keyframe) {
+    recovery_.KeyFrame(webrtc::TimeMillis(), timing.encoder_bps, codec_settings_.maxBitrate * 1000);
+  }
   delivered_ = true;
   callback_->OnEncodedImage(image, &info);
 }
@@ -640,6 +646,10 @@ int WmfAv1Encoder::Encode(const VideoFrame& input_image,
 
   // Force an IDR only once the transform is ready to consume the frame.
   auto submit = [&]() {
+    if (!key_frame) {
+      key_frame = recovery_.Request(now_ms, std::min(rate_.applied(), target_bitrate_bps_),
+                                    codec_settings_.maxBitrate * 1000, cap_.HasHeadroom());
+    }
     if (key_frame) {
       Microsoft::WRL::ComPtr<ICodecAPI> api;
       if (SUCCEEDED(encoder_.As(&api))) {
