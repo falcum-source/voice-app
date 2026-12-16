@@ -32,6 +32,11 @@ class MemoryTrim with WidgetsBindingObserver {
   static void _budget() {
     final cache = PaintingBinding.instance.imageCache;
     final normalMiB = _windows ? 24 : 40;
+    if (_windows) {
+      // Each MemoryImage cache key also keeps its source bytes.
+      cache.maximumSize = constrained ? 80 : 256;
+      iconPictures.setConstrained(constrained);
+    }
     cache.maximumSizeBytes = (_instance._background ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
   }
