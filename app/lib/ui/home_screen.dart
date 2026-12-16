@@ -3167,9 +3167,16 @@ class _RoomTile extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
             onHover: current || !room.canJoin ? null : (over) => state.hoverVoice(room.id, over, () => context.mounted),
-            // Your own room shows the call again (on a PC, when a text channel was open instead).
+            // A narrow layout has no call panel behind the channel list.
+            // Reopen the current room there without starting another join.
             onTap: current
-                ? state.closeChannel
+                ? () {
+                    if (MediaQuery.sizeOf(context).width < wideLayoutWidth) {
+                      openCurrentCall(context, state);
+                    } else {
+                      state.closeChannel();
+                    }
+                  }
                 : () async {
                     // Only some roles can join it: say so instead of trying.
                     if (!room.canJoin) {

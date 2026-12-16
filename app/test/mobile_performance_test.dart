@@ -85,6 +85,43 @@ void main() {
     expect(animated, greaterThan(0));
   }, variant: phones);
 
+  testWidgets('tapping the current voice room opens the call on a phone without rejoining', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'))
+      ..user = User('me', 'me#0001');
+    addTearDown(state.dispose);
+    final room = VoiceRoom('lobby', 'Lobby', []);
+    final group = Group(id: 'test', name: 'Test', isOwner: false, inviteCode: '', rooms: [room], members: [state.user!]);
+    state.group = group;
+    state.voice
+      ..connecting = true
+      ..roomId = room.id
+      ..roomName = room.name
+      ..groupId = group.id;
+    final session = state.voice.shareSession;
+    await tester.pumpWidget(AppScope(state: state, child: MaterialApp(theme: buildTheme(),
+      home: Scaffold(body: RoomsPanel(state, group, showHeader: false)))));
+    await tester.pump();
+    await tester.tap(find.text('Lobby'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(VoiceScreen), findsOneWidget);
+    expect(state.voice.shareSession, session);
+    await tester.pageBack();
+    // The connecting indicator keeps animating while the call is open.
+    for (var i = 0; i < 10 && find.byType(VoiceScreen).evaluate().isNotEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(VoiceScreen), findsNothing);
+    expect(state.voice.roomId, room.id);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: phones);
+
   testWidgets('large member list keeps role order and builds nearby rows', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'))
