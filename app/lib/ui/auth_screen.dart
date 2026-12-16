@@ -29,8 +29,6 @@ class _AuthScreenState extends State<AuthScreen> {
   final username = TextEditingController();
   final password = TextEditingController();
   final code = TextEditingController();
-  final factor = TextEditingController();
-  bool needsFactor = false;
 
   final _linkTaps = <String, TapGestureRecognizer>{};
 
@@ -86,7 +84,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   void dispose() {
-    for (final c in [login, email, username, password, code, factor]) {
+    for (final c in [login, email, username, password, code]) {
       c.dispose();
     }
     for (final tap in _linkTaps.values) {
@@ -105,8 +103,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
   void go(_Step next, {String? message}) => setState(() {
     step = next;
-    needsFactor = false;
-    factor.clear();
     error = null;
     notice = message;
     if (next == _Step.verify || next == _Step.reset) code.clear();
@@ -132,7 +128,7 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       switch (step) {
         case _Step.signIn:
-          await state.signIn(login.text, password.text, factor: needsFactor ? factor.text.trim() : null);
+          await state.signIn(login.text, password.text);
         case _Step.signUp:
           final needsCode = await state.signUp(email.text, username.text, password.text);
           if (needsCode) {
@@ -144,20 +140,10 @@ class _AuthScreenState extends State<AuthScreen> {
           await state.api.forgotPassword(email.text);
           go(_Step.reset, message: 'If there’s an account for ${email.text.trim()}, we emailed it a 6-digit code.');
         case _Step.reset:
-          await state.resetPassword(email.text, code.text, password.text, factor: needsFactor ? factor.text.trim() : null);
+          await state.resetPassword(email.text, code.text, password.text);
       }
     } on ApiException catch (e) {
-      if (mounted) {
-        setState(() {
-          if (e.status == 428 && (step == _Step.signIn || step == _Step.reset)) {
-            needsFactor = true;
-            notice = e.message;
-            factor.clear();
-          } else {
-            error = e.message;
-          }
-        });
-      }
+      if (mounted) setState(() => error = e.message);
     } catch (_) {
       // No answer from the server, or one that couldn't be read.
       if (mounted) setState(() => error = 'Something went wrong. Check your connection and the server address, then try again.');
@@ -330,22 +316,6 @@ class _AuthScreenState extends State<AuthScreen> {
                         _Step.forgot => [emailField],
                         _Step.reset => [codeField, const SizedBox(height: 12), passwordField],
                       },
-                      if (needsFactor) ...[
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: factor,
-                          obscureText: true,
-                          autofocus: true,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          decoration: const InputDecoration(
-                            labelText: 'Authenticator or recovery code',
-                            helperText: 'A recovery code turns off two-factor sign-in. Set it up again after signing in.',
-                            helperMaxLines: 3,
-                          ),
-                          onSubmitted: (_) => submit(),
-                        ),
-                      ],
                       if (error != null) ...[const SizedBox(height: 12), Text(error!, style: const TextStyle(color: danger))],
                       const SizedBox(height: 20),
                       FilledButton(

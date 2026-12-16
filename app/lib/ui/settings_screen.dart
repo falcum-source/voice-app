@@ -49,7 +49,6 @@ import 'stats_view.dart';
 import 'phone_link_view.dart';
 import 'stream_out_view.dart';
 import 'dialogs.dart';
-import 'two_factor.dart';
 import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
@@ -433,8 +432,6 @@ class AccountSettings extends StatelessWidget {
         const SettingsSection('Your emojis', [MyEmojisList()]),
         SettingsSection('Sign-in', [
           ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
-          if (!RegExp(r'@(review\.invalid|guest\.test)$').hasMatch(state.user?.email ?? ''))
-            TwoFactorTile(api: state.api),
           if (state.canChangeServer)
             ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
           ListTile(
@@ -502,15 +499,7 @@ class AccountSettings extends StatelessWidget {
     );
     if (password == null) return;
     try {
-      try {
-        await state.deleteAccount(password);
-      } on ApiException catch (e) {
-        if (e.status != 428 || !context.mounted) rethrow;
-        final factor = await askText(context, title: 'Two-factor sign-in', label: 'Authenticator or recovery code',
-            action: 'Delete account', obscure: true);
-        if (factor == null) return;
-        await state.deleteAccount(password, factor: factor.trim());
-      }
+      await state.deleteAccount(password);
       if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);

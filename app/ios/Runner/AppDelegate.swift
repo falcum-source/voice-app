@@ -2,7 +2,6 @@ import AVFoundation
 import AuthenticationServices
 import WebKit
 import CryptoKit
-import Security
 import Flutter
 import Metal
 import Photos
@@ -114,14 +113,6 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Migrate only the pre-existing chat key in place. Never remove the key during startup.
-    // Retry once the phone is unlocked if a background launch happened while locked.
-    if application.isProtectedDataAvailable {
-      Self.migrateNotificationKey()
-    } else {
-      NotificationCenter.default.addObserver(self, selector: #selector(protectedDataReady),
-        name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
-    }
     // Remove copies left by older builds. NotificationService now uses Keychain.
     let oldKeys = UserDefaults(suiteName: "group.com.destinovacall.app")
     oldKeys?.removeObject(forKey: "e2ee.private")
@@ -144,27 +135,6 @@ import UserNotifications
       }
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
-  }
-
-  @objc private func protectedDataReady(_ notification: Notification) {
-    NotificationCenter.default.removeObserver(self, name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
-    Self.migrateNotificationKey()
-  }
-
-  private static func migrateNotificationKey() {
-    // Match secret_store_native.dart. The session is a separate, unlocked-only item.
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrAccessGroup as String: "group.com.destinovacall.app",
-      kSecAttrService as String: "Destinova.encryption",
-      kSecAttrAccount as String: "e2ee.key",
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-    ]
-    let update = [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-    let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-    if status != errSecSuccess && status != errSecItemNotFound {
-      NSLog("Unable to migrate notification key accessibility (%d)", status)
-    }
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {

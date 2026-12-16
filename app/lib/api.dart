@@ -2944,14 +2944,14 @@ class Api {
 
   Future<void> forgotPassword(String email) => _send('POST', '/api/password/forgot', {'email': email});
 
-  Future<(String, User)> resetPassword(String email, String code, String password, {String? factor}) async =>
-      _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password, 'factor': ?factor}));
+  Future<(String, User)> resetPassword(String email, String code, String password) async =>
+      _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password}));
 
   (String, User) _session(Map<String, dynamic> json) =>
       (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
 
-  Future<(String, User)> signIn(String login, String password, {String? factor}) async {
-    final json = await _send('POST', '/api/login', {'login': login, 'password': password, 'factor': ?factor});
+  Future<(String, User)> signIn(String login, String password) async {
+    final json = await _send('POST', '/api/login', {'login': login, 'password': password});
     return (json['token'] as String, User.fromJson(json['user'] as Map<String, dynamic>));
   }
 
@@ -3002,20 +3002,7 @@ class Api {
   String _dmMode(Map<String, dynamic> json) =>
       json['dms'] as String? ?? (json['dmsFriendsOnly'] == true ? 'friends' : 'open');
 
-  Future<void> deleteAccount(String password, {String? factor}) =>
-      _send('DELETE', '/api/me', {'password': password, 'factor': ?factor});
-
-  Future<bool> twoFactorEnabled() async => (await _send('GET', '/api/me/2fa'))['enabled'] == true;
-
-  Future<({String secret, String recovery})> startTwoFactor(String password) async {
-    final json = await _send('POST', '/api/me/2fa/start', {'password': password});
-    return (secret: json['secret'] as String, recovery: json['recovery'] as String);
-  }
-
-  Future<void> confirmTwoFactor(String factor) => _send('POST', '/api/me/2fa/confirm', {'factor': factor});
-
-  Future<void> disableTwoFactor(String password, String factor) =>
-      _send('POST', '/api/me/2fa/disable', {'password': password, 'factor': factor});
+  Future<void> deleteAccount(String password) => _send('DELETE', '/api/me', {'password': password});
 
   // These polls compare the entire response. Preserve the decoded JSON for
   // name updates and model construction, and reuse its original text.
@@ -3868,12 +3855,16 @@ class Api {
       'sendTag': ?sendTag,
       if (lock == null)
         'text': text
-      else
-        ...await e2ee.encryptMessage(
+      else ...{
+        // A file or voice message without words: words for apps from before them, which newer apps leave out (the
+        // server can't write them itself here, as it can't read the chat).
+        'cipher': await e2ee.encryptText(
           lock.$1,
           lock.$2,
           text.isEmpty && fallback != null ? '${E2ee.fallbackMark}$fallback' : text,
         ),
+        'enc': lock.$2.$2,
+      },
       'replyTo': ?replyTo,
       if (replyTo != null && !replyPing) 'replyPing': false,
       'pictureId': ?pictureId,

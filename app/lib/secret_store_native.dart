@@ -9,8 +9,7 @@ const _keys = FlutterSecureStorage(
   iOptions: IOSOptions(
     accountName: 'Destinova.encryption',
     groupId: 'group.com.destinovacall.app',
-    // Allow encrypted previews while locked after the first unlock. The session stays unlocked-only.
-    accessibility: KeychainAccessibility.first_unlock_this_device,
+    accessibility: KeychainAccessibility.unlocked_this_device,
   ),
 );
 

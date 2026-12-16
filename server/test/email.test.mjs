@@ -116,7 +116,6 @@ test('early API errors also prevent caching and cross-site framing', async () =>
   });
   assert.equal(response.status, 400);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'self'/);
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
 });

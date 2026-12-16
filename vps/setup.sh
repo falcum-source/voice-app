@@ -88,7 +88,7 @@ id destinova >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/s
 id livekit >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin livekit
 mkdir -p /etc/destinova /srv/destinova /var/lib/destinova/live /var/lib/destinova/test
 chown destinova:destinova /var/lib/destinova/live /var/lib/destinova/test
-chmod 700 /var/lib/destinova/live /var/lib/destinova/test
+chmod 750 /var/lib/destinova/live /var/lib/destinova/test
 
 # Which addresses point at this server (Caddy can only get certificates for those).
 MY_IP="$(curl -fsS4 https://api.ipify.org || true)"
@@ -206,13 +206,6 @@ LIVEKIT_API_SECRET=$LK_SECRET
 $3
 # Copy these from the site's environment settings in Hostinger:
 ADMIN_EMAILS=
-# See SECURITY.md before enabling admin enforcement or store review sign-ins.
-REQUIRE_ADMIN_2FA=0
-SECURITY_ALERT_EMAIL=
-APPLE_REVIEW_HASH=
-MICROSOFT_REVIEW_HASH=
-GOOGLE_REVIEW_HASH=
-# Without SECURITY_KEY the service generates security.key in DATA_DIR. Back it up separately.
 LEGAL_EMAIL=
 LEGAL_NAME=
 LEGAL_ADDRESS=
@@ -288,7 +281,6 @@ Wants=network-online.target
 
 [Service]
 User=destinova
-UMask=0077
 WorkingDirectory=/srv/destinova/%i
 EnvironmentFile=/etc/destinova/%i.env
 ExecStart=/usr/bin/node server.mjs
@@ -345,7 +337,6 @@ fi
 cp "$file" "$dir/destinova.db"
 [ -f "$file-wal" ] && cp "$file-wal" "$dir/destinova.db-wal"
 chown destinova:destinova "$dir"/destinova.db*
-chmod 600 "$dir"/destinova.db*
 sqlite3 "$dir/destinova.db" 'PRAGMA integrity_check;' | head -n 3
 systemctl start "destinova@$site"
 echo "Imported. Accounts: $(sqlite3 "$dir/destinova.db" 'SELECT COUNT(*) FROM users;')"

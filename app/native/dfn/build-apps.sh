@@ -24,7 +24,6 @@ sha256sum -c - <<SUMS
 c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616  vendor/DeepFilterNet/models/DeepFilterNet3_onnx.tar.gz
 5998e58e8ba0e09bb76986ef97b84afa065a571ef282d4a1222f341e3251cf3a  vendor/DeepFilterNet/models/DeepFilterNet3_ll_onnx.tar.gz
 SUMS
-bash prepare-tract.sh
 
 case "${1:-}" in
   windows)

@@ -204,14 +204,6 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
         ...(r.sealed && { e: r.sealed }),
         ...(r.from && { f: r.from }),
       };
-      // Include older clients’ full ciphertext whenever it fits. Never split an
-      // authenticated message. Give the preview priority over a long group title.
-      const tooBig = () => Buffer.byteLength(JSON.stringify(payload)) > 4096;
-      if (tooBig() && payload.aps.alert.subtitle) {
-        payload.aps.alert.subtitle = Array.from(r.subtitle).slice(0, 60).join('');
-      }
-      if (tooBig()) delete payload.e;
-      if (tooBig()) delete payload.aps.alert.subtitle;
       q.show.run(r.userId, r.target);
       for (const d of devices) {
         sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});

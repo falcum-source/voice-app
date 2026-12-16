@@ -347,18 +347,6 @@ class E2ee extends ChangeNotifier {
     return base64.encode(box.concatenation());
   }
 
-  // APNs accepts 4096 bytes including sender details, the wrapped key and JSON.
-  // Never truncate ciphertext. Seal a short, Unicode-safe preview separately.
-  Future<Map<String, dynamic>> encryptMessage(String chatId, (SecretKey, int) key, String text) async {
-    final cipher = await encryptText(chatId, key, text);
-    return {
-      'cipher': cipher,
-      'enc': key.$2,
-      if (cipher.length > 2400)
-        'previewCipher': await encryptText(chatId, key, '${String.fromCharCodes(text.runes.take(300))}…'),
-    };
-  }
-
   Future<String?> decryptText(String chatId, int version, String cipher) async {
     // The same messages come back on every refresh (each DM's last one every few seconds): opened once and kept, as
     // opening them again each time (in Dart, on the screen's own thread) made phones stutter.

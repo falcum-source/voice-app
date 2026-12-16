@@ -850,8 +850,7 @@ class AppState extends ChangeNotifier {
 
   // The password is also what unlocks your end-to-end encryption key (it never leaves this device for that; see
   // e2ee.dart), so each way of signing in hands it on.
-  Future<void> signIn(String login, String password, {String? factor}) =>
-      _signedIn(api.signIn(login, password, factor: factor), password);
+  Future<void> signIn(String login, String password) => _signedIn(api.signIn(login, password), password);
 
   /// True when an emailed code is needed to finish ([verifySignUp]).
   Future<bool> signUp(String email, String username, String password) async {
@@ -887,8 +886,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> verifySignUp(String email, String code, String password) =>
       _newAccount(_signedIn(api.verifySignUp(email, code), password));
-  Future<void> resetPassword(String email, String code, String password, {String? factor}) =>
-      _signedIn(api.resetPassword(email, code, password, factor: factor), password);
+  Future<void> resetPassword(String email, String code, String password) =>
+      _signedIn(api.resetPassword(email, code, password), password);
 
   /// Unlocks encrypted messages on this device with your password (when signed in from before encryption, or the key
   /// was made on another device). False when the password isn't right.
@@ -1038,8 +1037,8 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> deleteAccount(String password, {String? factor}) async {
-    await api.deleteAccount(password, factor: factor);
+  Future<void> deleteAccount(String password) async {
+    await api.deleteAccount(password);
     await _forget();
   }
 

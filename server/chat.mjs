@@ -1370,10 +1370,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
-        // A long encrypted message can carry a second, short ciphertext for APNs only.
-        const preview = enc && words.length > 2400 && isCipher(req.body.previewCipher) && req.body.previewCipher.length <= 1700
-          ? req.body.previewCipher : null;
-        onMessage({ group, channel, sender: req.user, words, enc, preview, media: sentNote(picture, more, words, enc) });
+        onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
         const tagged = new Set();
@@ -1467,11 +1464,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         allowedWords(group, name, null, req.user.id, channel.id);
         // Without its ending: "clip.mov" and "archive.zip" look like web addresses, and aren't.
         allowedLinks(group, req.user.id, name.replace(/\.[A-Za-z0-9]{1,8}$/, ''), null);
-        if (bytes.length > MAX_FILE_BYTES) fail(413, 'Files can be up to 25 MB.');
-        if (/\.(exe|com|bat|cmd|msi|scr|pif|ps1|vbs|vbe|js|jse|wsf|hta|lnk|url|desktop|reg|jar|sh|appimage)$/i.test(name)
-            || bytes.subarray(0, 2).toString('latin1') === 'MZ' || bytes.readUInt8(0) === 127 && bytes.subarray(1, 4).toString() === 'ELF') {
-          fail(400, 'Executable files and scripts can’t be sent here.');
-        }
       }
       else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
       else fail(400, 'That encrypted file name isn’t valid.');
