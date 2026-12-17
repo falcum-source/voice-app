@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
@@ -20,6 +22,8 @@ import '../video_source.dart';
 import 'media_download.dart';
 import 'chat_preview.dart';
 import 'theme.dart';
+
+bool get _androidPlayback => isPhone && defaultTargetPlatform == TargetPlatform.android;
 
 /// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
 (int, int)? videoSizeOf(Uint8List bytes) {
@@ -94,7 +98,8 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   // Kept while it plays, so scrolling it out of sight doesn't stop it. A paused or finished one scrolled out of
   // sight is let go (its player with it): each player holds a decoder and its frames, tens of MB.
   @override
-  bool get wantKeepAlive => _expanded || (player?.value.isPlaying ?? false);
+  bool get wantKeepAlive => _expanded || _wasPlaying || _releaseDelay != null;
+  Timer? _releaseDelay;
   bool _wasPlaying = false;
   bool _pausedInForeground = false;
   Duration _resumeAt = Duration.zero;
@@ -111,9 +116,19 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   }
 
   void _playingChanged() {
-    final playing = player?.value.isPlaying ?? false;
+    final value = player?.value;
+    final playing = value != null && (value.isPlaying || value.isBuffering);
     if (playing == _wasPlaying) return;
     _wasPlaying = playing;
+    _releaseDelay?.cancel();
+    _releaseDelay = null;
+    // Android can report paused just before buffering. Keep the decoder through that transition.
+    if (!playing && _androidPlayback) {
+      _releaseDelay = Timer(const Duration(milliseconds: 600), () {
+        _releaseDelay = null;
+        if (mounted) updateKeepAlive();
+      });
+    }
     _pausedInForeground = !playing && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     updateKeepAlive();
   }
@@ -122,6 +137,8 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
   bool _expanded = false;
 
   void _release() {
+    _releaseDelay?.cancel();
+    _releaseDelay = null;
     _request++;
     final old = player;
     player = null;
@@ -485,6 +502,27 @@ class ChatVideoPlayer extends StatefulWidget {
 }
 
 class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
+  // Inline and fullscreen views can share one player, and multiple videos can play at once.
+  static const _video = MethodChannel('destinova/video');
+  static final _awake = <_ChatVideoPlayerState>{};
+
+  void _keepScreenOn(bool active) {
+    if (!_androidPlayback || active == _awake.contains(this)) return;
+    if (active) {
+      _awake.add(this);
+    } else {
+      _awake.remove(this);
+    }
+    if (_awake.length == (active ? 1 : 0)) unawaited(_setScreenOn(active));
+  }
+
+  static Future<void> _setScreenOn(bool active) async {
+    try {
+      await _video.invokeMethod<void>('keepScreenOn', active);
+    } catch (e) {
+      debugPrint('Video screen timeout: $e');
+    }
+  }
   bool controls = true;
   bool hovering = false;
   bool volumeOpen = false; // the volume slider is out: on a small video the time makes room for it
@@ -497,6 +535,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
   void _changed() {
     final old = _chrome.value;
     final next = player.value;
+    _keepScreenOn(next.isPlaying);
     if (old.isPlaying != next.isPlaying ||
         old.isBuffering != next.isBuffering ||
         old.hasError != next.hasError ||
@@ -520,6 +559,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
   void initState() {
     super.initState();
     player.addListener(_changed);
+    _keepScreenOn(player.value.isPlaying);
     _wake();
   }
 
@@ -529,6 +569,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
     if (old.player == player) return;
     old.player.removeListener(_changed);
     player.addListener(_changed);
+    _keepScreenOn(player.value.isPlaying);
     _chrome.value = player.value;
   }
 
@@ -536,6 +577,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
   void dispose() {
     hide?.cancel();
     player.removeListener(_changed);
+    _keepScreenOn(false);
     _chrome.dispose();
     super.dispose();
   }
@@ -568,6 +610,32 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
     _wake();
   }
 
+  Widget _phoneBar(VideoPlayerValue value, bool shown, double width) {
+    final full = widget.onFullScreen;
+    final available = width - (full == null ? 0 : 48);
+    final volume = available >= 144;
+    final slider = available >= 236;
+    return Row(children: [
+      if (available >= 96)
+        _ControlButton(
+          icon: value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          tooltip: value.isPlaying ? 'Pause' : 'Play',
+          onPressed: _toggle,
+        ),
+      if (available >= 48)
+        Expanded(child: _Scrubber(player, shown: shown, onDrag: (active) {
+          scrubbing = active;
+          _wake();
+        }))
+      else
+        const Spacer(),
+      if (volume)
+        _Volume(player, value, slider: slider, onUsed: _wake, onOpen: (_) {}),
+      if (full != null && width >= 48)
+        _ControlButton(icon: Icons.fullscreen_rounded, tooltip: 'Bigger', onPressed: full),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) => MouseRegion(
     onEnter: (_) {
@@ -593,7 +661,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: _toggle,
+                  onTap: isPhone && !shown ? _wake : _toggle,
                   child: Center(
                     child: AspectRatio(aspectRatio: value.aspectRatio > 0 ? value.aspectRatio : 16 / 9, child: surface),
                   ),
@@ -631,7 +699,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
                     duration: Motion.time(context, 220),
                     curve: Motion.enter,
                     child: Container(
-                      height: 38,
+                      height: isPhone ? 48 : 38,
                       padding: const EdgeInsets.symmetric(horizontal: 2),
                       decoration: BoxDecoration(
                         color: const Color(0xFF111215).withValues(alpha: .78),
@@ -639,7 +707,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
                         border: Border.all(color: Colors.white.withValues(alpha: .08)),
                       ),
                       child: LayoutBuilder(
-                        builder: (context, bar) => Row(
+                        builder: (context, bar) => isPhone ? _phoneBar(value, shown, bar.maxWidth) : Row(
                           children: [
                             if (bar.maxWidth >= 120)
                               _ControlButton(
@@ -771,8 +839,8 @@ class _VolumeState extends State<_Volume> {
             AnimatedContainer(
               duration: Motion.time(context, 160),
               curve: Motion.enter,
-              width: open ? 72 : 0,
-              child: open
+              width: isPhone || open ? 72 : 0,
+              child: isPhone || open
                   ? SliderTheme(
                       data: SliderTheme.of(context).copyWith(
                         trackHeight: 3,
@@ -865,6 +933,7 @@ class _ScrubberState extends State<_Scrubber> {
             // Drag locally, then ask the decoder for just the final frame.
             return DragsItself(
               child: GestureDetector(
+                key: const ValueKey('video-position'),
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (d) {
                   widget.onDrag(false);
@@ -933,9 +1002,9 @@ class _ControlButton extends StatelessWidget {
   Widget build(BuildContext context) => IconButton(
     tooltip: tooltip,
     onPressed: onPressed,
-    visualDensity: VisualDensity.compact,
+    visualDensity: isPhone ? VisualDensity.standard : VisualDensity.compact,
     padding: EdgeInsets.zero,
-    constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+    constraints: isPhone ? const BoxConstraints.tightFor(width: 48, height: 48) : const BoxConstraints.tightFor(width: 34, height: 34),
     iconSize: 21,
     color: Colors.white,
     icon: MotionIcon(icon),
@@ -979,7 +1048,7 @@ Future<void> _fullScreen(
         Positioned.fill(child: GestureDetector(onTap: () => Navigator.pop(context))),
         Center(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(isPhone ? 4 : 24),
             child: AspectRatio(
               aspectRatio: player.value.aspectRatio > 0 ? player.value.aspectRatio : 16 / 9,
               child: GestureDetector(

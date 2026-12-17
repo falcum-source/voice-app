@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/video_view.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
@@ -81,7 +81,8 @@ void main() {
         tester.widget<VideoPlayer>(find.byType(VideoPlayer)),
         same(surface),
       );
-      final bar = tester.getRect(find.byType(DragsItself));
+      final scrubber = find.byKey(const ValueKey('video-position'));
+      final bar = tester.getRect(scrubber);
       final drag = await tester.startGesture(
         bar.centerLeft + const Offset(4, 0),
       );
@@ -91,7 +92,7 @@ void main() {
       }
       expect(player.seeks, isEmpty);
       await tester.pump(const Duration(seconds: 3));
-      expect(find.byType(DragsItself), findsOneWidget);
+      expect(scrubber, findsOneWidget);
       await drag.up();
       await tester.pump();
       expect(player.seeks, hasLength(1));
@@ -105,6 +106,28 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('Android keeps the screen on only during playback', (tester) async {
+    const channel = MethodChannel('destinova/video');
+    final events = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      events.add(call.arguments);
+      return null;
+    });
+    final player = _Controller();
+    addTearDown(player.dispose);
+    await tester.pumpWidget(view(player, 400));
+    expect(tester.getSize(find.byTooltip('Pause')).width, greaterThanOrEqualTo(48));
+    expect(find.byType(Slider), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.tapAt(tester.getCenter(find.byType(ChatVideoPlayer)));
+    await tester.pump();
+    expect(player.value.isPlaying, isTrue);
+    await player.pause();
+    await player.play();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(events, [true, false, true, false]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('compact controls fit album tiles and phones', (tester) async {
     final player = _Controller();
