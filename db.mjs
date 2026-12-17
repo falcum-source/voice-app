@@ -2,7 +2,7 @@
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function openDatabase(dataDir) {
@@ -12,6 +12,9 @@ export function openDatabase(dataDir) {
     file = join(dataDir, 'destinova.db');
   }
   const db = new DatabaseSync(file);
+  if (file !== ':memory:') {
+    for (const suffix of ['', '-wal', '-shm', '-journal']) if (existsSync(file + suffix)) chmodSync(file + suffix, 0o600);
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -21,6 +24,21 @@ export function openDatabase(dataDir) {
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password TEXT NOT NULL,
       created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS game_history_enabled (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS game_play (
+      user_id TEXT NOT NULL REFERENCES game_history_enabled(user_id) ON DELETE CASCADE,
+      name TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS game_play_user ON game_play(user_id, ended);
+    CREATE INDEX IF NOT EXISTS game_play_expiry ON game_play(ended);
+    CREATE TABLE IF NOT EXISTS authenticators (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      secret BLOB NOT NULL,
+      recovery TEXT,
+      last_step INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -94,6 +112,19 @@ export function openDatabase(dataDir) {
       friend_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, friend_id)
+    );
+    CREATE TABLE IF NOT EXISTS stories (
+      id TEXT PRIMARY KEY,
+      author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires INTEGER NOT NULL,
+      type TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS stories_author ON stories(author, expires, id);
+    CREATE INDEX IF NOT EXISTS stories_expiry ON stories(expires);
+    CREATE TABLE IF NOT EXISTS story_views (
+      story TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+      viewer TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY(story, viewer)
     );
     -- Text channels: each group has its own, next to its voice rooms.
     CREATE TABLE IF NOT EXISTS channels (
@@ -1108,11 +1139,14 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 export function startBackups(db, dataDir) {
   const folder = join(dataDir, 'backups');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o700);
+  for (const name of readdirSync(folder)) if (/^destinova-.*\.sqlite$/.test(name)) chmodSync(join(folder, name), 0o600);
   const backUp = () => {
     try {
       const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
       rmSync(join(folder, name), { force: true });
       db.exec(`VACUUM INTO '${join(folder, name).replaceAll("'", "''")}'`);
+      chmodSync(join(folder, name), 0o600);
       for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));
     } catch (error) {
       console.error('Backup failed:', error.message);

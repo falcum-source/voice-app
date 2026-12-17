@@ -1,8 +1,8 @@
 {
   "web": {
-    "id": "2026-12-16-unread-invites",
-    "version": "0.1.36",
-    "text": "## Added\n- Mark a DM or group chat unread from any message.\n- Custom invite links now work alongside your existing server link.\n- Active voice indicators now use your theme’s accent colour.\n\n## Fixed\n- Pressing and holding to record a voice memo now works reliably on phones."
+    "id": "2026-12-17-stories-and-watch-together",
+    "version": "0.1.38",
+    "text": "## Added\n- Share 24-hour Stories with friends.\n- Watch YouTube together in a call and follow the host.\n- Show game history on your profile if you choose.\n- Voice messages now show a waveform.\n- Translate a message from its menu.\n  Not shown in encrypted chats: the text would have to leave your device.\n- See who has read your message from its menu.\n- /crosshair shows a Critical Ops crosshair code in chat.\n- Update notes show the main points; open a point for more.\n- Smoother transitions across the app.\n\n## Fixed\n- Fixed GIF previews, spaced player names and ranked clip blur.\n- Chats use less processor while things happen in the background.\n  The open chat was redrawn for every status change and call event.\n- A microphone you picked keeps its noise and echo settings.\n- Stream sound is no longer boosted by Voice volume.\n  A Voice volume above 100% now only raises voices, so a stream doesn't distort.\n- Links open every time, forwarded videos keep their thumbnail, DMs aren't marked read while the app isn't in front.\n- Stronger sign-in and spam limits.\n\n## To test\n- Translate a message and check Seen in its menu.\n- Pick another microphone in a call and check noise removal still works."
   },
   "windows": {
     "id": "2026-12-16-unread-invites",

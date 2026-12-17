@@ -19,6 +19,7 @@ class MicChain {
     this.laLen = Math.min(256, Math.max(1, Math.trunc(rate * 0.0015)));
     this.la = new Float32Array(this.laLen);
     this.laPos = 0;
+    this.peak = 0;
     const coef = s => 1 - Math.exp(-1 / (s * rate));
     this.kExpEnv = coef(0.010);
     this.kExpOpen = coef(0.002);
@@ -99,8 +100,9 @@ class MicChain {
 
   static run(f, x) {
     const y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2;
-    f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y;
-    return y;
+    f.x2 = f.x1; f.x1 = x; f.y2 = f.y1;
+    f.y1 = Math.abs(y) < 1e-18 ? 0 : y;
+    return f.y1;
   }
 
   // Processes [input] into [output] (Float32Arrays of the same length; may be the same array).
@@ -156,13 +158,17 @@ class MicChain {
 
       const out = this.la[this.laPos];
       this.la[this.laPos] = x;
+      const a = Math.abs(this.la[this.laPos]); // compare at the delay line's Float32 precision
       this.laPos = (this.laPos + 1) % this.laLen;
-      let peak = 0;
-      for (let j = 0; j < this.laLen; j++) {
-        const a = Math.abs(this.la[j]);
-        if (a > peak) peak = a;
+      // Only rescan when the peak leaves the window. Below the ceiling
+      // its exact value doesn't matter (the target stays at unity).
+      if (a >= this.peak) {
+        this.peak = a;
+      } else if (this.peak > ceiling && Math.abs(out) >= this.peak) {
+        this.peak = 0;
+        for (let j = 0; j < this.laLen; j++) this.peak = Math.max(this.peak, Math.abs(this.la[j]));
       }
-      const target = peak > ceiling ? ceiling / peak : 1;
+      const target = this.peak > ceiling ? ceiling / this.peak : 1;
       this.limGain += (target < this.limGain ? this.kLimAtt : this.kLimRel) * (target - this.limGain);
       const y = Math.max(-ceiling, Math.min(ceiling, out * this.limGain));
       output[i] = y * this.scale;

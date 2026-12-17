@@ -1,6 +1,27 @@
 document.getElementById('year').textContent = new Date().getFullYear();
+// The app moved its session into encrypted storage. The public pages
+// only need to know whether a record exists, never its value or key.
+function showOpenApp() {
+  const link = document.getElementById('open');
+  if (link) link.textContent = 'Open app';
+}
 try {
-  if (localStorage.getItem('flutter.token')) document.getElementById('open').textContent = 'Open app';
+  if (localStorage.getItem('flutter.token')) showOpenApp(); // before migration
+  else {
+    const request = indexedDB.open('destinova-secrets');
+    // Let the app create the database and own its schema on first use.
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        if (!db.objectStoreNames.contains('secrets')) return;
+        const count = db.transaction('secrets').objectStore('secrets').count('token');
+        count.onsuccess = () => { if (count.result) showOpenApp(); };
+      } finally {
+        db.close();
+      }
+    };
+  }
 } catch { /* Storage is optional. */ }
 
 const others = document.getElementById('others');

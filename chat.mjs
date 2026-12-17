@@ -5,6 +5,7 @@
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -68,10 +69,16 @@ export function fileName(value) {
   let name = String(value ?? '').split(/[\\/]/).pop()
     .replace(/[\u0000-\u001f\u007f<>:"|?*​-‏‪-‮⁦-⁩]/g, '').replace(/\s+/g, ' ').trim()
     .replace(/^[.\s]+|[.\s]+$/g, '');
-  if (name.length > 120) {
+  if (name.length > 120 || Buffer.byteLength(name) > 240) {
     const dot = name.lastIndexOf('.');
     const extension = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
-    name = name.slice(0, 120 - extension.length).trim() + extension;
+    let stem = '';
+    for (const point of name.slice(0, name.length - extension.length)) {
+      const next = stem + point;
+      if (next.length + extension.length > 120 || Buffer.byteLength(next + extension) > 240) break;
+      stem = next;
+    }
+    name = stem.trim() + extension;
   }
   return name || 'file';
 }
@@ -247,7 +254,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // ORDER BY seq can make SQLite walk history across unrelated servers.
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
     // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
+    mentionsOf: db.prepare(`SELECT m.id, m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
       CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
@@ -374,7 +381,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => blockedBetween(userId, o.user_id))) {
       fail(403, 'You can’t message this person.');
     }
-    // They only take messages from friends (Privacy & safety), and this person isn't one.
+    // They only take messages from friends (Privacy & Security), and this person isn't one.
     if (group.kind === 'dm' && q.otherMembers.all(group.id, userId).some(o => q.friendsOnlyBlocks.get(o.user_id, userId))) {
       fail(403, 'This person only takes messages from friends.');
     }
@@ -882,7 +889,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (row.reply_user === userId || tagged) {
         counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
         if (tags && !tags.latest && row.username) {
-          tags.latest = { username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
+          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
         }
       }
       if (tagged && tags) tags.n++;
@@ -1370,13 +1377,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // DMs and group chats: everyone in it sees the new message (and its unread number) at once.
       if (group.kind !== 'server') {
         onDmActivity(group.id, null);
-        onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc) });
+        // A long encrypted message can carry a second, short ciphertext for APNs only.
+        const preview = enc && words.length > 2400 && isCipher(req.body.previewCipher) && req.body.previewCipher.length <= 1700
+          ? req.body.previewCipher : null;
+        onMessage({ group, channel, sender: req.user, words, enc, preview, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
         const tagged = new Set();
         const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
         onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
+        if (pinged.length) onMessage({ group, channel, messageId: id, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
@@ -1464,6 +1474,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         allowedWords(group, name, null, req.user.id, channel.id);
         // Without its ending: "clip.mov" and "archive.zip" look like web addresses, and aren't.
         allowedLinks(group, req.user.id, name.replace(/\.[A-Za-z0-9]{1,8}$/, ''), null);
+        if (bytes.length > MAX_FILE_BYTES) fail(413, 'Files can be up to 25 MB.');
+        if (/\.(exe|com|bat|cmd|msi|scr|pif|ps1|vbs|vbe|js|jse|wsf|hta|lnk|url|desktop|reg|jar|sh|appimage)$/i.test(name)
+            || bytes.subarray(0, 2).toString('latin1') === 'MZ' || bytes.readUInt8(0) === 127 && bytes.subarray(1, 4).toString() === 'ELF') {
+          fail(400, 'Executable files and scripts can’t be sent here.');
+        }
       }
       else if (isCipher(req.query.name) && req.query.name.length <= 1000) name = req.query.name;
       else fail(400, 'That encrypted file name isn’t valid.');
@@ -2374,8 +2389,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A Critical Ops player looked up for a clip, with the ranks they can post as (indexes in the channel's list, null
   // when unranked or not in the list): their current rank and their highest this season.
   async function copsRanks(name, settings) {
-    const clean = String(name ?? '').trim().replace(/^@/, '');
-    if (!clean || clean.length > 40 || /[,\s]/.test(clean)) fail(400, 'Type your Critical Ops name (as it is in the game).');
+    const clean = copsName(name);
+    if (!clean) fail(400, 'Type your Critical Ops name (as it is in the game).');
     if (!copsPlayer) fail(503, 'Ranks can’t be checked with Critical Ops right now.');
     let player;
     try {
