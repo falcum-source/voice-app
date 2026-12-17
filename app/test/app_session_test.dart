@@ -63,6 +63,11 @@ class _Api extends Api {
   int attempts = 0;
   int calls = 0;
   int dmLoads = 0;
+  final storyFeed = <Story>[];
+  final pendingView = Completer<void>();
+  @override
+  Future<void> viewStory(String id) => pendingView.future;
+
   String? preview;
   int unread = 0;
   int lastAt = 123;
@@ -113,7 +118,7 @@ class _Api extends Api {
       'unread': unread,
       if (preview != null) 'last': {'text': preview, 'at': lastAt},
     });
-    return ([dm], <DmChat>[], '$unread/$lastAt', <DmChat>[], <Story>[]);
+    return ([dm], <DmChat>[], '$unread/$lastAt', <DmChat>[], storyFeed);
   }
 
   @override
@@ -182,6 +187,32 @@ Future<(AppState, _Api)> _open(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a late story view cannot mark the same story watched on another account', (tester) async {
+    final (state, api) = await _open(tester);
+    final story = Story({
+      'id': 'shared',
+      'author': 'ana',
+      'username': 'ana#0001',
+      'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+    });
+    api.storyFeed.add(story);
+    await state.loadDms();
+    final pending = state.markWatched(state.stories.single);
+    await state.signOut();
+    expect(state.stories, isEmpty);
+    api.token = 'second';
+    state.user = User('other', 'other#0001');
+    await state.loadDms();
+    api.pendingView.complete();
+    await pending;
+    expect(state.watched(state.stories.single), isFalse);
+    await state.markWatched(story);
+    expect(state.watched(story), isTrue);
+    await state.signOut();
+    expect(state.watched(story), isFalse);
+    state.dispose();
+  });
+
   testWidgets('obsolete friend refresh cannot roll back presence or a local mutation', (tester) async {
     final (state, api) = await _open(tester);
     final old = state.loadFriends();
