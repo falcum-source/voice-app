@@ -220,10 +220,48 @@ for (const m of unplaced) {
 }
 const placed = messages.filter(m => m.seq != null);
 
+// Anyone who wrote one of these messages (a join notice included) was in the server then. They go back in too,
+// unless what was recovered shows them leaving, kicked or banned after that.
+const byName = new Map(live.prepare('SELECT id, username FROM users').all().map(u => [u.username, u.id]));
+const out = new Map(); // user id → when they left
+const noteOut = (id, at) => { if (id && Number(at) > (out.get(id) ?? 0)) out.set(id, Number(at)); };
+for (const m of messages) {
+  if (['leave', 'kick', 'ban'].includes(m.kind)) noteOut(m.user_id, m.created_at);
+  if (m.kind === 'audit') {
+    if (/^(left the server|was (banned|kicked)\b)/.test(m.text)) noteOut(m.user_id, m.created_at);
+    const target = /^(?:banned|kicked) (.+)$/.exec(m.text)?.[1];
+    if (target) {
+      const id = byName.get(target) ?? [...byName].find(([n]) => n.split('#')[0] === target && [...byName.keys()].filter(o => o.split('#')[0] === target).length === 1)?.[1];
+      noteOut(id, m.created_at);
+    }
+  }
+}
+const writers = new Map(); // user id → first and last message
+for (const m of messages) {
+  if (m.user_id === 'deleted' || ['leave', 'kick', 'ban'].includes(m.kind)) continue;
+  const w = writers.get(m.user_id) ?? { first: Infinity, last: 0 };
+  writers.set(m.user_id, { first: Math.min(w.first, Number(m.created_at)), last: Math.max(w.last, Number(m.created_at)) });
+}
+const fromMessages = [];
+for (const [id, { first, last }] of writers) {
+  if (members.some(m => m.user_id === id) || (out.get(id) ?? 0) >= last) continue;
+  if (banned.get(server.id, id) || live.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?').get(server.id, id)) continue;
+  fromMessages.push({ group_id: server.id, user_id: id, joined_at: first, nickname: null });
+}
+members.push(...fromMessages);
+// A member row found in unused space may be from someone who left since: out if what was recovered says so.
+for (let i = members.length - 1; i >= 0; i--) {
+  const m = members[i];
+  if ((out.get(m.user_id) ?? 0) >= Math.max(Number(m.joined_at), writers.get(m.user_id)?.last ?? 0)) members.splice(i, 1);
+}
+const leftOut = [...out.keys()].filter(id => !members.some(m => m.user_id === id) && (writers.has(id) || memberRows.rows.some(r => r.user_id === id)));
+
 const name = live.prepare('SELECT username FROM users WHERE id = ?');
 console.log(`Server: ${server.name} (${server.id}); scanned ${files.map(f => `${f.path} (${Math.round(f.bytes.length / 1e6)} MB)`).join(', ')}`);
 console.log(`  channels: ${channels.length}${channels.length ? ` (${channels.map(c => c.name).join(', ')})` : ''}`);
 console.log(`  members: ${members.length}${members.length ? ` (${members.map(m => name.get(m.user_id).username).join(', ')})` : ''}`);
+if (fromMessages.length) console.log(`    of them ${fromMessages.length} found by their messages: ${fromMessages.map(m => name.get(m.user_id).username).join(', ')}`);
+if (leftOut.length) console.log(`    left out (left, kicked or banned): ${leftOut.map(id => name.get(id)?.username ?? id).join(', ')}`);
 console.log(`  messages: ${placed.length}${messages.length > placed.length ? ` (${messages.length - placed.length} found but no place in their channel)` : ''}`);
 if (placed.length) {
   const times = placed.map(m => Number(m.created_at)).sort((a, b) => a - b);

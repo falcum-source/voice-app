@@ -39,6 +39,7 @@ test('a restored server gets back the members and messages it had after the copy
     const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Falcon' } })).body.group;
     const channel = (await api('GET', `/api/groups/${group.id}`, { token: owner.token })).body.group.channels[0].id;
     await api('POST', `/api/channels/${channel}/messages`, { token: owner.token, body: { text: 'before the copy' } });
+    assert.equal((await api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'audit-logs', kind: 'audit' } })).status, 200);
     const copy = join(dir, 'backup.sqlite');
     db.exec(`VACUUM INTO '${copy}'`);
     const since = new Date(Date.now() - 1).toISOString();
@@ -46,6 +47,11 @@ test('a restored server gets back the members and messages it had after the copy
     const late = await person('flate');
     await api('POST', '/api/groups/join', { token: late.token, body: { code: group.inviteCode } });
     for (let i = 0; i < 30; i++) await api('POST', `/api/channels/${channel}/messages`, { token: late.token, body: { text: `after ${i} ${'x'.repeat(200)}` } });
+    // Joined after the copy, wrote, and left again: stays out.
+    const left = await person('fleft');
+    await api('POST', '/api/groups/join', { token: left.token, body: { code: group.inviteCode } });
+    await api('POST', `/api/channels/${channel}/messages`, { token: left.token, body: { text: 'bye soon' } });
+    assert.equal((await api('POST', `/api/groups/${group.id}/leave`, { token: left.token })).status, 200);
     const gone = (await api('POST', `/api/channels/${channel}/messages`, { token: late.token, body: { text: 'deleted on purpose' } })).body.message;
     await api('DELETE', `/api/messages/${gone.id}`, { token: late.token });
     assert.equal((await api('DELETE', '/api/me', { token: owner.token, body: { password: 'password123' } })).status, 200);
@@ -59,7 +65,8 @@ test('a restored server gets back the members and messages it had after the copy
     const scan = ['--scan', join(dir, 'scan.db'), ...(existsSync(join(dir, 'scan.db-wal')) ? ['--scan', join(dir, 'scan.db-wal')] : [])];
     const look = execFileSync('node', [tool('recover-server.mjs'), live, 'Falcon', '--since', since, ...scan], { encoding: 'utf8' });
     assert.match(look, /members: 1 \(flate#/);
-    assert.match(look, /messages: 3[01]\b/);
+    assert.match(look, /#general: 31\b/);
+    assert.match(look, /left out \(left, kicked or banned\): fleft#/);
     execFileSync('node', [tool('recover-server.mjs'), live, 'Falcon', '--since', since, ...scan, '--apply']);
 
     ({ api, stop } = await start(dir));
@@ -67,6 +74,7 @@ test('a restored server gets back the members and messages it had after the copy
       const login = (await api('POST', '/api/login', { body: { login: 'fowner', password: 'password123' } })).body;
       const members = (await api('GET', `/api/groups/${group.id}`, { token: login.token })).body.group.members.map(m => m.username);
       assert.ok(members.some(n => n.startsWith('flate#')), members.join());
+      assert.ok(!members.some(n => n.startsWith('fleft#')), members.join());
       const texts = (await api('GET', `/api/channels/${channel}/messages`, { token: login.token })).body.messages.map(m => m.text);
       assert.ok(texts.includes('before the copy'));
       assert.ok(texts.filter(t => t.startsWith('after ')).length >= 30, `${texts.length}`);
