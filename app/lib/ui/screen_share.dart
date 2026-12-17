@@ -1136,6 +1136,7 @@ class _ScreenTileState extends State<_ScreenTile> {
                       screen.isYou ? null : screen.id,
                       VideoTrackRenderer(
                         screen.track,
+                        key: ObjectKey(screen.track),
                         fit: VideoViewFit.contain,
                         autoCenter: false,
                         placeholderBuilder: (_) => const SizedBox.expand(),
@@ -1383,15 +1384,112 @@ class _HevcHintState extends State<_HevcHint> {
 
 /// Someone's screen filling the window; closes with the button, Escape, or when they stop sharing.
 void openScreen(BuildContext context, VoiceController voice, SharedScreen screen) {
-  if (!screen.isYou) voice.preferScreen(screen.id);
+  if (!screen.isYou) {
+    voice.preferScreen(screen.id);
+    _openWatchedScreen(context, voice, screen.id);
+    return;
+  }
   openVideo(
     context,
     voice,
     screen.track,
     _screenTitle(screen),
     stillShown: () => voice.screens.any((s) => identical(s.track, screen.track)),
-    stream: screen.isYou ? null : screen,
   );
+}
+
+// Keep only the participant id in the route. A new quality or codec can
+// replace the track while the user is still watching the same person.
+void _openWatchedScreen(BuildContext context, VoiceController voice, String id) {
+  unawaited(Navigator.push(context, MaterialPageRoute<void>(
+    fullscreenDialog: true,
+    builder: (_) => _TrueFullScreen(
+      child: WatchedScreenPage(
+        voice: voice,
+        userId: id,
+        builder: (screen) => _FullScreen(voice, screen.track, _screenTitle(screen), stream: screen),
+      ),
+    ),
+  )));
+}
+
+class WatchedScreenPage extends StatefulWidget {
+  const WatchedScreenPage({super.key, required this.voice, required this.userId, required this.builder});
+  final VoiceController voice;
+  final String userId;
+  final Widget Function(SharedScreen) builder;
+
+  @override
+  State<WatchedScreenPage> createState() => _WatchedScreenPageState();
+}
+
+class _WatchedScreenPageState extends State<WatchedScreenPage> {
+  SharedScreen? _screen;
+  bool _watching = false;
+
+  bool get _active => widget.voice.connected && widget.voice.isWatching(widget.userId);
+
+  void _sync() {
+    final active = _active;
+    final next = active
+        ? widget.voice.screens.where((s) => !s.isYou && s.id == widget.userId).firstOrNull
+        : null;
+    if (_watching == active && identical(next?.track, _screen?.track) && next?.name == _screen?.name) return;
+    setState(() {
+      _watching = active;
+      _screen = next;
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.voice.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(WatchedScreenPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.voice != widget.voice) {
+      oldWidget.voice.removeListener(_sync);
+      widget.voice.addListener(_sync);
+    }
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    widget.voice.removeListener(_sync);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_watching && ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_active && ModalRoute.isCurrentOf(context) == true) Navigator.maybePop(context);
+      });
+    }
+    // Drop the texture during the controller's existing reconnect grace
+    // period. A hidden full screen must also yield its renderer to PiP.
+    final screen = _screen;
+    if (Desktop.available && !TickerMode.valuesOf(context).enabled) return const SizedBox.shrink();
+    if (screen != null) return KeyedSubtree(key: ObjectKey(screen.track), child: widget.builder(screen));
+    return ScreensOnView(
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            appBar: AppBar(backgroundColor: Colors.black, leading: const CloseButton(color: Colors.white)),
+            body: const Center(child: CircularProgressIndicator(semanticsLabel: 'Waiting for screen share')),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Right-click (or press and hold) on someone's shared screen: mute its sound, set how loud it plays for you
@@ -1627,20 +1725,20 @@ class AtChosenCopy extends StatelessWidget {
 }
 
 class _FullScreen extends StatelessWidget {
-  const _FullScreen(this.voice, this.track, this.title, {required this.stillShown, this.mirror = false, this.stream});
+  const _FullScreen(this.voice, this.track, this.title, {this.stillShown, this.mirror = false, this.stream});
   final VoiceController voice;
   final VideoTrack track;
   final String title;
-  final bool Function() stillShown;
+  final bool Function()? stillShown;
   final bool mirror;
   /// Someone else's shared screen: right-click (or press and hold) for its sound.
   final SharedScreen? stream;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => stillShown == null ? _view(context) : ListenableBuilder(
     listenable: voice,
     builder: (context, child) {
-      if (!stillShown()) {
+      if (!stillShown!()) {
         // Only while this page is still on top: the voice notifies several times a frame, and a second pop would
         // close the page under it (the voice page on phones).
         final route = ModalRoute.of(context);

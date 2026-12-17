@@ -12,7 +12,6 @@ import 'package:destinova/ui/custom_emoji.dart';
 import 'package:destinova/ui/link_card.dart';
 import 'package:destinova/ui/small_picture.dart';
 import 'package:destinova/ui/window_active.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

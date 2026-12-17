@@ -26,6 +26,7 @@ class PcPip {
   static Rect? _before;
   static bool _maximized = false;
   static bool _busy = false;
+  static bool _leaveAfterEnter = false;
   // Where and how big the small window last was, while the app runs.
   static Rect? _last;
 
@@ -36,6 +37,7 @@ class PcPip {
   static Future<void> enter() async {
     if (!available || on.value || _busy) return;
     _busy = true;
+    _leaveAfterEnter = false;
     try {
       final shown = await windowManager.getBounds(); // the screen's corner when maximised
       _maximized = await windowManager.isMaximized();
@@ -53,15 +55,20 @@ class PcPip {
       await windowManager.setAlwaysOnTop(true);
     } catch (e) {
       debugPrint('Picture in picture: $e');
-      _busy = false;
-      await leave();
+      _leaveAfterEnter = true;
     } finally {
       _busy = false;
+      if (_leaveAfterEnter) await leave();
     }
   }
 
   static Future<void> leave() async {
-    if (!on.value || _busy) return;
+    if (!on.value) return;
+    if (_busy) {
+      // The stream may have ended while Windows was resizing the window.
+      _leaveAfterEnter = true;
+      return;
+    }
     _busy = true;
     try {
       try {
@@ -115,7 +122,7 @@ class _PipView extends StatefulWidget {
 }
 
 class _PipViewState extends State<_PipView> {
-  int _shown = 0;
+  String? _shown;
   bool _over = false;
 
   @override
@@ -126,12 +133,21 @@ class _PipViewState extends State<_PipView> {
       final watched = voice.connected
           ? voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList()
           : const <Never>[];
-      if (watched.isEmpty) {
-        // The stream ended, or you left the call: back to the app.
-        WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(PcPip.leave()));
+      final selected = _shown;
+      final waiting = selected != null && voice.connected && voice.isWatching(selected);
+      if (watched.isEmpty && !waiting) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || (voice.connected && voice.screens.any((s) => !s.isYou && voice.isWatching(s.id)))) return;
+          unawaited(PcPip.leave());
+        });
         return const ColoredBox(color: Colors.black);
       }
-      final screen = watched[_shown % watched.length];
+      // Publication order can change when a participant changes codecs.
+      // Keep that participant selected even while their new track is pending.
+      final id = waiting ? selected : watched.first.id;
+      _shown = id;
+      final index = watched.indexWhere((s) => s.id == id);
+      final screen = index < 0 ? null : watched[index];
       return MouseRegion(
         onEnter: (_) => setState(() => _over = true),
         onExit: (_) => setState(() => _over = false),
@@ -140,10 +156,13 @@ class _PipViewState extends State<_PipView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              SnowShield(
+              if (screen == null)
+                const Center(child: CircularProgressIndicator(semanticsLabel: 'Waiting for screen share'))
+              else SnowShield(
                 child: IgnorePointer(
                   child: VideoTrackRenderer(
                     screen.track,
+                    key: ObjectKey(screen.track),
                     fit: VideoViewFit.contain,
                     adaptiveStreamPixelDensity: AdaptiveStreamPixelDensity.auto,
                   ),
@@ -166,7 +185,7 @@ class _PipViewState extends State<_PipView> {
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(4)),
                         child: Text(
-                          '${shownName(screen.name)}’s screen',
+                          screen == null ? 'Reconnecting…' : '${shownName(screen.name)}’s screen',
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 11,
@@ -185,10 +204,11 @@ class _PipViewState extends State<_PipView> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (watched.length > 1)
-                        _PipButton(Icons.swap_horiz_rounded, 'Next stream', () => setState(() => _shown++)),
+                      if (watched.length > 1 || (screen == null && watched.isNotEmpty))
+                        _PipButton(Icons.swap_horiz_rounded, 'Next stream',
+                            () => setState(() => _shown = watched[(index + 1) % watched.length].id)),
                       _PipButton(Icons.open_in_full_rounded, 'Back to Destinova', () => unawaited(PcPip.leave())),
-                      _PipButton(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),
+                      _PipButton(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(id)),
                     ],
                   ),
                 ),

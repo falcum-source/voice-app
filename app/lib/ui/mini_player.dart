@@ -128,6 +128,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                 child: IgnorePointer(
                                   child: VideoTrackRenderer(
                                     screen.track,
+                                    key: ObjectKey(screen.track),
                                     fit: VideoViewFit.contain,
                                     // The phone preview is just 200 logical pixels wide.
                                     adaptiveStreamPixelDensity: isPhone

@@ -31,12 +31,12 @@ class StreamStatsBox extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: streamStatsShown,
     builder: (context, shown, _) =>
-        shown && track is RemoteVideoTrack ? _Box(voice, track as RemoteVideoTrack) : const SizedBox.shrink(),
+        shown && track is RemoteVideoTrack ? _Box(voice, track as RemoteVideoTrack, key: ObjectKey(track)) : const SizedBox.shrink(),
   );
 }
 
 class _Box extends StatefulWidget {
-  const _Box(this.voice, this.track);
+  const _Box(this.voice, this.track, {super.key});
   final VoiceController voice;
   final RemoteVideoTrack track;
 
