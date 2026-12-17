@@ -145,6 +145,16 @@ class MainActivity : FlutterActivity() {
             else if (call.method == "hardwareAv1") result.success(hardwareDecoder("video/av01"))
             else result.notImplemented()
         }
+        // A foreground window flag only. Android still allows locking or leaving the app.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/video").setMethodCallHandler { call, result ->
+            if (call.method == "keepScreenOn") {
+                val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
+                result.success(null)
+            } else {
+                result.notImplemented()
+            }
+        }
         val voice = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/voice")
         voice.setMethodCallHandler { call, result ->
             when (call.method) {
