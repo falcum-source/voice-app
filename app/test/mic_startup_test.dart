@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:destinova/mic_chain.dart';
 import 'package:destinova/sounds.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
@@ -67,19 +68,36 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
-  test('only speakers shorten the opening sound, with matching seasonal notes', () async {
+  test('joining a voice channel uses the live 0.1.36 chime on speakers and headphones', () async {
+    const hashes = {
+      'join': 'e29eb93f30e2a036d822e8e6bfebb5fccce19a76379f1166110505de693a806b',
+      'winter_join': 'b2f407468e835b84640d5abfbf2dedaee32351f5ae62bb9862993f15d3cb92e9',
+      'christmas_join': '17b1f5a2f92a33810716ea9ad5fdfb12275693692b3cc22c1d0be2ed8581e0e4',
+    };
     for (final theme in [null, 'winter', 'christmas', 'unknown']) {
-      for (final cue in MicCue.values) {
+      final name = theme == 'winter' || theme == 'christmas' ? '${theme}_join' : 'join';
+      final asset = 'sounds/$name.wav';
+      final bytes = await rootBundle.load('assets/$asset');
+      expect(sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString(), hashes[name]);
+      for (final headphones in [false, true]) {
+        for (final mode in MicSounds.values) {
+          expect(mode.asset(MicCue.join, headphones: headphones, theme: theme), mode == MicSounds.off ? isNull : asset);
+        }
+      }
+    }
+  });
+
+  test('Auto still shortens unmute and undeafen only on speakers', () async {
+    for (final theme in [null, 'winter', 'christmas', 'unknown']) {
+      for (final cue in [MicCue.unmute, MicCue.undeafen]) {
         final short = MicSounds.automatic.asset(cue, headphones: false, theme: theme)!;
         final full = MicSounds.automatic.asset(cue, headphones: true, theme: theme)!;
-        final season = cue == MicCue.join && (theme == 'winter' || theme == 'christmas') ? '${theme}_' : '';
-        expect(short, 'sounds/short_$season${cue.name}.wav');
-        expect(full, 'sounds/$season${cue.name}.wav');
+        expect(short, 'sounds/short_${cue.name}.wav');
+        expect(full, 'sounds/${cue.name}.wav');
         expect(MicSounds.full.asset(cue, headphones: false, theme: theme), full);
         expect(MicSounds.off.asset(cue, headphones: false, theme: theme), isNull);
         expect(MicSounds.off.asset(cue, headphones: true, theme: theme), isNull);
         final data = await rootBundle.load('assets/$short');
-        // The mono 48 kHz PCM16 sounds fit into 200 ms and fade to silence.
         expect(data.lengthInBytes, inInclusiveRange(44 + 9600, 44 + 19200));
         expect(data.getInt16(44), 0);
         expect(data.getInt16(data.lengthInBytes - 2), 0);

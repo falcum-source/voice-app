@@ -332,7 +332,7 @@ Widget micSoundsTile(AppState state) {
       children: [
         Text(switch (sounds) {
           MicSounds.automatic =>
-            'Short sounds on speakers when you join, unmute or undeafen. Full sounds on headphones.',
+            'Full join sound on all devices. On speakers, unmute and undeafen use shorter sounds.',
           MicSounds.full => 'Always play the full sound. On speakers your mic waits for it to finish.',
           MicSounds.off => 'Start listening for speech without playing a sound when you join, unmute or undeafen.',
         }),

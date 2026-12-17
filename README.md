@@ -65,8 +65,8 @@ family chat:
   to maintain call playback volume. Turning off app noise suppression keeps that device processing on.
   Adjust these controls under **Settings → Voice & audio → Microphone**. **Restore recommended settings**
   keeps the selected devices and the values saved under Custom.
-- **Starting a call** lets speech through while the filters learn the room. On speakers, Auto plays a short
-  opening sound and waits for its echo to fade. Headphones skip the speaker echo wait. Choose Full or Off under
+- **Starting a call** plays the full join chime in Auto mode. On speakers, the mic waits for the echo to
+  fade and Auto shortens the unmute and undeafen sounds. Headphones skip the echo wait. Choose Full or Off under
   **Mic opening sounds**. If playback or the startup filter is unconfirmed, a two-second safety guard remains.
   On a fresh iPhone call with an 8 or 16 kHz headset and the default settings, RNNoise carries speech
   while the Standard model learns the room. It can take over in a pause after the first 800 ms.
