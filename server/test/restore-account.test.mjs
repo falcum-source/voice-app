@@ -54,6 +54,8 @@ test('a deleted owner comes back with their server, its members and their messag
     // After the copy: dan deletes his own account, and ben says something new. Neither may be undone.
     assert.equal((await api('DELETE', '/api/me', { token: dan.token, body: { password: 'password123' } })).status, 200);
     await api('POST', `/api/channels/${benChannel}/messages`, { token: ben.token, body: { text: 'after' } });
+    const backupAt = new Date(Date.now() - 1).toISOString();
+    await person('rlate'); // signed up after the copy: not in it
     assert.equal((await api('DELETE', '/api/me', { token: owner.token, body: { password: 'password123' } })).status, 200);
     stop();
 
@@ -62,6 +64,10 @@ test('a deleted owner comes back with their server, its members and their messag
     assert.match(look, /Servers: Main/);
     assert.match(look, /Nothing written/);
     execFileSync('node', [tool, copy, live, 'rowner', '--apply'], { encoding: 'utf8' });
+    const rejoin = new URL('../tools/rejoin-members.mjs', import.meta.url).pathname;
+    assert.match(execFileSync('node', [rejoin, live, 'Main', '--since', backupAt], { encoding: 'utf8' }), /To put back: 1\n  rlate#/);
+    execFileSync('node', [rejoin, live, 'Main', '--since', backupAt, '--apply'], { encoding: 'utf8' });
+    assert.match(execFileSync('node', [rejoin, live, 'Main', '--from', copy], { encoding: 'utf8' }), /To put back: 0/);
 
     let db2;
     ({ api, stop, db: db2 } = await start(dir));
@@ -73,7 +79,7 @@ test('a deleted owner comes back with their server, its members and their messag
       assert.equal(group.name, 'Main');
       assert.equal(group.isOwner, true);
       const listed = JSON.stringify(group.members.map(m => m.username));
-      for (const n of ['rowner', 'rben', 'rcleo']) assert.ok(listed.includes(n), n);
+      for (const n of ['rowner', 'rben', 'rcleo', 'rlate']) assert.ok(listed.includes(n), n);
       assert.ok(!listed.includes('rdan'));
       const messages = (await api('GET', `/api/channels/${mainChannel}/messages`, { token: login.body.token })).body.messages;
       assert.ok(messages.some(m => m.text === 'in main'));
