@@ -840,6 +840,7 @@ class VoiceController extends ChangeNotifier {
     try {
       do {
         _headphonesAgain = false;
+        if (Desktop.available && _headphonesPoll != null) await _followWindowsDefaults();
         final now = await usingHeadphones(outputId: outputId, inputId: inputId);
         if (now != headphones) {
           headphones = now;
@@ -1394,13 +1395,18 @@ class VoiceController extends ChangeNotifier {
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
   String? _inputId;
   String? _outputId;
+  int _deviceRevision = 0;
 
   // A phone chooses for itself; a device picked once in a phone's browser may be gone the next time (its ids
   // change), and asking for a missing one leaves you with no microphone at all.
   String? get inputId => onPhone ? null : _inputId;
-  set inputId(String? id) => _inputId = id;
+  set inputId(String? id) {
+    _deviceRevision++;
+    _inputId = id;
+  }
   String? get outputId => onPhone ? null : _outputId;
   set outputId(String? id) {
+    _deviceRevision++;
     _outputId = id;
     unawaited(Desktop.screenSoundDevice(id)); // a shared screen's sound follows it (see [Desktop.screenSoundDevice])
   }
@@ -1451,26 +1457,31 @@ class VoiceController extends ChangeNotifier {
     await _switchDevice(room, input, device);
   }
 
-  Future<void> _switchDevice(Room? room, bool input, MediaDevice? device) async {
+  Future<void> _switchDevice(Room? room, bool input, MediaDevice? device, {bool following = false}) async {
+    bool selected() => _room == room && (input ? inputId : outputId) == (following ? null : device?.deviceId);
+    if (!selected()) return;
     // In a call, a newly opened microphone is protected as when joining (see [MicStartup]): its
     // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
     // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
     final mic = (input || !kIsWeb) && room != null ? _localMic(room.localParticipant) : null;
     if (input && mic != null && device == null) {
       await _refreshWindowsMic();
-      if (_room != room || inputId != null) return;
+      if (!selected()) return;
     }
     if (input && mic != null && mic.muted) {
       // LiveKit also restarts a muted track when selecting a browser device.
       // Keep the user's choice for the next press or unmute instead.
+      if (following) _windowsMic = device!.deviceId;
       _restartOnUnmute = await MicStartup.restart(mic, _captureOptions(room!));
-      unawaited(checkHeadphones());
+      if (!following) unawaited(checkHeadphones());
       return;
     }
+    final settled = mic != null && await _micStartup.settle();
+    if (!selected()) return;
     final warming = _micStartup.warming(mic);
     if (mic != null) _micStartup.cancelWait();
-    final settled = mic != null && await _micStartup.settle();
-    if (_room != room) return;
+    final previous = _windowsMic;
+    if (following && input) _windowsMic = device!.deviceId;
     if (mic != null && !settled) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
@@ -1481,14 +1492,19 @@ class VoiceController extends ChangeNotifier {
           }
         } else {
           final fallback = await _defaultOutput() ?? (await devices(input: false)).firstOrNull;
-          if (fallback != null) await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
+          if (fallback != null && selected()) {
+            await (room?.setAudioOutputDevice(fallback) ?? Hardware.instance.selectAudioOutput(fallback));
+            if (Desktop.available && _room == room) _windowsOutput = fallback.deviceId;
+          }
         }
       } else if (room != null) {
         await (input ? room.setAudioInputDevice(device) : room.setAudioOutputDevice(device));
+        if (!input && Desktop.available && _room == room) _windowsOutput = device.deviceId;
       } else if (!kIsWeb) {
         await (input ? Hardware.instance.selectAudioInput(device) : Hardware.instance.selectAudioOutput(device));
       }
     } catch (e) {
+      if (following && input && _room == room) _windowsMic = previous;
       debugPrint('Switching audio device: $e');
     }
     // The SDK may finish opening a replacement track after the old room disconnected.
@@ -1509,7 +1525,7 @@ class VoiceController extends ChangeNotifier {
         await mic.enable();
       }
     }
-    unawaited(checkHeadphones()); // echo cancellation follows the new device
+    if (!following) unawaited(checkHeadphones()); // echo cancellation follows the new device
   }
 
   /// Last resort for an engine with no speech guard. A standby mic is
@@ -1546,6 +1562,34 @@ class VoiceController extends ChangeNotifier {
   /// open the first microphone in its list, or with its own echo canceller Windows' *communications* one. Read before
   /// joining; null elsewhere.
   String? _windowsMic;
+  String? _windowsOutput;
+
+  /// Follow the user's normal Windows defaults during a call, even if a
+  /// new default was already plugged in. The regular headset check coalesces
+  /// notifications. Don't restart capture for unrelated device events.
+  Future<void> _followWindowsDefaults() async {
+    final room = _room;
+    if (room == null) return;
+    final revision = _deviceRevision;
+    bool current() => _room == room && _deviceRevision == revision && _headphonesPoll != null;
+    final next = await changedWindowsDefaults(
+      followInput: inputId == null,
+      followOutput: outputId == null,
+      lastInput: _windowsMic,
+      lastOutput: _windowsOutput,
+      read: Desktop.defaultDeviceId,
+      enumerate: Hardware.instance.enumerateDevices,
+    );
+    if (!current() || (next.input == null && next.output == null)) return;
+    return _micChange = _micChange.then((_) async {
+      if (current() && next.output != null && _windowsOutput != next.output!.deviceId) {
+        await _switchDevice(room, false, next.output, following: true);
+      }
+      if (current() && next.input != null && _windowsMic != next.input!.deviceId) {
+        await _switchDevice(room, true, next.input, following: true);
+      }
+    }).catchError((Object error) => debugPrint('Windows audio devices: $error'));
+  }
 
   Future<String?> _refreshWindowsMic() async =>
       _windowsMic = Desktop.available ? await Desktop.defaultDeviceId(input: true) : null;
@@ -1558,10 +1602,13 @@ class VoiceController extends ChangeNotifier {
     if (kIsWeb) return;
     try {
       final id = outputId;
+      final room = _room;
       final device = id == null
           ? await _defaultOutput()
           : (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == id).firstOrNull;
-      if (device != null) await Hardware.instance.selectAudioOutput(device);
+      if (device == null || _room != room || id != outputId) return;
+      await Hardware.instance.selectAudioOutput(device);
+      if (Desktop.available && _room == room && id == outputId) _windowsOutput = device.deviceId;
     } catch (_) {}
   }
 
@@ -4580,7 +4627,7 @@ class VoiceController extends ChangeNotifier {
       if (_room != room || attempt != _joins) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
-      // The Windows app: the default output can be changed in Windows without any device coming or going.
+      // Windows can change either default without any device coming or going.
       if (Desktop.available && _room == room) {
         _headphonesPoll?.cancel();
         _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
@@ -4672,6 +4719,7 @@ class VoiceController extends ChangeNotifier {
     forgetTrackVolumes();
     _headphonesPoll?.cancel();
     _headphonesPoll = null;
+    _windowsOutput = null;
     _encoderCheck?.cancel();
     _encoderCheck = null;
     PhoneAudio.instance.left();

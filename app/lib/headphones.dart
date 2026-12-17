@@ -21,6 +21,31 @@ final _headphoneWords = RegExp(
 /// Whether a device called [name] sounds like headphones or a headset.
 bool headphoneName(String name) => _headphoneWords.hasMatch(name);
 
+/// Windows may report a new default before WebRTC can see it. Wait for
+/// the same endpoint in both lists. A manual selection is never followed.
+Future<({MediaDevice? input, MediaDevice? output})> changedWindowsDefaults({
+  required bool followInput,
+  required bool followOutput,
+  required String? lastInput,
+  required String? lastOutput,
+  required Future<String?> Function({required bool input}) read,
+  required Future<List<MediaDevice>> Function() enumerate,
+}) async {
+  const unchanged = (input: null, output: null);
+  if (!followInput && !followOutput) return unchanged;
+  final defaults = await Future.wait([if (followInput) read(input: true), if (followOutput) read(input: false)]);
+  final input = followInput ? defaults.first : null;
+  final output = followOutput ? defaults.last : null;
+  final micMoved = input != null && input.isNotEmpty && input != lastInput;
+  final soundMoved = output != null && output.isNotEmpty && output != lastOutput;
+  if (!micMoved && !soundMoved) return unchanged;
+  final devices = await enumerate();
+  return (
+    input: micMoved ? devices.where((d) => d.kind == 'audioinput' && d.deviceId == input).firstOrNull : null,
+    output: soundMoved ? devices.where((d) => d.kind == 'audiooutput' && d.deviceId == output).firstOrNull : null,
+  );
+}
+
 /// Whether sound plays on headphones or a headset now. [outputId] is the output picked in Settings (null: the
 /// system's default), [inputId] the microphone. False when it can't be told (echo cancellation then stays on).
 Future<bool> usingHeadphones({String? outputId, String? inputId}) async {
