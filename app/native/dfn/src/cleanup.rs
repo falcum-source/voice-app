@@ -366,6 +366,9 @@ impl Gate {
         self.speech = open || (self.hold > 0 && present && voice > floor && chance > 0.1);
         if self.speech {
             self.hold = HOLD_BLOCKS;
+            // As in mic_gate_update, end the overload guard on confirmed
+            // speech. A low vowel in this word mustn't reset an open gate.
+            self.fallback = 0;
         } else {
             self.hold = self.hold.saturating_sub(1);
         }
@@ -1063,6 +1066,35 @@ pub unsafe extern "C" fn phone_fixes_process(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_vowel_can_follow_speech_during_cpu_fallback() {
+        let mut gate = Gate::new(16000.0);
+        gate.set_levels(false, false);
+        gate.frames = 40;
+        gate.fallback = 15;
+        // A bright onset turns into a low vowel at the same volume. The
+        // mic is two frames ahead of the newly unfiltered RNNoise output.
+        let tone = |hz: f32| -> [f32; 160] {
+            std::array::from_fn(|i| {
+                (std::f32::consts::TAU * hz * i as f32 / 16000.0).sin() * 1400.0
+            })
+        };
+        let onset = tone(1400.0);
+        let vowel = tone(200.0);
+        for i in 0..15 {
+            let raw = if i < 6 { &onset } else { &vowel };
+            let input = Energy::measure(raw, &mut gate.upper_in);
+            let mut output = if i < 8 { onset } else { vowel };
+            gate.detect(&output, input, 2, 0.999, 2, false);
+            gate.fade(&mut output);
+            if i < 2 {
+                assert_eq!(gate.gain, 0.0);
+            } else if i >= 3 {
+                assert!(gate.in_word() && gate.gain > 0.9, "cut off at frame {i}");
+            }
+        }
+    }
 
     #[test]
     fn one_stall_recovers_and_persistent_overload_prefers_a_pause() {
