@@ -36,6 +36,8 @@ class MemoryTrim with WidgetsBindingObserver {
       // Each MemoryImage cache key also keeps its source bytes.
       cache.maximumSize = constrained ? 80 : 256;
       iconPictures.setConstrained(constrained);
+      Banners.instance.setConstrained(constrained);
+      LinkCards.instance.setConstrained(constrained);
     }
     cache.maximumSizeBytes = (_instance._background ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
@@ -71,7 +73,11 @@ class MemoryTrim with WidgetsBindingObserver {
         _budget();
         // On desktop, lowering the limit already evicts older images. Keep
         // recent decodes warm for a quick return from another window.
-        if (!_windows) PaintingBinding.instance.imageCache.clear();
+        if (_windows) {
+          Avatars.instance.forgetUnused();
+        } else {
+          PaintingBinding.instance.imageCache.clear();
+        }
         ChatCache.trimMemory();
         trimRequests.value++;
       });

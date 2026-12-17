@@ -30,7 +30,7 @@ class Avatars {
   final _pictures = <String, _Picture>{}; // in the order they were last asked for
   int _bytes = 0; // of the pictures in [_pictures]
   final _fetchedAt = <String, DateTime>{};
-  final _loading = <String>{};
+  final _loading = <String, Object>{};
   final _versions = <String, String?>{};
 
   /// Someone's picture (null while loading or when they have none). Fetched the first time it's asked for, and
@@ -39,7 +39,7 @@ class Avatars {
     final key = username.toLowerCase();
     final picture = _used(key);
     final at = _fetchedAt[key];
-    if (api != null && !_loading.contains(key) && (at == null || DateTime.now().difference(at) > _fresh)) {
+    if (api != null && !_loading.containsKey(key) && (at == null || DateTime.now().difference(at) > _fresh)) {
       unawaited(_load(key, picture));
     }
     return picture;
@@ -65,14 +65,16 @@ class Avatars {
   }
 
   void _forget(String key) {
+    _loading.remove(key);
     _fetchedAt.remove(key);
     _versions.remove(key);
   }
 
   Future<void> _load(String key, ValueNotifier<Uint8List?> picture) async {
-    _loading.add(key);
+    // A trim can remove and then recreate this entry before the old fetch finishes.
+    final request = _loading[key] = Object();
     final asked = api!;
-    bool current() => api == asked && identical(_pictures[key], picture);
+    bool current() => api == asked && identical(_loading[key], request) && identical(_pictures[key], picture);
     final server = asked.baseUrl, kept = 'avatar:$key';
     try {
       // The one kept on this device from before shows at once; the server is then asked only whether it changed.
@@ -84,6 +86,7 @@ class Avatars {
           _trim(key);
         }
       }
+      if (!current()) return;
       final answer = await asked.avatar(key, version: picture.value == null ? null : _versions[key]);
       // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
       if (answer != null && current()) {
@@ -96,8 +99,8 @@ class Avatars {
     } catch (_) {
       // Offline or a server error: keep what's shown and try again later.
     } finally {
-      _loading.remove(key);
       if (current()) _fetchedAt[key] = DateTime.now();
+      if (identical(_loading[key], request)) _loading.remove(key);
     }
   }
 
@@ -107,7 +110,7 @@ class Avatars {
     final key = username.toLowerCase();
     final picture = _used(key);
     final at = _fetchedAt[key];
-    if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.contains(key)) {
+    if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.containsKey(key)) {
       await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
     }
     final bytes = picture.value;
@@ -123,6 +126,7 @@ class Avatars {
   /// Shows a new picture (or none) at once, after you changed your own.
   void put(String username, Uint8List? bytes) {
     final key = username.toLowerCase();
+    _loading.remove(key);
     _versions.remove(key);
     _used(key).value = bytes;
     _trim(key);
@@ -141,6 +145,7 @@ class Avatars {
 
   /// Forgets every picture, when signing out or changing server.
   void clear() {
+    _loading.clear();
     for (final picture in _pictures.values) {
       picture.value = null;
     }

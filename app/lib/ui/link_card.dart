@@ -31,6 +31,13 @@ class LinkCards {
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
   final _pictureBytes = <String, int>{}; // the size of each one loaded
+  bool _constrained = false;
+  int get _budget => _constrained ? 4 << 20 : _keepPictureBytes;
+
+  void setConstrained(bool value) {
+    _constrained = value;
+    if (value) _trimPictures();
+  }
 
   /// URLs, previews and image dimensions belong to the previous account.
   void clear() {
@@ -83,7 +90,7 @@ class LinkCards {
     _trimPictures();
     unawaited(picture.then((bytes) {
       if (!identical(_pictures[path], picture)) return;
-      if (bytes == null) {
+      if (bytes == null || (_constrained && bytes.length > _budget)) {
         _pictures.remove(path);
         return;
       }
@@ -95,8 +102,8 @@ class LinkCards {
   }
 
   void _trimPictures() {
-    while (_pictures.length > 1 &&
-        (_pictures.length > _keepPictures || Pictures.linkPictureBytes > _keepPictureBytes)) {
+    while (_pictures.length > (_constrained ? 0 : 1) &&
+        (_pictures.length > _keepPictures || Pictures.linkPictureBytes > _budget)) {
       final oldest = _pictures.keys.first;
       _pictures.remove(oldest);
       Pictures.linkPictureBytes -= _pictureBytes.remove(oldest) ?? 0;

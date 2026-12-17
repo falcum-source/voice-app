@@ -29,6 +29,12 @@ class Banners {
   Api? _api;
 
   int _bytes = 0;
+  bool _constrained = false;
+
+  void setConstrained(bool value) {
+    _constrained = value;
+    if (value) _trim();
+  }
 
   void forgetPictures() {
     _pictures.clear();
@@ -109,9 +115,17 @@ class Banners {
   }
 
   void _put(String key, Uint8List bytes) {
-    _bytes += bytes.length - (_pictures.remove(key)?.length ?? 0);
+    _bytes -= _pictures.remove(key)?.length ?? 0;
+    if (_constrained && bytes.length > _budget) return;
+    _bytes += bytes.length;
     _pictures[key] = bytes;
-    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes, (id, data) => id == key ? -1 : data.length);
+    _trim(key);
+  }
+
+  int get _budget => _constrained ? 4 << 20 : _keepBytes;
+
+  void _trim([String? newest]) {
+    final remove = evictionKeys(_pictures, _bytes, _keep, _budget, (id, data) => id == newest ? -1 : data.length);
     for (final oldest in remove) {
       _bytes -= _pictures.remove(oldest)!.length;
     }

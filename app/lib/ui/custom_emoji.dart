@@ -62,7 +62,8 @@ class IconPictureCache {
       picture.then((bytes) {
         // A download can finish after memory pressure or a new request.
         if (!identical(_pictures[id], picture)) return;
-        if (bytes == null) {
+        final limit = _budget;
+        if (bytes == null || (limit != null && bytes.length > limit)) {
           _pictures.remove(id);
         } else {
           _sizes[id] = bytes.length;
@@ -75,8 +76,10 @@ class IconPictureCache {
     return picture;
   }
 
+  int? get _budget => _constrained ? 4 << 20 : maxBytes;
+
   void _trim() {
-    final limit = _constrained ? 4 << 20 : maxBytes;
+    final limit = _budget;
     while (_pictures.length > 300 || (limit != null && _bytes > limit)) {
       final oldest = _pictures.keys.first;
       _pictures.remove(oldest);

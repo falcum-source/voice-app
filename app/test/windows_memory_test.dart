@@ -1,20 +1,89 @@
 import 'dart:async';
 
+import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
+import 'package:destinova/banners.dart';
 import 'package:destinova/desktop.dart';
+import 'package:destinova/graphics_cache.dart';
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/custom_emoji.dart';
+import 'package:destinova/ui/link_card.dart';
 import 'package:destinova/ui/small_picture.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+class _MediaApi extends Api {
+  _MediaApi() : super('https://media.example.test');
+  final pending = Completer<Uint8List?>();
+  final avatars = <Completer<(Uint8List?, String?)?>>[];
+  final started = [Completer<void>(), Completer<void>()];
+  @override
+  Future<Uint8List?> linkImage(String path) async => path == 'pending' ? pending.future : Uint8List(1 << 20);
+  @override
+  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) {
+    final request = Completer<(Uint8List?, String?)?>();
+    started[avatars.length].complete();
+    avatars.add(request);
+    return request.future;
+  }
+}
+
 void main() {
   final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('a late avatar response cannot displace a second request after eviction', () async {
+    final api = _MediaApi();
+    final avatars = Avatars.instance..api = api;
+    addTearDown(() {
+      avatars.api = null;
+      avatars.clear();
+    });
+    final old = avatars.of('user');
+    await api.started.first.future.timeout(const Duration(seconds: 5));
+    avatars.forgetUnused();
+    final next = avatars.of('user');
+    await api.started.last.future.timeout(const Duration(seconds: 5));
+    expect(api.avatars, hasLength(2));
+    api.avatars.first.complete((Uint8List(9), 'old'));
+    await Future<void>.delayed(Duration.zero);
+    expect(old.value, isNull);
+    expect(avatars.of('user'), same(next));
+    final fresh = Uint8List(12);
+    api.avatars.last.complete((fresh, 'new'));
+    await Future<void>.delayed(Duration.zero);
+    expect(next.value, same(fresh));
+    expect(api.avatars, hasLength(2));
+  });
+
+  testWidgets('Skia budget tracks resize, hide and restore without growing past 64 MiB', (tester) async {
+    final sent = <int>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.skia, (call) async {
+      expect(call.method, 'Skia.setResourceCacheMaxBytes');
+      sent.add(call.arguments as int);
+      return null;
+    });
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.view.physicalSize = const Size(1024, 720);
+    GraphicsCache.start();
+    tester.view.physicalSize = const Size(3840, 2160);
+    tester.view.physicalSize = const Size(7680, 4320);
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.hidden);
+    tester.view.physicalSize = const Size(1920, 1080);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(sent, [24 << 20, 64 << 20, 0, 1920 * 1080 * 16]);
+  }, variant: windows);
 
   testWidgets('large previews share a decode until their last listener leaves', (tester) async {
     await tester.pumpWidget(const SizedBox());
@@ -108,12 +177,17 @@ void main() {
       final old = cache.maximumSizeBytes;
       final oldCount = cache.maximumSize;
       final pictures = Pictures.instance;
+      final api = _MediaApi();
+      final links = LinkCards.instance;
+      final banners = Banners.instance;
       final before = MemoryTrim.trimRequests.value;
       watchWindowActive();
       MemoryTrim.start();
       addTearDown(() {
         Desktop.covered.value = false;
         pictures.forget();
+        links.clear();
+        banners.forgetPictures();
         iconPictures.clear();
         cache.maximumSize = oldCount;
         cache.maximumSizeBytes = old;
@@ -121,6 +195,11 @@ void main() {
       expect(cache.maximumSizeBytes, 24 << 20);
       expect(cache.maximumSize, 256);
       final file = Uint8List(1 << 20);
+      for (var i = 0; i < 7; i++) {
+        banners.put('user$i', 'v', file);
+        await links.picture(api, 'link$i');
+      }
+      final pendingLink = links.picture(api, 'pending');
       for (var i = 0; i < 30; i++) {
         pictures.put('photo$i', file);
         await iconPictures.load('emoji:$i', () async => file);
@@ -143,6 +222,17 @@ void main() {
       expect(MemoryTrim.trimRequests.value, before + 1);
       expect(cache.maximumSizeBytes, 8 << 20);
       expect(cache.maximumSize, 80);
+      expect(banners.ready('user2', 'v'), isNull);
+      expect(banners.ready('user3', 'v'), same(file));
+      expect(Pictures.linkPictureBytes, 4 << 20);
+      final huge = Uint8List(5 << 20);
+      api.pending.complete(huge);
+      expect(await pendingLink, same(huge));
+      expect(Pictures.linkPictureBytes, 4 << 20);
+      banners.put('large', 'v', huge);
+      expect(banners.ready('large', 'v'), isNull);
+      expect(banners.ready('user3', 'v'), same(file));
+      expect(await iconPictures.load('large', () async => huge), same(huge));
       expect(iconPictures.keptBytes, 4 << 20);
       pending.complete(file);
       await last;
@@ -161,6 +251,10 @@ void main() {
       expect(cache.maximumSizeBytes, 24 << 20);
       expect(cache.maximumSize, 256);
       expect(MemoryTrim.constrained, isFalse);
+      banners.put('large', 'v', huge);
+      expect(banners.ready('large', 'v'), same(huge));
+      await links.picture(api, 'new');
+      expect(Pictures.linkPictureBytes, 5 << 20);
       await iconPictures.load('server:x', () async => file);
       expect(iconPictures.keptBytes, 5 << 20);
       pictures.put('new', file);

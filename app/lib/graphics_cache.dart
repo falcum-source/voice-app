@@ -1,6 +1,7 @@
 // The Windows app: how much the drawing keeps of what it drew before (Skia's cache on the graphics side: pictures,
 // text, layers it may draw again). Flutter allows 12 copies of the whole window's size (about 100 MB at 1080p, 400 MB at
-// 4K); the app allows 4, which is still plenty to redraw from, and keeps none while it's minimised or in the tray.
+// 4K). Keep up to four windowfuls, capped at two 4K surfaces. This limits
+// reusable textures only. Screen-share frame size and the visible surface are independent.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,7 @@ class GraphicsCache with WidgetsBindingObserver {
 
   static const _screens = 4;
   static const _least = 24 << 20;
+  static const _most = 64 << 20;
   static bool _away = false;
 
   /// Called once at start (Windows only).
@@ -30,7 +32,7 @@ class GraphicsCache with WidgetsBindingObserver {
     if (!_away) {
       for (final view in WidgetsBinding.instance.platformDispatcher.views) {
         final size = view.physicalSize;
-        bytes = (size.width * size.height * 4 * _screens).round().clamp(bytes, 1 << 40);
+        bytes = (size.width * size.height * 4 * _screens).round().clamp(bytes, _most);
       }
       if (bytes < _least) bytes = _least;
       // Only a change of a megabyte or more is sent (the window is resized a pixel at a time).
