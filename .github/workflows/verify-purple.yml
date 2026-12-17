@@ -1,0 +1,44 @@
+name: Verify existing Destinova Test 2094 archive
+on:
+  push:
+    branches: ['integration/verify-purple-2094']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/integration/verify-purple-2094'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the original test archive without running its contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/falcum-source/voice-app/actions/artifacts/17131918850/zip > test.zip
+          echo '2bac7e9800e02f1126f81daac0b71e4ed24fef222c9a7daa1c4fd7ad226145b4  test.zip' | sha256sum --check
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from hashlib import sha256
+          import json,struct
+          with ZipFile('test.zip') as archive:
+              assert archive.testzip() is None
+              assert sorted(archive.namelist()) == ['DestinovaSetup.exe','receipt.json']
+              info = json.loads(archive.read('receipt.json').decode('utf-8-sig'))
+              exe = archive.read('DestinovaSetup.exe')
+          assert info['sha'] == '96ffca83151e3f7270d8ecb506ffc5bb0778a8b3'
+          assert info['source'] == '953d8f96b3c23ab129f35a7d64f2a1ed98ee28df'
+          assert info['version'] == '0.1.38-test.2094'
+          assert info['product'] == 'Destinova Test' and info['test'] == 'true'
+          assert info['api'] == 'https://test.destinovacall.com'
+          assert info['icon'].lower() == '5ed2cde23c8de27bece349f0c1c09642164d8bcaadd587e1aa1c949ad95b4687'
+          assert len(exe) == info['bytes'] == 120567806
+          assert sha256(exe).hexdigest() == info['sha256'].lower() == '0c819f191c20bef3288bec776e1192af40cffb8b86f854042d3518319a40511f'
+          assert exe[:2] == b'MZ'
+          pe = struct.unpack_from('<I',exe,60)[0]
+          assert exe[pe:pe+4] == b'PE\x00\x00'
+          directory = pe+24+(112 if struct.unpack_from('<H',exe,pe+24)[0]==523 else 96)
+          print('Signature directory size:',struct.unpack_from('<I',exe,directory+36)[0])
+          assert 'Destinova Test'.encode('utf-16le') in exe[:4*1024*1024]
+          print('Verified existing artifact, executable, receipt and SHA256', info)
+          PY
