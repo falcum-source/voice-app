@@ -137,24 +137,30 @@ fn process_frame(m: &mut DfTract, input: &[f32], output: &mut [f32]) -> Option<f
 /// keep tracking the room, leaving the original samples for RNNoise.
 #[no_mangle]
 pub extern "C" fn dfn_process_mic(d: *mut Dfn, frame: *mut f32, listen_only: c_int) -> c_int {
-    process_mic_scaled(d, frame, listen_only, 32768.0)
+    process_mic_scaled(d, frame, listen_only, 32768.0, 32768.0)
 }
 
-fn process_mic_scaled(d: *mut Dfn, frame: *mut f32, listen_only: c_int, scale: f32) -> c_int {
+fn process_mic_scaled(
+    d: *mut Dfn,
+    frame: *mut f32,
+    listen_only: c_int,
+    input_scale: f32,
+    output_scale: f32,
+) -> c_int {
     let Some(d) = (unsafe { d.as_mut() }) else { return 0 };
     if frame.is_null() || d.m.hop_size != 480 {
         return 0;
     }
     let frame = unsafe { std::slice::from_raw_parts_mut(frame, 480) };
     for (dst, src) in d.scratch_in.iter_mut().zip(frame.iter()) {
-        *dst = *src * (1.0 / scale);
+        *dst = *src * (1.0 / input_scale);
     }
     let snr = process_frame(&mut d.m, &d.scratch_in, &mut d.scratch_out);
     if listen_only != 0 || !snr.is_some_and(|v| !v.is_nan()) {
         return 0;
     }
     for (dst, src) in frame.iter_mut().zip(&d.scratch_out) {
-        *dst = *src * scale;
+        *dst = *src * output_scale;
     }
     1
 }

@@ -392,7 +392,11 @@ class ReplayRecorder(
         private var fd: ParcelFileDescriptor? = null
 
         fun muxer(): MediaMuxer {
-            if (uri == null) return MediaMuxer(file!!.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            // create() uses a file on older devices. The descriptor
+            // constructor is only needed for a MediaStore entry on Q+.
+            if (uri == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return MediaMuxer(requireNotNull(file).path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
             val opened = context.contentResolver.openFileDescriptor(uri, "rw") ?: throw IllegalStateException("No file")
             fd = opened
             return MediaMuxer(opened.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)

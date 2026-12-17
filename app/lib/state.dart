@@ -265,10 +265,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  static EffectProfile _effectProfile(SharedPreferences prefs, String key, Object own, Object? middle) {
+  static EffectProfile _effectProfile(SharedPreferences prefs, String key, Object own, Object? middle,
+      {Object? legacyMiddle}) {
     final saved = prefs.getString(key);
     if (saved != null) return EffectProfile.parse(saved);
-    return own == middle ? EffectProfile.middle : EffectProfile.custom;
+    return own == middle || own == legacyMiddle ? EffectProfile.middle : EffectProfile.custom;
   }
 
   static MicProcessing savedMicProcessing(SharedPreferences prefs, {required bool echoCancellation}) {
@@ -296,8 +297,15 @@ class AppState extends ChangeNotifier {
     );
     // Before there were strengths, everyone had their own settings: the standard ones are Middle, changed ones Custom.
     return own.copyWith(
-      autoGainProfile: _effectProfile(prefs, 'micLevelProfile', (own.levelTarget, own.levelMax, own.gate),
-          MicProcessing.recommendedAutoGain),
+      // Older versions saved every slider together, even when changing
+      // only the EQ. Recognize their exact default on iOS too.
+      autoGainProfile: _effectProfile(
+        prefs,
+        'micLevelProfile',
+        (own.levelTarget, own.levelMax, own.gate),
+        MicProcessing.recommendedAutoGain,
+        legacyMiddle: (-20.0, 12.0, -55.0),
+      ),
       eqProfile: _effectProfile(prefs, 'micEqProfile', (own.eqLow, own.eqMid, own.eqHigh),
           MicProcessing.eqProfiles[EffectProfile.middle]),
       compProfile: _effectProfile(prefs, 'micCompProfile', (own.compThreshold, own.compRatio),
@@ -1480,24 +1488,6 @@ class AppState extends ChangeNotifier {
     await applying;
   }
 
-  // A setting is only written when it changed: a slider sends every step, with all the microphone settings each
-  // time, and on Windows each write saves the whole settings file again.
-  Future<void> _keepInt(String key, int value) async {
-    if (_prefs.getInt(key) != value) await _prefs.setInt(key, value);
-  }
-
-  Future<void> _keepBool(String key, bool value) async {
-    if (_prefs.getBool(key) != value) await _prefs.setBool(key, value);
-  }
-
-  Future<void> _keepDouble(String key, double value) async {
-    if (_prefs.getDouble(key) != value) await _prefs.setDouble(key, value);
-  }
-
-  Future<void> _keepString(String key, String value) async {
-    if (_prefs.getString(key) != value) await _prefs.setString(key, value);
-  }
-
   Future<void> setMicSounds(MicSounds sounds) async {
     voice.micSounds = sounds;
     notifyListeners();
@@ -1543,27 +1533,33 @@ class AppState extends ChangeNotifier {
 
   Future<void> setMicProcessing(MicProcessing next) async {
     // The switch moves at once; reopening the microphone with the new settings (in a call) can take a while, or hang.
+    final before = voice.processing;
     final applying = voice.setProcessing(next);
     notifyListeners();
-    await _keepInt('noiseStrength', next.noiseStrength);
-    await _keepBool('noiseSuppression', next.noiseSuppression);
-    if (canChooseNoiseEngine) await _keepInt('noiseEngine', next.noiseEngine);
-    await _keepBool('autoGain.v2', next.autoGain);
-    await _keepDouble('micVolume', next.inputVolume);
-    await _keepDouble('micLevelTarget', next.levelTarget);
-    await _keepDouble('micLevelMax', next.levelMax);
-    await _keepDouble('micGate', next.gate);
-    await _keepBool('micEq', next.eq);
-    await _keepDouble('micEqLow', next.eqLow);
-    await _keepDouble('micEqMid', next.eqMid);
-    await _keepDouble('micEqHigh', next.eqHigh);
-    await _keepBool('micCompressor', next.compressor);
-    await _keepDouble('micCompThreshold', next.compThreshold);
-    await _keepDouble('micCompRatio', next.compRatio);
-    await _keepString('micLevelProfile', next.autoGainProfile.name);
-    await _keepString('micEqProfile', next.eqProfile.name);
-    await _keepString('micCompProfile', next.compProfile.name);
-    await applying.timeout(const Duration(seconds: 10), onTimeout: () {});
+    // Windows writes the preferences file synchronously. A drag needs one
+    // write per changed value. Schedule all changes before the first await so
+    // a slow write from an earlier adjustment can't undo a later one.
+    await Future.wait<void>([
+      if (before.noiseStrength != next.noiseStrength) _prefs.setInt('noiseStrength', next.noiseStrength),
+      if (before.noiseSuppression != next.noiseSuppression) _prefs.setBool('noiseSuppression', next.noiseSuppression),
+      if (canChooseNoiseEngine && before.noiseEngine != next.noiseEngine) _prefs.setInt('noiseEngine', next.noiseEngine),
+      if (before.autoGain != next.autoGain) _prefs.setBool('autoGain.v2', next.autoGain),
+      if (before.inputVolume != next.inputVolume) _prefs.setDouble('micVolume', next.inputVolume),
+      if (before.levelTarget != next.levelTarget) _prefs.setDouble('micLevelTarget', next.levelTarget),
+      if (before.levelMax != next.levelMax) _prefs.setDouble('micLevelMax', next.levelMax),
+      if (before.gate != next.gate) _prefs.setDouble('micGate', next.gate),
+      if (before.eq != next.eq) _prefs.setBool('micEq', next.eq),
+      if (before.eqLow != next.eqLow) _prefs.setDouble('micEqLow', next.eqLow),
+      if (before.eqMid != next.eqMid) _prefs.setDouble('micEqMid', next.eqMid),
+      if (before.eqHigh != next.eqHigh) _prefs.setDouble('micEqHigh', next.eqHigh),
+      if (before.compressor != next.compressor) _prefs.setBool('micCompressor', next.compressor),
+      if (before.compThreshold != next.compThreshold) _prefs.setDouble('micCompThreshold', next.compThreshold),
+      if (before.compRatio != next.compRatio) _prefs.setDouble('micCompRatio', next.compRatio),
+      if (before.autoGainProfile != next.autoGainProfile) _prefs.setString('micLevelProfile', next.autoGainProfile.name),
+      if (before.eqProfile != next.eqProfile) _prefs.setString('micEqProfile', next.eqProfile.name),
+      if (before.compProfile != next.compProfile) _prefs.setString('micCompProfile', next.compProfile.name),
+      applying.timeout(const Duration(seconds: 10), onTimeout: () {}),
+    ]);
   }
 
   /// The name of the picked microphone ([input]) or speakers/headphones, or null for the system's default.

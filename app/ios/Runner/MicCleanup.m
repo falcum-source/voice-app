@@ -204,21 +204,34 @@ static void updatePlayBoost(void) {
   const float want = atomic_load(&gPlayBoost) ? kPlayBoost : 1;
   if (want == 1 && _gain == 1) return;
   // The block's loudest sample decides how far it can go up (the limiter: no sample over kPlayCeiling).
-  float peak = 0;
+  float peak = 0, firstPeak = 0;
   for (size_t c = 0; c < channels; c++) {
     const float *x = [audioBuffer rawBufferForChannel:c];
+    firstPeak = fmaxf(firstPeak, fabsf(x[0]));
     for (size_t i = 0; i < frames; i++) peak = fmaxf(peak, fabsf(x[i]));
   }
   float target = want;
   if (peak * target > kPlayCeiling) target = kPlayCeiling / peak;
-  // Down at once within the block (no clipping), back up over about 100 ms.
+  // Start turning down within this block, reaching each peak in time.
+  // Applying the lowest gain to the entire block made a step at the
+  // boundary, even when the peak was near the end. Recover over ~100 ms.
   const float start = _gain;
   const float end = target < start ? target : start + (target - start) * 0.1f;
+  // Carry the previous block's final gain over to the first sample when
+  // it is safe. An immediate loud sample still needs immediate limiting.
+  const size_t offset = end < start && frames > 1 && firstPeak * start <= kPlayCeiling ? 1 : 0;
+  float step = (end - start) / (frames - offset);
+  if (end < start && peak * start > kPlayCeiling) {
+    for (size_t c = 0; c < channels; c++) {
+      const float *x = [audioBuffer rawBufferForChannel:c];
+      step = audio_peak_step(x + offset, (int)(frames - offset), start, end, step, kPlayCeiling, 0);
+    }
+  }
   for (size_t c = 0; c < channels; c++) {
     float *x = [audioBuffer rawBufferForChannel:c];
     for (size_t i = 0; i < frames; i++) {
-      const float g = target < start ? fminf(start, target) : start + (end - start) * (float)(i + 1) / frames;
-      x[i] *= g;
+      const float gain = start + step * (float)(i + 1 - offset);
+      x[i] *= end < start ? fmaxf(end, gain) : gain;
     }
   }
   _gain = fabsf(end - 1) < 1e-3f ? 1 : end;
@@ -243,7 +256,6 @@ static void updatePlayBoost(void) {
 
 @interface ScreenSoundMixer : NSObject <ExternalAudioProcessingDelegate>
 @property(atomic) BOOL remoteSpeaking;
-@property(atomic) BOOL voice; // NO: your voice is silenced (muted while sharing), the screen's sound still goes out
 - (BOOL)setOn:(BOOL)on;
 - (NSString *)echoStatus;
 @end
@@ -257,7 +269,6 @@ static void updatePlayBoost(void) {
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
-    self.voice = YES;
   }
   return self;
 }
@@ -333,9 +344,6 @@ static void updatePlayBoost(void) {
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
-  if (!self.voice) {
-    for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
-  }
   os_unfair_lock_lock(&_lock);
   if (_map == NULL) {
     os_unfair_lock_unlock(&_lock);
@@ -358,6 +366,7 @@ static void updatePlayBoost(void) {
 /// stream's sound (StreamVoice in app/ios/Broadcast/SampleHandler.swift). The same layout as the shared screen's
 /// sound: the count of samples written so far, then a ring of mono 48 kHz samples (16-bit values held as floats).
 @interface StreamVoiceWriter : NSObject <ExternalAudioProcessingDelegate>
+@property(atomic) BOOL voice;
 - (void)setOn:(BOOL)on;
 @end
 
@@ -371,6 +380,7 @@ static void updatePlayBoost(void) {
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
+    self.voice = YES;
   }
   return self;
 }
@@ -410,8 +420,15 @@ static void updatePlayBoost(void) {
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
+  // Capture can stay live during screen sharing and push-to-talk standby.
+  // Silence both the stream and the call here, before mixing screen sound.
+  const BOOL sending = self.voice;
+  if (!sending) {
+    for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
+  }
   os_unfair_lock_lock(&_lock);
   if (_map != NULL) {
+    if (!sending) _resampler = (VoiceResampler){0};
     const float *voice = [audioBuffer rawBufferForChannel:0];
     float *ring = (float *)((uint8_t *)_map + sizeof(uint64_t));
     _written = stream_voice_write(&_resampler, ring, _written, voice, (int)frames);
@@ -997,7 +1014,7 @@ static void askForDfn(int engine) {
       [streamVoice setOn:[call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]];
       result(nil);
     } else if ([call.method isEqualToString:@"voice"]) {
-      screen.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
+      streamVoice.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
       result(nil);
     } else if ([call.method isEqualToString:@"fixes"]) {
       NSDictionary *map = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
@@ -1107,7 +1124,7 @@ static void askForDfn(int engine) {
   const int engine = atomic_load(&gEngine);
   const BOOL restart = atomic_exchange(&_reset, NO) || call != _wasCall || rate != _rate;
   const BOOL reset = restart || !_usedStrength;
-  const BOOL changed = strength != _usedStrength || engine != _usedEngine;
+  const BOOL changed = engine != _usedEngine;
   _rate = rate;
   _wasCall = call;
   _usedStrength = strength;

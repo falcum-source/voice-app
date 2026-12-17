@@ -106,7 +106,9 @@ static inline void mic_declick_level(MicDeclick *d, double e, double full, int v
   const unsigned mask = MIC_DECLICK_PAST - 1;
   // Something to find a click above: at least about -70 dB of high sound.
   const double floor = 32768.0 * 32768.0 * 1e-7;
-  if (d->ducking > 0 && (full < d->duckFloor || --d->ducking == 0)) d->ducking = 0;
+  const double speech = 32768.0 * 32768.0 * 1e-4; // -40 dBFS
+  // A new syllable can start before the low knock has faded.
+  if (d->ducking > 0 && (full < d->duckFloor || full > speech || --d->ducking == 0)) d->ducking = 0;
   if (d->watching > 0) {
     d->watching++;
     if (d->watching <= 3) {
@@ -117,33 +119,50 @@ static inline void mic_declick_level(MicDeclick *d, double e, double full, int v
     if (d->after > d->peak / 6) {
       d->watching = 0; // comes back or stays (a voice): not a click
     } else if (d->watching > MIC_DECLICK_WATCH) {
-      // A click. Between words almost silent; while talking only down to the voice's own level (+6 dB).
-      float g = voice ? (float)sqrt(d->before * 4 / d->peak) : 0.03f;
-      if (voice && g < 0.1f) g = 0.1f;
-      // The voice detector may be a few frames behind a word starting under the tap. Look at the full
-      // sound in the last 5 ms, after the click itself. Above -40 dB, protect it as speech too. Keep
-      // the click's high sound within 3 dB below the surrounding voice, instead of ducking the whole word.
-      double nearby = full;
+      // Compare the burst with 8 ms before and the last 5 ms after it.
+      // All of this is already in the 15 ms delay line.
+      const unsigned start = d->ms - (unsigned)d->watching + 1;
+      double before = 0, burst = 0, nearby = full;
+      for (int k = 1; k <= 8; k++) before = fmax(before, d->full[(start - k) & mask]);
+      for (int k = 0; k < 3; k++) burst = fmax(burst, d->full[(start + k) & mask]);
       for (int k = 1; k <= 4; k++) nearby = fmax(nearby, d->full[(d->ms - k) & mask]);
-      if (nearby > 32768.0 * 32768.0 * 1e-4) voice = 1;
-      if (voice) {
-        const float floorGain = (float)sqrt(0.5 * fmax(d->fullBefore, nearby) / d->peak);
-        if (floorGain > g) g = floorGain;
-      }
-      if (g > 1) g = 1;
-      // From 1 ms before it came up to 4 ms after it (between words 8 ms, for the knock under it).
-      const int start = d->watching; // ms ago it came up (to the start of that ms)
-      if (voice) {
-        mic_declick_mark(d, start + 1, start - 4, g);
-      } else {
-        mic_declick_mark(d, start + 1, 0, g);
-        if (full > d->fullBefore * 2) {
-          d->ducking = 40 - start;
-          d->duckGain = g;
-          d->duckFloor = d->fullBefore * 2;
+      // A quiet consonant or a rising vowel can precede voice detection.
+      // A physical touch supplies independent evidence of a tap.
+      const int word = nearby > 4 * before && burst < 100 * nearby;
+      const int span = d->watching;
+      if (!touch && word) {
+        // A button can click just before a word. Only trim its first
+        // 3 ms if it has both a low knock and a fast-fading high crack.
+        // Leave fricatives and the following vowel at full level.
+        const double early = fmax(d->full[(start + 2) & mask], d->full[(start + 3) & mask]);
+        double decay = 0, highTail = 0;
+        for (int k = 4; k <= 7; k++) decay = fmax(decay, d->full[(start + k) & mask]);
+        for (int k = 5; k <= 7; k++) highTail = fmax(highTail, d->past[(start + k) & mask]);
+        if (d->peak >= speech * 4 && burst >= 2 * d->peak && d->peak > highTail * 400 &&
+            burst > 1000 * before && burst >= 4 * nearby && burst > 6.3 * early && burst > 25 * decay) {
+          mic_declick_mark(d, span + 1, span - 3, 0.2f);
+          d->clicks++;
         }
+      } else if (touch || d->peak >= speech) {
+        if (!voice && nearby <= speech) {
+          mic_declick_mark(d, span + 1, 0, 0.03f);
+          if (full > d->fullBefore * 2) {
+            d->ducking = 40 - span;
+            d->duckGain = 0.03f;
+            d->duckFloor = d->fullBefore * 2;
+          }
+        } else if (d->peak >= speech && burst > 100 * fmax(before, nearby)) {
+          // A click 20 dB over both sides in a brief gap between words.
+          mic_declick_mark(d, span + 1, span - 12, 0.05f);
+        } else {
+          // During speech protect the full voice, including the vowel
+          // after a tap, even if the voice detector is still catching up.
+          const float gain = voice ? fmaxf(0.1f, (float)sqrt(d->before * 4 / d->peak)) : 0.03f;
+          const float limit = (float)sqrt(0.5 * fmax(d->fullBefore, nearby) / d->peak);
+          mic_declick_mark(d, span + 1, span - 4, fminf(1, fmaxf(gain, limit)));
+        }
+        d->clicks++;
       }
-      d->clicks++;
       d->watching = 0;
     }
   } else {

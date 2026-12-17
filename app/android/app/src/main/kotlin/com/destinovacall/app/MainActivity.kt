@@ -161,6 +161,8 @@ class MainActivity : FlutterActivity() {
                 "inVoice" -> {
                     inVoice = call.arguments == true
                     StreamSound.inVoice = inVoice
+                    // This also runs when Android declined to manage the call.
+                    if (!inVoice) AudioRoutes.releaseOutput()
                     result.success(null)
                 }
                 // A voice room as a call Android knows about (VoiceCall.kt), with game audio mode off.

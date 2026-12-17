@@ -100,37 +100,38 @@ const callAppleSession = AppleAudioSessionConfiguration(
 /// iPhone: a Bluetooth headset's microphone was chosen, so game audio keeps the headset on its call profile.
 bool iphoneBluetoothMic = false;
 
+/// Apple's voiceChat session and the capture device must agree on Voice Processing I/O.
+bool get iphoneCallProcessing => isIOS && (!iphoneGameAudio.value || iphoneBluetoothMic);
+
 /// iPhone: turns [iphoneBluetoothMic] on or off and, in game audio mode, sets the audio session up again for it.
 Future<void> setIphoneBluetoothMic(bool on) async {
   if (!isIOS || iphoneBluetoothMic == on) return;
   iphoneBluetoothMic = on;
   if (!iphoneGameAudio.value) return;
   try {
-    await _setGameSession();
+    await _setIphoneSession();
   } catch (error) {
     debugPrint('Bluetooth microphone: $error');
   }
 }
 
-Future<void> _setGameSession() async {
-  if (iphoneBluetoothMic) {
-    // Apple's call processing is on: the app's own clean-up steps back as in call mode (MicCleanup.m, gCallMode).
-    await _mic.invokeMethod('callMode', true);
-    await _mic.invokeMethod('appleDucking');
-    await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
-    await AudioManager.instance.setAudioSessionOptions(
-      const AudioSessionOptions.communication(apple: gameAppleHeadsetMicSession),
-    );
-    await _mic.invokeMethod('appleDucking');
-    return;
-  }
-  await _mic.invokeMethod('callMode', false);
-  final apple = iphoneFix('appleVoice');
-  if (apple) await _mic.invokeMethod('appleDucking');
+Future<void> _setIphoneSession() async {
+  final game = iphoneGameAudio.value;
+  final call = iphoneCallProcessing;
+  final apple = call || iphoneFix('appleVoice');
+  // Changing the route can trigger more device events while iOS is busy.
+  // Keep the session and the native microphone on the latest choice.
+  bool current() => game == iphoneGameAudio.value && call == iphoneCallProcessing;
+  await _mic.invokeMethod('callMode', call);
+  if (game && apple && current()) await _mic.invokeMethod('appleDucking');
+  if (!current()) return;
   await AudioManager.instance.setPlatformVoiceProcessingAllowed(apple);
-  await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: gameAppleSession));
-  if (apple) await _mic.invokeMethod('appleDucking');
-  await _mic.invokeMethod('pickMic');
+  if (!current()) return;
+  await AudioManager.instance.setAudioSessionOptions(
+    AudioSessionOptions.communication(apple: game ? (call ? gameAppleHeadsetMicSession : gameAppleSession) : callAppleSession),
+  );
+  if (game && apple && current()) await _mic.invokeMethod('appleDucking');
+  if (!call && current()) await _mic.invokeMethod('pickMic');
 }
 
 /// Game audio mode as the app started with it: on Android, the mode voice is in until the app is opened again.
@@ -236,16 +237,10 @@ Future<void> applyAudioMode({required bool gameAudio}) async {
       }
     }
     iphoneGameAudio.value = game;
-    // Call mode is Apple's call processing with RNNoise on top (against taps and clicks); the rest of the app's own
-    // mic clean-up, the sound chain and the fixes are left out (ios/Runner/MicCleanup.m, gCallMode), as on top of
-    // Apple's they broke the sound.
-    await _mic.invokeMethod('callMode', !game);
-    if (game) {
-      await _setGameSession();
-    } else {
-      await AudioManager.instance.setPlatformVoiceProcessingAllowed(true);
-      await AudioManager.instance.setAudioSessionOptions(const AudioSessionOptions.communication(apple: callAppleSession));
-    }
+    // In call mode Apple handles echo and rumble. Keep the startup gate, noise removal,
+    // speech levelling and limiter. Leave out the ongoing gate, EQ and compressor
+    // because they interfere with Apple's processing (MicCleanup.m, gCallMode).
+    await _setIphoneSession();
   } catch (error) {
     debugPrint('Audio mode setup failed: $error');
   }

@@ -66,6 +66,10 @@ object VoiceCall {
         end()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CONNECTION_SERVICE)) return false
+        // The VoIP account manages only our own rooms. If the permission
+        // is unavailable, keep voice running through its notification.
+        if (context.checkSelfPermission(android.Manifest.permission.MANAGE_OWN_CALLS) !=
+            PackageManager.PERMISSION_GRANTED) return false
         val telecom = context.getSystemService(TelecomManager::class.java) ?: return false
         return try {
             val handle = handle(context)
@@ -123,6 +127,9 @@ object VoiceCall {
 
 class VoiceConnectionService : ConnectionService() {
     override fun onCreateOutgoingConnection(account: PhoneAccountHandle?, request: ConnectionRequest?): Connection {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.ERROR))
+        }
         val call = VoiceConnection()
         call.connectionProperties = Connection.PROPERTY_SELF_MANAGED
         call.connectionCapabilities = Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
@@ -139,6 +146,8 @@ class VoiceConnectionService : ConnectionService() {
             it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
             it.destroy()
         }
+        // A direct route may have been selected while Telecom was starting.
+        AudioRoutes.releaseOutput()
         VoiceCall.connection = call
         call.setActive()
         return call
@@ -176,7 +185,7 @@ class VoiceConnection : Connection() {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onCallAudioStateChanged(state: CallAudioState?) {
         VoiceCall.onRouteChanged?.invoke()
-        if (routeSet || state == null) return
+        if (routeSet || state == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         routeSet = true
         // Chosen in the app (lib/phone_audio.dart): that, where this phone has it.
         val wanted = VoiceCall.wantedRoute

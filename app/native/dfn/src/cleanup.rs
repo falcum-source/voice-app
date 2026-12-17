@@ -39,6 +39,8 @@ impl Filter {
     fn run(&mut self, x: f32) -> f32 {
         let [x1, x2, y1, y2] = self.history;
         let y = self.b0 * x + self.b1 * x1 + self.b0 * x2 - self.a1 * y1 - self.a2 * y2;
+        // Avoid slow subnormal arithmetic after a device goes silent.
+        let y = if y.abs() < 1e-18 { 0.0 } else { y };
         self.history = [x, x1, y, y1];
         y
     }
@@ -86,6 +88,8 @@ impl Energy {
 
 const START_BLOCKS: u32 = 200;
 const HOLD_BLOCKS: u32 = 30;
+const RELEARN_BLOCKS: u32 = 40;
+const COLD_HEADSET_BLOCKS: u32 = 80;
 
 #[derive(Default)]
 struct Gate {
@@ -97,6 +101,10 @@ struct Gate {
     energy: [Energy; 5],
     confidence: f32,
     upper_survived: bool,
+    varied: bool,
+    steady: u8,
+    silent: u8,
+    fallback: u8,
     speech: bool,
     quiet: u32,
     frames: u32,
@@ -149,6 +157,38 @@ impl Gate {
         self.energy[0] = energy;
     }
 
+    fn block(&mut self) {
+        self.above = 0;
+        self.hold = 0;
+        self.speech = false;
+        self.upper_survived = false;
+        self.steady = 0;
+        self.varied = false;
+        self.after_chime = 20;
+        self.confidence = 0.0;
+        self.gain = 0.0;
+    }
+
+    // Some devices send digital zeros while muted or between routes. Let
+    // pending audio drain, then skip the neural passes until the first
+    // nonzero sample. Re-arm the gate when the device wakes up.
+    fn idle(&mut self, energy: f64) -> bool {
+        if energy != 0.0 {
+            self.silent = 0;
+            return false;
+        }
+        if self.silent < 50 {
+            self.silent += 1;
+            return false;
+        }
+        self.block();
+        self.frames = 0;
+        self.residual = 0;
+        self.fallback = 0;
+        self.starting = true;
+        true
+    }
+
     fn detect(
         &mut self,
         x: &[f32],
@@ -161,7 +201,6 @@ impl Gate {
         let source = self.energy[delay - 1];
         self.record(input);
         let previous = self.confidence;
-        self.confidence = if blocked { 0.0 } else { chance };
         let (voice, all) = self.output.energy(x);
         let upper: f64 = x
             .iter()
@@ -169,30 +208,56 @@ impl Gate {
             .sum();
         let starting = self.frames < 20;
         self.frames = self.frames.saturating_add(1);
-        if blocked {
-            self.above = 0;
-            self.hold = 0;
-            self.speech = false;
-            self.upper_survived = false;
-            self.after_chime = 20;
-            self.gain = 0.0;
-            return;
-        }
-
-        // Even a steady fan can get a high speech score. Require some
-        // surviving detail, a change in level or a strong voice band.
-        let original = source.all;
         let mut quiet = input.all;
         let mut loud = input.all;
         for frame in &self.energy[1..] {
             quiet = quiet.min(frame.all);
             loud = loud.max(frame.all);
         }
+        // On overload, RNNoise suddenly hears the unfiltered room.
+        // Observe two fresh frames and reject low-frequency jumps or
+        // steady tones briefly, only when switching during a pause.
+        let mut blocked = blocked;
+        if self.fallback != 0 {
+            self.fallback -= 1;
+            let jump =
+                self.fallback >= 5 && input.all > quiet * 16.0 && input.upper < input.all * 0.06;
+            let tone = loud < quiet * 3.0 && input.upper < input.all * 0.01;
+            blocked |= self.fallback >= 13 || jump || tone;
+        }
+        if blocked {
+            self.block();
+            return;
+        }
+        self.confidence = chance;
+        let original = source.all;
         let detail = upper > source.upper * 0.16 && upper > all * 0.0063;
         let change = loud > quiet * 2.5 && voice > all * 0.52 && all > original * 0.4;
-        let distinct = detail || change || voice > all * 0.7;
-        let clear = all > original * 0.32
-            || (chance >= 0.98 && all > original * 0.04)
+        // A quiet voice can lose upper harmonics in the filter at any rate.
+        // Check for them at the mic after two very confident detections.
+        let headset = x.len() <= 160 && strength >= 2;
+        let narrowband = x.len() < 160 && strength == 2;
+        let voiced = chance > 0.98 && previous > 0.98 && source.upper > original * 0.06;
+        // A quiet word can lose absolute energy while retaining its
+        // harmonics. Compare the share above 1 kHz, as in mic_gate.h.
+        let soft_word = strength == 2
+            && !starting
+            && self.after_chime == 0
+            && self.fallback == 0
+            // Don't count the filter's tail after a steady motor unless
+            // the microphone level also changed.
+            && (self.steady < 10 || loud > quiet * 1.6)
+            && chance >= 0.6
+            && previous >= 0.6
+            && voice > all * 0.5
+            && all > original * 0.02
+            && source.upper < original * 0.4
+            && upper > all * 0.04
+            && upper * original > source.upper * all * 0.25;
+        let distinct = soft_word || detail || change || voiced || voice > all * 0.7;
+        let clear = soft_word
+            || all > original * 0.32
+            || (chance >= 0.98 && all > original * if starting { 0.08 } else { 0.04 })
             || (voice > all * 0.85 && all > original * 0.08);
         let present = all > original * 0.2
             || upper > source.upper * 0.03
@@ -203,39 +268,108 @@ impl Gate {
             [0.0, 0.0, 0.3, 0.5][strength]
         };
         let share = if starting || strength >= 3 { 0.5 } else { 0.4 };
-        let speech = voice > (self.open_level as f64).powi(2) * x.len() as f64
+        let open_energy = (self.open_level as f64).powi(2) * x.len() as f64;
+        let speech = voice > open_energy
             && voice > all * share
             && clear
             && distinct
             && chance >= threshold
             && (!starting || original > 0.0);
         self.above = if speech { (self.above + 1).min(4) } else { 0 };
-        let onset = self.frames > 10 || voice > all * 0.8 || input.all > original * 4.0;
+        let onset = self.frames > 10 || voice > all * 0.85 || input.all > original * 4.0;
+        // A narrowband headset may only give three 95% detections.
+        let sustained =
+            narrowband && self.above >= 3 && (onset || voice > all * 0.7 || loud > quiet * 2.5);
         let confirmed = !starting
-            || if x.len() >= 160 && strength < 3 {
-                chance >= 0.95
-            } else {
-                chance >= 0.99 && onset
-            };
+            || (chance >= 0.99 && onset)
+            || (chance >= 0.95 && ((x.len() >= 160 && strength < 3) || sustained));
         // Open on a clear syllable as it arrives, using the detector's
         // existing lookahead. Be selective immediately after a speaker cue.
-        let clear_start = speech && chance >= 0.99 && previous > 0.95 && upper > source.upper * 0.4;
+        let low_tone = upper < all * 0.02;
+        let retained = all > original * 0.7;
+        let clear_highs = upper > source.upper * 0.4;
+        let intact = clear_highs && all > original * 0.8;
+        let rising = voiced && voice > all * 0.5 && all > original * 0.32 && input.all > original;
+        let clear_start = speech
+            && chance >= 0.99
+            && previous > 0.95
+            && (clear_highs || rising)
+            && (!starting || !low_tone || intact || (change && retained));
         let past_cue = self.after_chime == 0
             || self.above >= 4
             || chance >= 0.99
             || previous >= 0.99
             || self.upper_survived
             || upper > source.upper * 0.5;
+        // A motor can survive almost intact or gain brief harmonics when
+        // switching models. Check for a steady low tone on both sides.
+        let remnant = !detail && upper < all * 0.08 && (!onset || all < original * 0.32);
+        let floor = (self.close_level as f64).powi(2) * x.len() as f64;
+        if (low_tone || source.upper < original * 0.02)
+            && loud <= quiet * if headset { 4.0 } else { 3.0 }
+            && original > floor
+        {
+            self.steady = (self.steady + 1).min(10);
+        } else {
+            self.steady = 0;
+        }
+        let varied = (!low_tone && !remnant) || loud > quiet * 3.0 || retained;
+        let motor = headset
+            && source.upper < original * 0.04
+            && upper < all * 0.015
+            && (loud < quiet * 1.6 || (starting && chance < 0.98))
+            && (!intact || voice > all * 0.5);
+        // Reject steady hum after the filter has stripped the treble.
+        // On narrowband routes allow a sustained vowel between model switches.
+        let hum = (low_tone
+            && ((starting && !retained && loud < quiet * 4.0)
+                || (upper < source.upper * 0.125 && loud < quiet * 2.5)))
+            || (!headset
+                && upper < all * 0.04
+                && voice < all * 0.7
+                && !detail
+                && loud < quiet * 1.6);
+        let vowel = narrowband
+            && self.fallback == 0
+            && self.above >= 2
+            && voice > all * 0.7
+            && source.upper > original * 0.01
+            && (detail || self.above >= 4);
+        let narrow = motor
+            || hum
+            || self.steady >= 10
+            || ((low_tone || remnant) && !intact && !vowel && !(onset && varied && self.varied));
+        self.varied = varied;
+        // A peak that has already fallen 6 dB at the microphone is often
+        // a tap. Preserve sustained vowels, sibilants and confident words.
+        let weak =
+            strength >= 2 && chance < 0.7 && upper < all * 0.6 && input.all < open_energy * 25.0;
+        let burst = loud > input.all * 3.0
+            && self.above < 4
+            && (weak || (!retained && chance < 0.99 && voice < all * 0.9));
+        let transient = loud > input.all * 4.0
+            && chance < 0.9
+            && voice < all * 0.94
+            && ((!clear_highs && !self.upper_survived)
+                || (strength >= 2 && (previous > chance || loud > self.energy[4].all * 2.0)));
+        let hiss = (self.frames <= 10 && upper >= all * 0.7 && chance < 0.99)
+            || (strength >= 2 && chance < 0.65 && upper > all * 0.6 && voice < all * 0.95);
         self.upper_survived = upper > source.upper * 0.3;
         self.after_chime = self.after_chime.saturating_sub(1);
-        let open = self.frames >= 5 && confirmed && past_cue && (self.above >= 2 || clear_start);
-        self.speech = open
-            || (self.hold > 0
-                && present
-                && voice > (self.close_level as f64).powi(2) * x.len() as f64
-                && chance > 0.1);
+        let open = self.frames >= 5
+            && confirmed
+            && past_cue
+            && !burst
+            && !transient
+            && !hiss
+            && !narrow
+            && (self.above >= 2 || clear_start);
+        self.speech = open || (self.hold > 0 && present && voice > floor && chance > 0.1);
         if self.speech {
             self.hold = HOLD_BLOCKS;
+            // As in mic_gate_update, end the overload guard on confirmed
+            // speech. A low vowel in this word mustn't reset an open gate.
+            self.fallback = 0;
         } else {
             self.hold = self.hold.saturating_sub(1);
         }
@@ -258,9 +392,18 @@ impl Gate {
 
     // Apple's call mode has its own processing. Gate only at startup,
     // with no lookahead, and blend back to normal over at most 40 ms.
-    fn call_start(&mut self, x: &mut [f32], residual: bool) {
-        self.residual = if residual {
+    fn call_start(&mut self, x: &mut [f32], residual: bool, fading_noise: bool) {
+        self.residual = if residual || self.steady != 0 {
             5
+        } else if self.residual == 1
+            && self.gain == 0.0
+            && fading_noise
+            && energy(x) > 36.0 * x.len() as f64
+        {
+            // A warm model can leave faint hiss after the input drops below
+            // the gate threshold. Keep the last closed block only while the
+            // output still exceeds 6 PCM units RMS (about -75 dBFS).
+            1
         } else {
             self.residual.saturating_sub(1)
         };
@@ -393,6 +536,64 @@ impl Converter {
     }
 }
 
+// Timing starts after setup, including any pass that is only warming up.
+// Reserve 1.5 ms of a 10 ms block for the rest of capture. Fast blocks
+// repay earlier overruns, and one scheduler stall cannot force a switch.
+#[derive(Default)]
+struct Budget {
+    excess_us: u32,
+    limited: bool,
+}
+
+impl Budget {
+    fn record(&mut self, elapsed: std::time::Duration, speaking: bool) -> bool {
+        if self.limited {
+            return false;
+        }
+        let us = elapsed.as_micros().min(16_500) as u32;
+        self.excess_us = (self.excess_us + us).saturating_sub(8_500);
+        // Prefer a gap, but never let a long word build up unlimited lag.
+        self.limited = self.excess_us >= if speaking { 120_000 } else { 48_000 };
+        self.limited
+    }
+}
+
+// Use more of the model's dynamic range for quiet headset microphones.
+// Restore the gain of the frame *leaving* DeepFilterNet, one or three
+// blocks behind its input. Only three gains are stored, no extra audio.
+#[derive(Default)]
+struct ModelScale([f32; 3]);
+
+impl ModelScale {
+    fn gains(&mut self, frame: &[f32; FRAME], narrow: bool, low_latency: bool) -> (f32, f32) {
+        let base = match (narrow, low_latency) {
+            (true, false) => 98304.0,
+            (true, true) => 131072.0,
+            (false, false) => 65536.0,
+            (false, true) => {
+                self.0 = [0.0; 3];
+                return (32768.0, 32768.0);
+            }
+        };
+        let peak = frame.iter().fold(0.0f32, |p, y| p.max(y.abs()));
+        let last = self.0[2];
+        // Allow a loud syllable through immediately, then recover slowly.
+        let mut needed = base * (peak / 16384.0).clamp(0.125, 1.0);
+        if low_latency {
+            // Leave additional room for sustained noise on Bluetooth.
+            let mut room = base * (peak / 4096.0).powi(2).min(1.0);
+            if last > 0.0 {
+                room = room.min(last * 1.1);
+            }
+            needed = needed.max(room);
+        }
+        let input = needed.max(last * 0.97);
+        let previous = if low_latency { last } else { self.0[0] };
+        self.0 = [self.0[1], last, input];
+        (input, if previous > 0.0 { previous } else { input })
+    }
+}
+
 pub struct Cleanup {
     ios: bool,
     block: usize,
@@ -403,8 +604,10 @@ pub struct Cleanup {
     noise: *mut c_void,
     up: Converter,
     down: Converter,
+    budget: Budget,
+    scale: ModelScale,
     current_model: usize,
-    relearning: bool,
+    learn_until: u32,
 }
 
 impl Drop for Cleanup {
@@ -432,26 +635,32 @@ impl Cleanup {
         if restart {
             self.gate = Gate::new(rate as f32);
             self.pending.fill(0.0);
-            self.relearning = self.current_model != 0;
+            self.learn_until = if self.current_model != 0 {
+                RELEARN_BLOCKS
+            } else {
+                0
+            };
         }
-        if restart || changed || self.strength != strength {
-            // Clear the declicker and filter histories even for a same-rate
-            // device switch. Do not replay samples from another microphone.
-            if strength == 3 && (self.strength != 3 || restart) {
-                self.declick = Declick::new(rate);
-            }
+        if strength == 3 && (self.strength != 3 || restart) {
+            self.declick = Declick::new(rate);
+        }
+        if restart || self.strength != strength {
+            self.gate.set_levels(self.ios, strength == 3);
+            self.strength = strength;
+        }
+        if restart || changed {
+            self.budget = Budget::default();
+            self.scale = ModelScale::default();
             if n != FRAME {
                 self.up.set_rate(n, FRAME);
                 self.down.set_rate(FRAME, n);
             }
-            self.gate.set_levels(self.ios, strength == 3);
             unsafe {
                 if !self.noise.is_null() {
                     rnnoise_destroy(self.noise);
                 }
                 self.noise = rnnoise_create(null_mut());
             }
-            self.strength = strength;
         }
         self.block = n;
     }
@@ -485,20 +694,14 @@ impl Cleanup {
     ) -> Detection {
         let mut filtered = false;
         if !model.is_null() {
-            // A close microphone can saturate DeepFilterNet, especially at
-            // Bluetooth rates. Undo this scale before feeding RNNoise.
-            let scale = match (self.block <= 240, low_latency) {
-                (true, false) => 98304.0,
-                (true, true) => 131072.0,
-                (false, false) => 65536.0,
-                (false, true) => 32768.0,
-            };
+            let (input_gain, output_gain) = self.scale.gains(frame, self.block <= 240, low_latency);
             dfn_set_quiet(model, quiet as i32);
             filtered = process_mic_scaled(
                 model,
                 frame.as_mut_ptr(),
-                (quiet || self.relearning) as i32,
-                scale,
+                (quiet || self.learn_until != 0) as i32,
+                input_gain,
+                output_gain,
             ) != 0;
         }
         let mut vad = 0.0;
@@ -552,12 +755,55 @@ impl Cleanup {
         } else {
             Energy::measure(x, &mut g.upper_in)
         };
-        // Keep a reused model learning the new room in the background,
-        // waiting for a pause in speech before switching back to it.
-        if call || model as usize != self.current_model || (g.frames >= 40 && !g.in_word()) {
-            self.relearning = false;
+        if g.idle(input.all) {
+            return 0.0;
         }
-        self.current_model = model as usize;
+        // Feed a reused model real samples without sending the old room's
+        // tail. Track the loaded model even while it is suspended for CPU
+        // load. It still holds audio when a headset change resets the budget.
+        if model as usize != self.current_model {
+            self.current_model = model as usize;
+            // A cold low-latency model can reject an entire soft first
+            // word on a call-profile headset. Let RNNoise carry live audio
+            // while the model learns the room, then change over in a gap.
+            // A model downloaded mid-call mustn't restart this interval.
+            self.learn_until = if self.ios
+                && call
+                && low_latency
+                && self.strength == 2
+                && x.len() <= 160
+                && !model.is_null()
+                && g.frames == 0
+            {
+                COLD_HEADSET_BLOCKS
+            } else {
+                0
+            };
+            self.scale = ModelScale::default();
+        } else if self.learn_until != 0 && g.frames >= self.learn_until {
+            // Give a quiet HFP onset enough time to separate from hiss.
+            // A low tone alone mustn't delay switching the model back.
+            let headset_onset = call
+                && x.len() <= 160
+                && g.frames < 2 * RELEARN_BLOCKS
+                && g.confidence > 0.8
+                && g.energy[0].upper > g.energy[0].all * 0.2;
+            // In an established Apple call the startup gate has retired.
+            // Its hold counter is frozen, so follow the live detector.
+            let in_word = if call && !g.starting {
+                g.voice_left > 10
+            } else {
+                g.in_word() || headset_onset
+            };
+            if !in_word {
+                self.learn_until = 0;
+            }
+        }
+        let model = if self.budget.limited {
+            null_mut()
+        } else {
+            model
+        };
         let quiet = !call
             && !model.is_null()
             && g.hold == 0
@@ -569,6 +815,7 @@ impl Cleanup {
             };
         g.quiet = if quiet { g.quiet.saturating_add(1) } else { 0 };
         let listen_only = g.quiet > 10;
+        let start = (!model.is_null()).then(std::time::Instant::now);
         let Detection {
             vad,
             filtered,
@@ -580,6 +827,7 @@ impl Cleanup {
         } else {
             g.voice_left.saturating_sub(1)
         };
+        let switching = start.is_some_and(|t| self.budget.record(t.elapsed(), g.voice_left > 0));
         let gating = !call || g.starting;
         // Match the clean frame with its own input. During an Apple call
         // the copy heard by the detector trails the output by 20 ms.
@@ -609,11 +857,17 @@ impl Cleanup {
             }
             g.detect(x, input, delay, chance, self.strength, blocked);
             if call {
-                g.call_start(x, residual);
+                // RNNoise hears a copy two frames behind the output. Only
+                // trust a strong rejection when the live mic hasn't risen.
+                let fading_noise = filtered
+                    && vad < 0.1
+                    && clean_energy < original * 0.01
+                    && input.all <= original * 2.5;
+                g.call_start(x, residual, fading_noise);
             } else {
                 // Temporarily align RNNoise with the reused model's extra
                 // frame, so switching at a pause can't repeat a syllable.
-                if self.relearning {
+                if self.learn_until != 0 {
                     self.pending[..x.len()].swap_with_slice(x);
                 }
                 g.fade(x);
@@ -628,7 +882,22 @@ impl Cleanup {
             x.fill(0.0);
             return 0.0;
         }
-        if !mostly_noise && (!gating || g.speech) {
+        let speaking = !mostly_noise && (!gating || g.speech);
+        // When shedding load, RNNoise hears the unfiltered room for the
+        // first time. Guard this transition only during a genuine pause.
+        if switching && filtered {
+            if call
+                && (g.voice_left == 0 || !speaking)
+                && (!gating || (g.hold == 0 && g.gain == 0.0))
+            {
+                *g = Gate::new((self.block * 100) as f32);
+                g.set_levels(self.ios, self.strength == 3);
+            }
+            if (!call || g.starting) && g.hold == 0 && g.gain == 0.0 {
+                g.fallback = 15;
+            }
+        }
+        if speaking {
             vad
         } else {
             0.0
@@ -648,9 +917,17 @@ pub extern "C" fn mic_cleanup_new(ios: i32) -> *mut Cleanup {
         noise: null_mut(),
         up: Converter::new(),
         down: Converter::new(),
+        budget: Budget::default(),
+        scale: ModelScale::default(),
         current_model: 0,
-        relearning: false,
+        learn_until: 0,
     }))
+}
+
+// Called on the processing thread immediately after a block.
+#[no_mangle]
+pub unsafe extern "C" fn mic_cleanup_limited(c: *const Cleanup) -> i32 {
+    c.as_ref().is_some_and(|c| c.budget.limited) as i32
 }
 
 // Only the audio thread queries this before adopting a newly loaded model.
@@ -817,5 +1094,135 @@ pub unsafe extern "C" fn phone_fixes_process(
         f.write = (f.write + 1) % 5;
     } else {
         f.gain = 1.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn fading_call_noise_cannot_start_a_new_wait_or_delay_speech() {
+        for n in [80, 160, 480] {
+            let mut gate = Gate::new((n * 100) as f32);
+            gate.frames = START_BLOCKS + 1;
+            gate.residual = 1;
+            let mut frame = vec![12.0; n];
+            gate.call_start(&mut frame, false, true);
+            assert!(frame.iter().all(|&x| x == 0.0));
+            assert_eq!(gate.residual, 1);
+
+            // Confirmed speech opens with the normal attack even if the
+            // delayed detector still sees the previous hiss.
+            gate.hold = HOLD_BLOCKS;
+            frame.fill(180.0);
+            gate.call_start(&mut frame, false, true);
+            assert!(gate.gain > 0.95 && frame[0] > 0.0);
+
+            // No extension once the remaining noise is already quiet.
+            gate.hold = 0;
+            gate.gain = 0.0;
+            gate.residual = 1;
+            frame.fill(5.0);
+            gate.call_start(&mut frame, false, true);
+            assert_eq!(gate.residual, 0);
+            frame.fill(20.0);
+            for _ in 0..3 {
+                gate.call_start(&mut frame, false, true);
+            }
+            assert!(!gate.starting);
+        }
+    }
+
+    #[test]
+    fn a_vowel_can_follow_speech_during_cpu_fallback() {
+        let mut gate = Gate::new(16000.0);
+        gate.set_levels(false, false);
+        gate.frames = 40;
+        gate.fallback = 15;
+        // A bright onset turns into a low vowel at the same volume. The
+        // mic is two frames ahead of the newly unfiltered RNNoise output.
+        let tone = |hz: f32| -> [f32; 160] {
+            std::array::from_fn(|i| {
+                (std::f32::consts::TAU * hz * i as f32 / 16000.0).sin() * 1400.0
+            })
+        };
+        let onset = tone(1400.0);
+        let vowel = tone(200.0);
+        for i in 0..15 {
+            let raw = if i < 6 { &onset } else { &vowel };
+            let input = Energy::measure(raw, &mut gate.upper_in);
+            let mut output = if i < 8 { onset } else { vowel };
+            gate.detect(&output, input, 2, 0.999, 2, false);
+            gate.fade(&mut output);
+            if i < 2 {
+                assert_eq!(gate.gain, 0.0);
+            } else if i >= 3 {
+                assert!(gate.in_word() && gate.gain > 0.9, "cut off at frame {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_stall_recovers_and_persistent_overload_prefers_a_pause() {
+        let mut budget = Budget::default();
+        let slow = Duration::from_millis(100);
+        assert!(!budget.record(slow, false));
+        assert!(!budget.record(Duration::from_micros(500), false));
+        assert_eq!(budget.excess_us, 0);
+        for _ in 0..6 {
+            assert!(!budget.record(slow, true));
+        }
+        assert!(budget.record(slow, false));
+        assert!(!budget.record(slow, false));
+        assert!(budget.limited);
+        let mut budget = Budget::default();
+        for _ in 0..14 {
+            assert!(!budget.record(slow, true));
+        }
+        assert!(budget.record(slow, true));
+    }
+
+    #[test]
+    fn model_gain_matches_the_delayed_syllable() {
+        let mut scale = ModelScale::default();
+        let mut frame = [0.0; FRAME];
+        frame[0] = 100.0;
+        let quiet = scale.gains(&frame, false, false).0;
+        assert_eq!(quiet, 65536.0 / 8.0);
+        frame[0] = 30000.0;
+        assert_eq!(scale.gains(&frame, false, false).0, 65536.0);
+        frame[0] = 100.0;
+        assert!(scale.gains(&frame, false, false).0 > 0.9 * 65536.0);
+        assert_eq!(scale.gains(&frame, false, false).1, quiet);
+        assert_eq!(scale.gains(&frame, false, false).1, 65536.0);
+        for _ in 0..100 {
+            scale.gains(&frame, false, false);
+        }
+        assert_eq!(scale.gains(&frame, false, false).0, quiet);
+    }
+
+    #[test]
+    fn quiet_headset_keeps_sensitivity_and_recovers_on_a_route_change() {
+        let mut scale = ModelScale::default();
+        let mut frame = [0.0; FRAME];
+        let base = 131072.0;
+        let soft = base / 8.0;
+        assert_eq!(scale.gains(&frame, true, true).0, soft);
+        frame[479] = -1200.0;
+        assert_eq!(scale.gains(&frame, true, true).0, soft);
+        frame[479] = -4096.0;
+        assert_eq!(scale.gains(&frame, true, true), (base / 4.0, soft));
+        for _ in 0..22 {
+            scale.gains(&frame, true, true);
+        }
+        assert_eq!(scale.gains(&frame, true, true).0, base);
+        frame[479] = 0.0;
+        assert_eq!(scale.gains(&frame, true, true).1, base);
+        assert_eq!(scale.gains(&frame, false, true), (32768.0, 32768.0));
+        assert_eq!(scale.gains(&frame, true, true).0, soft);
+        frame[479] = -30000.0;
+        assert_eq!(scale.gains(&frame, true, true).0, base);
     }
 }

@@ -10,6 +10,10 @@ import android.util.Log;
 final class MicCleanupNative {
   private static final boolean loaded = load();
 
+  static boolean available() {
+    return loaded;
+  }
+
   private static boolean load() {
     try {
       System.loadLibrary("destinova_mic");

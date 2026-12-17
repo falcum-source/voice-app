@@ -40,6 +40,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
   final audio = PhoneAudio.instance;
   PhoneAudioChoices? choices;
   bool failed = false;
+  int _revision = 0;
 
   @override
   void initState() {
@@ -56,12 +57,13 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
   }
 
   Future<void> _load() async {
+    final revision = ++_revision;
     try {
       final next = await audio.load();
-      if (mounted) setState(() => choices = next);
+      if (mounted && revision == _revision) setState(() => choices = next);
     } catch (e) {
       debugPrint('Audio devices: $e');
-      if (mounted) setState(() => failed = true);
+      if (mounted && revision == _revision) setState(() => failed = true);
     }
   }
 
@@ -75,7 +77,10 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
 
   Widget _heading(String text) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-    child: Text(text, style: const TextStyle(color: mutedText, fontSize: 13, fontWeight: FontWeight.w700)),
+    child: Text(
+      text,
+      style: const TextStyle(color: mutedText, fontSize: 13, fontWeight: FontWeight.w700),
+    ),
   );
 
   Widget _note(String text) => Padding(
@@ -113,7 +118,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
     final output = audio.output;
     final outputListed = output != null && c.outputs.any((d) => d.id == output.id);
     final input = audio.input;
-    final inputListed = input != null && c.inputs.any((d) => d.id == input.id);
+    final listedInput = c.matchingInput(input);
     final showOutput = widget.microphone != true;
     final showInput = widget.microphone != false;
     return SafeArea(
@@ -128,11 +133,13 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               if (c.now != null) _note('Now: ${c.now!.name}'),
               if (c.outputNote != null) _note(c.outputNote!),
               if (c.canChooseOutput) ...[
+                if (output != null && !outputListed)
+                  _note('${output.name} is unavailable. Choose Automatic to clear this preference.'),
                 _option(
                   icon: Icons.auto_awesome_rounded,
                   title: 'Automatic',
                   subtitle: 'Headphones or Bluetooth when connected, otherwise the speaker',
-                  picked: !outputListed,
+                  picked: output == null,
                   onTap: () => _do(() => audio.setOutput(null)),
                 ),
                 for (final d in c.outputs)
@@ -150,7 +157,9 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
                   subtitle: const Text('AirPlay, Bluetooth and the iPhone itself, in Apple’s list'),
                   onTap: () async {
                     final opened = await audio.showSystemPicker();
-                    if (!opened && context.mounted) showMessage(context, 'Apple’s device list couldn’t be opened here.');
+                    if (!opened && context.mounted) {
+                      showMessage(context, 'Apple’s device list couldn’t be opened here.');
+                    }
                   },
                 ),
             ],
@@ -159,18 +168,20 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               _heading('MICROPHONE'),
               if (c.inputNow != null) _note('Now: ${c.inputNow!.name}'),
               if (c.inputNote != null) _note(c.inputNote!),
+              if (input != null && listedInput == null)
+                _note('${input.name} is unavailable. Choose Automatic to clear this preference.'),
               _option(
                 icon: Icons.auto_awesome_rounded,
                 title: 'Automatic',
                 subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
-                picked: !inputListed,
+                picked: input == null,
                 onTap: () => _do(() => audio.setInput(null)),
               ),
               for (final d in c.inputs)
                 _option(
                   icon: phoneAudioIcon(d.kind),
                   title: d.name,
-                  picked: inputListed && input.id == d.id,
+                  picked: d == listedInput,
                   onTap: () => _do(() => audio.setInput(d)),
                 ),
               if (c.inputs.isEmpty) _note('No other microphones right now.'),

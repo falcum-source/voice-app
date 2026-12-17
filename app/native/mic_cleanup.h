@@ -121,7 +121,7 @@ class MicCleanup {
     was_on_ = true;
     if (reset) mic_auto_level_reset(&level_);
     const int engine = engine_.load();
-    const bool changed = strength != used_strength_ || engine != used_engine_;
+    const bool changed = engine != used_engine_;
     used_engine_ = engine;
 #ifdef DESTINOVA_DFN
     rate_ = rate;
@@ -130,9 +130,9 @@ class MicCleanup {
     if (reset || changed) dfn_atten_ = -1;
     TakeDfn(reset);
     Dfn* model = dfn_box_ ? dfn_box_->dfn : nullptr;
-    running_.store(model ? (engine == 2 ? 3 : 2) : 1);
     const float speech = mic_cleanup_process(cleanup_, x, n, strength, reset, changed, model, engine == 2,
                                              0, 0, wait_for_chime);
+    running_.store(model && !mic_cleanup_limited(cleanup_) ? (engine == 2 ? 3 : 2) : 1);
 #else
     running_.store(1);
     const float speech = CleanFallback(x, n, strength, reset, changed, wait_for_chime);
@@ -146,7 +146,7 @@ class MicCleanup {
   float CleanFallback(float* x, int n, int strength, bool reset, bool changed, bool wait_for_chime) {
     const int rate = n * 100;
     if (reset) SetUpForRate(rate);
-    if (changed || reset) SetUpForStrength(strength);
+    if (reset || changed || strength != used_strength_) SetUpForStrength(strength, reset || changed);
 
     const bool strong = used_strength_ >= 3;
     // 1. The low cut.
@@ -155,6 +155,10 @@ class MicCleanup {
     if (strong) mic_declick_process(&declick_, x, n, voice_left_ > 0, 0);
     // 2. The noise removal.
     const MicBands input = mic_gate_bands(&gate_, x, n, 0);
+    if (mic_gate_idle(&gate_, input.all)) {
+      mic_auto_level_reset(&level_);
+      return 0;
+    }
     const bool denoised = mic_denoise_process(&denoise_, x, n) != 0;
     if (denoised) voice_left_ = denoise_.vad > 0.5f ? 20 : std::max(0, voice_left_ - 1);
 
@@ -178,11 +182,15 @@ class MicCleanup {
   }
 
   // RNNoise (fresh, once: the 2025 model did worse run twice) and the gate's levels for a strength.
-  void SetUpForStrength(int strength) {
+  void SetUpForStrength(int strength, bool restart) {
     if (strength >= 3 && (used_strength_ < 3 || declick_.rate != rate_)) mic_declick_init(&declick_, rate_);
     used_strength_ = strength;
-    mic_denoise_set(&denoise_, 0);
-    mic_denoise_set(&denoise_, std::min(strength, 1));
+    // All strengths use the same RNNoise pass. Preserve its buffered
+    // speech across a live change, but never across capture devices.
+    if (restart) {
+      mic_denoise_set(&denoise_, 0);
+      mic_denoise_set(&denoise_, 1);
+    }
     open_level_ = 32768 * std::pow(10.0f, (strength >= 3 ? kStrongOpenDb : kOpenDb) / 20);
     close_level_ = 32768 * std::pow(10.0f, (strength >= 3 ? kStrongCloseDb : kCloseDb) / 20);
   }

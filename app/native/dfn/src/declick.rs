@@ -2,6 +2,8 @@
 //! sync with mic_declick.h for builds without the native Rust library.
 // At 96 kHz the oldest sample needed is 15 * 96 = 1440 samples back.
 // The detector looks at only the preceding 20 milliseconds of energy.
+use crate::mic_chain::mic_declick::{tap, SPEECH};
+
 const RING: usize = 2048;
 const HISTORY: usize = 32;
 const BEFORE: usize = 20;
@@ -72,7 +74,7 @@ impl Declick {
     }
 
     fn level(&mut self, e: Energy, voice: bool, touch: bool) {
-        self.ducking = if e.full < self.duck_floor {
+        self.ducking = if e.full < self.duck_floor || e.full > SPEECH {
             0
         } else {
             self.ducking.saturating_sub(1)
@@ -104,31 +106,27 @@ impl Declick {
                 // A repeating burst or the start of a word.
                 self.watching = 0;
             } else if self.watching > 12 {
-                // During speech keep the voice audible. Between words also
-                // suppress the low-frequency tail for up to 40 ms.
-                let mut gain = if voice {
-                    ((self.before.high * 4.0 / self.peak).sqrt() as f32).clamp(0.1, 1.0)
-                } else {
-                    0.03
-                };
-                // Speech detection can lag the beginning of a word. Protect
-                // a vowel that becomes audible in the 5 ms after the tap.
-                let nearby = (1..=4).fold(e.full, |peak, k| {
-                    peak.max(self.past[self.ms.wrapping_sub(k) % HISTORY].full)
-                });
-                let voice = voice || nearby > 32768.0 * 32768.0 * 1e-4;
-                if voice {
-                    let floor = (0.5 * self.before.full.max(nearby) / self.peak).sqrt() as f32;
-                    gain = gain.max(floor).min(1.0);
-                }
-                let end = if voice { self.watching - 4 } else { 0 };
-                for k in end * self.step + 1..=(self.watching + 1) * self.step {
-                    let t = &mut self.target[self.written.wrapping_sub(k) % RING];
-                    *t = t.min(gain);
-                }
-                if !voice && e.full > self.before.full * 2.0 {
-                    self.ducking = 40 - self.watching;
-                    self.duck_floor = self.before.full * 2.0;
+                if let Some(tap) = tap(
+                    self.peak,
+                    self.before.high,
+                    self.before.full,
+                    e.full,
+                    voice,
+                    touch,
+                    |k| {
+                        let e = self.past[self.ms.wrapping_sub(k) % HISTORY];
+                        (e.full, e.high)
+                    },
+                ) {
+                    let end = self.watching - tap.span;
+                    for k in end * self.step + 1..=(self.watching + 1) * self.step {
+                        let t = &mut self.target[self.written.wrapping_sub(k) % RING];
+                        *t = t.min(tap.gain);
+                    }
+                    if tap.tail && e.full > self.before.full * 2.0 {
+                        self.ducking = 40 - self.watching;
+                        self.duck_floor = self.before.full * 2.0;
+                    }
                 }
                 self.watching = 0;
             }

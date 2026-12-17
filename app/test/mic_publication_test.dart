@@ -161,4 +161,12 @@ void main() {
       expect(track.actions, ['disable', 'publish', 'delayed']);
     },
   );
+
+  test('an unguarded push-to-talk track starts warming up on silent standby', () async {
+    target = MicTarget.standby;
+    local.ready.complete();
+    await publish(guarded: false);
+    expect(track.actions, ['disable', 'publish', 'standby', 'delayed']);
+    expect(local.mic.muted, isTrue);
+  });
 }

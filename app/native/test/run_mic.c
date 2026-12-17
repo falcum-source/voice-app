@@ -9,7 +9,29 @@
 #include "../mic_auto_level.h"
 #include "../mic_resample.h"
 
+static void playback(int n) {
+  // HFP playback boosts quiet calls by 6 dB. A peak in either ear must
+  // stay below the ceiling without a gain step on the other channel.
+  const float from = 2, ceiling = 29000, to = ceiling / 32000;
+  float left[960], right[960];
+  for (int i = 0; i < n; i++) left[i] = right[i] = 2200;
+  left[n - 2] = 32000;
+  right[n / 4] = -24000;
+  float step = audio_peak_step(left, n, from, to, (to - from) / n, ceiling, 0);
+  step = audio_peak_step(right, n, from, to, step, ceiling, 0);
+  assert(from + step > 1.95f);
+  for (int i = 0; i < n; i++) {
+    const float gain = fmaxf(to, from + step * (i + 1));
+    assert(fabsf(gain * left[i]) <= ceiling + 0.01f);
+    assert(fabsf(gain * right[i]) <= ceiling + 0.01f);
+  }
+  right[0] = -32000;
+  step = audio_peak_step(right, n, from, to, step, ceiling, 0);
+  assert(fabsf(from + step - to) < 1e-6f);
+}
+
 static void volume(int n) {
+  playback(n);
   MicAutoLevelSettings settings = {1, -20, 12, -55, 1};
   MicAutoLevel level;
   mic_auto_level_reset(&level);
@@ -33,10 +55,33 @@ static void volume(int n) {
     assert(level.gainDb <= db);
   }
   assert(x[n - 1] == 10);
+  // A quiet voice suddenly gets louder. Even a peak before the middle
+  // of the block must not carry the full boost into the final limiter.
+  for (int manual = 1; manual <= 2; manual++) {
+    settings.boost = (float)manual;
+    settings.maxDb = 15;
+    for (int pos = 0; pos < 8; pos++) {
+      const int at = pos * n / 8;
+      mic_auto_level_reset(&level);
+      for (int block = 0; block < 20; block++) {
+        for (int i = 0; i < n; i++) x[i] = 200;
+        mic_auto_level_process(&level, &settings, 1, x, n);
+      }
+      assert(level.gainDb >= 14);
+      for (int i = 0; i < n; i++) x[i] = 200;
+      x[at] = -11000.0f / manual;
+      x[n - 1] = 24000.0f / manual;
+      mic_auto_level_process(&level, &settings, 1, x, n);
+      for (int i = 0; i < n; i++) assert(fabsf(x[i]) * manual < 0.851f * 32768);
+      assert(x[at] * manual < -11000 && x[n - 1] * manual >= 24000);
+      assert(level.gainDb > 0 && level.gainDb < 1.4f);
+    }
+  }
   // The target includes manual boost. Don't double it, turn up an already
   // normal microphone, or apply any correction while the switch is off.
   mic_auto_level_reset(&level);
   settings.boost = 2;
+  settings.maxDb = 12;
   for (int block = 0; block < 60; block++) {
     for (int i = 0; i < n; i++) x[i] = 32768 * 0.05f;
     mic_auto_level_process(&level, &settings, 1, x, n);
@@ -127,6 +172,224 @@ static void background(void) {
     mic_gate_update(&g, raw, (MicBands){220e6, 6e6, 170e6}, 480, 2, 0.96f, 2, 65, 26, 0);
     assert(g.speech == (i == 4));
   }
+
+  // A fan with air noise can leave more treble and a high speech score
+  // even when most of the high frequencies have been filtered away.
+  mic_gate_init(&g, 48000);
+  for (int i = 0; i < 60; i++) {
+    const MicBands fan = {480e6, 84e6, 0};
+    mic_gate_update(&g, fan, (MicBands){370e6, 12e6, 227e6}, 480, 2, 0.995f, 2, 65, 26, 0);
+    assert(!g.hold && !g.speech);
+  }
+}
+
+static void quietWordAfterFan(void) {
+  const int blocks[] = {80, 160, 480};
+  for (int j = 0; j < 3; j++) {
+    const int n = blocks[j];
+    MicGate g;
+    mic_gate_init(&g, n * 100);
+    const double level = n * 1e6;
+    const MicBands fan = {level, level * 0.2, 0};
+    const MicBands hiss = {level, level * 0.8, 0};
+    const MicBands word = {level * 0.1, level * 0.012, level * 0.066};
+    const MicBands hum = {level * 0.1, level * 0.001, level * 0.066};
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, hiss, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, fan, hum, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    // One residual frame is insufficient. A sustained quiet syllable
+    // with the same overall power as the hum should get through.
+    mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+    assert(!g.hold);
+    mic_gate_update(&g, fan, hum, n, 2, 0.1f, 2, 65, 26, 0);
+    for (int k = 1; k <= 3; k++) {
+      mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(g.speech == (k == 3));
+    }
+
+    // On a warm headset the detector can still give a 125 Hz motor a
+    // speech score near 1 when the filter abruptly removes the tone.
+    // A single frame of harmonics in the residue isn't a new word.
+    mic_gate_init(&g, n * 100);
+    const MicBands motor = {level, level * 0.022, 0};
+    const MicBands tone = {level * 0.68, level * 0.006, level * 0.49};
+    const MicBands tail = {level * 0.022, level * 0.003, level * 0.028};
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, motor, tone, n, 2, 0.99f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    mic_gate_update(&g, motor, tail, n, 2, 0.97f, 2, 65, 26, 0);
+    assert(!g.hold);
+    for (int k = 1; k <= 2; k++) {
+      mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(g.speech == (k == 2));
+    }
+  }
+}
+
+static void startupNoise(void) {
+  MicGate g;
+  // Headset hiss can look voiced while the denoiser is warming up. A
+  // confident onset should still reach the listener in the first 100 ms.
+  mic_gate_init(&g, 16000);
+  const MicBands hiss = {160e6, 140e6, 0};
+  for (int i = 0; i < 7; i++) {
+    mic_gate_update(&g, hiss, (MicBands){96e6, 84e6, 56e6}, 160, 2, 0.97f, 2, 65, 26, 0);
+    assert(!g.hold);
+  }
+  mic_gate_update(&g, hiss, (MicBands){96e6, 84e6, 56e6}, 160, 2, 0.999f, 2, 65, 26, 0);
+  assert(g.speech);
+
+  // A noisy burst can arrive after the initial guard. Keep a weakly
+  // detected hiss closed, but accept speech with similar high frequencies.
+  for (int kind = 0; kind < 3; kind++) {
+    mic_gate_init(&g, 24000);
+    const MicBands input = {160e6, 100e6, 0};
+    const MicBands filtered = {24e6, 17e6, kind == 1 ? 23e6 : 22e6};
+    for (int i = 0; i < 30; i++) {
+      const float confidence = i < 27 ? 0 : kind == 2 ? 0.75f : 0.55f;
+      mic_gate_update(&g, input, filtered, 240, 2, confidence, 2, 65, 26, 0);
+    }
+    assert(g.speech == (kind != 0));
+  }
+
+  // The upper harmonics of a quiet word survive at the input, even when
+  // the headset filter leaves too little treble to qualify on its own.
+  mic_gate_init(&g, 8000);
+  for (int i = 0; i < 30; i++) {
+    mic_gate_update(&g, (MicBands){2e6, 400000, 0}, (MicBands){1e6, 25000, 640000},
+                    80, 2, i < 27 ? 0 : 0.995f, 2, 65, 26, 0);
+    assert(g.speech == (i == 29));
+  }
+
+  // Quiet, rising syllables can also lose treble at full bandwidth.
+  // With two confident readings, let the first cleaned block through.
+  for (int n = 80; n <= 480; n += 80) {
+    mic_gate_init(&g, n * 100);
+    for (int i = 0; i < 14; i++) {
+      const MicBands source = {i < 13 ? 10e6 : 16e6, 2e6, 0};
+      const MicBands word = {5e6, 150000, 2.8e6};
+      mic_gate_update(&g, source, word, n, 2, i >= 12 ? 0.995f : 0, 2, 65, 26, 0);
+      assert(g.speech == (i == 13));
+    }
+  }
+
+  // A fan with a strong second harmonic can fool the detector for several
+  // seconds. A low vowel the filter largely preserved should still get through.
+  mic_gate_init(&g, 16000);
+  const MicBands fan = {160e6, 24e6, 0}, low = {40e6, 480000, 34e6};
+  for (int i = 0; i < 240; i++) {
+    const MicBands tone = i < 120 ? low : (MicBands){18e6, 900000, 14e6};
+    mic_gate_update(&g, fan, tone, 160, 2, 0.99f, 2, 65, 26, 0);
+    assert(!g.hold);
+  }
+  for (int i = 1; i <= 2; i++) {
+    mic_gate_update(&g, (MicBands){600e6, 30e6, 0}, (MicBands){130e6, 2e6, 98e6},
+                    160, 2, 0.99f, 2, 65, 26, 0);
+    assert(g.speech == (i == 2));
+  }
+
+  // A filtered motor starts 110 ms in. Its second harmonic makes the
+  // detector very confident. A low voice with the same narrow spectrum
+  // but much more energy below 200 Hz still gets through on Normal.
+  for (int strength = 2; strength <= 3; strength++) {
+    mic_gate_init(&g, 16000);
+    for (int i = 0; i < 32; i++) {
+      const MicBands input = i < 11 ? (MicBands){1e5, 80000, 0} : (MicBands){160e6, 1.8e6, 0};
+      const float confidence = i < 13 ? 0 : i < 15 ? 0.96f : 0.995f;
+      mic_gate_update(&g, input, (MicBands){147e6, 1.5e6, 91e6}, 160, 2, confidence, strength, 65, 26, 0);
+      assert(!g.hold);
+    }
+  }
+  mic_gate_init(&g, 16000);
+  for (int i = 0; i < 22; i++) {
+    const double energy = i < 16 ? 1e5 : 160e6;
+    mic_gate_update(&g, (MicBands){energy, 0.011 * energy, 0}, (MicBands){147e6, 1.5e6, 66e6},
+                    160, 2, i < 20 ? 0 : 0.995f, 2, 65, 26, 0);
+  }
+  assert(g.speech);
+
+  // When the loaded model takes over, the first block can have more
+  // high-frequency energy. The signal at the microphone hasn't changed.
+  mic_gate_init(&g, 8000);
+  for (int i = 0; i <= MIC_GATE_RELEARN_BLOCKS; i++) {
+    const int switching = i == MIC_GATE_RELEARN_BLOCKS;
+    const MicBands filtered = switching ? (MicBands){85e6, 2.7e6, 37e6} : (MicBands){30e6, 240000, 24e6};
+    mic_gate_update(&g, (MicBands){80e6, 320000, 0}, filtered, 80, switching ? 3 : 2, 0.985f, 2, 65, 26, 0);
+    assert(!g.hold);
+  }
+
+  // A tap has already faded at the microphone by the time the detector
+  // hears it. A word with the same score and a steady level opens normally.
+  for (int tap = 0; tap < 2; tap++) {
+    mic_gate_init(&g, 16000);
+    for (int i = 0; i < 32; i++) {
+      const double energy = tap && i == 31 ? 20e6 : 160e6;
+      mic_gate_update(&g, (MicBands){energy, energy * 0.3, 0},
+                      (MicBands){70e6, 10e6, 56e6}, 160, 2, i >= 30 ? 0.77f : 0, 2, 65, 26, 0);
+    }
+    assert(g.speech == !tap);
+  }
+
+  // A tap can survive the filter with all its upper harmonics. A similar
+  // loud vowel or another normal syllable must still be able to open.
+  for (int vowel = 0; vowel < 2; vowel++) {
+    mic_gate_init(&g, 16000);
+    for (int i = 0; i < 32; i++) {
+      const double energy = i >= 28 && i < 31 ? 160e6 : 16e6;
+      mic_gate_update(&g, (MicBands){energy, 0.2 * energy, 0},
+                      (MicBands){140e6, 25e6, vowel ? 133e6 : 129e6},
+                      160, 2, i >= 30 ? 0.75f : 0, 2, 65, 26, 0);
+    }
+    assert(g.speech == vowel);
+    mic_gate_update(&g, (MicBands){160e6, 32e6, 0}, (MicBands){140e6, 25e6, 105e6},
+                    160, 2, 0.95f, 2, 65, 26, 0);
+    assert(g.speech);
+  }
+
+  // A falling knock can briefly have a high speech score. Require it to
+  // last, but don't impose the same wait on a rising or sustained word.
+  for (int falling = 0; falling < 2; falling++) {
+    mic_gate_init(&g, 48000);
+    for (int i = 0; i < 32; i++) {
+      const double energy = falling && i == 31 ? 20e6 : 80e6;
+      mic_gate_update(&g, (MicBands){energy, 0.1 * energy, 0}, (MicBands){40e6, 5e6, 33e6},
+                      480, 2, i >= 30 ? 0.96f : 0, 2, 65, 26, 0);
+    }
+    assert(g.speech == !falling);
+  }
+}
+
+static void fallback(void) {
+  MicGate g;
+  const MicBands voice = {160e6, 48e6, 140e6};
+  const MicBands fan = {160e6, 1e6, 140e6};
+  const MicBands hiss = {1e6, 900000, 0};
+  mic_gate_init(&g, 16000);
+  for (int i = 0; i < 40; i++) mic_gate_update(&g, hiss, hiss, 160, 3, 0, 2, 65, 26, 0);
+  mic_gate_fallback(&g);
+  // Two frames from the old pass, then a motor which RNNoise hasn't
+  // heard before. Even a high speech score can't open on either.
+  for (int i = 0; i < 12; i++) {
+    const MicBands raw = i < 4 ? hiss : fan;
+    mic_gate_update(&g, raw, i < 2 ? voice : raw, 160, 2, 0.999f, 2, 65, 26, 0);
+    assert(!g.hold && !g.speech);
+  }
+  // The next clear word doesn't need to wait out the transition.
+  for (int i = 0; i < 2; i++) mic_gate_update(&g, voice, voice, 160, 2, 0.999f, 2, 65, 26, 0);
+  assert(g.hold && g.speech && !g.fallback);
+  mic_gate_fallback(&g);
+  assert(!g.fallback && g.speech);
+  // Don't clip the trailing ramp of the word either.
+  g.gain = 0.1f;
+  g.hold = 0;
+  mic_gate_fallback(&g);
+  assert(!g.fallback);
 }
 
 static void bands(void) {
@@ -152,6 +415,33 @@ static void bands(void) {
       }
     }
   }
+}
+
+static void idle(void) {
+  MicGate g;
+  mic_gate_init(&g, 48000);
+  g.frames = 201;
+  g.hold = 10;
+  g.gain = 1;
+  // Never mistake a quiet microphone for a device sending exact zeros.
+  for (int i = 0; i < 300; i++) assert(!mic_gate_idle(&g, i % 45 ? 0 : 1e-12));
+  assert(g.frames == 201 && g.gain == 1);
+  assert(!mic_gate_idle(&g, 1));
+  for (int i = 0; i < 50; i++) assert(!mic_gate_idle(&g, 0));
+  for (int i = 0; i < 500; i++) assert(mic_gate_idle(&g, 0));
+  assert(!g.hold && !g.gain && !g.frames);
+  assert(!mic_gate_idle(&g, 1e-12));
+  for (int i = 0; i < 5; i++) {
+    update(&g, 480e6, 480e6, 420e6, 480, 2, 1, 2, 65, 26, 0);
+  }
+  assert(g.speech);
+
+  // The filters should decay to digital silence even on a processor that
+  // computes subnormals. Leave the thread's floating point mode alone.
+  MicFilter state = mic_filter_make(1, 120, 48000);
+  mic_filter_run(&state, 32767);
+  for (int i = 0; i < 48000; i++) mic_filter_run(&state, 0);
+  assert(!state.y1 && !state.y2);
 }
 
 static void joining(void) {
@@ -205,10 +495,32 @@ static void joining(void) {
     if (block < 260) assert(x[479] == 0);
   }
   assert(x[479] > 999.9f);
+
+  // Even a motor that survives denoising mustn't fade in at the two-second
+  // handoff. A first word after the two seconds still opens immediately.
+  mic_gate_init(&g, 48000);
+  const MicBands motor = {480e6, 48e6, 0};
+  for (int block = 0; block < 250; block++) {
+    for (int i = 0; i < 480; i++) x[i] = 500;
+    mic_gate_update(&g, motor, (MicBands){120e6, 1e6, 96e6}, 480, 2, 0.99f, 2, 65, 26, 0);
+    assert(mic_gate_call(&g, x, 480, 0));
+    assert(x[479] == 0);
+  }
+  for (int i = 0; i < 480; i++) x[i] = 1000;
+  mic_gate_update(&g, motor, (MicBands){480e6, 60e6, 432e6}, 480, 2, 1, 2, 65, 26, 0);
+  mic_gate_call(&g, x, 480, 0);
+  assert(x[479] > 950);
 }
 
 static void narrowband(void) {
   MicGate g;
+  // Three very confident readings on a quiet Bluetooth syllable are
+  // enough even if the score never reaches 99% during startup.
+  mic_gate_init(&g, 8000);
+  for (int i = 0; i < 8; i++) {
+    update(&g, 800000, 400000, 320000, 80, 2, i < 5 ? 0 : 0.96f, 2, 30, 12, 0);
+    assert(g.speech == (i == 7));
+  }
   // The declicker's output can trigger the same false positive at full bandwidth.
   mic_gate_init(&g, 48000);
   for (int block = 0; block < 10; block++) {
@@ -285,7 +597,11 @@ int main(void) {
   handoff();
   gate();
   bands();
+  idle();
   background();
+  quietWordAfterFan();
+  startupNoise();
+  fallback();
   joining();
   narrowband();
   tone(8000, 1000);

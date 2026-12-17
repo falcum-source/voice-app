@@ -15,8 +15,8 @@ void main() {
   test('a late mic is stopped, settings follow the latest mic and leaving cancels startup', () async {
     final old = globalContext['destinovaNoise'];
     addTearDown(() => globalContext['destinovaNoise'] = old);
-    final pending = <Completer<JSObject>>[];
     final started = List.generate(3, (_) => Completer<void>());
+    final pending = <Completer<JSObject>>[];
     final stopped = <JSObject>[];
     final settings = <int>[];
     final bridge = JSObject();
@@ -38,10 +38,13 @@ void main() {
     final options = AudioProcessorOptions(
       track: MediaStreamTrackWeb(web.EventTarget() as web.MediaStreamTrack),
     );
-    final first = filter.init(options);
-    // The filter awaits teardown before entering the JS bridge. Exercise
-    // cancellation during a pending JS start, not before it has begun.
+    // A restart first waits for the previous capture to stop. If superseded
+    // during that wait, it must never request another microphone.
+    final superseded = filter.init(options);
+    final first = filter.restart(options);
+    await superseded;
     await started[0].future;
+    expect(pending, hasLength(1));
     final second = filter.restart(options);
     await started[1].future;
     filter.set(strength: 3, chain: {'boost': 2});
@@ -61,6 +64,12 @@ void main() {
     pending[2].complete(last);
     await third;
     expect(stopped, [lateTrack, current, last]);
+    expect(pending, hasLength(3));
+    expect(filter.processedTrack, isNull);
+    final cancelled = filter.restart(options);
+    await filter.destroy();
+    await cancelled;
+    expect(pending, hasLength(3));
     expect(filter.processedTrack, isNull);
   });
 }

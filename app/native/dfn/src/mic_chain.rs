@@ -27,7 +27,7 @@ pub(crate) mod mic_resample;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "mic_declick.rs"]
-mod mic_declick;
+pub(crate) mod mic_declick;
 
 
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos"))]
@@ -168,8 +168,8 @@ impl Biquad {
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
-        self.y1 = y;
-        y
+        self.y1 = if y.abs() < 1e-18 { 0.0 } else { y };
+        self.y1
     }
 }
 

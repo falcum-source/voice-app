@@ -1,5 +1,5 @@
-// DeepFilterNet's models for the noise removal in the Windows and Android apps (native/mic_cleanup.h): Standard uses
-// DeepFilterNet3_onnx.tar.gz (8 MB), Test DeepFilterNet3_ll_onnx.tar.gz (36 MB). They aren't in the apps (the
+// DeepFilterNet's models for the noise removal in the Windows and Android apps (native/mic_cleanup.h): Lighter uses
+// DeepFilterNet3_onnx.tar.gz (8 MB), Standard DeepFilterNet3_ll_onnx.tar.gz (36 MB). They aren't in the apps (the
 // downloads would go over GitHub's 100 MB file limit on the deploy branch): the build puts them on the site (web/dfn/,
 // native/dfn/fetch-models.sh), and the app fetches the one it needs the first time it's chosen, checks it against the
 // same checksums, and keeps it next to its data. Until it's there, RNNoise cleans. The iPhone app has them built in.

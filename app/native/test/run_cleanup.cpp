@@ -19,9 +19,41 @@
 
 #define DESTINOVA_TEST_MODEL_LOAD
 #include "mic_cleanup.h"
+#include "mic_gate.h"
 #include "test/signal.h"
 
 static double Db(double energy) { return 10 * std::log10(energy / 32768 / 32768 + 1e-20); }
+
+// Some headset microphones resume from digital silence with a low fan
+// and its harmonics. RNNoise can score this as continuous speech.
+static bool FanAfterMute(int rate) {
+  const int block = rate / 100;
+  MicCleanup mic;
+  mic.Set(2, 1, "");
+  float x[480] = {};
+  for (int b = 0; b < 65; b++) mic.Process(x, block);
+
+  test_seed = 1;
+  float room = 0;
+  for (int b = 0; b < 250; b++) {
+    for (int i = 0; i < block; i++) {
+      const double t = (b * block + i) / static_cast<double>(rate);
+      const double w = 6.28318530718 * (0.67 + 125 * t);
+      room += 0.1f * (test_noise() - room);
+      const float fan = static_cast<float>(std::sin(w) + 0.52 * std::sin(2 * w) +
+                                           0.08 * std::sin(3 * w) + 0.19 * std::sin(4 * w));
+      x[i] = 32768 * (0.005f * test_noise() + (b < 11 ? 0 : 0.14f * (fan + 0.15f * room)));
+    }
+    mic.Process(x, block, b < 11);
+    for (int i = 0; i < block; i++) {
+      if (x[i] != 0) {
+        std::fprintf(stderr, "%d Hz fan escaped at %d ms\n", rate, b * 10);
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 static bool QuietStart(MicCleanup& mic, int rate, int strength, bool chime) {
   const int block = rate / 100;
@@ -71,13 +103,42 @@ static std::vector<float> ReadRaw(const char* path) {
   return x;
 }
 
+// Changing from Normal to Light while speaking uses the same RNNoise pass.
+// It must keep its buffered samples and not cut 20 ms out of the word.
+static bool LiveStrength(const std::vector<float>& speech) {
+  MicCleanup fixed, changing;
+  fixed.Set(2, 1, "");
+  changing.Set(2, 1, "");
+  int following = 0;
+  for (size_t i = 0; i + 480 <= speech.size(); i += 480) {
+    float a[480], b[480];
+    std::copy_n(speech.data() + i, 480, a);
+    std::copy_n(a, 480, b);
+    fixed.Process(a, 480);
+    changing.Process(b, 480);
+    if (following) {
+      if (!std::equal(a, a + 480, b)) return false;
+      if (--following == 0) return true;
+    } else if (mic_gate_energy(a, 480) > 480 * 100.0 * 100.0) {
+      changing.Set(1, 1, "");
+      following = 5;
+    }
+  }
+  return false;
+}
+
 int main(int argc, char** argv) {
   const char* engines[3] = {"Lighter", "Speed", "Standard"};
   std::vector<float> talk48 = argc > 1 ? ReadRaw(argv[1]) : std::vector<float>();
   if (argc > 1 && talk48.empty()) return 2;
   const bool real = !talk48.empty();
   int bad = 0;
+  if (real && !LiveStrength(talk48)) {
+    std::fprintf(stderr, "Changing noise suppression interrupted speech\n");
+    bad = 1;
+  }
   for (int rate : {8000, 12000, 16000, 24000, 32000, 44100, 48000}) {
+    if (!FanAfterMute(rate)) bad = 1;
     for (int strength = 0; strength <= 3; strength++) {
       MicCleanup mic;
       mic.Set(strength, 1, "");

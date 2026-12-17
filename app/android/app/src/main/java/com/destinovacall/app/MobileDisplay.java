@@ -8,6 +8,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import androidx.annotation.RequiresApi;
 
 /** Ask for a smooth display mode during gestures. Android still decides the actual rate. */
 final class MobileDisplay {
@@ -41,7 +42,7 @@ final class MobileDisplay {
     }
 
     void touch(int action) {
-        if (closed || Build.VERSION.SDK_INT < 23) return;
+        if (closed) return;
         if (action == MotionEvent.ACTION_DOWN) {
             view.removeCallbacks(release);
             if (heat >= 3 || power.isPowerSaveMode()) {
@@ -87,6 +88,7 @@ final class MobileDisplay {
     }
 
     // Isolate API 29-only classes from older Android versions.
+    @RequiresApi(Build.VERSION_CODES.Q)
     private static class Thermal {
         static Runnable watch(PowerManager power, HeatListener listener) {
             PowerManager.OnThermalStatusChangedListener changed = listener::changed;

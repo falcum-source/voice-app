@@ -19,6 +19,22 @@ static inline void mic_auto_level_reset(MicAutoLevel *s) {
   memset(s, 0, sizeof(*s));
 }
 
+// Tighten a falling gain ramp just enough to reach each peak in time.
+// For stereo playback pass the returned step into the next channel, then
+// use the same ramp on both. The mic can remove only the automatic boost.
+static inline float audio_peak_step(const float *samples, int n, float from, float to,
+                                    float step, float ceiling, float minimum) {
+  for (int i = 0; i < n; i++) {
+    const float gain = from + step * (i + 1);
+    if (gain <= to) break;
+    const float magnitude = fabsf(samples[i]);
+    if (gain > minimum && magnitude * gain > ceiling) {
+      step = (fmaxf(minimum, ceiling / magnitude) - from) / (i + 1);
+    }
+  }
+  return step;
+}
+
 // 16-bit samples held as floats. A high level alone (fan, keyboard, music)
 // must never be enough to turn up the room. Speech probability comes from
 // the same pass of RNNoise the microphone already runs.
@@ -59,19 +75,27 @@ static inline void mic_auto_level_process(MicAutoLevel *s, const MicAutoLevelSet
     // Keep an already well-levelled voice natural. Leave a small margin for stressed syllables.
     if (wanted < 0) wanted = fminf(0, wanted + 2.0f);
     wanted = fminf(settings->maxDb, fmaxf(-8, wanted));
-    if (wanted > 0) {
-      // Leave space for the next peak and for any manual mic boost.
-      const float headroom = 20 * log10f(0.85f / (peak * settings->boost + 1e-9f));
-      wanted = fminf(wanted, fmaxf(0, headroom));
-      if (!speech) wanted = fminf(wanted, fmaxf(0, s->gainDb));
-    }
+    if (!speech && wanted > 0) wanted = fminf(wanted, fmaxf(0, s->gainDb));
   }
   if (wanted == 0 && s->gainDb == 0) return;
   const float before = s->gainDb;
   const float up = s->voiced < 20 || wanted - before > 4 ? 1.5f : 0.12f;
   s->gainDb += fminf(up, fmaxf(-1.5f, wanted - before));
-  // Interpolate over the current block to avoid gain steps at the boundaries.
+  // A quiet speaker can move right up to the mic. The usual 1.5 dB
+  // adjustment per block would leave several loud syllables over full
+  // scale. Remove only automatic boost, allowing for the manual volume.
+  const float headroom = fmaxf(1, 0.85f / (peak * settings->boost + 1e-9f));
+  if (s->gainDb > 0) s->gainDb = fminf(s->gainDb, 20 * log10f(headroom));
   const float from = powf(10, before * 0.05f);
-  const float step = (powf(10, s->gainDb * 0.05f) - from) / n;
-  for (int i = 0; i < n; i++) samples[i] *= from + step * (i + 1);
+  const float to = powf(10, s->gainDb * 0.05f);
+  float step = (to - from) / n;
+  if (from > headroom) {
+    // Find the gentlest ramp that reaches each peak in time. Use only
+    // this 10 ms block, with no delay or change to the final limiter.
+    const float ceiling = (32768.0f * 0.85f) / settings->boost;
+    step = audio_peak_step(samples, n, from, to, step, ceiling, 1);
+    for (int i = 0; i < n; i++) samples[i] *= fmaxf(to, from + step * (i + 1));
+  } else {
+    for (int i = 0; i < n; i++) samples[i] *= from + step * (i + 1);
+  }
 }

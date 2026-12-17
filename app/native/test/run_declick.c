@@ -61,34 +61,43 @@ int main(int argc, char **argv) {
     return 2;
   }
   const int rate = atoi(argv[2]);
+  if (rate < 8000 || rate > 100 * MIC_DENOISE_MAX_BLOCK) return 2;
   FILE *file = fopen(argv[1], "rb");
-  if (file == NULL || rate / 100 > MIC_DENOISE_MAX_BLOCK) return 2;
+  if (file == NULL) return 2;
   fseek(file, 0, SEEK_END);
   const int words = (int)(ftell(file) / 2);
   fseek(file, 0, SEEK_SET);
   short *raw = malloc(sizeof(short) * words);
   if (fread(raw, 2, words, file) != (size_t)words) return 2;
   fclose(file);
-  const int lead = rate, n = lead + words, lag = rate / 1000 * MIC_DECLICK_AHEAD_MS; // as mic_declick_init holds it back
+  const int lead = rate, end = lead + words, lag = rate / 1000 * MIC_DECLICK_AHEAD_MS;
+  // Flush both filters and process only full 10 ms blocks. A partial
+  // final block would compare the raw inputs at different offsets.
+  const int block = rate / 100;
+  // Conversion adds half the filter length at each rate. In 8 kHz
+  // headset audio that shifts the tap by 19 samples, over 2 ms. The
+  // native 48 kHz path bypasses both converters.
+  const int halfTaps = MIC_RESAMPLE_TAPS / 2;
+  const int conversion = block == MIC_DENOISE_FRAME ? 0
+      : halfTaps + (halfTaps * block + MIC_DENOISE_FRAME / 2) / MIC_DENOISE_FRAME;
+  const int n = ((end + lag + conversion + block - 1) / block + 2) * block;
   float *voice = calloc(n, sizeof(float));
   double peak = 1;
   for (int i = 0; i < words; i++) peak = fmax(peak, abs(raw[i]));
   for (int i = 0; i < words; i++) voice[lead + i] = raw[i] / peak * 0.3f * 32768 + 30 * noise();
+  free(raw);
   for (int i = 0; i < lead; i++) voice[i] = 30 * noise();
   float *plain = malloc(sizeof(float) * n), *declicked = malloc(sizeof(float) * n);
   float *tapsPlain = malloc(sizeof(float) * n), *tapsDeclicked = malloc(sizeof(float) * n);
-  for (int i = 0; i < n; i++) {
-    plain[i] = declicked[i] = voice[i];
-    tapsPlain[i] = tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
-  }
   int bad = 0;
   for (int strength = 1; strength <= 1; strength++) { // RNNoise once, as the iPhone app runs it
     // Both reach RNNoise at the same moment, including the declicker's lookahead.
     for (int i = 0; i < n; i++) {
       declicked[i] = voice[i];
-      tapsDeclicked[i] = voice[i] + tap(i, (float)rate);
+      // tap() advances the noise generator. Use the same click in both paths.
+      tapsDeclicked[i] = voice[i] + (i < end ? tap(i, (float)rate) : 0);
       plain[i] = i >= lag ? voice[i - lag] : 0;
-      tapsPlain[i] = i >= lag ? voice[i - lag] + tap(i - lag, (float)rate) : 0;
+      tapsPlain[i] = i >= lag ? tapsDeclicked[i - lag] : 0;
     }
     chain(plain, n, rate, 0, strength);
     chain(declicked, n, rate, 1, strength);
@@ -106,17 +115,23 @@ int main(int argc, char **argv) {
     int totalLag = lag;
     double best = -1e300;
     for (int frames = 1; frames <= 2; frames++) {
-      const int offset = lag + frames * (rate / 100);
+      const int offset = lag + conversion + frames * block;
       double dot = 0;
       for (int i = lead; i + offset < n; i++) dot += (double)voice[i] * plain[i + offset];
       if (dot > best) best = dot, totalLag = offset;
     }
     // The taps: what's left of them (the output with taps less the output without) between words and in words.
     double gapPlain = 0, gapDeclick = 0, wordPlain = 0, wordDeclick = 0;
-    for (int i = rate / 4 + totalLag; i < n; i++) {
+    for (int i = rate / 4 + totalLag; i < end + totalLag; i++) {
       const int at = i - totalLag;
       if (!inTap(at, (float)rate)) continue;
-      const int talking = fabsf(voice[at]) > 300 || fabsf(voice[at - 400]) > 300;
+      // Classify the clean voice over 10 ms around the tap. Two samples
+      // can both be zero crossings, and a fixed 400-sample gap ranged
+      // from 4 ms to 50 ms depending on the microphone's sample rate.
+      const int half = rate / 200;
+      double energy = 0;
+      for (int j = at - half; j < at + half; j++) energy += (double)voice[j] * voice[j];
+      const int talking = energy > 300.0 * 300.0 * 2 * half;
       const double p = tapsPlain[i] - plain[i], q = tapsDeclicked[i] - declicked[i];
       if (talking) wordPlain += p * p, wordDeclick += q * q;
       else gapPlain += p * p, gapDeclick += q * q;
@@ -134,5 +149,10 @@ int main(int argc, char **argv) {
     printf("RNNoise %d, %5d Hz: voice changed %6.1f dB; taps between words %6.1f -> %6.1f dB, in words %6.1f -> %6.1f dB"
            "  %s\n", 1, rate, change, gapBefore, gapAfter, wordBefore, wordAfter, ok ? "ok" : "FAIL");
   }
+  free(plain);
+  free(declicked);
+  free(tapsPlain);
+  free(tapsDeclicked);
+  free(voice);
   return bad;
 }

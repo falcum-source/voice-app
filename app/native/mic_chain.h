@@ -131,8 +131,9 @@ static inline float mic_biquad_run(MicBiquad *f, float x) {
   f->x2 = f->x1;
   f->x1 = x;
   f->y2 = f->y1;
-  f->y1 = y;
-  return y;
+  // Let a decaying filter reach zero before it enters the subnormal range.
+  f->y1 = fabsf(y) < 1e-18f ? 0 : y;
+  return f->y1;
 }
 
 static inline void mic_chain_clean(MicChainSettings *s) {

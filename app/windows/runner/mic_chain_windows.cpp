@@ -100,6 +100,10 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     chime_until_ = {};
   }
 
+  // The UI can mute while a device change or another key press is still
+  // queued. Keep processing on standby, but silence the outgoing block.
+  void SetVoice(bool on) { voice_.store(on, std::memory_order_relaxed); }
+
   void Process(int num_bands, int num_frames, int buffer_size, float* buffer) override {
     if (!buffer || num_frames <= 0 || num_frames > 960 || num_frames > buffer_size) return;
     const float rate = num_frames * 100.0f;  // blocks are 10 ms
@@ -122,7 +126,9 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     cleanup_.Process(buffer, num_frames, chime);
     const Clock::time_point cleaned = Clock::now();
     chain_.Process(buffer, num_frames);
-    if (chime) std::fill_n(buffer, num_frames, 0.0f);  // includes any samples still in the limiter
+    // Include any samples still in the limiter. Read the flag after the
+    // filters so a mute that came in during processing takes effect now.
+    if (chime || !voice_.load(std::memory_order_relaxed)) std::fill_n(buffer, num_frames, 0.0f);
     g_mic_level.Listen(buffer, num_frames, now);
     // For the performance report: how long the clean-up and the chain took (this runs 100 times a second).
     const Clock::time_point done = Clock::now();
@@ -166,6 +172,7 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
     cleanup_.Reset();
   }
 
+  std::atomic<bool> voice_{true};
   std::atomic<int64_t> blocks_{0}, cleanup_ns_{0}, chain_ns_{0}, worst_ns_{0};
   std::mutex mutex_;
   MicChainSettings settings_;
@@ -264,6 +271,12 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
           {flutter::EncodableValue("loudAgo"), flutter::EncodableValue(l.loud_ago_ms)},
           {flutter::EncodableValue("heardAgo"), flutter::EncodableValue(l.heard_ago_ms)},
       }));
+      return;
+    }
+    if (call.method_name() == "voice") {
+      const auto* on = std::get_if<bool>(call.arguments());
+      g_processor->SetVoice(on && *on);
+      result->Success();
       return;
     }
     if (call.method_name() == "settle") {
