@@ -9,7 +9,9 @@ import { createCops } from '../cops.mjs';
 // A stand-in for Critical Ops' API: Player123 is Gold now (rank 4) and was Platinum (5) at best this season.
 const profile = { basic_info: { user_id: 42, name: 'Player123', player_level: { level: 57 } },
   stats: { seasonal_stats: [], ranked: { rank: 4, highest_rank: 5 } } };
-const fetchImpl = async url => /usernames=player123/i.test(url)
+const fetchImpl = async url => /usernames=gold%20star$/i.test(url)
+  ? { ok: true, status: 200, json: async () => [{ ...profile, basic_info: { ...profile.basic_info, name: 'Gold Star' } }] }
+  : /usernames=player123/i.test(url)
   ? { ok: true, status: 200, json: async () => [profile] }
   : { ok: false, status: 404, text: async () => JSON.stringify({ error: 'user_not_found' }) };
 const cops = createCops({ apiKey: 'cops_' + 'a'.repeat(48), fetchImpl, log: { warn() {}, error() {} } });
@@ -62,6 +64,10 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(list.canSetUp, false);
 
   // Looking up the player: the ranks they can post as (Gold now, Platinum at best).
+  const lookup = `/api/channels/${channel}/guess/player?name=`;
+  assert.equal((await api('GET', lookup + 'Gold+Star', { token: ben.token })).body.player.name, 'Gold Star');
+  assert.equal((await api('GET', lookup + 'Gold%09Star', { token: ben.token })).status, 400);
+  assert.equal((await api('GET', '/api/cops/player?name=Gold+Star', { token: ben.token })).status, 200);
   const looked = (await api('GET', `/api/channels/${channel}/guess/player?name=Player123`, { token: ben.token })).body.player;
   assert.deepEqual([looked.name, looked.current, looked.highest], ['Player123', 3, 4]);
   assert.equal((await api('GET', `/api/channels/${channel}/guess/player?name=Nobody`, { token: ben.token })).status, 404);
@@ -76,11 +82,11 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(lie.status, 400);
   assert.match(lie.body.error, /Gold \(highest this season: Platinum\)/);
   assert.equal((await post(cy, { rank: 3, ign: 'Player123' })).status, 404); // someone else's upload
-  const clip = (await post(ben, { rank: 3, ign: 'player123', note: 'Bind, attack' })).body.clip;
+  const clip = (await post(ben, { rank: 3, ign: 'gold star', note: 'Bind, attack' })).body.clip;
   assert.equal(clip.number, 1);
   assert.equal(clip.rank, 3); // your own clip shows its rank
   assert.equal(clip.checked, true);
-  assert.equal(clip.ign, 'Player123'); // as the game spells it
+  assert.equal(clip.ign, 'Gold Star'); // as the game spells it
   assert.equal((await post(ben, { rank: 3, ign: 'Player123' })).status, 404);
 
   // Others see it (unread) but not its rank until they guess.
@@ -104,7 +110,7 @@ test('guess the rank: only admins make one, ranks stay hidden until you guess, p
   assert.equal(guessed.rank, 3);
   assert.equal(guessed.myGuess, 3);
   assert.equal(guessed.spread[3], 1);
-  assert.equal(guessed.ign, 'Player123');
+  assert.equal(guessed.ign, 'Gold Star');
   assert.equal(shownName(guessed.author.username), 'gben'); // and who posted it
   const again = (await api('PUT', `/api/guess-clips/${clip.id}/guess`, { token: cy.token, body: { rank: 0 } })).body.clip;
   assert.equal(again.myGuess, 3);
