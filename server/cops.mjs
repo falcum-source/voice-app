@@ -1,6 +1,12 @@
 // /search in the chat: looks up a Critical Ops player through the game's public API
 // (https://criticalopsgame.com/api/, v2 with a token). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
 // one the old token-free API is tried (switched off by Dec 2026: it answers Endpoint Not Found). A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
+export function copsName(value) {
+  const name = String(value ?? '').trim().replace(/^@/, '').trim();
+  // Spaces are part of player names. Commas would request multiple profiles.
+  return name.length <= 40 && !/[,\s]/.test(name.replaceAll(' ', '')) ? name : '';
+}
+
 const API = 'https://default.prod.copsapi.criticalforce.fi/api/public/v2';
 // The old API, without a token: used only while no token is set, for as long as Critical Ops keeps it on.
 const OLD_API = 'https://default.prod.copsapi.criticalforce.fi/api/public';
@@ -82,8 +88,8 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
   function routes(app, { auth, route, fail, limit }) {
     // A Critical Ops player by username (?name=): { player }.
     app.get('/api/cops/player', auth, limit, route(async req => {
-      const name = String(req.query.name ?? '').trim().replace(/^@/, '');
-      if (!name || name.length > 40 || /[,\s]/.test(name)) fail(400, 'Say a Critical Ops name: /search name');
+      const name = copsName(req.query.name);
+      if (!name) fail(400, 'Say a Critical Ops name: /search name');
       let player;
       try {
         player = await lookUp(name);

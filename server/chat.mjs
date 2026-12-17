@@ -5,6 +5,7 @@
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -2382,8 +2383,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A Critical Ops player looked up for a clip, with the ranks they can post as (indexes in the channel's list, null
   // when unranked or not in the list): their current rank and their highest this season.
   async function copsRanks(name, settings) {
-    const clean = String(name ?? '').trim().replace(/^@/, '');
-    if (!clean || clean.length > 40 || /[,\s]/.test(clean)) fail(400, 'Type your Critical Ops name (as it is in the game).');
+    const clean = copsName(name);
+    if (!clean) fail(400, 'Type your Critical Ops name (as it is in the game).');
     if (!copsPlayer) fail(503, 'Ranks can’t be checked with Critical Ops right now.');
     let player;
     try {
