@@ -74,7 +74,13 @@ int main(int argc, char **argv) {
   // Flush both filters and process only full 10 ms blocks. A partial
   // final block would compare the raw inputs at different offsets.
   const int block = rate / 100;
-  const int n = ((end + lag + block - 1) / block + 2) * block;
+  // Conversion adds half the filter length at each rate. In 8 kHz
+  // headset audio that shifts the tap by 19 samples, over 2 ms. The
+  // native 48 kHz path bypasses both converters.
+  const int halfTaps = MIC_RESAMPLE_TAPS / 2;
+  const int conversion = block == MIC_DENOISE_FRAME ? 0
+      : halfTaps + (halfTaps * block + MIC_DENOISE_FRAME / 2) / MIC_DENOISE_FRAME;
+  const int n = ((end + lag + conversion + block - 1) / block + 2) * block;
   float *voice = calloc(n, sizeof(float));
   double peak = 1;
   for (int i = 0; i < words; i++) peak = fmax(peak, abs(raw[i]));
@@ -109,7 +115,7 @@ int main(int argc, char **argv) {
     int totalLag = lag;
     double best = -1e300;
     for (int frames = 1; frames <= 2; frames++) {
-      const int offset = lag + frames * (rate / 100);
+      const int offset = lag + conversion + frames * block;
       double dot = 0;
       for (int i = lead; i + offset < n; i++) dot += (double)voice[i] * plain[i + offset];
       if (dot > best) best = dot, totalLag = offset;
