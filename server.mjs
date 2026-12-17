@@ -17,10 +17,8 @@ import { machineStats } from './machine.mjs';
 import { mailer } from './mail.mjs';
 import { apnsSender } from './push.mjs';
 import { pictureScanner } from './scanner.mjs';
-import { reviewAccounts } from './review-account.mjs';
-import { securityAlerts, securityKey } from './security.mjs';
+import { GOOGLE_REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, REVIEW_ACCOUNT } from './review-account.mjs';
 
-process.umask(0o077);
 const env = process.env;
 // Kept outside the deployment folder by default, so a redeploy never wipes accounts and groups.
 // `~/…` means the home folder (handy on hosts where you don't see the full path, e.g. DATA_DIR=~/.destinova-test).
@@ -56,16 +54,12 @@ function readUpdateNotes() {
 }
 
 let apns = null; // iPhone push notifications through Apple; null: off (see below)
-const mail = mailer(env);
 const app = createApp({
-  securityKey: securityKey(dataDir, env.SECURITY_KEY, db),
-  securityAlert: securityAlerts({ mail, to: env.SECURITY_ALERT_EMAIL?.trim() }),
-  requireAdminFactor: env.REQUIRE_ADMIN_2FA === '1',
   db,
   // Trimmed: a stray space or line break pasted with a key makes LiveKit reject every pass.
   liveKit: liveKit({ url: env.LIVEKIT_URL?.trim(), apiKey: env.LIVEKIT_API_KEY?.trim(), apiSecret: env.LIVEKIT_API_SECRET?.trim() }),
   // In the ready-to-run copy on the deploy branch the browser version sits next to the server, in ./web.
-  mail,
+  mail: mailer(env),
   webDir: env.WEB_DIR || [new URL('./web', import.meta.url), new URL('../app/build/web', import.meta.url)]
     .map(url => fileURLToPath(url)).find(dir => existsSync(dir)),
   // Who runs the service, for the privacy policy and terms of use (/privacy, /terms).
@@ -86,7 +80,7 @@ const app = createApp({
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DESTINOVA',
   // The accounts app reviewers sign in with (Apple's, Microsoft's, Google's), the only ones made without an email (see
   // review-account.mjs).
-  reviewAccount: reviewAccounts(env),
+  reviewAccount: [REVIEW_ACCOUNT, MICROSOFT_REVIEW_ACCOUNT, GOOGLE_REVIEW_ACCOUNT],
   // The GIF picker searches GIPHY with this key (see gifs.mjs); without it the picker says GIFs aren't set up.
   gifs: createGifs({ apiKey: env.GIPHY_API_KEY?.trim() || null }),
   // /search looks up Critical Ops players with this token (see cops.mjs); without it the old token-free API is tried.

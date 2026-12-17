@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -39,17 +39,11 @@
        when the app draws its first screen. -->
   <style>
     #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-               gap: 24px; padding: 20px; overflow: auto; background: #121316; color: #f2f3f5; z-index: 10;
-               font: 16px/1.5 system-ui, sans-serif; text-align: center; transition: opacity .25s; }
+               gap: 28px; background: #121316; z-index: 10; transition: opacity .25s ease-out; }
     #loading.gone { opacity: 0; pointer-events: none; }
     #loading svg { width: 56px; height: 56px; fill: #C9F569; }
     #loading .spinner { width: 28px; height: 28px; border: 3px solid #2a2d33; border-top-color: #C9F569; border-radius: 50%;
                         animation: spin 1s cubic-bezier(.45,.1,.55,.9) infinite; }
-    #loading p { margin: 0 auto; max-width: 32ch; }
-    #loading a { color: #C9F569; }
-    #loading button { cursor: pointer; margin-top: 16px; padding: 10px 24px; border: 0; border-radius: 24px;
-                      background: #C9F569; color: #182509; font: inherit; font-weight: 600; }
-    #loading button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
       #loading { transition: none; }
@@ -82,40 +76,16 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
-  <div id="loading" role="status" aria-label="Loading Destinova">
+  <div id="loading" aria-label="Loading Destinova">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h4v1h-7v2h6c1.66 0 3-1.34 3-3V10c0-4.97-4.03-9-9-9z"/></svg>
     <div class="spinner"></div>
-    <div id="slow" hidden>
-      <p>Destinova is taking longer than usual to open. You can wait or try again.</p>
-      <button type="button">Try again</button>
-    </div>
-    <noscript>
-      <style>#loading .spinner { display: none; }</style>
-      <p>Turn on JavaScript to open Destinova, or <a href="/download">download the app</a>.</p>
-    </noscript>
   </div>
   <script>
-    (() => {
+    addEventListener('flutter-first-frame', () => {
       const loading = document.getElementById('loading');
-      const slow = document.getElementById('slow');
-      const timer = setTimeout(() => { slow.hidden = false; }, 12000);
-      const failed = event => {
-        if (!(event.target instanceof HTMLScriptElement) ||
-            !/(flutter_bootstrap|main\.dart)\.js$/.test(event.target.src)) return;
-        loading.querySelector('.spinner').hidden = true;
-        slow.querySelector('p').textContent = 'Couldn’t load Destinova. Check your connection and try again.';
-        slow.hidden = false;
-      };
-      slow.querySelector('button').addEventListener('click', () => location.reload());
-      addEventListener('error', failed, true);
-      addEventListener('flutter-first-frame', () => {
-        clearTimeout(timer);
-        removeEventListener('error', failed, true);
-        loading.classList.add('gone');
-        loading.setAttribute('inert', '');
-        setTimeout(() => loading.remove(), 300);
-      }, { once: true });
-    })();
+      loading.classList.add('gone');
+      setTimeout(() => loading.remove(), 300);
+    }, { once: true });
   </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.

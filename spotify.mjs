@@ -1,4 +1,4 @@
-// "Listening on Spotify": people link their Spotify account (Settings → Privacy & Security → Activity), and while they're
+// "Listening on Spotify": people link their Spotify account (Settings → Privacy & safety → Activity), and while they're
 // online the server asks Spotify what they're playing, so it shows on their profile card and under their name.
 // It needs a Spotify app's keys (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET, made at developer.spotify.com/dashboard),
 // with each site's https://<site>/spotify-auth added there as a redirect URI. Without them, linking says it isn't set up.

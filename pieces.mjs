@@ -99,12 +99,12 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
   // A test download for the app: bigger than such networks let through on one connection, so when it stalls while
   // small requests work, the app switches to pieces.
   const probe = randomBytes(48 * 1024);
-  function routes(app, { auth, route, fail, limiter }) {
+  function routes(app, { auth, route, fail }) {
     app.get('/api/probe', (_req, res) => res.set('content-type', 'application/octet-stream').end(probe));
 
     // Starts an upload of `size` bytes; the pieces go to PUT /api/uploads/:id?at=<offset>.
-    app.post('/api/uploads', auth, limiter(60, 60e3, req => req.user.id), route(req => {
-      const size = req.body?.size;
+    app.post('/api/uploads', auth, route(req => {
+      const size = Number(req.body?.size);
       if (!Number.isInteger(size) || size < 1 || size > MAX_UPLOAD_BYTES) fail(413, 'That’s too big to send.');
       const authorization = owner(req);
       // A digest of the actual wire bytes. For DMs this is randomized

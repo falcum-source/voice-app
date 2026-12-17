@@ -40,9 +40,6 @@ button { font: inherit; cursor: pointer; white-space: nowrap; }
 .installer ol { padding-left: 20px; margin: 18px 0 0; font-size: 14px; }
 .installer li + li { margin-top: 8px; }
 .installer li::marker { color: var(--muted); }
-.installer h3 { font-size: 15px; margin: 20px 0 0; }
-.installer h3 + ol { margin-top: 10px; }
-.installer li a { color: var(--accent); }
 .get-app .actions { justify-content: center; margin-top: 24px; }
 .get-app .actions > * { color: var(--accent); background: transparent; padding: 8px; border: 0; font-size: 14px; text-decoration: none; }
 .get-app .actions > :hover { text-decoration: underline; }
