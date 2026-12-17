@@ -1,11 +1,14 @@
+import { watchTogether } from './watch.mjs';
 // The app's API: accounts, servers with invite codes, DMs and group chats, friends, profile cards, voice rooms and
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
+import { storyStore } from './stories.mjs';
 import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { installerRoute } from './installer.mjs';
+import { createStreamChat } from './stream-chat.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -151,7 +154,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -553,6 +556,38 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // What people are playing (the Windows app sees the game running and says so; see PUT /api/me/activity), by user
   // id. Kept only in memory, like `away`: it ends when the game closes, the app goes quiet, or they show as offline.
   const activities = new Map();
+  // Checkpoint shared playtime at each desktop report. Never trust a client start time
+  // for history, or count a gap after the three-minute heartbeat stops.
+  const dayMs = 864e5;
+  const gameTimeout = 5 * 60e3;
+  const historyEnabled = db.prepare('SELECT 1 FROM game_history_enabled WHERE user_id = ?');
+  const savePlay = db.prepare('INSERT INTO game_play VALUES (?, ?, ?, ?)');
+  const expirePlay = db.prepare('DELETE FROM game_play WHERE ended <= ?');
+  let nextExpiry = 0;
+  function checkpoint(id, end = now()) {
+    const game = activities.get(id);
+    if (game?.tracking && end > game.at) {
+      savePlay.run(id, game.name, game.at, Math.min(end, game.at + gameTimeout));
+      game.tracking = false;
+    }
+  }
+  const totals = db.prepare(`
+    SELECT name, sum(max(0, ended - max(started, ?))) AS hours24,
+      sum(max(0, ended - max(started, ?))) AS days7,
+      sum(ended - max(started, ?)) AS days30
+    FROM (
+      SELECT name, started, ended FROM game_play WHERE user_id = ? AND ended > ?
+      UNION ALL SELECT ?, ?, ? WHERE ? = 1
+    ) GROUP BY name ORDER BY max(ended) DESC`);
+  function gameHistory(user, viewer) {
+    const own = user.id === viewer;
+    if (!own && (user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
+    if (!historyEnabled.get(user.id)) return own ? { gameHistory: null } : {};
+    const at = now(), game = activities.get(user.id);
+    const games = totals.all(at - dayMs, at - 7 * dayMs, at - 30 * dayMs, user.id, at - 30 * dayMs,
+      game?.name ?? '', game?.at ?? at, at, game?.tracking && at - game.at < gameTimeout ? 1 : 0);
+    return { gameHistory: games };
+  }
   const activityOf = (userId, chosen) => {
     const playing = activities.get(userId);
     if (!playing || statusOf(userId, chosen) === 'offline') return null;
@@ -808,9 +843,21 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
   setInterval(() => {
+    if (now() >= nextExpiry) {
+      expirePlay.run(now() - 30 * dayMs);
+      nextExpiry = now() + 3600e3;
+    }
+    for (const [userId, game] of activities) {
+      if (now() - game.at > gameTimeout) {
+        checkpoint(userId, game.at);
+        activities.delete(userId);
+        presenceChanged(userId);
+      }
+    }
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
+        checkpoint(userId, at);
         wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId); desktopListening.delete(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
         presenceChanged(userId);
@@ -980,7 +1027,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   pieces.routes(app, { auth, route, fail, limiter });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
-  const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
+  const push = createPush({ db, now, sessionCutoff, sender: apns, fcm, fail });
   push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
@@ -2021,6 +2068,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     pieces.discard(req);
   }));
 
+  // A phone can finish an offline logout without retaining a bearer token.
+  // This digest only revokes the exact session. Never reveal whether it existed.
+  app.post('/api/logout-pending', limiter(60, 600e3), (req, res) => {
+    const digest = req.body?.digest;
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return res.sendStatus(400);
+    q.deleteSession.run(digest);
+    res.sendStatus(204);
+  });
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
@@ -2029,10 +2084,17 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
-  // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
+  // Legacy clients replace all settings. New clients name only the sections they changed.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
-    const settings = req.body?.settings;
+    let settings = req.body?.settings;
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
+    const changed = req.body?.changed;
+    if (changed !== undefined) {
+      if (!Array.isArray(changed) || changed.some(k => typeof k !== 'string' || !Object.hasOwn(settings, k))) {
+        fail(400, 'Invalid settings sections.');
+      }
+      settings = { ...settingsOf(req.user.id), ...Object.fromEntries(changed.map(k => [k, settings[k]])) };
+    }
     const json = JSON.stringify(settings);
     if (json.length > 32768) fail(413, 'Those settings are too big.');
     const before = q.settingsOf.get(req.user.id)?.settings;
@@ -2115,6 +2177,41 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
+  const activeStories = db.prepare(`SELECT s.id, s.author, u.username, s.expires, v.story IS NOT NULL AS seen
+    FROM stories s JOIN users u ON u.id = s.author
+    LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
+    WHERE s.expires > @at AND s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me)
+    ORDER BY s.expires, s.id`);
+  const visibleStory = db.prepare(`SELECT type FROM stories WHERE id = @id AND expires > @at
+    AND (author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
+  const stories = storyStore(db, media.dir + '-stories');
+  stories.sweep();
+  const cleanupStories = setInterval(() => {
+    if (db.isOpen === false) return clearInterval(cleanupStories);
+    try { stories.sweep(); }
+    catch (error) { console.error('Story cleanup failed:', error.message); }
+  }, 60000).unref();
+
+  app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
+    express.raw({ type: () => true, limit: '5mb' }), route(async req => {
+      const type = Buffer.isBuffer(req.body) && imageType(req.body);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
+      return { id: stories.save(req.user.id, type, req.body) };
+    }));
+  app.get('/api/stories/:id', auth, (req, res, next) => {
+    const id = req.params.id;
+    const story = visibleStory.get({ id, me: req.user.id, at: now() });
+    if (!story) return next(new ApiError(404, 'Story unavailable.'));
+    res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
+      .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
+  });
+  app.post('/api/stories/:id/view', auth, route(req => {
+    const id = req.params.id;
+    if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
+    db.prepare('INSERT OR IGNORE INTO story_views (story, viewer) VALUES (?, ?)').run(id, req.user.id);
+  }));
+
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
     readAvatar, route(async req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -2127,6 +2224,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const status = String(req.body.status ?? '');
     if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
     const same = status === req.user.status && !away.has(req.user.id);
+    if (status === 'offline') checkpoint(req.user.id);
     q.setStatus.run(status, req.user.id);
     away.delete(req.user.id); // choosing a status means they're here
     if (!same) presenceChanged(req.user.id);
@@ -2165,6 +2263,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     presenceChanged(req.user.id);
     return { customStatus: customStatusOf(req.user.id) };
   }));
+  app.put('/api/me/game-history', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    const { enabled } = req.body;
+    if (typeof enabled !== 'boolean') fail(400, 'Choose whether to share game history.');
+    const id = req.user.id;
+    if (enabled) db.prepare('INSERT OR IGNORE INTO game_history_enabled VALUES (?)').run(id);
+    else db.prepare('DELETE FROM game_history_enabled WHERE user_id = ?').run(id);
+    const game = activities.get(id);
+    if (game && !enabled) game.tracking = false;
+    if (enabled && game?.kind === 'playing' && !game.tracking && req.user.status !== 'offline') {
+      game.tracking = true;
+      game.at = now();
+    }
+    return { enabled };
+  }));
   // What you're doing (the Windows app finds the game running, or an app you added in Settings): { name, kind, since,
   // icon } — kind 'playing' (a game) or 'using' (an app you added); since: when it started, ms, at most a day back;
   // icon: the program's icon, a small PNG in base64 (optional). Or { name: null } when you stopped. The name is up to
@@ -2176,6 +2288,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (name && hasProfanity(name)) fail(400, 'That name can’t have swearing or slurs in it.');
     const before = activities.get(req.user.id);
     if (!name) {
+      checkpoint(req.user.id);
       activities.delete(req.user.id);
       if (before) presenceChanged(req.user.id);
       return { activity: null };
@@ -2192,7 +2305,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const same = before?.name === name && before?.kind === kind;
     const since = same ? before.since
       : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
-    activities.set(req.user.id, { name, kind, since, icon, iconId });
+    const at = now();
+    checkpoint(req.user.id, at);
+    const tracking = kind === 'playing' && req.user.status !== 'offline' && !!historyEnabled.get(req.user.id);
+    activities.set(req.user.id, { name, kind, since, icon, iconId, at, tracking });
     if (!same || before?.iconId !== iconId) presenceChanged(req.user.id);
     return { activity: activityOf(req.user.id, req.user.status) };
   }));
@@ -2222,6 +2338,23 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!same || lapsed) presenceChanged(req.user.id);
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
+  const streamChat = createStreamChat();
+  app.post('/api/me/stream-chat', auth, limiter(12, 60000, req => req.user.id), route(req => {
+    const twitch = twitchChannel(req.body.twitch), youtube = youtubeChannel(req.body.youtube);
+    if (twitch === undefined || youtube === undefined || !(twitch || youtube)) fail(400, 'Check your chat channels.');
+    const { count, seconds, commands } = req.body;
+    if (!Number.isInteger(count) || count < 1 || count > 15 ||
+        !Number.isInteger(seconds) || seconds < 0 || seconds > 300) fail(400, 'Check your chat settings.');
+    const ticket = streamChat.open(req.user.id, { twitch, youtube, count, seconds, commands: commands === true });
+    if (!ticket) fail(503, 'Stream chat is busy. Try again later.');
+    return { ticket };
+  }));
+  app.get('/api/stream-chat', route(req => {
+    const rows = streamChat.read(req.get('x-stream-chat'));
+    if (!rows) fail(404, 'Stream chat expired.');
+    return { rows };
+  }));
+
   // Your Twitch and YouTube channels, to show "Streaming now" with a link while one is live: { twitch, youtube }, each
   // its name, @handle or link as typed (null or empty: none), and `show`: whether they're also on your profile card
   // all the time (left out: as it was). Answers with them as kept, and what's live right now.
@@ -3233,6 +3366,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
           ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
+      ...gameHistory(other, me),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -3263,7 +3397,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
   // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
   // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
-  function pushMessage({ group, channel, sender, words, enc, preview, media, pinged = null, tagged = new Set() }) {
+  function pushMessage({ group, channel, messageId, sender, words, enc, preview, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
@@ -3289,7 +3423,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       return;
     }
     push.tell((pinged ?? []).map(id => ({
-      userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
+      userId: id, channelId: channel.id, messageId, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
       subtitle: `${group.name} · #${channel.name}`, from,
     })));
   }
@@ -3379,6 +3513,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
     const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
+      stories: activeStories.all({ me, at: now() }),
       dms: chats.map(g => withCall(summary(g), inCalls.get(callRoom(g.id))))
         .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),
@@ -5013,6 +5148,13 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     return group;
   }
 
+  const watch = watchTogether(app, { route, limiter, liveKit, fail });
+  const watchLimit = limiter(12, 60e3, mine);
+  app.post('/api/rooms/:roomId/watch', auth, watchLimit, route(req =>
+    watch(voiceRoom(roomFor(req).room.id), req.user)));
+  app.post('/api/dms/:chatId/watch', auth, watchLimit, route(req =>
+    watch(callRoom(callChat(req).id), req.user)));
+
   // The pass for a DM's or group chat's call.
   app.post('/api/dms/:chatId/call/token', auth, route(req => {
     const group = callChat(req);
@@ -5088,6 +5230,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
     if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
     callStarted(group, req.user);
+    if (fcm) push.tell(q.members.all(group.id).filter(m => m.id !== req.user.id &&
+      !blockedEither(m.id, req.user.id) && !requestFor(group, m.id) && !restrictedDm(group, m.id))
+      .map(m => ({ userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat',
+        groupId: group.id, target: 'dm:' + group.id, call: true })));
     ringing.set(group.id, {
       from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
       timer: setTimeout(() => stopRinging(group.id), RING_MS),

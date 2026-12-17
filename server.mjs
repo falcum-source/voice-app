@@ -15,6 +15,7 @@ import { openDatabase, startBackups } from './db.mjs';
 import { liveKit } from './livekit.mjs';
 import { machineStats } from './machine.mjs';
 import { mailer } from './mail.mjs';
+import { fcmSender } from './fcm.mjs';
 import { apnsSender } from './push.mjs';
 import { pictureScanner } from './scanner.mjs';
 import { reviewAccounts } from './review-account.mjs';
@@ -113,6 +114,7 @@ const app = createApp({
   // site only (the test site shares its machine), unless SIZE_ALERTS=1 or 0.
   sizeAlerts: env.SIZE_ALERTS?.trim() ? env.SIZE_ALERTS.trim() === '1' : !env.ACCOUNTS_FROM?.trim(),
   // iPhone push notifications through Apple (see push.mjs): the key made on Apple's developer site (Keys → APNs).
+  fcm: fcmSender(env.FCM_SERVICE_ACCOUNT_FILE),
   apns: apns = apnsSender({ keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, key: env.APNS_KEY, keyFile: env.APNS_KEY_FILE,
     topic: env.APNS_TOPIC?.trim() || undefined }),
   // Invite and friend links open the apps (see app-links.mjs). Android: the SHA-256 fingerprint of the key the APK is

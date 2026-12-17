@@ -100,8 +100,9 @@ class MicChain {
 
   static run(f, x) {
     const y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2;
-    f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y;
-    return y;
+    f.x2 = f.x1; f.x1 = x; f.y2 = f.y1;
+    f.y1 = Math.abs(y) < 1e-18 ? 0 : y;
+    return f.y1;
   }
 
   // Processes [input] into [output] (Float32Arrays of the same length; may be the same array).
