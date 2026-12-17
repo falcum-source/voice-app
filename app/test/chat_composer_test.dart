@@ -466,6 +466,24 @@ void main() {
     expect(view.input, 'Actual reply');
   });
 
+  check('phone picker expands by tap and collapses by dragging', (tester, view) async {
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pump();
+    await tester.tap(find.bySemanticsLabel('Pictures, files, emojis and GIFs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Emoji'));
+    await tester.pumpAndSettle();
+    final expand = find.bySemanticsLabel('Expand picker');
+    final collapse = find.bySemanticsLabel('Collapse picker');
+    final initial = tester.getCenter(expand).dy;
+    await tester.tap(expand);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(collapse).dy, lessThan(initial - 100));
+    await tester.drag(collapse, const Offset(0, 500));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(expand).dy, closeTo(initial, 1));
+  }, phone: true);
+
   check('only visible composer controls are announced', (tester, view) async {
     expect(find.bySemanticsLabel('Send pictures, videos, files or a poll'), findsOneWidget);
     expect(find.bySemanticsLabel('GIFs'), findsOneWidget);
