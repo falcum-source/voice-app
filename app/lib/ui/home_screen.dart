@@ -36,6 +36,7 @@ import 'privacy_dialog.dart';
 import 'profile_card.dart' show canMoveIn, changeNickname, memberActions, moveToRoom;
 import 'role_name.dart';
 import 'server_banner.dart';
+import 'server_dashboard.dart' show openServerDashboard, canSeeDashboard;
 import 'server_settings.dart';
 import 'device_menu.dart';
 import 'settings_screen.dart';
@@ -3386,6 +3387,8 @@ class GroupMenu extends StatelessWidget {
               }
             case 'settings':
               openServerSettings(context);
+            case 'dashboard':
+              openServerDashboard(context);
             case 'levels':
               await showLeaderboard(context, state, group);
             case 'onboarding':
@@ -3477,6 +3480,11 @@ class GroupMenu extends StatelessWidget {
           value: 'nickname',
           child: ListTile(leading: Icon(Icons.badge_outlined), title: Text('Change nickname')),
         ),
+        if (canSeeDashboard(group))
+          const PopupMenuItem(
+            value: 'dashboard',
+            child: ListTile(leading: Icon(Icons.insights_outlined), title: Text('Server dashboard')),
+          ),
         if (group.canManage)
           const PopupMenuItem(
             value: 'settings',

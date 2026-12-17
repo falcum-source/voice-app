@@ -1,4 +1,4 @@
-// A server's settings: its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
+// A server's settings: its dashboard (see server_dashboard.dart), its name, icon and emojis, roles (made, coloured, ordered, given permissions, given to people, or given to everyone
 // who joins), bans, the messages posted when someone joins or leaves, and levels. The owner sees all of it; others see the
 // parts their roles' permissions let them manage.
 import 'package:file_selector/file_selector.dart' as files;
@@ -22,6 +22,7 @@ import 'my_emojis.dart' show pickEmojiPicture;
 import 'profile_card.dart' show actOnMember, memberActions;
 import 'role_name.dart';
 import 'server_banner.dart';
+import 'server_dashboard.dart' show ServerDashboard, canSeeDashboard;
 import 'settings_screen.dart';
 import 'theme.dart';
 
@@ -47,6 +48,8 @@ class ServerSettingsScreen extends StatelessWidget {
       title: 'Server settings',
       sections: (state, group) => [
         SettingsSection(group.name, [
+          if (canSeeDashboard(group))
+            SettingsNavRow(icon: Icons.insights_outlined, title: 'Dashboard', onTap: () => open(const ServerDashboard())),
           if (group.can(ServerPermission.manageServer))
             SettingsNavRow(icon: Icons.dns_outlined, title: 'Overview', onTap: () => open(const _OverviewSettings())),
           if (group.can(ServerPermission.manageServer))

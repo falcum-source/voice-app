@@ -4,7 +4,9 @@
 
 /// [liveKit]: rooms() (names of running rooms) and participants(room). [add](a, b, ms): a and b (a < b) were in a
 /// call together for ms more. Rooms with more than [maxPeople] aren't counted (too many pairs; a big event).
-export function togetherWatch({ liveKit, add, ownsRoom = () => true, now = Date.now, maxStepMs = 2 * 60e3, maxPeople = 40 }) {
+/// [each](name, ids, ms): everyone in each room (any number of people), for the servers' dashboards; [done]() after
+/// each look.
+export function togetherWatch({ liveKit, add, each = null, done = null, ownsRoom = () => true, now = Date.now, maxStepMs = 2 * 60e3, maxPeople = 40 }) {
   let lastAt = null;
   let checking = false;
   return {
@@ -21,10 +23,14 @@ export function togetherWatch({ liveKit, add, ownsRoom = () => true, now = Date.
         for (const name of names) {
           if (!ownsRoom(name)) continue;
           const ids = [...new Set(await liveKit.participants(name))].sort();
+          if (ids.length && each) {
+            try { each(name, ids, step); } catch { /* the dashboard's record isn't worth stopping for */ }
+          }
           if (ids.length < 2 || ids.length > maxPeople) continue;
           for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) pairs.add(`${ids[i]}\n${ids[j]}`);
         }
         for (const pair of pairs) add(...pair.split('\n'), step);
+        done?.();
       } catch {
         // LiveKit didn't answer: this minute isn't counted.
       } finally {

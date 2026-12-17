@@ -647,6 +647,7 @@ abstract final class ServerPermission {
   static const manageNicknames = 'manage_nicknames';
   static const mentionEveryone = 'mention_everyone';
   static const bypassSlowMode = 'bypass_slow_mode';
+  static const viewDashboard = 'view_dashboard';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -671,6 +672,11 @@ abstract final class ServerPermission {
       'Ping everyone in the server, everyone online, and roles that don’t let just anyone mention them.',
     ),
     (bypassSlowMode, 'Ignore slow mode', 'Write in slow-mode channels without waiting between messages.'),
+    (
+      viewDashboard,
+      'View dashboard',
+      'See the server’s dashboard: who joined and left, members over time, messages, voice and moderation.',
+    ),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
@@ -3418,6 +3424,25 @@ class Api {
       (await _send('POST', '/api/groups/$id/invite', {'code': code}))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>
       _send('DELETE', '/api/groups/$groupId/members/$userId${ban ? '?ban=1' : ''}');
+
+  /// A server's dashboard over [range] ('24h', '7d', '30d', '90d' or '365d'), in this device's days and hours.
+  Future<Map<String, dynamic>> serverDashboard(String groupId, String range) async =>
+      (await _send(
+            'GET',
+            '/api/groups/$groupId/dashboard?range=${Uri.encodeQueryComponent(range)}'
+                '&tz=${DateTime.now().timeZoneOffset.inMinutes}',
+          ))['dashboard']
+          as Map<String, dynamic>;
+
+  /// A server's member log, newest first ([filter]: 'all', 'joins', 'leaves' or 'moderation'); [before]: the last
+  /// page's `next`, for older ones.
+  Future<Map<String, dynamic>> serverMemberLog(String groupId, {String filter = 'all', int? before, String search = ''}) =>
+      _send(
+        'GET',
+        '/api/groups/$groupId/dashboard/log?filter=${Uri.encodeQueryComponent(filter)}'
+            '${before != null ? '&before=$before' : ''}'
+            '${search.isNotEmpty ? '&search=${Uri.encodeQueryComponent(search)}' : ''}',
+      );
 
   /// Who's banned from a server.
   Future<List<User>> bans(String groupId) async => [
