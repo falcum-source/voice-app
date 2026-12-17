@@ -4,6 +4,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/e2ee.dart';
 import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/pictures.dart';
+import 'package:destinova/ui/custom_emoji.dart' show iconPictures;
 import 'package:destinova/ui/link_card.dart' show LinkCards;
 import 'package:destinova/ui/app_links.dart' show joinFromInvite;
 import 'package:destinova/ui/chat_view.dart' show ChatScreen;
@@ -531,6 +532,28 @@ void main() {
     state.user = User('second', 'new#0001');
     await state.groupFor('team');
     expect(api.loads, 2);
+    await state.signOut();
+  });
+
+  testWidgets('an icon arriving after sign out cannot replace the next account’s icon', (tester) async {
+    final (state, api) = await _open(tester);
+    addTearDown(iconPictures.clear);
+    final delayed = Completer<Uint8List?>();
+    final old = iconPictures.load('emoji:shared', () => delayed.future);
+    await iconPictures.load('emoji:first', () async => Uint8List(123));
+    expect(iconPictures.keptBytes, 123);
+    await state.signOut();
+    expect(iconPictures.keptBytes, 0);
+
+    api.token = 'second';
+    state.user = User('second', 'new#0001');
+    final fresh = Uint8List(45);
+    final current = iconPictures.load('emoji:shared', () async => fresh);
+    delayed.complete(Uint8List(67));
+    await old;
+    expect(await current, same(fresh));
+    expect(await iconPictures.load('emoji:shared', () async => null), same(fresh));
+    expect(iconPictures.keptBytes, fresh.length);
     await state.signOut();
   });
 

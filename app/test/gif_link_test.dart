@@ -62,6 +62,19 @@ void main() {
     expect(find.text(_url), findsNothing);
   });
 
+  testWidgets('a GIF evicted under memory pressure falls back to its link if reloading fails', (tester) async {
+    final links = LinkCards.instance;
+    addTearDown(() => links.setConstrained(false));
+    await _show(tester, gif);
+    expect(find.text(_url), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    links.setConstrained(true);
+    await links.picture(_Api(Uint8List(4 << 20)), '/other');
+    await tester.pump();
+    await _show(tester, null);
+    expect(find.text(_url), findsOneWidget);
+  });
+
   testWidgets('a failed GIF download shows the link', (tester) async {
     await _show(tester, null);
     expect(find.text(_url), findsOneWidget);
