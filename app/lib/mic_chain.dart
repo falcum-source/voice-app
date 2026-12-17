@@ -38,6 +38,27 @@ Future<void> setMicChain(MicProcessing processing) async {
 class MicStartup {
   static const settling = Duration(seconds: 2);
   Timer? _chime;
+  Timer? _fallback;
+  LocalAudioTrack? _warming;
+
+  /// Push-to-talk can be pressed before an unprotected capture has warmed
+  /// up. Count the time spent on standby too. Never queue a press for later.
+  bool warming(Object? track) => track != null && identical(track, _warming);
+
+  void waitForCleanup(LocalAudioTrack track, VoidCallback ready) {
+    cancelWait();
+    _warming = track;
+    _fallback = Timer(settling, () {
+      cancelWait();
+      ready();
+    });
+  }
+
+  void cancelWait() {
+    _fallback?.cancel();
+    _fallback = null;
+    _warming = null;
+  }
 
   bool get waitingForSound => _chime != null;
   int _revision = 0;
@@ -159,6 +180,7 @@ class MicStartup {
   void leave() {
     _revision++;
     _attached = false;
+    cancelWait();
     _stopCue();
   }
 

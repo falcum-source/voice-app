@@ -26,6 +26,7 @@ Future<void> publishMicrophone({
       await local.removePublishedTrack(publication.sid);
     case MicTarget.standby:
       await publication.mute(stopOnMute: false);
+      if (!guarded) unsilence();
     case MicTarget.live:
       if (guarded) {
         await track.enable();

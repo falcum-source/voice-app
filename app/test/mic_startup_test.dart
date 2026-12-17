@@ -258,6 +258,48 @@ void main() {
     }
   }, variant: platforms);
 
+  testWidgets('a brief press during fallback warmup cannot send or be queued', (tester) async {
+    final startup = MicStartup();
+    final track = _Capture()..muted = true;
+    var pressed = false;
+    void apply() {
+      if (!startup.warming(track)) track.muted = !pressed;
+    }
+
+    startup.waitForCleanup(track, apply);
+    pressed = true;
+    await tester.pump(const Duration(milliseconds: 1050));
+    apply();
+    expect(track.muted, isTrue);
+    pressed = false;
+    await tester.pump(const Duration(milliseconds: 950));
+    expect(startup.warming(track), isFalse);
+    expect(track.muted, isTrue);
+    pressed = true;
+    apply();
+    expect(track.muted, isFalse);
+  });
+
+  testWidgets('switching devices or leaving cancels only the previous fallback', (tester) async {
+    final startup = MicStartup();
+    final first = _Capture();
+    final other = _Capture();
+    var sent = 0;
+    startup.waitForCleanup(first, () => fail('stale microphone'));
+    await tester.pump(const Duration(seconds: 1));
+    startup.waitForCleanup(other, () => sent++);
+    expect(startup.warming(first), isFalse);
+    expect(startup.warming(other), isTrue);
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(sent, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(sent, 1);
+    startup.waitForCleanup(other, () => fail('after hangup'));
+    startup.leave();
+    await tester.pump(MicStartup.settling);
+    expect(startup.warming(other), isFalse);
+  });
+
   test('a late processor can retire fallback suppression without restarting or duplicating updates', () async {
     final track = _Capture();
     const options = AudioCaptureOptions(noiseSuppression: false);

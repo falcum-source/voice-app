@@ -1233,6 +1233,9 @@ class VoiceController extends ChangeNotifier {
       // When sharing the phone's sound the track can already be live at unmute.
       final liveCue = _screenSoundOn && want && publication != null && _micStartup.waitingForSound;
       bool current() => _room == room && !serverMuted && (sending || _screenSoundOn);
+      // Re-read the current key and mute state when the timer expires.
+      // An early press mustn't bypass the fallback, or replay after release.
+      if (!reopening && publication?.muted == true && _micStartup.warming(publication?.track) && current()) return;
       if (appMicrophone && (reopening || liveCue)) {
         await _micStartup.settle();
         if (!current()) return;
@@ -1241,6 +1244,7 @@ class VoiceController extends ChangeNotifier {
       if (reopening) {
         final track = publication?.track;
         if (!current()) return;
+        _micStartup.cancelWait();
         if (appMicrophone && track is LocalAudioTrack) {
           if (!_micStartup.attached) {
             // restartTrack replaces the sender with an enabled microphone.
@@ -1322,7 +1326,6 @@ class VoiceController extends ChangeNotifier {
   // noise suppression and echo cancelling need a moment to learn your room. Until then the chime and a burst of
   // hiss went out. Worse, the voice service's silence saving (DTX) then had the others' apps keep playing that hiss
   // as "comfort noise" until you next spoke, for seconds. The microphone records (and learns) meanwhile.
-  static const _micSettle = MicStartup.settling;
   final _micStartup = MicStartup();
 
   void _openingSound(MicCue cue) {
@@ -1348,6 +1351,7 @@ class VoiceController extends ChangeNotifier {
     }
 
     if (target() == MicTarget.closed) return;
+    _micStartup.cancelWait();
     final filter = _filters[room];
     filter?.set(strength: processing.noiseStrength, chain: processing.chain);
     bool current() => target() != MicTarget.closed;
@@ -1427,11 +1431,12 @@ class VoiceController extends ChangeNotifier {
     _discardPrepared(); // a room got ready ahead with the old device
     notifyListeners();
     final room = _room;
-    if (input && room != null) {
+    if (room != null && (input || appMicrophone)) {
       // Wait until any opening mic is published before switching. Skip superseded requests.
-      _micSwitches++;
       final change = _micChange.then((_) async {
-        if (_room == room && inputId == device?.deviceId) await _switchDevice(room, input, device);
+        if (_room == room && (input ? inputId : outputId) == device?.deviceId) {
+          await _switchDevice(room, input, device);
+        }
       });
       _micChange = change.catchError((Object e) => debugPrint('Mic switch: $e'));
       return _micChange;
@@ -1440,28 +1445,31 @@ class VoiceController extends ChangeNotifier {
   }
 
   Future<void> _switchDevice(Room? room, bool input, MediaDevice? device) async {
-    // In a call, a newly opened microphone is silent for its first moments, as when joining (see [_micSettle]): its
+    // In a call, a newly opened microphone is protected as when joining (see [MicStartup]): its
     // noise suppression starts over and sent a loud hiss that faded over a few seconds. In the apps, new speakers start
     // the voice engine's clean-up over too (the native mic chain also holds the sound back then).
     final mic = (input || !kIsWeb) && room != null ? _localMic(room.localParticipant) : null;
+    if (input && mic != null && device == null) {
+      await _refreshWindowsMic();
+      if (_room != room || inputId != null) return;
+    }
     if (input && mic != null && mic.muted) {
       // LiveKit also restarts a muted track when selecting a browser device.
       // Keep the user's choice for the next press or unmute instead.
-      if (device == null) await _refreshWindowsMic();
-      if (_room != room || inputId != device?.deviceId) return;
       _restartOnUnmute = await MicStartup.restart(mic, _captureOptions(room!));
       unawaited(checkHeadphones());
       return;
     }
+    final warming = _micStartup.warming(mic);
+    if (mic != null) _micStartup.cancelWait();
     final settled = mic != null && await _micStartup.settle();
+    if (_room != room) return;
     if (mic != null && !settled) await mic.disable().catchError((Object _) => false);
     try {
       if (device == null) {
         // Back to the default: reopen the microphone without a device, or let the system choose the output again.
         if (input) {
           if (mic != null) {
-            await _refreshWindowsMic();
-            if (_room != room || inputId != null) return;
             _restartOnUnmute = await MicStartup.restart(mic, _captureOptions(room!));
           }
         } else {
@@ -1490,28 +1498,28 @@ class VoiceController extends ChangeNotifier {
       if (_room != room) return;
       if (!guarded && _filters[room!]?.guardsStart != true) {
         _unsilenceMic(room, mic);
-      } else if (!settled && !mic.muted && (sending || _screenSoundOn)) {
-        _micSwitches++;
+      } else if ((warming || !settled) && !serverMuted && !mic.muted && (sending || _screenSoundOn)) {
         await mic.enable();
       }
     }
     unawaited(checkHeadphones()); // echo cancellation follows the new device
   }
 
-  /// Silences [mic] again (a reopened one starts on) and turns it back on after [_micSettle], unless you left, muted
-  /// it or switched again meanwhile.
+  /// Last resort for an engine with no speech guard. A standby mic is
+  /// unmuted only if the talk key is still held at the end of startup.
   void _unsilenceMic(Room room, LocalAudioTrack mic) {
+    if (_room != room) return;
     unawaited(mic.disable().catchError((Object _) => false));
-    final switchNo = ++_micSwitches;
-    Timer(_micSettle, () {
-      if (_room != room || switchNo != _micSwitches || !(sending || _screenSoundOn)) return;
-      final published = room.localParticipant?.audioTrackPublications.where((p) => p.track == mic).firstOrNull;
-      if (published == null || published.muted) return;
-      unawaited(mic.enable().catchError((Object _) => false));
+    _micStartup.waitForCleanup(mic, () {
+      if (_room != room || serverMuted || !(sending || _screenSoundOn)) return;
+      if (_localMic(room.localParticipant) != mic) return;
+      if (mic.muted) {
+        unawaited(_applyMic());
+      } else {
+        unawaited(mic.enable().catchError((Object _) => false));
+      }
     });
   }
-
-  int _micSwitches = 0;
 
   /// On PCs and phones the speakers are chosen for the whole app (in a browser, per call, through the room's options).
   /// With "System default" in Windows, the voice engine (WebRTC) plays calls on Windows' default *communications*
@@ -4451,7 +4459,7 @@ class VoiceController extends ChangeNotifier {
           // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
           if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
-      // The microphone is opened once in (by _applyMic, below), silent for its first moments: see _micSettle.
+      // The microphone opens once in (by _applyMic, below), protected by MicStartup.
       unawaited(_readPlays());
       opened = true;
       final options = single ? _singleConnectOptions : (pool ? _windowsConnectOptions : _connectOptions);

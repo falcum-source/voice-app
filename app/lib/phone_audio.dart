@@ -122,9 +122,26 @@ class PhoneAudio extends ChangeNotifier {
 
   Future<void> _refreshNow() async {
     final refresh = ++_refresh;
+    final selected = input;
     try {
-      final current = (await load()).now;
-      if (_refresh == refresh) nowKind = current?.kind;
+      final choices = await load();
+      if (_refresh != refresh) return;
+      final current = choices.now;
+      nowKind = current?.kind;
+      if (isIOS &&
+          _inVoice &&
+          input == selected &&
+          selected?.kind == PhoneAudioKind.bluetooth &&
+          !selected!.id.startsWith(_bluetoothMicId) &&
+          current != null &&
+          choices.inputs.isNotEmpty) {
+        // Keep the preferred UID for a reconnect. While it's unplugged, a
+        // different headset mustn't inherit its call profile in game mode.
+        final available =
+            choices.inputs.any((d) => d.id == selected.id) ||
+            (current.kind == PhoneAudioKind.bluetooth && current.name == selected.name);
+        await setIphoneBluetoothMic(available);
+      }
     } catch (_) {}
   }
 
@@ -228,12 +245,15 @@ class PhoneAudio extends ChangeNotifier {
       await _applyInput();
       if (!current() || output != before) return;
       // Android: a Bluetooth headset's microphone only works while the call's sound is on it too.
-      if (isAndroid && device?.kind == PhoneAudioKind.bluetooth && output?.kind != PhoneAudioKind.bluetooth) {
+      if (isAndroid && device != null && device.kind == PhoneAudioKind.bluetooth) {
         final choices = await load();
         if (!current() || output != before) return;
-        final headsets = choices.outputs.where((d) => d.kind == PhoneAudioKind.bluetooth);
-        final headset = headsets.where((d) => d.name == device?.name).firstOrNull ?? headsets.firstOrNull;
-        if (headset != null && choices.canChooseOutput) await setOutput(headset);
+        final headsets = choices.outputs.where((d) => d.kind == PhoneAudioKind.bluetooth).toList();
+        final headset = device.address != null
+            ? headsets.where((d) => d.address == device.address).firstOrNull
+            : headsets.where((d) => d.name == device.name).singleOrNull ??
+                  (output?.kind == PhoneAudioKind.bluetooth ? null : headsets.singleOrNull);
+        if (headset != null && choices.canChooseOutput && headset.id != before?.id) await setOutput(headset);
       }
     }
   }
@@ -271,10 +291,7 @@ class PhoneAudio extends ChangeNotifier {
         // Game audio mode: Android chooses (see the top of this file).
         if (gameAudioAtStart) return;
         final before = (AudioManager.instance.isSpeakerOutputPreferred, AudioManager.instance.isSpeakerOutputForced);
-        await _speaker(
-          preferred: kind != PhoneAudioKind.earpiece,
-          force: kind == PhoneAudioKind.speaker,
-        );
+        await _speaker(preferred: kind != PhoneAudioKind.earpiece, force: kind == PhoneAudioKind.speaker);
         // LiveKit's routing runs on its own thread: the exact device is set after it.
         final after = (AudioManager.instance.isSpeakerOutputPreferred, AudioManager.instance.isSpeakerOutputForced);
         if (before != after) await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -290,10 +307,7 @@ class PhoneAudio extends ChangeNotifier {
           'address': selected?.address,
         });
       } else if (isIOS) {
-        await _speaker(
-          preferred: kind != PhoneAudioKind.earpiece,
-          force: kind == PhoneAudioKind.speaker,
-        );
+        await _speaker(preferred: kind != PhoneAudioKind.earpiece, force: kind == PhoneAudioKind.speaker);
       }
     } catch (e) {
       debugPrint('Choosing where sound plays: $e');
@@ -314,10 +328,12 @@ class PhoneAudio extends ChangeNotifier {
           if (!current()) return;
           final now = choices.now?.kind;
           PhoneAudioDevice? of(PhoneAudioKind kind) => choices.inputs.where((d) => d.kind == kind).firstOrNull;
-          id = ((now == PhoneAudioKind.bluetooth ? of(PhoneAudioKind.bluetooth) : null) ??
-                  of(PhoneAudioKind.wired) ??
-                  of(PhoneAudioKind.builtin))
-              ?.id;
+          id =
+              ((now == PhoneAudioKind.bluetooth ? of(PhoneAudioKind.bluetooth) : null) ??
+                      of(PhoneAudioKind.wired) ??
+                      of(PhoneAudioKind.usb) ??
+                      of(PhoneAudioKind.builtin))
+                  ?.id;
         }
         if (id != null) await rtc.Helper.selectAudioInput(id);
       } else if (isIOS) {
@@ -334,9 +350,16 @@ class PhoneAudio extends ChangeNotifier {
                 .where((d) => d.kind == PhoneAudioKind.bluetooth && !d.id.startsWith(_bluetoothMicId))
                 .toList();
             if (!current()) return;
-            found = listed.where((d) => d.name == name).firstOrNull ?? listed.firstOrNull;
+            // An unrelated call profile may already be available. Wait
+            // for the selected headset instead of routing to the first one.
+            found = listed.where((d) => d.name == name).singleOrNull;
           }
-          if (found == null) return;
+          if (found == null) {
+            // This device may only support playback. Return to automatic
+            // input and music playback instead of staying in call mode.
+            await setInput(null);
+            return;
+          }
           // Still the one chosen: it's that microphone now.
           input = found;
           chosen = found;
@@ -359,6 +382,7 @@ class PhoneAudio extends ChangeNotifier {
     'speaker' => PhoneAudioKind.speaker,
     'earpiece' => PhoneAudioKind.earpiece,
     'wired' => PhoneAudioKind.wired,
+    'usb' => PhoneAudioKind.usb,
     'bluetooth' => PhoneAudioKind.bluetooth,
     'builtin' => PhoneAudioKind.builtin,
     _ => PhoneAudioKind.other,
@@ -386,6 +410,7 @@ class PhoneAudio extends ChangeNotifier {
           id: (m['id'] as String?) ?? '',
           name: (m['name'] as String?) ?? 'Microphone',
           kind: _androidKind(m['kind']),
+          address: m['address'] as String?,
         ),
     ].where((d) => d.id.isNotEmpty).toList();
     if (gameAudioAtStart) {
@@ -456,9 +481,7 @@ class PhoneAudio extends ChangeNotifier {
     if (playingOn != null) {
       // The same device as one listed (a Bluetooth headset is a different port for music and for calls): that one.
       final builtIn = playingOn.kind == PhoneAudioKind.speaker || playingOn.kind == PhoneAudioKind.earpiece;
-      final same = outputs
-          .where((d) => d.kind == playingOn.kind && (builtIn || d.name == playingOn.name))
-          .firstOrNull;
+      final same = outputs.where((d) => d.kind == playingOn.kind && (builtIn || d.name == playingOn.name)).firstOrNull;
       if (same != null) {
         now = same;
       } else if (!builtIn) {
@@ -471,7 +494,7 @@ class PhoneAudio extends ChangeNotifier {
     // Sound on a Bluetooth headset without its microphone listed (game audio mode uses its music profile): offer it.
     final music = playing.where((d) => d.kind == PhoneAudioKind.bluetooth).firstOrNull;
     String? inputNote;
-    if (music != null && !inputs.any((d) => d.kind == PhoneAudioKind.bluetooth)) {
+    if (music != null && !inputs.any((d) => d.kind == PhoneAudioKind.bluetooth && d.name == music.name)) {
       inputs.add(
         PhoneAudioDevice(id: '$_bluetoothMicId${music.name}', name: music.name, kind: PhoneAudioKind.bluetooth),
       );

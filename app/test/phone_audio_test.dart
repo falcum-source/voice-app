@@ -189,6 +189,66 @@ void _routeChecks() {
     await choosing;
   }, variant: ios);
 
+  const other = {'type': 'BluetoothHFP', 'uid': 'mic2', 'name': 'Other headset'};
+  testWidgets('a different headset already on a call profile cannot take the music headset selection', (tester) async {
+    final audio = await start();
+    pending = Future.value({
+      ...routes,
+      'inputs': [phone, other],
+    });
+    final selected = (await audio.load()).inputs.singleWhere((d) => d.name == 'Headset');
+    final choosing = audio.setInput(selected);
+    await tester.pump();
+    expect(recorded, isEmpty);
+    pending = Future.value({
+      ...routes,
+      'inputs': [phone, other, headset],
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    await choosing;
+    expect(recorded, ['mic1']);
+  }, variant: ios);
+
+  testWidgets('a playback-only headset falls back to automatic without keeping call processing', (tester) async {
+    final audio = await start();
+    final device = await musicProfile(audio);
+    pending = Future.value({
+      ...routes,
+      'inputs': [phone, other],
+    });
+    final choosing = audio.setInput(device);
+    await tester.pump();
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await choosing;
+    expect(audio.input, isNull);
+    expect(recorded, [null]);
+    expect(modes, [true, false]);
+    expect(iphoneCallProcessing, isFalse);
+  }, variant: ios);
+
+  testWidgets('a disconnected Bluetooth mic cannot force a different headset into call mode', (tester) async {
+    final audio = await start();
+    final selected = (await audio.load()).inputs.last;
+    await audio.setInput(selected);
+    audio.left();
+    pending = Future.value({
+      'headset': true,
+      'inputs': [phone, other],
+      'outputs': [other],
+    });
+    await audio.joined();
+    expect(iphoneCallProcessing, isFalse);
+    expect(audio.input, selected);
+    pending = null;
+    audio.left();
+    await audio.joined();
+    expect(iphoneCallProcessing, isTrue);
+    expect(recorded, isNot(contains('mic2')));
+    expect(modes, [true, false, true]);
+  }, variant: ios);
+
   for (final leave in [false, true]) {
     testWidgets('a late Bluetooth route cannot override ${leave ? 'hangup' : 'a new input'}', (tester) async {
       final audio = await start();
@@ -232,6 +292,56 @@ void _routeChecks() {
     await choosing;
     expect(commands, done);
   }, variant: ios);
+
+  testWidgets('Android pairs Bluetooth ports by route and exposes USB microphones', (tester) async {
+    final audio = PhoneAudio.forTesting();
+    final game = gameAudioAtStart;
+    gameAudioAtStart = false;
+    addTearDown(() {
+      audio.left();
+      gameAudioAtStart = game;
+    });
+    const devices = {
+      'inputs': [
+        {'id': '31', 'name': 'Headset', 'kind': 'bluetooth', 'address': '42'},
+        {'id': '32', 'name': 'USB mic', 'kind': 'usb'},
+        {'id': 'microphone-', 'kind': 'builtin'},
+      ],
+      'outputs': [
+        {'name': 'Headset', 'kind': 'bluetooth', 'address': '41'},
+        {'name': 'Headset', 'kind': 'bluetooth', 'address': '42'},
+      ],
+    };
+    final microphones = <String>[];
+    final outputs = <String>[];
+    messenger.setMockMethodCallHandler(_android, (call) async {
+      if (call.method == 'setOutput') {
+        outputs.add(call.arguments['address'] as String);
+        return true;
+      }
+      return devices;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (call) async {
+      if (call.method == 'selectAudioInput') microphones.add(call.arguments['deviceId'] as String);
+      return null;
+    });
+    final starting = audio.joined();
+    await tester.pump(const Duration(milliseconds: 800));
+    await starting;
+    final choices = await audio.load();
+    expect(choices.inputs[1].kind, PhoneAudioKind.usb);
+    final picking = audio.setInput(choices.inputs.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await picking;
+    expect(audio.output?.id, 'bluetooth:42');
+    expect(outputs, ['42']);
+    expect(microphones.last, '31');
+    await audio.setInput(null);
+    expect(microphones.last, '32');
+    gameAudioAtStart = true;
+    expect((await audio.load()).inputs.map((d) => d.id), ['32', 'microphone-']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Android ignores a pending automatic mic choice after a newer selection or leave', (tester) async {
     final audio = PhoneAudio.forTesting();

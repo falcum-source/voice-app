@@ -109,6 +109,10 @@ object AudioRoutes {
         val outputs = mutableListOf<Map<String, Any?>>()
         var now: Map<String, Any?>? = null
         val btNames = mutableMapOf<String, String>()
+        // The input and output ports have different device IDs. Keep the
+        // matching call route for a Bluetooth microphone when Android
+        // supplies a shared hardware address.
+        val btRoutes = mutableMapOf<String, String>()
         val outputDevices = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: emptyArray()
         for (device in outputDevices) {
             if (kindOf(device.type) == "bluetooth") {
@@ -129,6 +133,7 @@ object AudioRoutes {
                     for (device in state.supportedBluetoothDevices) {
                         val address = device.address ?: continue
                         outputs.add(entry("bluetooth", btNames[address] ?: "Bluetooth", address))
+                        btRoutes[address] = address
                         listed = true
                     }
                 }
@@ -143,6 +148,9 @@ object AudioRoutes {
                 val kind = kindOf(device.type) ?: continue
                 val key = if (kind == "bluetooth") "bluetooth:${device.id}" else kind
                 if (!seen.add(key)) continue
+                if (kind == "bluetooth" && addressOf(device).isNotBlank()) {
+                    btRoutes[addressOf(device)] = device.id.toString()
+                }
                 outputs.add(entry(kind, nameOf(device, kind), if (kind == "bluetooth") device.id.toString() else null))
             }
             if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
@@ -182,6 +190,10 @@ object AudioRoutes {
                     Triple("microphone-$where", "builtin", if (where.isBlank()) "Phone microphone" else "Phone microphone ($where)")
                 }
                 AudioDeviceInfo.TYPE_WIRED_HEADSET -> Triple("wired-headset", "wired", "Headset microphone")
+                // flutter_webrtc uses the numeric port ID for these inputs.
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY ->
+                    Triple(device.id.toString(), "usb", device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB microphone")
+                TYPE_BLE_HEADSET -> Triple(device.id.toString(), "bluetooth", nameOf(device, "bluetooth"))
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> Triple(
                     "bluetooth", "bluetooth",
                     device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth headset"
@@ -189,7 +201,8 @@ object AudioRoutes {
                 else -> continue
             }
             if (!ids.add(id)) continue
-            inputs.add(mapOf("id" to id, "kind" to kind, "name" to name))
+            val route = if (kind == "bluetooth") btRoutes[addressOf(device)] else null
+            inputs.add(mapOf("id" to id, "kind" to kind, "name" to name, "address" to route))
         }
         return mapOf(
             "outputs" to outputs,
@@ -222,7 +235,6 @@ object AudioRoutes {
                 }
             } else {
                 devices.firstOrNull { kindOf(it.type) == kind && (address == null || it.id.toString() == address) }
-                    ?: devices.firstOrNull { kindOf(it.type) == kind }
             }
         ) ?: return false
         return audio.setCommunicationDevice(device)
@@ -242,11 +254,9 @@ object AudioRoutes {
         ) ?: return false
         if (mask and wanted == 0) return false
         if (wanted == CallAudioState.ROUTE_BLUETOOTH && address != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val device = state.supportedBluetoothDevices.firstOrNull { it.address == address }
-            if (device != null) {
-                call.requestBluetoothAudio(device)
-                return true
-            }
+            val device = state.supportedBluetoothDevices.firstOrNull { it.address == address } ?: return false
+            call.requestBluetoothAudio(device)
+            return true
         }
         call.setAudioRoute(wanted)
         return true
