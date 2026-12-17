@@ -302,18 +302,25 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   // Critical Ops lists kills at the top right ("[clan] Name  weapon  [clan] Name"), up to five lines under each
   // other, and the names would give the player (and so the rank) away. While lines are on screen that corner is
   // filled in from around it; the rest of the clip is left as it is. Found by its white text and weapon icons. All on this machine.
-  // The game lays its screen out by the width, so on a narrower picture (4:3, a tablet) the feed sits higher up than on
-  // a wide phone's: the corner starts at 16% of the height or 8.5% of the width down, whichever is higher up.
-  const FEED = { x: 'iw-min(iw,0.78*ih)', w: 'min(iw,0.78*ih)', y: 'min(0.16*ih,0.085*iw)', h: '(0.34*ih-min(0.16*ih,0.085*iw))' };
-  const feedCrop = `crop=w='trunc(${FEED.w}/2)*2':h='trunc(${FEED.h}/2)*2':x='${FEED.x}':y='${FEED.y}'`;
+  // Critical Ops scales its HUD with screen width. Convert the 16:9 reference bounds
+  // (78% of frame height wide, ending 34% down) to width units for every aspect ratio.
+  function feedBounds({ w: width, h: height }) {
+    // Keep an inset for delogo's border samples and align the crop to YUV420 pixels.
+    const even = n => Math.max(2, Math.floor(n / 2) * 2);
+    const right = even(width - 2);
+    const x = even(right - 0.78 * width * 9 / 16);
+    const bottom = even(Math.min(height - 2, 0.34 * width * 9 / 16));
+    const y = even(Math.min(bottom - 2, 0.085 * width));
+    return { x, y, w: right - x, h: bottom - y };
+  }
   const FEED_FPS = 6, FEED_W = 208, FEED_H = 48;
   /** When the kill feed shows, as [from, to] seconds (padded, close ones joined); null when the video can't be read. */
-  function feedTimes(input, timeoutMs) {
+  function feedTimes(input, timeoutMs, { x, y, w, h }) {
     return new Promise(resolve => {
       let child;
       try {
         child = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
-          `fps=${FEED_FPS},${feedCrop},scale=${FEED_W}:${FEED_H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+          `fps=${FEED_FPS},crop=${w}:${h}:${x}:${y},scale=${FEED_W}:${FEED_H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
         { stdio: ['ignore', 'pipe', 'ignore'] });
       } catch {
         return resolve(null);
@@ -360,14 +367,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   }
   // The clip, made as step 1 would make it, with the kill feed taken out in those spans: filled in from what's around
   // it (ffmpeg's delogo), softened a little so the fill doesn't show.
-  const withoutFeed = (input, output, spans, { w: W, h: H }) => {
+  const withoutFeed = (input, output, spans, { x, y, w, h }) => {
     const { long, fps, crf, maxrate, preset, audio } = STEPS[1];
     const side = `trunc(min(${long},max(iw,ih))/2)*2`;
     const when = spans.map(([a, b]) => `between(t,${a.toFixed(2)},${b.toFixed(2)})`).join('+');
-    const even = n => Math.max(2, Math.floor(n / 2) * 2);
-    const y = Math.max(2, Math.round(Math.min(0.16 * H, 0.085 * W)));
-    const w = even(Math.min(W - 4, 0.78 * H)), h = even(Math.min(H - 4, 0.34 * H - y));
-    const x = Math.max(2, W - w - 2);
     const radius = Math.max(1, Math.min(12, Math.floor(h / 8)));
     return [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-sn', '-dn', '-map_metadata', '-1',
@@ -407,13 +410,15 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
         return 'failed';
       }
       const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
-      const spans = await feedTimes(input, minutes * 60e3);
-      const size = spans?.length ? await sizeOf(input) : null;
-      if (!spans || (spans.length && (!size || size.w < 64 || size.h < 64))) return 'failed';
+      const size = await sizeOf(input);
+      if (!size || size.w < 64 || size.h < 64) return 'failed';
+      const bounds = feedBounds(size);
+      const spans = await feedTimes(input, minutes * 60e3, bounds);
+      if (!spans) return 'failed';
       if (!spans.length) return 'clean';
       const name = newName(id);
       const out = pathOf(name + '.part');
-      const made = await run(withoutFeed(input, out, spans, size), minutes * 60e3);
+      const made = await run(withoutFeed(input, out, spans, bounds), minutes * 60e3);
       if (!made.ok) {
         rmSync(out, { force: true });
         log.error(`Video ${id}'s kill feed couldn't be taken out: ${made.error.trim().split('\n').pop()}`);
