@@ -3,7 +3,7 @@
 //
 // While the device is hot (iOS says "serious" or "critical", when it starts slowing everything down), the app does
 // less until it cools down again: lighter noise removal on iOS, the smallest copy of any stream
-// you watch, who's talking checked less often, and no animations (the snow included). Nothing is saved: everything
+// you watch, who's talking checked less often, and lighter animations. Nothing is saved: everything
 // goes back by itself.
 import 'dart:async';
 
@@ -11,7 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 
 import 'audio_mode.dart' show isAndroid, isIOS;
 
@@ -25,6 +25,9 @@ class DeviceHeat {
 
   /// Hot enough that the app does less (see above).
   static bool get hot => state.value >= 2;
+
+  // Keep the Android severe-heat policy. iOS can run light effects at serious heat.
+  static bool get pauseEffects => isIOS ? state.value >= 3 : hot;
 
   /// Both Standard (0) and the iPhone default (2) run DeepFilterNet on every 10 ms block.
   /// Keep RNNoise alone while iOS reports serious or critical heat.
@@ -43,11 +46,34 @@ class DeviceHeat {
   };
 
   static int? androidReading;
+  static int _revision = 0;
+  static Timer? _recheck;
+
+  static void _checkLater() {
+    _recheck?.cancel();
+    if (isIOS && hot && SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _recheck = Timer(const Duration(seconds: 30), _refresh);
+    }
+  }
+
+  static Future<void> _refresh() async {
+    final revision = ++_revision;
+    try {
+      final level = await _channel.invokeMethod<int>('thermal');
+      if (level != null && revision == _revision) _update(level);
+    } catch (e) {
+      debugPrint('Device heat: $e');
+    } finally {
+      _checkLater();
+    }
+  }
 
   static void _update(int raw) {
+    ++_revision;
     final level = isAndroid ? androidLevel(raw) : raw;
     if (isAndroid) androidReading = level;
     state.value = level;
+    _checkLater();
   }
 
   /// Listen for thermal transitions on phones without polling.
@@ -58,15 +84,13 @@ class DeviceHeat {
       if (call.method == 'thermal' && call.arguments is int) _update(call.arguments as int);
       if (call.method == 'redraw') redraw();
     });
-    if (isIOS) AppLifecycleListener(onResume: redraw);
-    unawaited(
-      _channel
-          .invokeMethod<int>('thermal')
-          .then((s) {
-            if (s != null) _update(s);
-          })
-          .catchError((Object e) => debugPrint('Device heat: $e')),
-    );
+    if (isIOS) {
+      AppLifecycleListener(onResume: () {
+        redraw();
+        unawaited(_refresh());
+      }, onInactive: () => _recheck?.cancel());
+    }
+    unawaited(_refresh());
   }
 
   static final _redraws = <Timer>[];
@@ -99,11 +123,12 @@ class DeviceHeat {
   static Future<({double cpuSeconds, double? memoryMb, int thermal})?> usage() async {
     if (!isIOS) return null;
     try {
+      final revision = _revision;
       final got = await _channel.invokeMapMethod<String, Object?>('usage');
       final cpu = got?['cpuSeconds'];
       if (got == null || cpu is! num) return null;
       final thermal = got['thermal'];
-      if (thermal is int) state.value = thermal;
+      if (thermal is int && revision == _revision && thermal != state.value) _update(thermal);
       final memory = got['memoryMb'];
       return (
         cpuSeconds: cpu.toDouble(),

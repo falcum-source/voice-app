@@ -313,10 +313,10 @@ class SlowClock extends ChangeNotifier {
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    final run = _users > 0 && moving && !(effect && (DeviceHeat.hot || (phone && chatScrolling.value)));
-    final reduced = effect && (DeviceHeat.state.value == 1 || EffectBudget.shared.reduced.value);
+    final run = _users > 0 && moving && !(effect && (DeviceHeat.pauseEffects || (phone && chatScrolling.value)));
+    final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
     final tick = run && displaySync && !reduced;
-    final rate = reduced ? math.min(fps, 20) : fps;
+    final rate = reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : fps;
     final interval = Duration(microseconds: 1000000 ~/ rate);
     if (!tick) {
       _ticker?.dispose();
