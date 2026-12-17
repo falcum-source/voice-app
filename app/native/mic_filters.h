@@ -32,8 +32,9 @@ static inline float mic_filter_run(MicFilter *f, float x) {
   f->x2 = f->x1;
   f->x1 = x;
   f->y2 = f->y1;
-  f->y1 = y;
-  return y;
+  // Let a decaying filter reach zero before it enters the subnormal range.
+  f->y1 = fabsf(y) < 1e-18f ? 0 : y;
+  return f->y1;
 }
 
 #if defined(DESTINOVA_DFN) || defined(DESTINOVA_RUST_CHAIN)

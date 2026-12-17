@@ -13,9 +13,11 @@ extern "C" {
 typedef struct MicCleanupRs MicCleanupRs;
 MicCleanupRs *mic_cleanup_new(int ios);
 void mic_cleanup_free(MicCleanupRs *cleanup);
-// reset clears the gate and delay on a route change. changed restarts
-// RNNoise when switching engines without interrupting the gate.
+// A route reset clears the gate and delay. Pass changed only when switching
+// engines. Strength changes alone keep the active RNNoise state.
 int mic_cleanup_in_word(const MicCleanupRs *cleanup);
+// True while the selected model has yielded to RNNoise to meet capture deadlines.
+int mic_cleanup_limited(const MicCleanupRs *cleanup);
 // Returns speech probability for the automatic level control. A blocked
 // chime still advances the filters, without sending any of it to the room.
 float mic_cleanup_process(MicCleanupRs *cleanup, float *samples, int n, int strength,

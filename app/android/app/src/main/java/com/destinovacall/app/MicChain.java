@@ -67,8 +67,9 @@ public final class MicChain {
 
     float run(float x) {
       final float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-      x2 = x1; x1 = x; y2 = y1; y1 = y;
-      return y;
+      x2 = x1; x1 = x; y2 = y1;
+      y1 = Math.abs(y) < 1e-18f ? 0 : y;
+      return y1;
     }
   }
 

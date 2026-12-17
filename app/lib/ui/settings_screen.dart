@@ -743,6 +743,8 @@ class VoiceSettings extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(switch (processing.noiseStrength) {
+                      0 when isIOS => 'Apple can still reduce noise in call mode and when using a Bluetooth microphone.',
+                      0 when appMicrophone => 'After a brief startup check, noise removal is up to your device.',
                       0 => 'Friends hear what the microphone picks up.',
                       1 => 'Reduces steady noise such as fans and hiss.',
                       3 when isPhone => 'Filters taps and button clicks. Try Normal if soft words get cut off.',
@@ -791,7 +793,9 @@ class VoiceSettings extends StatelessWidget {
               leading: const Icon(Icons.surround_sound_outlined),
               title: const Text('Echo cancellation'),
               subtitle: Text(
-                'Automatic: off with headphones or a headset, on with speakers. '
+                iphoneCallProcessing
+                    ? 'Apple handles echo cancellation in call mode and when using a Bluetooth microphone.'
+                    : 'Echo cancellation follows your audio device. '
                 '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
               ),
             ),
@@ -3669,6 +3673,7 @@ class _NoiseRemovalChoice extends StatelessWidget {
       Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 4),
       Text(switch (processing.noiseEngine) {
+        1 when isIOS => 'Uses the least processing power. A good choice if your device runs hot.',
         1 => 'Uses the least processing power and adds the least delay.',
         2 => isIOS
             ? 'Balances clarity and noise reduction, including calls on speaker.'
@@ -3683,6 +3688,10 @@ class _NoiseRemovalChoice extends StatelessWidget {
         value: processing.noiseEngine,
         onChanged: (v) => state.setMicProcessing(processing.copyWith(noiseEngine: v)),
       ),
+      if (processing.noiseEngine != 1) ...[
+        const SizedBox(height: 8),
+        const Text('If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
+      ],
     ],
   );
 }

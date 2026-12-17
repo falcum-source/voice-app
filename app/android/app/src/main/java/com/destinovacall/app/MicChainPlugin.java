@@ -70,7 +70,9 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
               shared.chimeUntil = Boolean.TRUE.equals(call.arguments()) ? now + 2_000_000_000L : 0;
               shared.settleLocked();
             }
-            result.success(shared.attach());
+            // The Java fallback can fade startup but has no speech detector.
+            // Keep WebRTC suppression enabled if the native library is missing.
+            result.success(shared.attach() && MicCleanupNative.available());
             break;
           case "chimeDone":
             synchronized (shared.lock) {

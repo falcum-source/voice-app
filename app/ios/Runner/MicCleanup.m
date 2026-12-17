@@ -1107,7 +1107,7 @@ static void askForDfn(int engine) {
   const int engine = atomic_load(&gEngine);
   const BOOL restart = atomic_exchange(&_reset, NO) || call != _wasCall || rate != _rate;
   const BOOL reset = restart || !_usedStrength;
-  const BOOL changed = strength != _usedStrength || engine != _usedEngine;
+  const BOOL changed = engine != _usedEngine;
   _rate = rate;
   _wasCall = call;
   _usedStrength = strength;

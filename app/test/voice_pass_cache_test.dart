@@ -17,6 +17,37 @@ class _Api extends Api {
 }
 
 void main() {
+  test('two warm-ups and a join share one request and consume its result once', () async {
+    final api = _Api();
+    final cache = VoicePassCache();
+    final first = cache.warm(api, ['room', 'room']);
+    final second = cache.warm(api, ['room']);
+    final joining = cache.take(api, 'room');
+    api.requests.single.complete(VoicePass('url', 'once', 'room'));
+    expect((await joining).token, 'once');
+    expect(await first, isNull);
+    expect(await second, isNull);
+    final next = cache.take(api, 'room');
+    expect(api.requests, hasLength(2));
+    api.requests.last.complete(VoicePass('url', 'again', 'room'));
+    expect((await next).token, 'again');
+    expect(await cache.warm(api, []), isNull);
+  });
+
+  test('a failed warm-up retries once on join and reports a live error', () async {
+    final api = _Api();
+    final cache = VoicePassCache();
+    final warming = cache.warm(api, ['room']);
+    final joining = cache.take(api, 'room');
+    api.requests.single.completeError(StateError('offline'));
+    expect(await warming, isNull);
+    expect(api.requests, hasLength(2));
+    final failed = expectLater(joining, throwsStateError);
+    api.requests.last.completeError(StateError('denied'));
+    await failed;
+    expect(api.requests, hasLength(2));
+  });
+
   test('a direct join checks expiry even without another warm-up', () async {
     final api = _Api();
     var now = DateTime.utc(2026);

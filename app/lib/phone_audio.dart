@@ -76,6 +76,10 @@ class PhoneAudio extends ChangeNotifier {
 
   static final instance = PhoneAudio._();
 
+  /// Isolate remembered device choices without installing platform handlers.
+  @visibleForTesting
+  PhoneAudio.forTesting();
+
   static const _android = MethodChannel('destinova/audioRoutes');
   static const _iphone = MethodChannel('destinova/mic');
 
@@ -322,8 +326,9 @@ class PhoneAudio extends ChangeNotifier {
           // The headset's microphone appears once it's on its call profile: wait for iOS to list it.
           final name = chosen.name;
           PhoneAudioDevice? found;
-          for (var i = 0; i < 10 && found == null; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 300));
+          // HFP may already be available. Retry only while the profile is switching.
+          for (var i = 0; i <= 10 && found == null; i++) {
+            if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 300));
             if (!current()) return;
             final listed = (await load()).inputs
                 .where((d) => d.kind == PhoneAudioKind.bluetooth && !d.id.startsWith(_bluetoothMicId))

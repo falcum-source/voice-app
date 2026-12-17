@@ -168,8 +168,8 @@ impl Biquad {
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
-        self.y1 = y;
-        y
+        self.y1 = if y.abs() < 1e-18 { 0.0 } else { y };
+        self.y1
     }
 }
 

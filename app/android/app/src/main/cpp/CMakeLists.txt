@@ -34,3 +34,10 @@ target_link_libraries(destinova_mic PRIVATE log dl m)
 set_target_properties(destinova_mic PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
 target_compile_options(destinova_mic PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(destinova_mic PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--gc-sections" "-Wl,-z,max-page-size=16384")
+# The arm64 model runtime has thousands of relocations. Android's packed
+# format (API 23+) saves about 570 KiB in the two-ABI download without
+# compressing the library itself. It can still be mapped directly from the APK.
+# The legacy NDK toolchain sets CMAKE_SYSTEM_VERSION to 1.
+if(ANDROID AND (ANDROID_PLATFORM_LEVEL GREATER_EQUAL 23 OR CMAKE_SYSTEM_VERSION GREATER_EQUAL 23))
+  target_link_options(destinova_mic PRIVATE "-Wl,--pack-dyn-relocs=android")
+endif()

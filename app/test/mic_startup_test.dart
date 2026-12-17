@@ -2,8 +2,49 @@ import 'dart:async';
 
 import 'package:destinova/mic_chain.dart';
 import 'package:destinova/sounds.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:livekit_client/livekit_client.dart';
+
+class _Capture extends Fake implements LocalAudioTrack {
+  @override
+  bool muted = false;
+  @override
+  bool isActive = true;
+  @override
+  AudioCaptureOptions currentOptions = const AudioCaptureOptions();
+
+  bool acceptsLive = true;
+  int updates = 0;
+  int opens = 0;
+  bool silenced = false;
+
+  @override
+  // ignore: experimental_member_use
+  Future<void> setAudioProcessingOptions(AudioProcessingOptions options) async {
+    updates++;
+    if (!acceptsLive) throw UnsupportedError('driver needs a restart');
+    currentOptions = currentOptions.copyWith(processing: options);
+  }
+
+  @override
+  Future<void> restartTrack([Object? options]) async {
+    opens++;
+    currentOptions = options as AudioCaptureOptions;
+    isActive = true;
+    silenced = false;
+  }
+
+  @override
+  Future<void> disable() async => silenced = true;
+
+  @override
+  Future<bool> stop() async {
+    isActive = false;
+    return true;
+  }
+}
 
 void main() {
   const channel = MethodChannel('destinova/mic');
@@ -49,9 +90,11 @@ void main() {
   testWidgets('a short chime can finish before the play request returns', (tester) async {
     final events = StreamController<void>.broadcast(sync: true);
     bool? finished;
-    unawaited(Sounds.playOpening(events.stream, () async {
-      events.add(null);
-    }).then((result) => finished = result));
+    unawaited(
+      Sounds.playOpening(events.stream, () async {
+        events.add(null);
+      }).then((result) => finished = result),
+    );
     await tester.pump();
     expect(finished, isNull);
     await tester.pump(const Duration(milliseconds: 149));
@@ -116,10 +159,137 @@ void main() {
     expect(calls.every((c) => c.method == 'settle'), isTrue);
   }, variant: platforms);
 
+  testWidgets('a processor first available during capture can guard the very first call', (tester) async {
+    var started = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return started;
+    });
+    final guarded = await startup.startCapture(() async {
+      expect(calls.single.method, 'settle');
+      expect(startup.attached, isFalse);
+      started = true;
+    }, current: () => true);
+    expect(guarded, isTrue);
+    expect(startup.attached, isTrue);
+    expect(calls.map((call) => call.method), ['settle', 'settle']);
+  }, variant: platforms);
+
+  testWidgets('leaving during capture cannot rearm the next room’s microphone', (tester) async {
+    var current = true;
+    final guarded = await startup.startCapture(() async {
+      current = false;
+    }, current: () => current);
+    expect(guarded, isFalse);
+    expect(calls.single.method, 'settle');
+  }, variant: platforms);
+
+  testWidgets('cancelling while the processor starts skips capture', (tester) async {
+    var current = true;
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      current = false;
+      return true;
+    });
+    final guarded = await startup.startCapture(() async => fail('left the call'), current: () => current);
+    expect(guarded, isFalse);
+  }, variant: platforms);
+
   testWidgets('missing native processor keeps the track-level protection', (tester) async {
+    expect(await startup.settle(), isTrue);
     messenger.setMockMethodCallHandler(channel, (_) async => false);
     expect(await startup.settle(), isFalse);
+    expect(startup.attached, isFalse);
     messenger.setMockMethodCallHandler(channel, (_) async => throw MissingPluginException());
     expect(await startup.settle(), isFalse);
   }, variant: platforms);
+
+  testWidgets('a late processor protects unmute without a second restart or a timed wait', (tester) async {
+    final current = ValueNotifier(true);
+    addTearDown(current.dispose);
+    final track = _Capture()
+      ..muted = true
+      ..isActive = false;
+    final ready = await startup.prepareUnmute(
+      track,
+      options: () => AudioCaptureOptions(noiseSuppression: !startup.attached),
+      current: () => current.value,
+      changes: current,
+    );
+    expect(ready, isTrue);
+    expect(track.opens, 1);
+    expect(track.updates, 1);
+    expect(track.currentOptions.noiseSuppression, isFalse);
+    expect(track.isActive && track.muted && track.silenced, isTrue);
+  }, variant: platforms);
+
+  testWidgets('unmute without a processor waits in silence and can be cancelled', (tester) async {
+    messenger.setMockMethodCallHandler(channel, (_) async => false);
+    for (final cancel in [true, false]) {
+      final current = ValueNotifier(true);
+      addTearDown(current.dispose);
+      final track = _Capture()
+        ..muted = true
+        ..isActive = false;
+      bool? ready;
+      final preparing = startup
+          .prepareUnmute(
+            track,
+            options: () => const AudioCaptureOptions(),
+            current: () => current.value,
+            changes: current,
+          )
+          .then((value) => ready = value);
+      await tester.pump();
+      expect(track.muted && track.silenced, isTrue);
+      if (cancel) {
+        current.value = false;
+        await tester.pump();
+      } else {
+        await tester.pump(const Duration(milliseconds: 1999));
+        expect(ready, isNull);
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+      await preparing;
+      expect(ready, !cancel);
+      expect(track.isActive, !cancel);
+      expect(track.muted && track.silenced, isTrue);
+      expect(track.opens, 1);
+      expect(track.updates, 0);
+    }
+  }, variant: platforms);
+
+  test('a late processor can retire fallback suppression without restarting or duplicating updates', () async {
+    final track = _Capture();
+    const options = AudioCaptureOptions(noiseSuppression: false);
+    expect(await MicStartup.updateLive(track, options), isTrue);
+    expect(await MicStartup.updateLive(track, options), isTrue);
+    expect(track.currentOptions.noiseSuppression, isFalse);
+    expect(track.updates, 1);
+    expect(track.opens, 0);
+  });
+
+  test('settings and device changes keep a stopped or push-to-talk microphone muted', () async {
+    const options = AudioCaptureOptions(deviceId: 'headset', highPassFilter: false, echoCancellation: false);
+    for (final pushToTalk in [false, true]) {
+      final track = _Capture()
+        ..muted = true
+        ..isActive = pushToTalk
+        ..acceptsLive = false;
+      expect(await MicStartup.updateLive(track, options), isFalse);
+      expect(await MicStartup.restart(track, options), isTrue);
+      expect(track.currentOptions, same(options));
+      expect(track.opens, 0);
+      expect(track.updates, pushToTalk ? 1 : 0);
+      expect(track.muted, isTrue);
+    }
+  });
+
+  test('mute during a live switch silences the replacement mic', () async {
+    final track = _Capture();
+    final changing = MicStartup.restart(track, const AudioCaptureOptions(deviceId: 'headset'));
+    track.muted = true;
+    expect(await changing, isFalse);
+    expect(track.opens, 1);
+    expect(track.silenced, isTrue);
+  });
 }

@@ -58,16 +58,23 @@ family chat:
   read and listen, but can't write, react or talk in that server until it ends, even if they leave and come back.
   Profile cards also have Mute… / Unmute, and server settings lists who's muted (Muted) and banned (Bans) with buttons
   to let them back.
-- **Microphone clean-up in the browser:** RNNoise (a small neural network, in `app/web/noise/`) takes out hiss, fans and
-  typing, then a noise gate sends real silence between words (it ignores short clicks, looks a few milliseconds ahead
-  so words aren't cut, and stays shut for the first seconds while RNNoise learns the noise). It replaces the browser's
-  own noise suppression, which leaves hiss and makes voices sound flat. Settings → Voice & audio has its strength (off,
-  light, normal: RNNoise twice, strong: also a stricter gate) and the input volume; both change live. Automatic mic
-  volume is off by default: it turns microphones (even the system's own level) up, which makes them hiss.
-- **Microphone clean-up on iPhone:** the same RNNoise, built from its C source (`app/native/rnnoise/`, through
-  `app/native/mic_denoise.h`), after a low cut and before a noise gate that only opens for voice
-  (`app/ios/Runner/MicCleanup.m`), with the same strengths. It runs in game audio mode too, where Apple's own processing
-  is off. `app/native/test/run_denoise.c` checks it takes out room noise and keeps a voice.
+- **Microphones on Windows, iOS and Android** start with Normal noise suppression and automatic volume.
+  The app raises quiet speech after noise removal and backs off in pauses. iPhones allow up to 15 dB of
+  automatic boost, other devices up to 12 dB. The app leaves the system microphone level alone.
+  In iOS call mode and when using a Bluetooth headset mic, Apple handles echo and noise together
+  to maintain call playback volume. Turning off app noise suppression keeps that device processing on.
+  Adjust these controls under **Settings → Voice & audio → Microphone**. **Restore recommended settings**
+  keeps the selected devices and the values saved under Custom.
+- **Starting a call** lets speech through while the filters learn the room. On speakers, Auto plays a short
+  opening sound and waits for its echo to fade. Headphones skip the speaker echo wait. Choose Full or Off under
+  **Mic opening sounds**. If playback or the startup filter is unconfirmed, a two-second safety guard remains.
+- **Noise removal** defaults to Standard on Windows and iOS, Lighter on 64-bit ARM Android and Speed on
+  other Android devices. Windows and Android use Speed (RNNoise) while downloading a DeepFilterNet model
+  for the first time. iOS bundles both models. If processing regularly falls behind, the app can use Speed
+  until the microphone reopens. Turning off noise suppression also pauses automatic volume.
+- **Browser calls** use RNNoise and a speech gate in `app/web/noise/`. The gate can open on speech after the
+  join sound. The browser keeps the two-second guard when suppression is off or the filter is unavailable.
+  Automatic volume is optional and off by default on the web.
 - **Status:** a dot on people's pictures (members, DMs, friends, profile cards): green online, red do not disturb,
   grey offline. Press your name at the bottom left to choose; "Offline" makes you look offline while you keep using
   the app. Anyone whose app hasn't been in touch for a minute shows as offline.
@@ -202,6 +209,11 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
   For an iPhone check, share with sound and mute the streamer. A viewer should hear game audio
   without hearing their own voice returned. Repeat after changing outputs and restarting the share.
 - Run `node app/native/test/worklet.cjs` to compare browser processors with their fallbacks.
+- Run `node --test tests/web-mic.test.mjs` for the microphone worklets. From `app/`, use
+  `flutter test test/mic_startup_test.dart test/mic_publication_test.dart test/mic_defaults_test.dart test/phone_audio_test.dart`
+  for capture, mute, route changes and first-run settings.
+- For real speech, follow `app/native/test/run_cleanup.cpp` to test a 48 kHz mono voice recording
+  with the selected model at both 48 kHz and 16 kHz. Keep private recordings outside the repo.
 
 - `cd server && npm test`: the API (sign-up, servers, invites, bans, blocks, reports, account deletion, voice passes,
   text channels and messages, DMs, group chats and profiles).
