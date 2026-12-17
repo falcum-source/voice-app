@@ -22,19 +22,37 @@ pub(crate) fn tap(
     full: f64,
     voice: bool,
     touch: bool,
-    recent: impl Fn(usize) -> f64,
+    // (full-band energy, high-frequency energy) this many ms ago.
+    recent: impl Fn(usize) -> (f64, f64),
 ) -> Option<Tap> {
     if !touch && peak < SPEECH {
         return None;
     }
     // Eight milliseconds before, the first three of the burst and
     // the most recent five. No extra lookahead or audio storage.
-    let before = (13..=20).map(&recent).fold(0.0, f64::max);
-    let burst = (10..=12).map(&recent).fold(0.0, f64::max);
-    let nearby = (1..=4).map(&recent).fold(full, f64::max);
+    let energy = |k| recent(k).0;
+    let before = (13..=20).map(energy).fold(0.0, f64::max);
+    let burst = (10..=12).map(energy).fold(0.0, f64::max);
+    let nearby = (1..=4).map(energy).fold(full, f64::max);
     if !touch && nearby > 4.0 * before && burst < 100.0 * nearby {
-        // A consonant followed by a vowel can beat speech detection.
-        return None;
+        // Protect a consonant followed by a vowel. A button just before
+        // speech needs a low knock and a sharp crack that fades by 26 dB
+        // within 5 ms. Only trim the impact, with no additional lookahead.
+        let early = energy(9).max(energy(10));
+        let decay = (5..=8).map(energy).fold(0.0, f64::max);
+        let high_tail = (5..=7).map(|k| recent(k).1).fold(0.0, f64::max);
+        let impact = peak >= SPEECH * 4.0
+            && burst >= 2.0 * peak
+            && peak > high_tail * 400.0
+            && burst > 1000.0 * before
+            && burst >= 4.0 * nearby
+            && burst > 6.3 * early
+            && burst > 25.0 * decay;
+        return impact.then_some(Tap {
+            gain: 0.2,
+            span: 3,
+            tail: false,
+        });
     }
     if !voice && nearby <= SPEECH {
         return Some(Tap {
@@ -70,10 +88,27 @@ mod tests {
 
     fn detected(peak: f64, burst: f64, after: f64, voice: bool, touch: bool) -> Option<Tap> {
         tap(peak, FLOOR, FLOOR, after, voice, touch, |k| match k {
-            1..=4 => after,
-            10..=12 => burst,
-            _ => FLOOR,
+            1..=4 => (after, FLOOR),
+            10..=12 => (burst, peak),
+            _ => (FLOOR, FLOOR),
         })
+    }
+
+    #[test]
+    fn a_click_before_a_word_needs_a_knock_and_a_short_high_crack() {
+        let onset = |high, tail| {
+            tap(high, FLOOR, FLOOR, 1.6e6, false, false, |k| match k {
+                1..=4 => (1.6e6, FLOOR),
+                5..=7 => (1e5, tail),
+                9..=10 => (1e6, FLOOR),
+                11..=12 => (16e6, high),
+                _ => (FLOOR, FLOOR),
+            })
+        };
+        let button = onset(2e6, FLOOR).unwrap();
+        assert_eq!((button.gain, button.span, button.tail), (0.2, 3, false));
+        assert!(onset(14e6, FLOOR).is_none());
+        assert!(onset(2e6, 5e4).is_none());
     }
 
     #[test]
@@ -170,7 +205,10 @@ impl MicDeclick {
                     full,
                     voice,
                     touch,
-                    |k| self.full[self.ms.wrapping_sub(k as u32) as usize & (PAST - 1)],
+                    |k| {
+                        let i = self.ms.wrapping_sub(k as u32) as usize & (PAST - 1);
+                        (self.full[i], self.past[i])
+                    },
                 ) {
                     self.mark(start + 1, start - tap.span as i32, tap.gain);
                     if tap.tail && full > self.full_before * 2.0 {

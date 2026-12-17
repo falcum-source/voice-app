@@ -130,7 +130,20 @@ static inline void mic_declick_level(MicDeclick *d, double e, double full, int v
       // A physical touch supplies independent evidence of a tap.
       const int word = nearby > 4 * before && burst < 100 * nearby;
       const int span = d->watching;
-      if (touch || (d->peak >= speech && !word)) {
+      if (!touch && word) {
+        // A button can click just before a word. Only trim its first
+        // 3 ms if it has both a low knock and a fast-fading high crack.
+        // Leave fricatives and the following vowel at full level.
+        const double early = fmax(d->full[(start + 2) & mask], d->full[(start + 3) & mask]);
+        double decay = 0, highTail = 0;
+        for (int k = 4; k <= 7; k++) decay = fmax(decay, d->full[(start + k) & mask]);
+        for (int k = 5; k <= 7; k++) highTail = fmax(highTail, d->past[(start + k) & mask]);
+        if (d->peak >= speech * 4 && burst >= 2 * d->peak && d->peak > highTail * 400 &&
+            burst > 1000 * before && burst >= 4 * nearby && burst > 6.3 * early && burst > 25 * decay) {
+          mic_declick_mark(d, span + 1, span - 3, 0.2f);
+          d->clicks++;
+        }
+      } else if (touch || d->peak >= speech) {
         if (!voice && nearby <= speech) {
           mic_declick_mark(d, span + 1, 0, 0.03f);
           if (full > d->fullBefore * 2) {

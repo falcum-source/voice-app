@@ -113,7 +113,10 @@ impl Declick {
                     e.full,
                     voice,
                     touch,
-                    |k| self.past[self.ms.wrapping_sub(k) % HISTORY].full,
+                    |k| {
+                        let e = self.past[self.ms.wrapping_sub(k) % HISTORY];
+                        (e.full, e.high)
+                    },
                 ) {
                     let end = self.watching - tap.span;
                     for k in end * self.step + 1..=(self.watching + 1) * self.step {
