@@ -25,3 +25,16 @@ done
 if [ "$patched" = 0 ]; then
   echo "::warning::flutter_webrtc's detachFromEngineForRegistrar has changed: not patched (check it's fixed upstream)."
 fi
+
+# Check packet boundaries against Apple's CFNetwork on the iOS build host.
+if [ "$(uname -s)" = Darwin ]; then
+  temp=$(mktemp -d)
+  trap 'rm -f "$temp/frame-test"; rmdir "$temp"' EXIT
+  xcrun --sdk macosx clang ios/BroadcastSupport/frame_reader_test.c \
+    -framework CoreFoundation -framework CFNetwork -o "$temp/frame-test"
+  "$temp/frame-test"
+fi
+
+# Apply the broadcast reader fix for both CocoaPods and Swift Package Manager.
+test -n "$root"
+python3 ios/BroadcastSupport/patch_frame_reader.py "$root"

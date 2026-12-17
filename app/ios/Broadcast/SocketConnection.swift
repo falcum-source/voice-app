@@ -40,8 +40,8 @@ class SocketConnection: NSObject {
             return false
         }
 
-        // Register for openCompleted before opening. The uploader drops every frame
-        // until that callback. Keep stream events, writes and teardown on this run loop.
+        // Register before opening so the first queued frame can drain immediately.
+        // Keep stream events, writes and teardown on this run loop.
         DispatchQueue.main.async {
             self.setupStreams(fd)
             self.inputStream?.schedule(in: .main, forMode: .common)
@@ -57,6 +57,7 @@ class SocketConnection: NSObject {
     }
 
     private func closeStreams() {
+        outputReady = false
         inputStream?.remove(from: .main, forMode: .common)
         outputStream?.remove(from: .main, forMode: .common)
         inputStream?.delegate = nil
@@ -70,8 +71,15 @@ class SocketConnection: NSObject {
     }
 
     func writeToStream(buffer: UnsafePointer<UInt8>, maxLength length: Int) -> Int {
-        guard let outputStream, outputStream.hasSpaceAvailable else { return 0 }
-        return outputStream.write(buffer, maxLength: length)
+        guard outputReady, let outputStream, outputStream.hasSpaceAvailable else { return 0 }
+        let written = outputStream.write(buffer, maxLength: length)
+        if written < 0 {
+            // Never append a new JPEG to a partially written response.
+            let error = outputStream.streamError
+            closeStreams()
+            notifyDidClose(error: error)
+        }
+        return written
     }
 }
 
