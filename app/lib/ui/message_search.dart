@@ -9,7 +9,7 @@
 // searched here instead, among the ones this chat has loaded (and so opened) on this device, with a note saying so.
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -1264,7 +1264,7 @@ class _SearchState extends State<_Search> {
       child: ClipRRect(
         borderRadius: radius,
         child: BackdropFilter(
-          filter: _blur,
+          filter: popupBlur(context, mobileSigma: 40),
           child: Material(
             color: blur ? tint : tint.withAlpha(255),
             shape: RoundedRectangleBorder(
@@ -1384,8 +1384,6 @@ class _SearchState extends State<_Search> {
       ],
     );
   }
-
-  static final _blur = ImageFilter.blur(sigmaX: 40, sigmaY: 40);
 
   /// The phone keyboard's height when last seen (a typical iPhone's until then).
   static double _keyboardHeight = 336;
