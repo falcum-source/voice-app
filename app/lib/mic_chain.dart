@@ -271,10 +271,10 @@ Future<String?> iphoneScreenEchoStatus() async {
   }
 }
 
-/// On phones, silence the voice before the broadcast writer and the screen
-/// mixer. The track can stay open to carry screen sound or for push-to-talk.
+/// Silence the native microphone immediately, even during a device change.
+/// On phones this happens before the broadcast writer and screen mixer.
 Future<void> setVoiceGoesOut(bool on) async {
-  if (!isPhone) return;
+  if (!appMicrophone) return;
   try {
     await _mic.invokeMethod<void>('voice', on);
   } catch (error) {

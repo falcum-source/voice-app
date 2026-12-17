@@ -112,7 +112,7 @@ void main() {
     expect(mic.copyWith(autoGain: false).chain['level'], isFalse);
   }, variant: platforms);
 
-  testWidgets('phone mute closes the broadcast tap before queued track changes and leaves it closed', (tester) async {
+  testWidgets('native mute silences the mic before queued track changes and keeps it silent', (tester) async {
     final voice = VoiceController();
     await tester.pump();
     final output = calls.where((c) => c.method == 'voice').map((c) => c.arguments);
@@ -145,7 +145,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(output, isNotEmpty);
     expect(output, everyElement(isFalse));
-  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  }, variant: platforms);
 
   testWidgets('iOS pairs voiceChat with Apple processing on open and after a route change', (tester) async {
     final oldGame = iphoneGameAudio.value;
@@ -191,6 +191,27 @@ void main() {
     expect(hard.autoGainValues.$1, greaterThan(mic.autoGainValues.$1));
     expect(hard.autoGainValues.$2, greaterThan(mic.autoGainValues.$2));
     expect(hard.copyWith(autoGainProfile: EffectProfile.custom).chain['gate'], -68);
+  }, variant: platforms);
+
+  testWidgets('the previous automatic volume default follows the device, except for Custom', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'micLevelTarget': -20.0,
+      'micLevelMax': 12.0,
+      'micGate': -55.0,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    MicProcessing read() => AppState.savedMicProcessing(prefs, echoCancellation: true);
+    expect(read().autoGainProfile, EffectProfile.middle);
+    expect(read().chain['levelMax'], isIOS ? 15.0 : 12.0);
+    expect(read().levelMax, 12.0); // Keep the stored slider for Custom.
+
+    await prefs.setString('micLevelProfile', 'custom');
+    expect(read().autoGainProfile, EffectProfile.custom);
+    expect(read().chain['levelMax'], 12.0);
+    await prefs.remove('micLevelProfile');
+    await prefs.setDouble('micGate', -53);
+    expect(read().autoGainProfile, EffectProfile.custom);
+    expect(read().chain['gate'], -53);
   }, variant: platforms);
 
   testWidgets('saved choices override recommendations and legacy switches still work', (tester) async {

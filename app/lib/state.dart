@@ -239,10 +239,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  static EffectProfile _effectProfile(SharedPreferences prefs, String key, Object own, Object? middle) {
+  static EffectProfile _effectProfile(SharedPreferences prefs, String key, Object own, Object? middle,
+      {Object? legacyMiddle}) {
     final saved = prefs.getString(key);
     if (saved != null) return EffectProfile.parse(saved);
-    return own == middle ? EffectProfile.middle : EffectProfile.custom;
+    return own == middle || own == legacyMiddle ? EffectProfile.middle : EffectProfile.custom;
   }
 
   static MicProcessing savedMicProcessing(SharedPreferences prefs, {required bool echoCancellation}) {
@@ -270,8 +271,15 @@ class AppState extends ChangeNotifier {
     );
     // Before there were strengths, everyone had their own settings: the standard ones are Middle, changed ones Custom.
     return own.copyWith(
-      autoGainProfile: _effectProfile(prefs, 'micLevelProfile', (own.levelTarget, own.levelMax, own.gate),
-          MicProcessing.recommendedAutoGain),
+      // Older versions saved every slider together, even when changing
+      // only the EQ. Recognize their exact default on iOS too.
+      autoGainProfile: _effectProfile(
+        prefs,
+        'micLevelProfile',
+        (own.levelTarget, own.levelMax, own.gate),
+        MicProcessing.recommendedAutoGain,
+        legacyMiddle: (-20.0, 12.0, -55.0),
+      ),
       eqProfile: _effectProfile(prefs, 'micEqProfile', (own.eqLow, own.eqMid, own.eqHigh),
           MicProcessing.eqProfiles[EffectProfile.middle]),
       compProfile: _effectProfile(prefs, 'micCompProfile', (own.compThreshold, own.compRatio),
