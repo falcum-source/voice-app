@@ -555,6 +555,38 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // What people are playing (the Windows app sees the game running and says so; see PUT /api/me/activity), by user
   // id. Kept only in memory, like `away`: it ends when the game closes, the app goes quiet, or they show as offline.
   const activities = new Map();
+  // Checkpoint shared playtime at each desktop report. Never trust a client start time
+  // for history, or count a gap after the three-minute heartbeat stops.
+  const dayMs = 864e5;
+  const gameTimeout = 5 * 60e3;
+  const historyEnabled = db.prepare('SELECT 1 FROM game_history_enabled WHERE user_id = ?');
+  const savePlay = db.prepare('INSERT INTO game_play VALUES (?, ?, ?, ?)');
+  const expirePlay = db.prepare('DELETE FROM game_play WHERE ended <= ?');
+  let nextExpiry = 0;
+  function checkpoint(id, end = now()) {
+    const game = activities.get(id);
+    if (game?.tracking && end > game.at) {
+      savePlay.run(id, game.name, game.at, Math.min(end, game.at + gameTimeout));
+      game.tracking = false;
+    }
+  }
+  const totals = db.prepare(`
+    SELECT name, sum(max(0, ended - max(started, ?))) AS hours24,
+      sum(max(0, ended - max(started, ?))) AS days7,
+      sum(ended - max(started, ?)) AS days30
+    FROM (
+      SELECT name, started, ended FROM game_play WHERE user_id = ? AND ended > ?
+      UNION ALL SELECT ?, ?, ? WHERE ? = 1
+    ) GROUP BY name ORDER BY max(ended) DESC`);
+  function gameHistory(user, viewer) {
+    const own = user.id === viewer;
+    if (!own && (user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
+    if (!historyEnabled.get(user.id)) return own ? { gameHistory: null } : {};
+    const at = now(), game = activities.get(user.id);
+    const games = totals.all(at - dayMs, at - 7 * dayMs, at - 30 * dayMs, user.id, at - 30 * dayMs,
+      game?.name ?? '', game?.at ?? at, at, game?.tracking && at - game.at < gameTimeout ? 1 : 0);
+    return { gameHistory: games };
+  }
   const activityOf = (userId, chosen) => {
     const playing = activities.get(userId);
     if (!playing || statusOf(userId, chosen) === 'offline') return null;
@@ -810,9 +842,21 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
   setInterval(() => {
+    if (now() >= nextExpiry) {
+      expirePlay.run(now() - 30 * dayMs);
+      nextExpiry = now() + 3600e3;
+    }
+    for (const [userId, game] of activities) {
+      if (now() - game.at > gameTimeout) {
+        checkpoint(userId, game.at);
+        activities.delete(userId);
+        presenceChanged(userId);
+      }
+    }
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
+        checkpoint(userId, at);
         wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId); desktopListening.delete(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
         presenceChanged(userId);
@@ -2179,6 +2223,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const status = String(req.body.status ?? '');
     if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
     const same = status === req.user.status && !away.has(req.user.id);
+    if (status === 'offline') checkpoint(req.user.id);
     q.setStatus.run(status, req.user.id);
     away.delete(req.user.id); // choosing a status means they're here
     if (!same) presenceChanged(req.user.id);
@@ -2217,6 +2262,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     presenceChanged(req.user.id);
     return { customStatus: customStatusOf(req.user.id) };
   }));
+  app.put('/api/me/game-history', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+    const { enabled } = req.body;
+    if (typeof enabled !== 'boolean') fail(400, 'Choose whether to share game history.');
+    const id = req.user.id;
+    if (enabled) db.prepare('INSERT OR IGNORE INTO game_history_enabled VALUES (?)').run(id);
+    else db.prepare('DELETE FROM game_history_enabled WHERE user_id = ?').run(id);
+    const game = activities.get(id);
+    if (game && !enabled) game.tracking = false;
+    if (enabled && game?.kind === 'playing' && !game.tracking && req.user.status !== 'offline') {
+      game.tracking = true;
+      game.at = now();
+    }
+    return { enabled };
+  }));
   // What you're doing (the Windows app finds the game running, or an app you added in Settings): { name, kind, since,
   // icon } — kind 'playing' (a game) or 'using' (an app you added); since: when it started, ms, at most a day back;
   // icon: the program's icon, a small PNG in base64 (optional). Or { name: null } when you stopped. The name is up to
@@ -2228,6 +2287,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (name && hasProfanity(name)) fail(400, 'That name can’t have swearing or slurs in it.');
     const before = activities.get(req.user.id);
     if (!name) {
+      checkpoint(req.user.id);
       activities.delete(req.user.id);
       if (before) presenceChanged(req.user.id);
       return { activity: null };
@@ -2244,7 +2304,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const same = before?.name === name && before?.kind === kind;
     const since = same ? before.since
       : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
-    activities.set(req.user.id, { name, kind, since, icon, iconId });
+    const at = now();
+    checkpoint(req.user.id, at);
+    const tracking = kind === 'playing' && req.user.status !== 'offline' && !!historyEnabled.get(req.user.id);
+    activities.set(req.user.id, { name, kind, since, icon, iconId, at, tracking });
     if (!same || before?.iconId !== iconId) presenceChanged(req.user.id);
     return { activity: activityOf(req.user.id, req.user.status) };
   }));
@@ -3302,6 +3365,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
           ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
+      ...gameHistory(other, me),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),

@@ -6,9 +6,10 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, db;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -385,4 +386,34 @@ test('a stream the app stopped saying is over after a while', async () => {
   const again = (await api('PUT', '/api/me/streaming', { at, token: ben.token, body: { room: group.rooms[0].id } })).body.streaming;
   assert.ok(again.since > first.since);
   second.closeAllConnections(); second.close();
+});
+
+test('game history is opt-in, groups games within rolling windows and clears on opt-out', async () => {
+  const player = await person('historyplayer'), viewer = await person('historyviewer');
+  const group = (await api('POST', '/api/groups', { token: viewer.token, body: { name: 'History' } })).body.group;
+  const token = player.token;
+  await api('POST', '/api/groups/join', { token, body: { code: group.inviteCode } });
+  const card = async () => (await api('GET', '/api/users/' + player.id, { token: viewer.token })).body.gameHistory;
+  const enable = enabled => api('PUT', '/api/me/game-history', { token, body: { enabled } });
+  const report = (name, kind) => api('PUT', '/api/me/activity', { token, body: { name, kind } });
+  assert.equal(await card(), undefined);
+  assert.equal((await enable(true)).status, 200);
+  await report('Studio', 'using');
+  await report('Celeste');
+  await report('Celeste');
+  await report(null);
+  const day = 864e5, at = Date.now();
+  const add = db.prepare('INSERT INTO game_play VALUES (?, ?, ?, ?)');
+  for (const days of [1, 7, 30]) add.run(player.id, 'Portal', at - days * day - 60000, at - days * day + 60000);
+  const games = await card();
+  assert.deepEqual(games.map(g => g.name), ['Celeste', 'Portal']);
+  assert.ok(games[0].hours24 > 0);
+  const portal = games[1];
+  assert.ok(Math.abs(portal.hours24 - 60000) < 5000);
+  assert.equal(portal.days7 - portal.hours24, 120000);
+  assert.equal(portal.days30 - portal.days7, 120000);
+  await api('PUT', '/api/me/status', { token, body: { status: 'offline' } });
+  assert.equal(await card(), undefined);
+  await enable(false);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM game_play WHERE user_id = ?').get(player.id).n, 0);
 });
