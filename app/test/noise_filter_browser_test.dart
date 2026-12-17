@@ -16,12 +16,14 @@ void main() {
     final old = globalContext['destinovaNoise'];
     addTearDown(() => globalContext['destinovaNoise'] = old);
     final pending = <Completer<JSObject>>[];
+    final started = List.generate(3, (_) => Completer<void>());
     final stopped = <JSObject>[];
     final settings = <int>[];
     final bridge = JSObject();
     bridge['start'] = ((JSObject track, JSObject config) {
       final result = Completer<JSObject>();
       pending.add(result);
+      started[pending.length - 1].complete();
       return result.future.toJS;
     }).toJS;
     bridge['stop'] = ((JSObject track) {
@@ -37,7 +39,11 @@ void main() {
       track: MediaStreamTrackWeb(web.EventTarget() as web.MediaStreamTrack),
     );
     final first = filter.init(options);
+    // The filter awaits teardown before entering the JS bridge. Exercise
+    // cancellation during a pending JS start, not before it has begun.
+    await started[0].future;
     final second = filter.restart(options);
+    await started[1].future;
     filter.set(strength: 3, chain: {'boost': 2});
     final current = web.EventTarget();
     pending[1].complete(current);
@@ -49,6 +55,7 @@ void main() {
     expect(stopped, [lateTrack]);
     expect(filter.processedTrack, isNotNull);
     final third = filter.restart(options);
+    await started[2].future;
     await filter.destroy();
     final last = web.EventTarget();
     pending[2].complete(last);
