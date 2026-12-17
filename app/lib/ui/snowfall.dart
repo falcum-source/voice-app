@@ -37,6 +37,7 @@ import 'package:flutter/widgets.dart';
 
 import '../visible_timer.dart';
 import 'theme.dart';
+import '../device_heat.dart';
 import 'window_active.dart' show windowActive;
 
 /// [child], with snow over it while snow is on (with a seasonal theme or on its own). Always the same widgets around [child], so
@@ -427,7 +428,7 @@ const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 
 String get _quality => Appearance.instance.snowQuality;
 
 // Phones draw the snow half as often: each frame redraws the whole screen, which is what heats a phone up.
-int get _fps => switch (_quality) {
+int get _fps => _onPhone && DeviceHeat.hot ? 10 : switch (_quality) {
   'low' => _onPhone ? 10 : 20,
   'high' => _onPhone ? 30 : 60,
   _ => _onPhone ? 15 : 30,
@@ -514,7 +515,15 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     _active = this;
     WidgetsBinding.instance.addObserver(this);
     Appearance.instance.addListener(_lookChanged);
+    DeviceHeat.state.addListener(_heatChanged);
     _start();
+  }
+
+  void _heatChanged() {
+    if (_timer != null && _fpsNow != _fps) {
+      _stop();
+      _start();
+    }
   }
 
   @override
@@ -633,6 +642,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     _stop();
     WidgetsBinding.instance.removeObserver(this);
     Appearance.instance.removeListener(_lookChanged);
+    DeviceHeat.state.removeListener(_heatChanged);
     if (_active == this) _active = null;
     super.dispose();
   }

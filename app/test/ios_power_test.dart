@@ -73,6 +73,26 @@ void main() {
     },
   );
 
+  testWidgets('iOS slows decorative clocks at serious heat and stops at critical', (tester) async {
+    final clock = SlowClock(const Duration(seconds: 4), effect: true);
+    var frames = 0;
+    void frame() => frames++;
+    clock.addListener(frame);
+    addTearDown(() {
+      clock.removeListener(frame);
+      DeviceHeat.state.value = 0;
+    });
+    DeviceHeat.state.value = 2;
+    await tester.pump(const Duration(seconds: 1));
+    expect(frames, 10);
+    DeviceHeat.state.value = 3;
+    await tester.pump(const Duration(seconds: 1));
+    expect(frames, 10);
+    DeviceHeat.state.value = 0;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(frames, greaterThan(10));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('serious heat pauses decorative clocks until the phone cools', (
     tester,
   ) async {

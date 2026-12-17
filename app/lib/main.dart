@@ -572,13 +572,13 @@ class DestinovaApp extends StatelessWidget {
   }
 
   // The text size chosen in Settings → Appearance, on top of the one set for the whole phone or PC.
-  // Also: no animations (the snow included) while a phone or tablet is hot (device_heat.dart).
+  // Preserve the system's reduced-motion preference when effects are allowed.
   static Widget _sized(BuildContext context, Widget child) => ValueListenableBuilder<int>(
     valueListenable: DeviceHeat.state,
     child: child,
     builder: (context, _, child) {
       final scale = Appearance.instance.textScale;
-      final hot = DeviceHeat.hot;
+      final hot = DeviceHeat.pauseEffects;
       // Keep the same widget tree when heat changes so the current page keeps its state.
       final media = MediaQuery.of(context);
       return MediaQuery(
