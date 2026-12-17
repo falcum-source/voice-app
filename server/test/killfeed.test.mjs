@@ -19,7 +19,12 @@ before(async () => {
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
+after(() => {
+  server.closeAllConnections();
+  server.close();
+  // On Windows the final clip may still be open in FFmpeg.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+});
 
 async function api(method, path, { token, body } = {}) {
   const response = await fetch(base + path, {
@@ -39,49 +44,56 @@ function brightness(file, at, { x, y, w, h }) {
   return Math.max(...raw);
 }
 
-test('a clip’s kill feed is taken out where it shows; others see the clip once that’s done', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  // 3 seconds of dark gameplay, 1280x720, with two white "kill feed" lines at the top right from 1s to 2s.
-  const source = join(dir, 'source.mp4');
-  const line = y => `drawbox=x=820:y=${y}:w=420:h=10:color=white:t=fill:enable='between(t,1,2)'`;
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x302820:size=1280x720:rate=30',
-    '-t', '3', '-vf', `${line(135)},${line(160)}`, '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', source]);
-  const original = readFileSync(source);
-  const feed = { x: 820, y: 135, w: 420, h: 35 };
-  assert.ok(brightness(source, 1.5, feed) > 200);
-
+test('a clip’s kill feed is taken out where it shows; others see the clip once that’s done', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
   const [admin, ben] = [await person('fadmin'), await person('fben')];
   const group = (await api('POST', '/api/groups', { token: admin.token, body: { name: 'Ranked' } })).body.group;
   await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
-  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: admin.token, body: { name: 'guess', kind: 'guess' } })).body.channel.id;
-  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: admin.token, body: { checkCops: false } });
-  const uploaded = await fetch(`${base}/api/channels/${channel}/videos?width=1280&height=720`, {
-    method: 'POST', headers: { authorization: 'Bearer ' + ben.token, 'content-type': 'video/mp4' }, body: original,
-  });
-  const video = (await uploaded.json()).video.id;
-  const posted = await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: video, rank: 2 } });
-  assert.equal(posted.status, 200);
-  assert.equal(posted.body.clip.feed, 'pending');
-  // Not shown to others (nor counted unread) until its names are gone.
-  assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips.length, 0);
 
-  let clips;
-  for (let i = 0; i < 300; i++) {
-    clips = (await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips;
-    if (clips.length) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
+  // At the same HUD width, the last lines on a wide phone fall below the old
+  // height-based crop. On a tablet the old crop extended into gameplay.
+  for (const [height, x, y, w] of [[720, 820, 135, 420], [576, 740, 204, 500], [960, 820, 135, 420]]) {
+    await t.test(`1280x${height}`, async () => {
+      const source = join(dir, 'source.mp4');
+      const line = y => `drawbox=x=${x}:y=${y}:w=${w}:h=10:color=white:t=fill:enable='between(t,1,2)'`;
+      execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x302820:size=1280x${height}:rate=30`,
+        '-t', '3', '-vf', `${line(y)},${line(y + 20)},drawbox=x=850:y=270:w=60:h=12:color=red:t=fill`, '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', source]);
+      const original = readFileSync(source);
+      const feed = { x, y, w, h: 30 };
+      assert.ok(brightness(source, 1.5, feed) > 200);
+
+      const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: admin.token, body: { name: `guess${height}`, kind: 'guess' } })).body.channel.id;
+      await api('PUT', `/api/channels/${channel}/guess-settings`, { token: admin.token, body: { checkCops: false } });
+      const uploaded = await fetch(`${base}/api/channels/${channel}/videos?width=1280&height=${height}`, {
+        method: 'POST', headers: { authorization: 'Bearer ' + ben.token, 'content-type': 'video/mp4' }, body: original,
+      });
+      const video = (await uploaded.json()).video.id;
+      const posted = await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: video, rank: 2 } });
+      assert.equal(posted.status, 200);
+      assert.equal(posted.body.clip.feed, 'pending');
+      // Not shown to others (nor counted unread) until its names are gone.
+      assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips.length, 0);
+
+      let clips;
+      for (let i = 0; i < 300; i++) {
+        clips = (await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips;
+        if (clips.length) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assert.equal(clips.length, 1);
+      assert.equal(clips[0].feed, undefined);
+      assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: ben.token })).body.clips[0].feed, undefined);
+
+      const played = await fetch(`${base}/api/pictures/${video}`, { headers: { authorization: 'Bearer ' + admin.token } });
+      assert.equal(played.status, 200);
+      const done = join(dir, 'done.mp4');
+      execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'mp4', '-i', 'pipe:0', '-c', 'copy', done],
+        { input: Buffer.from(await played.arrayBuffer()) });
+      assert.ok(brightness(done, 1.5, feed) < 140, 'the kill feed is gone');
+      // The rest of the clip is as it was.
+      assert.ok(brightness(done, 0.3, { x: 100, y: 400, w: 200, h: 100 }) < 80);
+      assert.ok(brightness(done, 1.5, { x: 860, y: 272, w: 40, h: 8 }) > 60, 'gameplay below the feed stays visible');
+    });
   }
-  assert.equal(clips.length, 1);
-  assert.equal(clips[0].feed, undefined);
-  assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: ben.token })).body.clips[0].feed, undefined);
-
-  const played = await fetch(`${base}/api/pictures/${video}`, { headers: { authorization: 'Bearer ' + admin.token } });
-  assert.equal(played.status, 200);
-  const done = join(dir, 'done.mp4');
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'mp4', '-i', 'pipe:0', '-c', 'copy', done],
-    { input: Buffer.from(await played.arrayBuffer()) });
-  assert.ok(brightness(done, 1.5, feed) < 140, 'the kill feed is gone');
-  // The rest of the clip is as it was.
-  assert.ok(brightness(done, 0.3, { x: 100, y: 400, w: 200, h: 100 }) < 80);
 });
 
 test('the same clip isn’t taken twice in a channel, also made smaller; another clip is', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
@@ -115,4 +127,11 @@ test('the same clip isn’t taken twice in a channel, also made smaller; another
   assert.match(again.body.error, /already here \(clip #1\)/);
   assert.equal((await post(ben, first)).status, 409);
   assert.equal((await post(admin, other)).status, 200);
+  // Wait for both background jobs before deleting the test media.
+  for (let i = 0; i < 300; i++) {
+    const { clips } = (await api('GET', `/api/channels/${channel}/guess`, { token: owner.token })).body;
+    if (clips.length === 2) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('Timed out waiting for both clips');
 });
