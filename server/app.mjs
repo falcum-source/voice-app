@@ -151,7 +151,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -980,7 +980,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   pieces.routes(app, { auth, route, fail, limiter });
   // iPhone push notifications (see push.mjs); `apns` sends them to Apple (off without the APNS_ settings).
-  const push = createPush({ db, now, sessionCutoff, sender: apns, fail });
+  const push = createPush({ db, now, sessionCutoff, sender: apns, fcm, fail });
   push.routes(app, { auth, route, limiter });
 
   // ---------- Which apps people use (platform roles) ----------
@@ -2021,6 +2021,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     pieces.discard(req);
   }));
 
+  // A phone can finish an offline logout without retaining a bearer token.
+  // This digest only revokes the exact session. Never reveal whether it existed.
+  app.post('/api/logout-pending', limiter(60, 600e3), (req, res) => {
+    const digest = req.body?.digest;
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return res.sendStatus(400);
+    q.deleteSession.run(digest);
+    res.sendStatus(204);
+  });
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
@@ -2029,10 +2037,17 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
-  // Saves the app's settings for your account (an object of up to 32 KB, such as the accent colour), replacing them.
+  // Legacy clients replace all settings. New clients name only the sections they changed.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
-    const settings = req.body?.settings;
+    let settings = req.body?.settings;
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(400, 'Bad request.');
+    const changed = req.body?.changed;
+    if (changed !== undefined) {
+      if (!Array.isArray(changed) || changed.some(k => typeof k !== 'string' || !Object.hasOwn(settings, k))) {
+        fail(400, 'Invalid settings sections.');
+      }
+      settings = { ...settingsOf(req.user.id), ...Object.fromEntries(changed.map(k => [k, settings[k]])) };
+    }
     const json = JSON.stringify(settings);
     if (json.length > 32768) fail(413, 'Those settings are too big.');
     const before = q.settingsOf.get(req.user.id)?.settings;
@@ -3263,7 +3278,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // go along scrambled (`e`), with the conversation's key locked for that person, and the iPhone opens them itself
   // (the app's ios/NotificationService), showing "New message" if it can't. Left out when too long for a push.
   // A picture, video or GIF without words (`media`, see sentNote in chat.mjs) says so: "📷 Sent an image".
-  function pushMessage({ group, channel, sender, words, enc, preview, media, pinged = null, tagged = new Set() }) {
+  function pushMessage({ group, channel, messageId, sender, words, enc, preview, media, pinged = null, tagged = new Set() }) {
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
@@ -3289,7 +3304,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       return;
     }
     push.tell((pinged ?? []).map(id => ({
-      userId: id, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
+      userId: id, channelId: channel.id, messageId, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
       subtitle: `${group.name} · #${channel.name}`, from,
     })));
   }
@@ -5088,6 +5103,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
     if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
     callStarted(group, req.user);
+    if (fcm) push.tell(q.members.all(group.id).filter(m => m.id !== req.user.id &&
+      !blockedEither(m.id, req.user.id) && !requestFor(group, m.id) && !restrictedDm(group, m.id))
+      .map(m => ({ userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat',
+        groupId: group.id, target: 'dm:' + group.id, call: true })));
     ringing.set(group.id, {
       from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
       timer: setTimeout(() => stopRinging(group.id), RING_MS),

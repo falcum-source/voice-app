@@ -55,7 +55,9 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                     ? 'Pop-ups from your browser while this tab is in the background. Your browser asks first. '
                           'Turn this off to get none at all here.'
                     : android
-                    ? 'Show alerts while $appName runs in the background. If Android stops the app, you’ll see new messages when you reopen it.'
+                    ? state.push.active
+                        ? 'Receive message alerts even when Android stops the app. Background alerts hide message text.'
+                        : 'Show alerts while $appName runs in the background. If Android stops the app, you’ll see new messages when you reopen it.'
                     : 'Pop-ups while $appName isn’t in front. Turn this off to get none at all on this device.',
               ),
               onChanged: (on) async {

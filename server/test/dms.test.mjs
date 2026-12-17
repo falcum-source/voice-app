@@ -249,3 +249,13 @@ test('Mark unread puts a read DM back in the list as unread', async () => {
   assert.equal((await api('POST', `/api/channels/${dm.channelId}/unread`, { token: jon.token, body: { seq: 99 } })).status, 400);
   assert.notEqual((await api('POST', `/api/channels/${dm.channelId}/unread`, { token: kit.token, body: { seq: b.seq } })).status, 200);
 });
+
+test('overlapping settings snapshots preserve independent sections and legacy replacement', async () => {
+  const { token } = await person('settingsmerge');
+  const save = (settings, changed) => api('PUT', '/api/me/settings', { token, body: { settings, changed } });
+  await save({ hiddenStreaks: ['dm'], pinnedDms: [] }, ['hiddenStreaks']);
+  const result = await save({ hiddenStreaks: [], pinnedDms: ['other'] }, ['pinnedDms']);
+  assert.deepEqual(result.body.settings, { hiddenStreaks: ['dm'], pinnedDms: ['other'] });
+  assert.equal((await save({}, ['missing'])).status, 400);
+  assert.deepEqual((await save({ pinnedDms: [] })).body.settings, { pinnedDms: [] });
+});

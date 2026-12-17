@@ -4,6 +4,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/live.dart';
 import 'package:destinova/message_outbox.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -29,7 +30,8 @@ void main() {
   });
 
   for (final outcome in ['connection restored', 'sign out', 'older server', 'refused']) {
-    testWidgets('early send retries with the original id after a lost response · $outcome', (tester) async {
+    final description = 'early send retries with the original id after a lost response · $outcome';
+    Future<void> check(Future<void> Function(Duration) advance) async {
       final requests = <String>[];
       final client = MockClient((req) async {
         if (req.method == 'GET') {
@@ -59,8 +61,8 @@ void main() {
         await chat.send('one message');
         expect(requests, hasLength(1));
         if (outcome == 'sign out') api.token = null;
-        await tester.pump(const Duration(seconds: 2));
-        await tester.pump(const Duration(seconds: 6));
+        await advance(const Duration(seconds: 2));
+        await advance(const Duration(seconds: 6));
         expect(chat.messages, hasLength(1));
         if (outcome == 'connection restored') {
           expect(requests, hasLength(3));
@@ -71,7 +73,14 @@ void main() {
           expect(requests, hasLength(1));
         }
       }, () => client);
-    });
+    }
+
+    // WebCrypto promises need the browser event loop outside the widget test clock.
+    if (kIsWeb) {
+      test(description, () => check((duration) => Future<void>.delayed(duration)));
+    } else {
+      testWidgets(description, (tester) => check(tester.pump));
+    }
   }
 
   test(

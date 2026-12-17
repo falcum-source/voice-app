@@ -6,7 +6,6 @@
 //   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
 //     app replace itself unasked, so once the update is downloaded the person taps Install, and Android asks them to
 //     confirm.
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -36,10 +35,8 @@ bool get canAutoUpdate =>
 bool get canUpdateInBackground =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android && appVersion.isNotEmpty && !storeApp;
 
-/// Windows: whether this is the app's first start in this Windows session (since the computer started or someone
-/// signed in), from the `--session=<sign-in id>:<boot time>` the runner passes (main.cpp). Only then does the app look
-/// for an update as it opens. Remembers this session, so the next start in it says no. Without the argument (an older
-/// runner), always yes.
+/// Check until a successful lookup in this Windows session. Older runners
+/// without a sign-in ID and boot timestamp always check.
 bool firstStartThisSession(SharedPreferences prefs, List<String> args) {
   const key = 'updateCheckSession';
   final argument = args.where((a) => a.startsWith('--session=')).firstOrNull;
@@ -53,9 +50,13 @@ bool firstStartThisSession(SharedPreferences prefs, List<String> args) {
   // The boot time is worked out from the clock, so it can move by a few seconds (or more after the clock is set).
   final same = logon.isNotEmpty && saved[0] == logon && boot != null && savedBoot != null &&
       (boot - savedBoot).abs() < 300;
-  if (same) return false;
-  unawaited(prefs.setString(key, '$logon:${boot ?? 0}'));
-  return true;
+  return !same;
+}
+
+/// A failed lookup must leave the next launch eligible to retry.
+Future<void> recordUpdateCheck(SharedPreferences prefs, List<String> args) async {
+  final arg = args.where((a) => a.startsWith('--session=')).firstOrNull;
+  if (arg != null) await prefs.setString('updateCheckSession', arg.substring('--session='.length));
 }
 
 class AvailableUpdate {

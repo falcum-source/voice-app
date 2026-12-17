@@ -96,7 +96,9 @@ class _HomeScreenState extends State<HomeScreen> {
       openDm(context, state, dm);
     } else {
       navigator.popUntil((route) => route.isFirst);
-      state.openTarget(target);
+      state.openTarget(target, showChannel: (channel) {
+        if (mounted) openChannel(context, state, channel);
+      });
     }
   }
 

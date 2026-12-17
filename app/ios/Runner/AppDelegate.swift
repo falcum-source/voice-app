@@ -15,6 +15,7 @@ import UserNotifications
   // Push notifications through Apple (lib/push.dart): the token goes to Dart, which gives it to the server; a tapped
   // push opens its chat (kept in pendingTarget until Dart has taken it, for one tapped while the app was closed).
   private var pushChannel: FlutterMethodChannel?
+  private var registration = 0
   private var pendingTarget: String?
   private var deviceChannel: FlutterMethodChannel?
   private var snowChannel: FlutterMethodChannel?
@@ -317,8 +318,13 @@ import UserNotifications
       channel.setMethodCallHandler { [weak self] call, result in
         switch call.method {
         case "register":
+          self?.registration += 1
+          let registration = self?.registration
           UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            DispatchQueue.main.async {
+              guard let self, self.registration == registration else { return }
+              UIApplication.shared.registerForRemoteNotifications()
+            }
           }
           result(nil)
         case "clear":
@@ -327,6 +333,8 @@ import UserNotifications
           AppDelegate.clearPushes(targets)
           result(nil)
         case "signedOut":
+          self?.registration += 1
+          UIApplication.shared.unregisterForRemoteNotifications()
           self?.pendingTarget = nil
           UNUserNotificationCenter.current().removeAllDeliveredNotifications()
           result(nil)
@@ -421,7 +429,14 @@ import UserNotifications
       super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
       return
     }
-    if let target = response.notification.request.content.userInfo["target"] as? String {
+    let info = response.notification.request.content.userInfo
+    if let base = info["target"] as? String {
+      let target: String
+      if base.hasPrefix("group:"), let channel = info["channelId"] as? String, let message = info["messageId"] as? String {
+        target = "\(base):\(channel):\(message)"
+      } else {
+        target = base
+      }
       pendingTarget = target
       pushChannel?.invokeMethod("opened", arguments: target) { [weak self] answer in
         // Dart has it (it opens the chat once your chats have loaded).

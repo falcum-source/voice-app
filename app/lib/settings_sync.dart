@@ -168,7 +168,7 @@ class SettingsSync {
     }
     _settings = next;
     try {
-      await api.saveSettings(next);
+      await api.saveSettings(next, changed: keys);
     } on ApiException catch (e) {
       if (session != _session) return;
       // Refused (too big, say): trying the same again won't help. Anything else is tried again.

@@ -68,10 +68,16 @@ export function fileName(value) {
   let name = String(value ?? '').split(/[\\/]/).pop()
     .replace(/[\u0000-\u001f\u007f<>:"|?*​-‏‪-‮⁦-⁩]/g, '').replace(/\s+/g, ' ').trim()
     .replace(/^[.\s]+|[.\s]+$/g, '');
-  if (name.length > 120) {
+  if (name.length > 120 || Buffer.byteLength(name) > 240) {
     const dot = name.lastIndexOf('.');
     const extension = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
-    name = name.slice(0, 120 - extension.length).trim() + extension;
+    let stem = '';
+    for (const point of name.slice(0, name.length - extension.length)) {
+      const next = stem + point;
+      if (next.length + extension.length > 120 || Buffer.byteLength(next + extension) > 240) break;
+      stem = next;
+    }
+    name = stem.trim() + extension;
   }
   return name || 'file';
 }
@@ -247,7 +253,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // ORDER BY seq can make SQLite walk history across unrelated servers.
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
     // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
+    mentionsOf: db.prepare(`SELECT m.id, m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
       EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
       CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
       WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
@@ -882,7 +888,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (row.reply_user === userId || tagged) {
         counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
         if (tags && !tags.latest && row.username) {
-          tags.latest = { username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
+          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
         }
       }
       if (tagged && tags) tags.n++;
@@ -1379,7 +1385,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         const tagged = new Set();
         const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
         onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
+        if (pinged.length) onMessage({ group, channel, messageId: id, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);

@@ -83,13 +83,17 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
 const KINDS = ['dm', 'groupChat', 'mention', 'reply', 'alert'];
 
 /// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
-export function createPush({ db, now, sessionCutoff, sender, fail }) {
+export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
   db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     session TEXT NOT NULL,
     sandbox INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS android_push (
+    token TEXT PRIMARY KEY, session TEXT UNIQUE NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    binding TEXT NOT NULL, created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS push_devices_by_user ON push_devices(user_id);
   -- Chats someone was sent a push about and hasn't read since ('dm:…' or 'group:…', the push's target): only those
@@ -99,6 +103,15 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
     target TEXT NOT NULL,
     PRIMARY KEY (user_id, target)
   )`);
+  const android = db.prepare(`SELECT d.token, d.binding, d.session, u.username, u.status, u.settings
+    FROM android_push d JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = s.user_id
+    WHERE s.user_id = ? AND s.used_at >= ? ORDER BY d.created_at DESC LIMIT 10`);
+  const removeAndroid = db.prepare('DELETE FROM android_push WHERE session = ? AND token = ?');
+  function deliver(device, data) {
+    fcm(device.token, { ...data, binding: device.binding }).then(status => {
+      if (status === 'gone') removeAndroid.run(device.session, device.token);
+    }).catch(() => note({ event: 'Android delivery failed' }));
+  }
   const q = {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, session = excluded.session, sandbox = excluded.sandbox,
@@ -135,6 +148,17 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
 
   function routes(app, { auth, route, limiter }) {
     // { token: the hex device token, sandbox: true for a development build }
+    app.post('/api/me/push/android', auth, limiter(60, 600e3, req => req.user.id), route(req => {
+      const { token, binding } = req.body ?? {};
+      if (typeof token !== 'string' || !/^[A-Za-z0-9_:-]{20,4096}$/.test(token) ||
+          typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) fail(400, 'Bad request.');
+      if (fcm) db.prepare('INSERT OR REPLACE INTO android_push VALUES (?, ?, ?, ?)').run(token, req.tokenHash, binding, now());
+      return { on: Boolean(fcm) };
+    }));
+    app.delete('/api/me/push/android', auth, route(req => {
+      removeAndroid.run(req.tokenHash, String(req.body?.token ?? ''));
+      return { ok: true };
+    }));
     app.post('/api/me/push', auth, limiter(30, 600e3, req => req.user.id), route(req => {
       const token = String(req.body?.token ?? '').toLowerCase();
       if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Bad request.');
@@ -172,9 +196,19 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
   /// `from`: who sent it ({ u: username, p: a signed link to their picture or null }); the extension then shows it as
   /// a message from them, with their picture and the app's logo in its corner.
   function tell(recipients) {
-    if (!sender) return;
+    if (!sender && !fcm) return;
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
+      if (fcm && r.kind !== 'alert') {
+        for (const d of android.all(r.userId, sessionCutoff())) {
+          const choice = pushChoice(d, r.kind, r.groupId);
+          if (!choice) continue;
+          q.show.run(r.userId, r.target);
+          deliver(d, { target: r.target, kind: r.kind, sound: String(choice.sound),
+            ...(r.channelId && { channelId: r.channelId, messageId: r.messageId }), ...(r.call && { call: '1' }) });
+        }
+      }
+      if (!sender || r.call) continue;
       let devices;
       try { devices = q.devices.all(r.userId, sessionCutoff()); } catch (error) {
         note({ event: 'error', kind: r.kind, reason: error.message });
@@ -201,6 +235,7 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
           ...((r.sealed || r.from) && { 'mutable-content': 1 }),
         },
         target: r.target,
+        ...(r.channelId && { channelId: r.channelId, messageId: r.messageId }),
         ...(r.sealed && { e: r.sealed }),
         ...(r.from && { f: r.from }),
       };
@@ -231,16 +266,21 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
   };
 
   /// Whether [userId] was sent a push about [target] and hasn't read it since.
-  const shown = (userId, target) => Boolean(sender) && q.shown.get(userId, target) !== undefined;
+  const shown = (userId, target) => Boolean(sender || fcm) && q.shown.get(userId, target) !== undefined;
 
   /// [userId] read these chats ([targets], each a push's `target`) on the device signed in as [session]: their pushes
   /// leave Notification Centre and the lock screen on their iPhones and iPads (the one they read it on takes its own
   /// away). Sent as a push iOS doesn't show: it wakes the app for a moment, which removes them (AppDelegate.swift).
   /// iOS doesn't pass it on to an app swiped away in the app switcher; opening the app clears them then.
   function read(userId, targets, session = null) {
-    if (!sender) return;
+    if (!sender && !fcm) return;
     const read = targets.filter(target => q.unshow.run(userId, target).changes > 0);
     if (!read.length) return;
+    if (fcm) for (const d of android.all(userId, sessionCutoff())) {
+      if (d.session === session) continue;
+      for (let i = 0; i < read.length; i += 60) deliver(d, { read: JSON.stringify(read.slice(i, i + 60)) });
+    }
+    if (!sender) return;
     let devices;
     try { devices = q.devices.all(userId, sessionCutoff()); } catch (error) {
       note({ event: 'error', kind: 'read', reason: error.message });
@@ -283,5 +323,5 @@ export function createPush({ db, now, sessionCutoff, sender, fail }) {
     return { sent: devices.length, on: true };
   }
 
-  return { routes, tell, read, shown, report, test, on: Boolean(sender) };
+  return { routes, tell, read, shown, report, test, on: Boolean(sender || fcm) };
 }
