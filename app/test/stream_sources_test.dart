@@ -141,9 +141,13 @@ void main() {
     expect(find.text('Edit alerts'), findsNothing);
     await tester.tap(find.text('Alerts'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byType(Slider));
-    await tester.drag(find.byType(Slider), const Offset(120, 0));
+    final slider = find.byType(Slider);
+    final before = overlay.source('alerts')!.size;
+    await Scrollable.ensureVisible(tester.element(slider), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.drag(slider.hitTestable(), const Offset(120, 0));
     await tester.pump();
+    expect(overlay.source('alerts')!.size, greaterThan(before));
     final rect = overlay.source('alerts')!.rect(1280, 720);
     expect(rect[0] + rect[2], lessThanOrEqualTo(1280));
     await tester.ensureVisible(find.text('Remove'));

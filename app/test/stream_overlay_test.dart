@@ -224,7 +224,8 @@ void main() {
     expect(wide.right, lessThan(vertical.left));
     expect(wide.height, closeTo(vertical.height, 1));
     expect(find.text('Vertical · tap to edit'), findsOneWidget);
-    await tester.tap(canvases.at(1));
+    // The preview absorbs canvas gestures. Its wrapper handles switching layouts.
+    await tester.tapAt(vertical.center);
     expect(switched, isTrue);
   });
 
