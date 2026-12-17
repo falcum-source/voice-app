@@ -5,6 +5,101 @@ const PAST: usize = 32;
 const BEFORE: u32 = 20;
 const FLOOR: f64 = 32768.0 * 32768.0 * 1e-7;
 
+pub(crate) const SPEECH: f64 = 32768.0 * 32768.0 * 1e-4; // -40 dBFS
+
+// Both Rust processors share these decisions with the C fallback in
+// mic_declick.h. A click is evaluated on its 13th millisecond.
+pub(crate) struct Tap {
+    pub gain: f32,
+    pub span: usize,
+    pub tail: bool,
+}
+
+pub(crate) fn tap(
+    peak: f64,
+    high_before: f64,
+    full_before: f64,
+    full: f64,
+    voice: bool,
+    touch: bool,
+    recent: impl Fn(usize) -> f64,
+) -> Option<Tap> {
+    if !touch && peak < SPEECH {
+        return None;
+    }
+    // Eight milliseconds before, the first three of the burst and
+    // the most recent five. No extra lookahead or audio storage.
+    let before = (13..=20).map(&recent).fold(0.0, f64::max);
+    let burst = (10..=12).map(&recent).fold(0.0, f64::max);
+    let nearby = (1..=4).map(&recent).fold(full, f64::max);
+    if !touch && nearby > 4.0 * before && burst < 100.0 * nearby {
+        // A consonant followed by a vowel can beat speech detection.
+        return None;
+    }
+    if !voice && nearby <= SPEECH {
+        return Some(Tap {
+            gain: 0.03,
+            span: 13,
+            tail: true,
+        });
+    }
+    if peak >= SPEECH && burst > 100.0 * before.max(nearby) {
+        // 20 dB over both sides, in a brief gap between words.
+        return Some(Tap {
+            gain: 0.05,
+            span: 12,
+            tail: false,
+        });
+    }
+    let gain = if voice {
+        ((high_before * 4.0 / peak).sqrt() as f32).max(0.1)
+    } else {
+        0.03
+    };
+    let floor = (0.5 * full_before.max(nearby) / peak).sqrt() as f32;
+    Some(Tap {
+        gain: gain.max(floor).min(1.0),
+        span: 4,
+        tail: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detected(peak: f64, burst: f64, after: f64, voice: bool, touch: bool) -> Option<Tap> {
+        tap(peak, FLOOR, FLOOR, after, voice, touch, |k| match k {
+            1..=4 => after,
+            10..=12 => burst,
+            _ => FLOOR,
+        })
+    }
+
+    #[test]
+    fn protect_soft_consonants_and_vowels_before_voice_detection() {
+        assert!(detected(SPEECH * 0.5, 5e6, FLOOR, false, false).is_none());
+        assert!(detected(160000.0, 2.56e6, 36500.0, false, false).is_none());
+        // A screen touch identifies even a soft click.
+        assert!(
+            detected(SPEECH * 0.5, 5e6, FLOOR, false, true)
+                .unwrap()
+                .tail
+        );
+    }
+
+    #[test]
+    fn a_tap_in_a_brief_gap_does_not_duck_the_next_word() {
+        let isolated = detected(3e6, 16e6, 5e4, true, false).unwrap();
+        assert_eq!(
+            (isolated.gain, isolated.span, isolated.tail),
+            (0.05, 12, false)
+        );
+        let voiced = detected(3e6, 16e6, 1e6, true, true).unwrap();
+        assert!(voiced.gain > isolated.gain && voiced.span == 4 && !voiced.tail);
+    }
+}
+
 #[repr(C)]
 pub struct MicDeclick {
     rate: i32,
@@ -51,7 +146,7 @@ impl MicDeclick {
 
     fn level(&mut self, e: f64, full: f64, voice: bool, touch: bool) {
         if self.ducking > 0 {
-            self.ducking = if full < self.duck_floor {
+            self.ducking = if full < self.duck_floor || full > SPEECH {
                 0
             } else {
                 self.ducking - 1
@@ -67,30 +162,24 @@ impl MicDeclick {
             if self.after > self.peak / 6.0 {
                 self.watching = 0;
             } else if self.watching > 12 {
-                // Isolated burst. Preserve the voice level during speech.
                 let start = self.watching;
-                // Account for speech that began under the click, before
-                // the detector could signal it (as in mic_declick.h).
-                let nearby = (1..=4).fold(full, |peak, k| {
-                    peak.max(self.full[self.ms.wrapping_sub(k) as usize & (PAST - 1)])
-                });
-                if voice || nearby > 32768.0 * 32768.0 * 1e-4 {
-                    let g = if voice {
-                        ((self.before * 4.0 / self.peak).sqrt() as f32).max(0.1)
-                    } else {
-                        0.03
-                    };
-                    let floor = (0.5 * self.full_before.max(nearby) / self.peak).sqrt() as f32;
-                    self.mark(start + 1, start - 4, g.max(floor).min(1.0));
-                } else {
-                    self.mark(start + 1, 0, 0.03);
-                    if full > self.full_before * 2.0 {
+                if let Some(tap) = tap(
+                    self.peak,
+                    self.before,
+                    self.full_before,
+                    full,
+                    voice,
+                    touch,
+                    |k| self.full[self.ms.wrapping_sub(k as u32) as usize & (PAST - 1)],
+                ) {
+                    self.mark(start + 1, start - tap.span as i32, tap.gain);
+                    if tap.tail && full > self.full_before * 2.0 {
                         self.ducking = 40 - start;
-                        self.duck_gain = 0.03;
+                        self.duck_gain = tap.gain;
                         self.duck_floor = self.full_before * 2.0;
                     }
+                    self.clicks += 1;
                 }
-                self.clicks += 1;
                 self.watching = 0;
             }
         } else if self.ms > BEFORE {

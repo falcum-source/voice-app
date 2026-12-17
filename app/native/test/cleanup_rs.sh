@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cat > "$out/cleanup_test.rs" <<'RS'
+#[path="dfn/src/mic_declick.rs"] mod mic_declick;
+mod mic_chain { pub(crate) use super::mic_declick; }
 #[path="dfn/src/declick.rs"] mod declick;
 #[path="dfn/src/cleanup.rs"] mod cleanup;
 pub struct Dfn { listen_only: bool }

@@ -27,7 +27,7 @@ pub(crate) mod mic_resample;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "mic_declick.rs"]
-mod mic_declick;
+pub(crate) mod mic_declick;
 
 
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "linux", target_os = "macos"))]
