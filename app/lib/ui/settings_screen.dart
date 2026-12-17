@@ -493,7 +493,8 @@ class AccountSettings extends StatelessWidget {
     if (!await confirm(
       context,
       title: 'Delete your account?',
-      message: 'This can’t be undone. Servers you own are deleted for everyone.',
+      message: 'Servers you own are deleted for everyone. Deleted it by mistake? Email us within 7 days and we can '
+          'bring it back with your servers. After that it’s gone for good.',
       action: 'Continue',
     )) {
       return;
@@ -507,9 +508,10 @@ class AccountSettings extends StatelessWidget {
       obscure: true,
     );
     if (password == null) return;
+    String? restoreEmail;
     try {
       try {
-        await state.deleteAccount(password);
+        restoreEmail = await state.deleteAccount(password);
       } on ApiException catch (e) {
         if (e.status != 428 || !context.mounted) rethrow;
         final factor = await askText(
@@ -521,9 +523,23 @@ class AccountSettings extends StatelessWidget {
           autofillHints: const [AutofillHints.oneTimeCode],
         );
         if (factor == null) return;
-        await state.deleteAccount(password, factor: factor.trim());
+        restoreEmail = await state.deleteAccount(password, factor: factor.trim());
       }
-      if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
+      if (!context.mounted) return;
+      final navigator = Navigator.of(context);
+      navigator.popUntil((route) => route.isFirst);
+      final email = restoreEmail;
+      if (email != null && email.isNotEmpty) {
+        await showAppDialog<void>(
+          context: navigator.context,
+          builder: (context) => AlertDialog(
+            title: const Text('Your account is deleted'),
+            content: SelectableText('Deleted it by mistake? Email $email within 7 days from the address you signed up '
+                'with, and we can bring it back with your servers.'),
+            actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+          ),
+        );
+      }
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     } catch (_) {

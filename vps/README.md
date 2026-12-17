@@ -142,6 +142,17 @@ The apps don't need an update: they use the same addresses.
   settings turns that off).
 - The database makes its own daily copy in `/var/lib/destinova/<site>/backups` (14 kept). Hetzner's backups copy the
   whole server.
+- Bringing back a deleted account (someone emails within 7 days, as the privacy policy promises): use the newest copy
+  from before they deleted it. It puts back the account, the servers it owned with everyone in them, and its messages
+  elsewhere, and changes nothing anyone else did since. Look first, then stop the site, apply, and start it:
+  ```bash
+  cd /srv/destinova/live
+  sudo -u destinova node tools/restore-account.mjs /var/lib/destinova/live/backups/destinova-YYYY-MM-DD.sqlite /var/lib/destinova/live/destinova.db NAME
+  systemctl stop destinova@live
+  sudo -u destinova node tools/restore-account.mjs /var/lib/destinova/live/backups/destinova-YYYY-MM-DD.sqlite /var/lib/destinova/live/destinova.db NAME --apply
+  systemctl start destinova@live
+  ```
+  Videos sent in its servers are files, swept an hour after the deletion: only Hetzner's server backups have them.
 
 ## Good to know
 

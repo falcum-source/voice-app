@@ -3132,8 +3132,11 @@ class Api {
   String _dmMode(Map<String, dynamic> json) =>
       json['dms'] as String? ?? (json['dmsFriendsOnly'] == true ? 'friends' : 'open');
 
-  Future<void> deleteAccount(String password, {String? factor}) =>
-      _send('DELETE', '/api/me', {'password': password, 'factor': ?factor});
+  /// The address to write to within 7 days to have it brought back, when the server has one.
+  Future<String?> deleteAccount(String password, {String? factor}) async {
+    final json = await _send('DELETE', '/api/me', {'password': password, 'factor': ?factor});
+    return json['restoreEmail'] as String?;
+  }
 
   Future<bool> twoFactorEnabled() async => (await _send('GET', '/api/me/2fa'))['enabled'] == true;
 

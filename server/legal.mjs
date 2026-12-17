@@ -124,7 +124,8 @@ encrypted before can no longer be opened on your account. Text channels in serve
 <ul>
 <li>Your account and what you shared: until you delete it, or delete the account. Deleting your account (Settings → Your
 account → Delete account) removes your profile, your messages, pictures and reactions, your memberships, and the
-servers you own.</li>
+servers you own. Deleted it by mistake? Email ${mail} within 7 days, from the address you signed up with, and we can
+bring it back from our backups. After 7 days we no longer restore it.</li>
 <li>A message or picture you delete for everyone is erased at once.</li>
 <li>Pictures uploaded but never sent: 1 day. Sign-up and reset codes: 15 minutes. Sign-ins: 90 days without use.</li>
 <li>Backups of the database: up to 14 days, after which deleted data is gone from them too.</li>
@@ -234,6 +235,8 @@ phone (it is on by default). Headphones are recommended, so your friends don't h
 Server owners can remove and ban members.</li>
 <li><b>I want to delete my account.</b> Settings → Your account → Delete account. Settings → Privacy &amp; Security →
 Download your data gives you a copy of everything first.</li>
+<li><b>I deleted my account by mistake.</b> Email ${mail} within 7 days, from the address you signed up with, and we can
+bring it back with the servers you owned.</li>
 </ul>
 `);
 

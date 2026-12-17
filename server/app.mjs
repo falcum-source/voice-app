@@ -2161,6 +2161,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
       // And out of any call they were in: the pass for it would otherwise work for hours yet.
       ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
+    // Deleted by mistake: the daily copies (14 kept) let us bring it back, and we promise that for 7 days.
+    return { restoreEmail: legal.email ?? null, restoreDays: 7 };
   }));
 
   // ---------- Profile pictures ----------

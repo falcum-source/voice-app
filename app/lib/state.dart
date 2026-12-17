@@ -1260,9 +1260,11 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> deleteAccount(String password, {String? factor}) async {
-    await api.deleteAccount(password, factor: factor);
+  /// Returns the address to email within 7 days to have the account brought back (null if the server has none).
+  Future<String?> deleteAccount(String password, {String? factor}) async {
+    final restoreEmail = await api.deleteAccount(password, factor: factor);
     await _forget();
+    return restoreEmail;
   }
 
   /// Sets your profile picture to [bytes] (a PNG or GIF, see preparePicture), or removes it when null.
