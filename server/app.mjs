@@ -1,3 +1,4 @@
+import { watchTogether } from './watch.mjs';
 // The app's API: accounts, servers with invite codes, DMs and group chats, friends, profile cards, voice rooms and
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
@@ -5146,6 +5147,13 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     }
     return group;
   }
+
+  const watch = watchTogether(app, { route, limiter, liveKit, fail });
+  const watchLimit = limiter(12, 60e3, mine);
+  app.post('/api/rooms/:roomId/watch', auth, watchLimit, route(req =>
+    watch(voiceRoom(roomFor(req).room.id), req.user)));
+  app.post('/api/dms/:chatId/watch', auth, watchLimit, route(req =>
+    watch(callRoom(callChat(req).id), req.user)));
 
   // The pass for a DM's or group chat's call.
   app.post('/api/dms/:chatId/call/token', auth, route(req => {

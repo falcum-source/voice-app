@@ -3082,6 +3082,13 @@ class Api {
 
   Future<void> signOut() => _send('POST', '/api/logout');
 
+  /// Opens a short-lived seat in the current call without exposing the login token.
+  Future<Uri> watchTogether(String id, {required bool dmCall}) async {
+    final path = dmCall ? 'dms' : 'rooms';
+    final result = await _send('POST', '/api/$path/$id/watch');
+    return page('/watch').replace(fragment: result['ticket'] as String);
+  }
+
   /// The privacy policy ('/privacy') or terms of use ('/terms') on the server's website.
   Uri page(String path) => Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
 
