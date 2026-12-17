@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:destinova/audio_mode.dart';
+import 'package:destinova/headphones.dart';
 import 'package:destinova/phone_audio.dart';
 import 'package:destinova/ui/phone_audio_sheet.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +53,65 @@ void main() {
   group('Switching headset profiles', _routeChecks);
   final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
   final android = TargetPlatformVariant.only(TargetPlatform.android);
+
+  testWidgets('a media picker change updates the icon once and a late result cannot revive it', (tester) async {
+    final previous = gameAudioAtStart;
+    addTearDown(() => gameAudioAtStart = previous);
+    gameAudioAtStart = true;
+    final audio = PhoneAudio.forTesting();
+    var route = 'speaker';
+    var changes = 0;
+    final actions = <String>[];
+    final pending = Completer<void>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_android, (call) async {
+      if (call.method != 'state') actions.add(call.method);
+      if (route == 'wired') await pending.future;
+      return {
+        'media': {'kind': route},
+      };
+    });
+    final joined = audio.joined();
+    await tester.pump(const Duration(milliseconds: 800));
+    await joined;
+    expect(audio.nowKind, PhoneAudioKind.speaker);
+    audio.addListener(() => changes++);
+    route = 'bluetooth';
+    await audio.currentAndroidOutput();
+    await audio.currentAndroidOutput();
+    expect(changes, 1);
+    expect(audio.nowKind, PhoneAudioKind.bluetooth);
+    route = 'wired';
+    final late = audio.currentAndroidOutput();
+    await tester.pump();
+    audio.left();
+    pending.complete();
+    await late;
+    expect(changes, 1);
+    expect(audio.nowKind, isNull);
+    expect(actions, isEmpty);
+  }, variant: android);
+
+  testWidgets('Android trusts the active output when deciding whether sound can reach the mic', (tester) async {
+    final previous = gameAudioAtStart;
+    addTearDown(() => gameAudioAtStart = previous);
+    gameAudioAtStart = true;
+    var media = <String, Object>{'name': 'Phone speaker', 'kind': 'speaker'};
+    var call = <String, Object>{'name': 'Pods', 'kind': 'bluetooth', 'headphones': true};
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _android,
+      (_) async => {'media': media, 'now': call},
+    );
+    expect(await usingHeadphones(), isFalse);
+    media = {'kind': 'bluetooth', 'name': 'LE speaker', 'headphones': false};
+    expect(await usingHeadphones(), isFalse);
+    gameAudioAtStart = false;
+    expect(await usingHeadphones(), isTrue);
+    call = media;
+    expect(await usingHeadphones(), isFalse);
+    // Older builds omit the extra flag.
+    call = {'kind': 'wired'};
+    expect(await usingHeadphones(), isTrue);
+  }, variant: android);
 
   testWidgets('a slow Bluetooth lookup cannot replace the microphone picked afterwards', (tester) async {
     final (audio, selected, headset) = await _iphone(tester);

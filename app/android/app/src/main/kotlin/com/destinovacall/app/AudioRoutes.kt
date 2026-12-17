@@ -1,6 +1,7 @@
 package com.destinovacall.app
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -17,11 +18,39 @@ import io.flutter.plugin.common.MethodChannel
 internal fun bluetoothAddress(address: String?): String? =
     address?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
 
+// AudioDeviceInfo.TYPE_BLE_HEADSET and TYPE_BLE_SPEAKER (Android 12), written out so older phones' builds are fine.
+private const val TYPE_BLE_HEADSET = 26
+private const val TYPE_BLE_SPEAKER = 27
+
+private fun kindOf(type: Int): String? = when (type) {
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER -> "bluetooth"
+    else -> null
+}
+
+// Android reports an LE loudspeaker as Bluetooth too. Leave echo
+// cancellation and the speaker chime guard on for that route.
+internal fun isHeadphoneOutput(type: Int): Boolean = when (kindOf(type)) {
+    "wired" -> true
+    "bluetooth" -> type != TYPE_BLE_SPEAKER
+    else -> false
+}
+
+// A connected headset might be idle while media plays over the phone
+// speaker. With multiple active outputs, protect against any open speaker.
+internal fun <T> mediaOutput(routed: List<T>, connected: List<T>, type: (T) -> Int): T? {
+    if (routed.isNotEmpty()) return routed.firstOrNull { !isHeadphoneOutput(type(it)) } ?: routed.first()
+    // Older phones can only tell us what is connected.
+    return connected.firstOrNull { kindOf(type(it)) == "bluetooth" && type(it) != AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        ?: connected.firstOrNull { kindOf(type(it)) == "wired" }
+}
+
 /// Where voice plays (speaker, earpiece, headphones, Bluetooth) and which microphones there are, for choosing them on
 /// Android (lib/phone_audio.dart). The microphone itself is switched through the voice engine (flutter_webrtc's
 /// selectAudioInput, whose ids "inputs" below matches).
-///  * Game audio mode on: voice plays as media, which Android sends to headphones or Bluetooth when they're connected
-///    and to the speaker otherwise; apps can't choose that, so only the route it's on is told.
+///  * In game audio mode Android selects the media output. Android 13 and later report the media route.
 ///  * Game audio mode off, as a call Android knows about (VoiceCall.kt): the call's own route (Telecom).
 ///  * Game audio mode off otherwise: the communication device (Android 12 and newer).
 /// Plugging something in or out, or Bluetooth connecting, tells Dart ("changed") so open lists are refreshed.
@@ -66,23 +95,12 @@ object AudioRoutes {
         main.post { channel?.invokeMethod("changed", null) }
     }
 
-    // AudioDeviceInfo.TYPE_BLE_HEADSET and TYPE_BLE_SPEAKER (Android 12), written out so older phones' builds are fine.
-    private const val TYPE_BLE_HEADSET = 26
-    private const val TYPE_BLE_SPEAKER = 27
-
-    private fun kindOf(type: Int): String? = when (type) {
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER -> "bluetooth"
-        else -> null
-    }
-
     private fun nameOf(device: AudioDeviceInfo, kind: String): String = when (kind) {
         "speaker" -> "Phone speaker"
         "earpiece" -> "Phone earpiece"
         "wired" -> if (device.type == AudioDeviceInfo.TYPE_USB_HEADSET) "USB headset" else "Headphones"
-        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
+        "bluetooth" -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
+        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Media output"
     }
 
     private fun addressOf(device: AudioDeviceInfo): String =
@@ -93,8 +111,27 @@ object AudioRoutes {
     private fun bluetoothRoute(device: AudioDeviceInfo): String =
         bluetoothAddress(addressOf(device)) ?: device.id.toString()
 
-    private fun entry(kind: String, name: String, address: String? = null) =
-        mapOf("kind" to kind, "name" to name, "address" to address)
+    private fun entry(kind: String, name: String, address: String? = null, headphones: Boolean? = null) =
+        mapOf("kind" to kind, "name" to name, "address" to address, "headphones" to headphones)
+
+    private fun mediaRoute(audio: AudioManager?, devices: Array<AudioDeviceInfo>): Map<String, Any?> {
+        val routed = if (audio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Match gameAndroidSession in audio_mode.dart.
+            val media = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            try {
+                audio.getAudioDevicesForAttributes(media)
+            } catch (_: RuntimeException) {
+                // Some vendor services reject the query. Keep the device list usable.
+                emptyList()
+            }
+        } else emptyList()
+        val device = mediaOutput(routed, devices.asList()) { it.type } ?: return entry("speaker", "Phone speaker")
+        val kind = kindOf(device.type) ?: "other"
+        return entry(kind, nameOf(device, kind), headphones = isHeadphoneOutput(device.type))
+    }
 
     @Suppress("DEPRECATION")
     private fun callState(): Pair<Connection, CallAudioState>? {
@@ -124,6 +161,7 @@ object AudioRoutes {
         val outputs = mutableListOf<Map<String, Any?>>()
         var now: Map<String, Any?>? = null
         val btNames = mutableMapOf<String, String>()
+        val btSpeakers = mutableSetOf<String>()
         // The input and output ports have different device IDs. Keep the
         // matching call route for a Bluetooth microphone when Android
         // supplies a shared hardware address.
@@ -132,6 +170,7 @@ object AudioRoutes {
         for (device in outputDevices) {
             if (kindOf(device.type) == "bluetooth") {
                 val address = bluetoothAddress(addressOf(device)) ?: continue
+                if (device.type == TYPE_BLE_SPEAKER) btSpeakers.add(address)
                 if (!btNames.containsKey(address)) btNames[address] = nameOf(device, "bluetooth")
             }
         }
@@ -147,7 +186,7 @@ object AudioRoutes {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     for (device in state.supportedBluetoothDevices) {
                         val address = bluetoothAddress(device.address) ?: continue
-                        outputs.add(entry("bluetooth", btNames[address] ?: "Bluetooth", address))
+                        outputs.add(entry("bluetooth", btNames[address] ?: "Bluetooth", address, address !in btSpeakers))
                         btRoutes[address] = address
                         listed = true
                     }
@@ -167,7 +206,7 @@ object AudioRoutes {
                 val key = if (route != null) "bluetooth:$route" else kind
                 if (!seen.add(key)) continue
                 if (route != null) bluetoothAddress(addressOf(device))?.let { btRoutes[it] = route }
-                outputs.add(entry(kind, nameOf(device, kind), route))
+                outputs.add(entry(kind, nameOf(device, kind), route, isHeadphoneOutput(device.type)))
             }
             if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
                 val current = audio.communicationDevice
@@ -187,15 +226,7 @@ object AudioRoutes {
                 outputs.add(entry(kind, nameOf(device, kind)))
             }
         }
-        // Where media (game audio mode) plays now: Bluetooth, else headphones, else the speaker.
-        var media: Map<String, Any?> = entry("speaker", "Phone speaker")
-        for (want in listOf("bluetooth", "wired")) {
-            val device = outputDevices.firstOrNull {
-                kindOf(it.type) == want && it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-            } ?: continue
-            media = entry(want, nameOf(device, want))
-            break
-        }
+        val media = mediaRoute(audio, outputDevices)
         // Microphones, with the voice engine's ids (flutter_webrtc's AudioUtils.getAudioDeviceId).
         val inputs = mutableListOf<Map<String, Any?>>()
         val ids = mutableSetOf<String>()

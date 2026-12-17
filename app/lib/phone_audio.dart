@@ -1,8 +1,7 @@
 // Choosing where voice plays (phone speaker, earpiece, headphones, Bluetooth) and which microphone records, in the
 // phone apps. The PC app and the website pick devices by id (VoiceController.setDevice); phones work differently:
-//  * Android (android/.../AudioRoutes.kt): with game audio mode on, voice plays as media, which Android sends to
-//    headphones or Bluetooth when they're connected and to the speaker otherwise, and apps can't change that, so only
-//    the microphone can be chosen then. With it off (call mode), the speaker, earpiece, headphones or a Bluetooth
+//  * Android (android/.../AudioRoutes.kt): with game audio mode on, Android selects the media output. The app
+//    can choose the microphone. With it off (call mode), the speaker, earpiece, headphones or a Bluetooth
 //    device can be picked: through LiveKit's speaker preference, plus the call's own route (a call Android knows
 //    about, VoiceCall.kt) or the communication device (Android 12 and newer).
 //  * iPhone (ios/Runner/MicCleanup.m): the speaker or earpiece through LiveKit's speaker preference, a headset by
@@ -24,7 +23,7 @@ import 'audio_mode.dart';
 enum PhoneAudioKind { speaker, earpiece, wired, bluetooth, usb, car, airplay, builtin, other }
 
 class PhoneAudioDevice {
-  const PhoneAudioDevice({required this.id, required this.name, required this.kind, this.address});
+  const PhoneAudioDevice({required this.id, required this.name, required this.kind, this.address, this.headphones});
 
   /// Unique in its list (outputs or inputs).
   final String id;
@@ -33,6 +32,10 @@ class PhoneAudioDevice {
 
   /// Android: the Bluetooth device's address or id. iPhone: the headset's microphone (its UID).
   final String? address;
+
+  /// Android distinguishes Bluetooth loudspeakers from LE headsets on
+  /// some routes. Fall back to the device kind when this is unknown.
+  final bool? headphones;
 }
 
 /// What can be chosen right now.
@@ -227,6 +230,24 @@ class PhoneAudio extends ChangeNotifier {
     if (isAndroid) return _loadAndroid();
     if (isIOS) return _loadIphone();
     return const PhoneAudioChoices(canChooseOutput: false);
+  }
+
+  /// Android's media picker can move sound without adding a device.
+  /// Update the call icon without reselecting a microphone on every check.
+  Future<PhoneAudioDevice?> currentAndroidOutput() async {
+    final session = _session;
+    final refresh = _refresh;
+    final current = (await load()).now;
+    if (_inVoice &&
+        gameAudioAtStart &&
+        _session == session &&
+        _refresh == refresh &&
+        current != null &&
+        nowKind != current.kind) {
+      nowKind = current.kind;
+      notifyListeners();
+    }
+    return current;
   }
 
   Future<void> setOutput(PhoneAudioDevice? device) async {
@@ -462,6 +483,7 @@ class PhoneAudio extends ChangeNotifier {
       name: (m['name'] as String?) ?? kind.name,
       kind: kind,
       address: address,
+      headphones: m['headphones'] as bool?,
     );
   }
 
@@ -487,8 +509,8 @@ class PhoneAudio extends ChangeNotifier {
         now: media,
         canChooseOutput: false,
         outputNote:
-            'Game audio mode plays voice like music: on headphones or Bluetooth when they’re connected, otherwise on '
-            'the speaker. To pick the speaker or earpiece yourself, turn off game audio mode.',
+            'Game audio mode follows Android’s media output. To pick the speaker or earpiece yourself, '
+            'turn off game audio mode.',
         inputNote: bluetooth ? 'A Bluetooth headset’s microphone works with game audio mode off.' : null,
       );
     }

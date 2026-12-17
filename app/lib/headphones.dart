@@ -52,8 +52,10 @@ Future<bool> usingHeadphones({String? outputId, String? inputId}) async {
   try {
     if (isIOS) return await iphoneHeadset();
     if (isAndroid) {
-      final kind = (await PhoneAudio.instance.load()).now?.kind;
-      return kind == PhoneAudioKind.wired || kind == PhoneAudioKind.bluetooth || kind == PhoneAudioKind.usb;
+      final device = await PhoneAudio.instance.currentAndroidOutput();
+      final kind = device?.kind;
+      return device?.headphones ??
+          (kind == PhoneAudioKind.wired || kind == PhoneAudioKind.bluetooth || kind == PhoneAudioKind.usb);
     }
     if (Desktop.available) {
       final device = await Desktop.outputDevice(outputId);

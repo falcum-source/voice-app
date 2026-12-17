@@ -4627,8 +4627,9 @@ class VoiceController extends ChangeNotifier {
       if (_room != room || attempt != _joins) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
-      // Windows can change either default without any device coming or going.
-      if (Desktop.available && _room == room) {
+      // Windows defaults and Android's media output can move without
+      // connecting or disconnecting anything. Only poll during the call.
+      if ((Desktop.available || (isAndroid && gameAudioAtStart)) && _room == room) {
         _headphonesPoll?.cancel();
         _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
       }
