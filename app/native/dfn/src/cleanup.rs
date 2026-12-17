@@ -391,9 +391,18 @@ impl Gate {
 
     // Apple's call mode has its own processing. Gate only at startup,
     // with no lookahead, and blend back to normal over at most 40 ms.
-    fn call_start(&mut self, x: &mut [f32], residual: bool) {
+    fn call_start(&mut self, x: &mut [f32], residual: bool, fading_noise: bool) {
         self.residual = if residual || self.steady != 0 {
             5
+        } else if self.residual == 1
+            && self.gain == 0.0
+            && fading_noise
+            && energy(x) > 36.0 * x.len() as f64
+        {
+            // A warm model can leave faint hiss after the input drops below
+            // the gate threshold. Keep the last closed block only while the
+            // output still exceeds 6 PCM units RMS (about -75 dBFS).
+            1
         } else {
             self.residual.saturating_sub(1)
         };
@@ -828,7 +837,13 @@ impl Cleanup {
             }
             g.detect(x, input, delay, chance, self.strength, blocked);
             if call {
-                g.call_start(x, residual);
+                // RNNoise hears a copy two frames behind the output. Only
+                // trust a strong rejection when the live mic hasn't risen.
+                let fading_noise = filtered
+                    && vad < 0.1
+                    && clean_energy < original * 0.01
+                    && input.all <= original * 2.5;
+                g.call_start(x, residual, fading_noise);
             } else {
                 // Temporarily align RNNoise with the reused model's extra
                 // frame, so switching at a pause can't repeat a syllable.
@@ -1066,6 +1081,39 @@ pub unsafe extern "C" fn phone_fixes_process(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn fading_call_noise_cannot_start_a_new_wait_or_delay_speech() {
+        for n in [80, 160, 480] {
+            let mut gate = Gate::new((n * 100) as f32);
+            gate.frames = START_BLOCKS + 1;
+            gate.residual = 1;
+            let mut frame = vec![12.0; n];
+            gate.call_start(&mut frame, false, true);
+            assert!(frame.iter().all(|&x| x == 0.0));
+            assert_eq!(gate.residual, 1);
+
+            // Confirmed speech opens with the normal attack even if the
+            // delayed detector still sees the previous hiss.
+            gate.hold = HOLD_BLOCKS;
+            frame.fill(180.0);
+            gate.call_start(&mut frame, false, true);
+            assert!(gate.gain > 0.95 && frame[0] > 0.0);
+
+            // No extension once the remaining noise is already quiet.
+            gate.hold = 0;
+            gate.gain = 0.0;
+            gate.residual = 1;
+            frame.fill(5.0);
+            gate.call_start(&mut frame, false, true);
+            assert_eq!(gate.residual, 0);
+            frame.fill(20.0);
+            for _ in 0..3 {
+                gate.call_start(&mut frame, false, true);
+            }
+            assert!(!gate.starting);
+        }
+    }
 
     #[test]
     fn a_vowel_can_follow_speech_during_cpu_fallback() {
