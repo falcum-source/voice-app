@@ -116,7 +116,13 @@ int main(int argc, char **argv) {
     for (int i = rate / 4 + totalLag; i < n; i++) {
       const int at = i - totalLag;
       if (!inTap(at, (float)rate)) continue;
-      const int talking = fabsf(voice[at]) > 300 || fabsf(voice[at - 400]) > 300;
+      // Classify the clean voice over 10 ms around the tap. Two samples
+      // can both be zero crossings, and a fixed 400-sample gap ranged
+      // from 4 ms to 50 ms depending on the microphone's sample rate.
+      const int half = rate / 200;
+      double energy = 0;
+      for (int j = at - half; j < at + half; j++) energy += (double)voice[j] * voice[j];
+      const int talking = energy > 300.0 * 300.0 * 2 * half;
       const double p = tapsPlain[i] - plain[i], q = tapsDeclicked[i] - declicked[i];
       if (talking) wordPlain += p * p, wordDeclick += q * q;
       else gapPlain += p * p, gapDeclick += q * q;

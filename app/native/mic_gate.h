@@ -131,13 +131,14 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   // in the voice band. Don't boost the remnants of heavily suppressed noise.
   const int detail = clean.upper > source.upper * 0.16 && clean.upper > all * 0.0063;
   const int change = loud > quiet * 2.5 && voice > all * 0.52 && all > original * 0.4;
-  // On narrow-band headsets the filter can remove the upper harmonics
-  // of a quiet word. Let two very confident readings use the harmonics
-  // heard at the mic, with a majority of the result in the voice band.
+  // The filter can remove a quiet word's high harmonics at any rate.
+  // After two confident detections, use the harmonics at the microphone
+  // while still checking the cleaned sound's voice-band energy below.
   const int headset = n <= 160 && strength >= 2;
-  const int voiced = headset && strength == 2 && chance > 0.99f && previous > 0.99f && source.upper > original * 0.06;
-  const int distinct = detail || change || voice > all * (voiced ? 0.6 : 0.7);
-  const int clear = all > original * 0.32 || (chance >= 0.98f && all > original * 0.04) ||
+  const int narrowband = n < 160 && strength == 2;
+  const int voiced = chance > 0.98f && previous > 0.98f && source.upper > original * 0.06;
+  const int distinct = detail || change || voiced || voice > all * 0.7;
+  const int clear = all > original * 0.32 || (chance >= 0.98f && all > original * (starting ? 0.08 : 0.04)) ||
                     (voice > all * 0.85 && all > original * 0.08);
   const int present = all > original * 0.2 || clean.upper > source.upper * 0.03 ||
                       (chance >= 0.98f && all > original * 0.04);
@@ -146,11 +147,16 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   // the first 200 ms and just after playback stops, especially on headsets.
   const float threshold = starting || g->afterChime ? 0.9f : strength >= 3 ? 0.5f : strength == 2 ? 0.3f : 0;
   const double share = starting || strength >= 3 ? 0.5 : 0.4;
-  const int speech = voice > (double)openLevel * openLevel * n && voice > all * share && clear && distinct &&
+  const double openEnergy = (double)openLevel * openLevel * n;
+  const int speech = voice > openEnergy && voice > all * share && clear && distinct &&
                      chance >= threshold && (!starting || original > 0);
   g->above = speech ? (g->above < 4 ? g->above + 1 : 4) : 0;
   const int onset = g->frames > 10 || voice > all * 0.85 || input.all > original * 4;
-  const int confirmed = !starting || (n >= 160 && strength < 3 ? chance >= 0.95f : chance >= 0.99f && onset);
+  // Narrowband Bluetooth can lose the top of a word. On Normal, accept
+  // three confident blocks even if the detector never reaches 99%.
+  const int sustained = narrowband && g->above >= 3 && (onset || voice > all * 0.7 || loud > quiet * 2.5);
+  const int confirmed = !starting || (chance >= 0.99f && onset) ||
+                        (chance >= 0.95f && ((n >= 160 && strength < 3) || sustained));
   const int lowTone = clean.upper < all * 0.02;
   const int retained = all > original * 0.7;
   const int clearHighs = clean.upper > source.upper * 0.4;
@@ -158,7 +164,8 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   // The detector can hear a new syllable before the corresponding cleaned
   // samples arrive. Two confident readings can open on its very first block.
   // During startup, a low tone also needs a clear or rising signal.
-  const int clearStart = speech && chance >= 0.99f && previous > 0.95f && clearHighs &&
+  const int rising = voiced && voice > all * 0.5 && all > original * 0.32 && input.all > original;
+  const int clearStart = speech && chance >= 0.99f && previous > 0.95f && (clearHighs || rising) &&
                          (!starting || !lowTone || intact || (change && retained));
   // Just after a speaker cue a short burst can resemble speech for 20–30 ms.
   // Wait for either sustained speech, a very confident reading, or clear
@@ -185,13 +192,24 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   // startup. Keep low voices that came through the filter intact.
   const int motor = headset && source.upper < original * 0.04 && clean.upper < all * 0.015 &&
                     (loud < quiet * 1.6 || (starting && chance < 0.98f)) && (!intact || voice > all * 0.5);
-  const int narrow = motor || g->steady >= 10 ||
-                     ((lowTone || remnant) && !intact && !(onset && varied && g->varied));
+  // A fan with broadband air noise can leave a steady hum after the
+  // filter removes its treble. Check this even on wideband devices.
+  const int hum = (lowTone && ((starting && !retained && loud < quiet * 4) ||
+                              (clean.upper < source.upper * 0.125 && loud < quiet * 2.5))) ||
+                  (!headset && clean.upper < all * 0.04 && voice < all * 0.7 && !detail && loud < quiet * 1.6);
+  const int vowel = narrowband && !g->fallback && g->above >= 2 && voice > all * 0.7 &&
+                    source.upper > original * 0.01 && (detail || g->above >= 4);
+  const int narrow = motor || hum || g->steady >= 10 ||
+                     ((lowTone || remnant) && !intact && !vowel && !(onset && varied && g->varied));
   g->varied = varied;
   // The mic runs ahead of the model. A 6 dB drop with little speech left
   // often indicates a tap. A noisy burst can also preserve high frequencies.
   // On Normal and Strong check for falling confidence or a peak that rose
   // and faded within the last five blocks. Keep sustained vowels.
+  // Don't open on a weak tail alone. Preserve sustained speech and sibilants.
+  const int weak = strength >= 2 && chance < 0.7f && clean.upper < all * 0.6 && input.all < openEnergy * 25;
+  const int burst = loud > input.all * 3 && g->above < 4 &&
+                    (weak || (!retained && chance < 0.99f && voice < all * 0.9));
   const int transient = loud > input.all * 4 && chance < 0.9f && voice < all * 0.94 &&
                         ((!clearHighs && !g->upperSurvived) ||
                          (strength >= 2 && (previous > chance || loud > g->input[4].all * 2)));
@@ -201,7 +219,7 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
                    (strength >= 2 && chance < 0.65f && clean.upper > all * 0.6 && voice < all * 0.95);
   g->upperSurvived = clean.upper > source.upper * 0.3;
   if (g->afterChime) g->afterChime--;
-  const int open = g->frames >= 5 && confirmed && pastCue && !transient && !hiss && !narrow &&
+  const int open = g->frames >= 5 && confirmed && pastCue && !burst && !transient && !hiss && !narrow &&
                    (g->above >= 2 || clearStart);
   g->speech = open || (g->hold && present && voice > (double)closeLevel * closeLevel * n && chance > 0.1f);
   if (g->speech) {

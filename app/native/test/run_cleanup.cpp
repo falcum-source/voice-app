@@ -19,6 +19,7 @@
 
 #define DESTINOVA_TEST_MODEL_LOAD
 #include "mic_cleanup.h"
+#include "mic_gate.h"
 #include "test/signal.h"
 
 static double Db(double energy) { return 10 * std::log10(energy / 32768 / 32768 + 1e-20); }

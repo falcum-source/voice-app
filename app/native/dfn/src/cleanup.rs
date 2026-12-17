@@ -232,17 +232,14 @@ impl Gate {
         let original = source.all;
         let detail = upper > source.upper * 0.16 && upper > all * 0.0063;
         let change = loud > quiet * 2.5 && voice > all * 0.52 && all > original * 0.4;
-        // A quiet headset can lose some upper harmonics in the filter.
+        // A quiet voice can lose upper harmonics in the filter at any rate.
         // Check for them at the mic after two very confident detections.
         let headset = x.len() <= 160 && strength >= 2;
-        let voiced = headset
-            && strength == 2
-            && chance > 0.99
-            && previous > 0.99
-            && source.upper > original * 0.06;
-        let distinct = detail || change || voice > all * if voiced { 0.6 } else { 0.7 };
+        let narrowband = x.len() < 160 && strength == 2;
+        let voiced = chance > 0.98 && previous > 0.98 && source.upper > original * 0.06;
+        let distinct = detail || change || voiced || voice > all * 0.7;
         let clear = all > original * 0.32
-            || (chance >= 0.98 && all > original * 0.04)
+            || (chance >= 0.98 && all > original * if starting { 0.08 } else { 0.04 })
             || (voice > all * 0.85 && all > original * 0.08);
         let present = all > original * 0.2
             || upper > source.upper * 0.03
@@ -253,7 +250,8 @@ impl Gate {
             [0.0, 0.0, 0.3, 0.5][strength]
         };
         let share = if starting || strength >= 3 { 0.5 } else { 0.4 };
-        let speech = voice > (self.open_level as f64).powi(2) * x.len() as f64
+        let open_energy = (self.open_level as f64).powi(2) * x.len() as f64;
+        let speech = voice > open_energy
             && voice > all * share
             && clear
             && distinct
@@ -261,22 +259,23 @@ impl Gate {
             && (!starting || original > 0.0);
         self.above = if speech { (self.above + 1).min(4) } else { 0 };
         let onset = self.frames > 10 || voice > all * 0.85 || input.all > original * 4.0;
+        // A narrowband headset may only give three 95% detections.
+        let sustained =
+            narrowband && self.above >= 3 && (onset || voice > all * 0.7 || loud > quiet * 2.5);
         let confirmed = !starting
-            || if x.len() >= 160 && strength < 3 {
-                chance >= 0.95
-            } else {
-                chance >= 0.99 && onset
-            };
+            || (chance >= 0.99 && onset)
+            || (chance >= 0.95 && ((x.len() >= 160 && strength < 3) || sustained));
         // Open on a clear syllable as it arrives, using the detector's
         // existing lookahead. Be selective immediately after a speaker cue.
         let low_tone = upper < all * 0.02;
         let retained = all > original * 0.7;
         let clear_highs = upper > source.upper * 0.4;
         let intact = clear_highs && all > original * 0.8;
+        let rising = voiced && voice > all * 0.5 && all > original * 0.32 && input.all > original;
         let clear_start = speech
             && chance >= 0.99
             && previous > 0.95
-            && clear_highs
+            && (clear_highs || rising)
             && (!starting || !low_tone || intact || (change && retained));
         let past_cue = self.after_chime == 0
             || self.above >= 4
@@ -302,12 +301,34 @@ impl Gate {
             && upper < all * 0.015
             && (loud < quiet * 1.6 || (starting && chance < 0.98))
             && (!intact || voice > all * 0.5);
+        // Reject steady hum after the filter has stripped the treble.
+        // On narrowband routes allow a sustained vowel between model switches.
+        let hum = (low_tone
+            && ((starting && !retained && loud < quiet * 4.0)
+                || (upper < source.upper * 0.125 && loud < quiet * 2.5)))
+            || (!headset
+                && upper < all * 0.04
+                && voice < all * 0.7
+                && !detail
+                && loud < quiet * 1.6);
+        let vowel = narrowband
+            && self.fallback == 0
+            && self.above >= 2
+            && voice > all * 0.7
+            && source.upper > original * 0.01
+            && (detail || self.above >= 4);
         let narrow = motor
+            || hum
             || self.steady >= 10
-            || ((low_tone || remnant) && !intact && !(onset && varied && self.varied));
+            || ((low_tone || remnant) && !intact && !vowel && !(onset && varied && self.varied));
         self.varied = varied;
         // A peak that has already fallen 6 dB at the microphone is often
         // a tap. Preserve sustained vowels, sibilants and confident words.
+        let weak =
+            strength >= 2 && chance < 0.7 && upper < all * 0.6 && input.all < open_energy * 25.0;
+        let burst = loud > input.all * 3.0
+            && self.above < 4
+            && (weak || (!retained && chance < 0.99 && voice < all * 0.9));
         let transient = loud > input.all * 4.0
             && chance < 0.9
             && voice < all * 0.94
@@ -320,6 +341,7 @@ impl Gate {
         let open = self.frames >= 5
             && confirmed
             && past_cue
+            && !burst
             && !transient
             && !hiss
             && !narrow
@@ -702,14 +724,11 @@ impl Cleanup {
         if g.idle(input.all) {
             return 0.0;
         }
-        let model = if self.budget.limited {
-            null_mut()
-        } else {
-            model
-        };
         // Feed a reused model real samples without sending the old room's
-        // tail. The fresh RNNoise pass can already let a word through.
+        // tail. Track the loaded model even while it is suspended for CPU
+        // load. It still holds audio when a headset change resets the budget.
         if model as usize != self.current_model {
+            self.current_model = model as usize;
             self.relearning = false;
             self.scale = ModelScale::default();
         } else if self.relearning && g.frames >= RELEARN_BLOCKS {
@@ -731,7 +750,11 @@ impl Cleanup {
                 self.relearning = false;
             }
         }
-        self.current_model = model as usize;
+        let model = if self.budget.limited {
+            null_mut()
+        } else {
+            model
+        };
         let quiet = !call
             && !model.is_null()
             && g.hold == 0

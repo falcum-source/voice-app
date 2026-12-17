@@ -33,10 +33,33 @@ static void volume(int n) {
     assert(level.gainDb <= db);
   }
   assert(x[n - 1] == 10);
+  // A quiet voice suddenly gets louder. Even a peak before the middle
+  // of the block must not carry the full boost into the final limiter.
+  for (int manual = 1; manual <= 2; manual++) {
+    settings.boost = (float)manual;
+    settings.maxDb = 15;
+    for (int pos = 0; pos < 8; pos++) {
+      const int at = pos * n / 8;
+      mic_auto_level_reset(&level);
+      for (int block = 0; block < 20; block++) {
+        for (int i = 0; i < n; i++) x[i] = 200;
+        mic_auto_level_process(&level, &settings, 1, x, n);
+      }
+      assert(level.gainDb >= 14);
+      for (int i = 0; i < n; i++) x[i] = 200;
+      x[at] = -11000.0f / manual;
+      x[n - 1] = 24000.0f / manual;
+      mic_auto_level_process(&level, &settings, 1, x, n);
+      for (int i = 0; i < n; i++) assert(fabsf(x[i]) * manual < 0.851f * 32768);
+      assert(x[at] * manual < -11000 && x[n - 1] * manual >= 24000);
+      assert(level.gainDb > 0 && level.gainDb < 1.4f);
+    }
+  }
   // The target includes manual boost. Don't double it, turn up an already
   // normal microphone, or apply any correction while the switch is off.
   mic_auto_level_reset(&level);
   settings.boost = 2;
+  settings.maxDb = 12;
   for (int block = 0; block < 60; block++) {
     for (int i = 0; i < n; i++) x[i] = 32768 * 0.05f;
     mic_auto_level_process(&level, &settings, 1, x, n);
@@ -127,6 +150,15 @@ static void background(void) {
     mic_gate_update(&g, raw, (MicBands){220e6, 6e6, 170e6}, 480, 2, 0.96f, 2, 65, 26, 0);
     assert(g.speech == (i == 4));
   }
+
+  // A fan with air noise can leave more treble and a high speech score
+  // even when most of the high frequencies have been filtered away.
+  mic_gate_init(&g, 48000);
+  for (int i = 0; i < 60; i++) {
+    const MicBands fan = {480e6, 84e6, 0};
+    mic_gate_update(&g, fan, (MicBands){370e6, 12e6, 227e6}, 480, 2, 0.995f, 2, 65, 26, 0);
+    assert(!g.hold && !g.speech);
+  }
 }
 
 static void startupNoise(void) {
@@ -162,6 +194,18 @@ static void startupNoise(void) {
     mic_gate_update(&g, (MicBands){2e6, 400000, 0}, (MicBands){1e6, 25000, 640000},
                     80, 2, i < 27 ? 0 : 0.995f, 2, 65, 26, 0);
     assert(g.speech == (i == 29));
+  }
+
+  // Quiet, rising syllables can also lose treble at full bandwidth.
+  // With two confident readings, let the first cleaned block through.
+  for (int n = 80; n <= 480; n += 80) {
+    mic_gate_init(&g, n * 100);
+    for (int i = 0; i < 14; i++) {
+      const MicBands source = {i < 13 ? 10e6 : 16e6, 2e6, 0};
+      const MicBands word = {5e6, 150000, 2.8e6};
+      mic_gate_update(&g, source, word, n, 2, i >= 12 ? 0.995f : 0, 2, 65, 26, 0);
+      assert(g.speech == (i == 13));
+    }
   }
 
   // A fan with a strong second harmonic can fool the detector for several
@@ -235,6 +279,18 @@ static void startupNoise(void) {
     mic_gate_update(&g, (MicBands){160e6, 32e6, 0}, (MicBands){140e6, 25e6, 105e6},
                     160, 2, 0.95f, 2, 65, 26, 0);
     assert(g.speech);
+  }
+
+  // A falling knock can briefly have a high speech score. Require it to
+  // last, but don't impose the same wait on a rising or sustained word.
+  for (int falling = 0; falling < 2; falling++) {
+    mic_gate_init(&g, 48000);
+    for (int i = 0; i < 32; i++) {
+      const double energy = falling && i == 31 ? 20e6 : 80e6;
+      mic_gate_update(&g, (MicBands){energy, 0.1 * energy, 0}, (MicBands){40e6, 5e6, 33e6},
+                      480, 2, i >= 30 ? 0.96f : 0, 2, 65, 26, 0);
+    }
+    assert(g.speech == !falling);
   }
 }
 
@@ -387,6 +443,13 @@ static void joining(void) {
 
 static void narrowband(void) {
   MicGate g;
+  // Three very confident readings on a quiet Bluetooth syllable are
+  // enough even if the score never reaches 99% during startup.
+  mic_gate_init(&g, 8000);
+  for (int i = 0; i < 8; i++) {
+    update(&g, 800000, 400000, 320000, 80, 2, i < 5 ? 0 : 0.96f, 2, 30, 12, 0);
+    assert(g.speech == (i == 7));
+  }
   // The declicker's output can trigger the same false positive at full bandwidth.
   mic_gate_init(&g, 48000);
   for (int block = 0; block < 10; block++) {
