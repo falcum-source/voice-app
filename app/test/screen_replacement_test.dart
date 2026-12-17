@@ -27,6 +27,34 @@ class _Call extends Fake with ChangeNotifier implements VoiceController {
 }
 
 void main() {
+  testWidgets('a page transition never invites a mini player while the call is visible', (tester) async {
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      home: ScreensOnView(child: Builder(
+        builder: (context) => Text(ScreensOnView.hidden(context) ? 'Paused' : 'Playing'),
+      )),
+    ));
+    await tester.pumpAndSettle();
+    expect(screensOnView.value, 1);
+    nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Text('Settings')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('Playing'), findsOneWidget);
+    expect(screensOnView.value, 1);
+    await tester.pumpAndSettle();
+    expect(find.text('Paused', skipOffstage: false), findsOneWidget);
+    expect(screensOnView.value, 0);
+    nav.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('Playing'), findsOneWidget);
+    expect(screensOnView.value, 1);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    expect(screensOnView.value, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('PiP waits for full-screen exit and keeps the selected stream through a track gap', (tester) async {
     final voice = _Call()..screens.add(SharedScreen(id: 'other', name: 'Other', track: _Track(), isYou: false));
     final app = _App(voice);

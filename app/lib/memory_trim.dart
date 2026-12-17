@@ -21,11 +21,14 @@ class MemoryTrim with WidgetsBindingObserver {
   static bool _started = false;
   Timer? _away;
   Timer? _recovery;
-  bool _background = false;
+  static final _background = ValueNotifier(false);
+
+  /// True only after the window has been out of view for the full grace period.
+  static ValueListenable<bool> get hidden => _background;
 
   /// Active video controllers listen only while holding a decoder.
   static final trimRequests = ValueNotifier<int>(0);
-  static bool get constrained => _instance._background || _instance._recovery != null || DeviceHeat.hot;
+  static bool get constrained => _background.value || _instance._recovery != null || DeviceHeat.hot;
 
   static bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
 
@@ -39,7 +42,7 @@ class MemoryTrim with WidgetsBindingObserver {
       Banners.instance.setConstrained(constrained);
       LinkCards.instance.setConstrained(constrained);
     }
-    cache.maximumSizeBytes = (_instance._background ? 8 : constrained ? 20 : normalMiB) << 20;
+    cache.maximumSizeBytes = (_background.value ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
   }
 
@@ -66,10 +69,10 @@ class MemoryTrim with WidgetsBindingObserver {
 
   void _setAway(bool away) {
     if (away) {
-      if (_background) return;
+      if (_background.value) return;
       _away ??= Timer(const Duration(seconds: 20), () {
         _away = null;
-        _background = true;
+        _background.value = true;
         _budget();
         // On desktop, lowering the limit already evicts older images. Keep
         // recent decodes warm for a quick return from another window.
@@ -84,8 +87,8 @@ class MemoryTrim with WidgetsBindingObserver {
     } else {
       _away?.cancel();
       _away = null;
-      if (_background) {
-        _background = false;
+      if (_background.value) {
+        _background.value = false;
         _budget();
       }
     }

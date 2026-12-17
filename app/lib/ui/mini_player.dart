@@ -12,7 +12,7 @@ import '../api.dart' show shownName;
 import '../state.dart';
 import 'pc_pip.dart';
 import 'snowfall.dart' show SnowShield;
-import 'screen_share.dart' show LiveBadge, screensOnView;
+import 'screen_share.dart' show LiveBadge, screensOnView, watchedVideo;
 import '../audio_mode.dart' show isPhone;
 
 class MiniPlayer extends StatefulWidget {
@@ -125,7 +125,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             Positioned.fill(
                               child: SnowShield(
                                 child: IgnorePointer(
-                                  child: VideoTrackRenderer(
+                                  child: watchedVideo(VideoTrackRenderer(
                                     screen.track,
                                     key: ObjectKey(screen.track),
                                     fit: VideoViewFit.contain,
@@ -133,7 +133,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     adaptiveStreamPixelDensity: isPhone
                                         ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 1.5))
                                         : AdaptiveStreamPixelDensity.auto,
-                                  ),
+                                  )),
                                 ),
                               ),
                             ),

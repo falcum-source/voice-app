@@ -10,6 +10,7 @@ import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/custom_emoji.dart';
 import 'package:destinova/ui/link_card.dart';
+import 'package:destinova/ui/screen_share.dart' show watchedVideo;
 import 'package:destinova/ui/small_picture.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/services.dart';
@@ -182,6 +183,9 @@ void main() {
       final before = MemoryTrim.trimRequests.value;
       watchWindowActive();
       MemoryTrim.start();
+      final renderer = GlobalKey();
+      await tester.pumpWidget(watchedVideo(SizedBox.expand(key: renderer)));
+      final original = renderer.currentContext!;
       addTearDown(() {
         Desktop.covered.value = false;
         pictures.forget();
@@ -215,9 +219,11 @@ void main() {
       await tester.pump(const Duration(seconds: 19));
       Desktop.covered.value = false;
       await tester.pump(const Duration(seconds: 2));
+      expect(renderer.currentContext, same(original));
       expect(MemoryTrim.trimRequests.value, before);
       Desktop.covered.value = true;
       await tester.pump(const Duration(seconds: 20));
+      expect(renderer.currentContext, isNull);
       expect(MemoryTrim.trimRequests.value, before + 1);
       expect(cache.maximumSizeBytes, 8 << 20);
       expect(cache.maximumSize, 80);
@@ -247,6 +253,9 @@ void main() {
       expect(MemoryTrim.constrained, isTrue);
       lifecycle(AppLifecycleState.inactive);
       lifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(renderer.currentContext, isNotNull);
+      expect(renderer.currentContext, isNot(same(original)));
       expect(cache.maximumSizeBytes, 24 << 20);
       expect(cache.maximumSize, 256);
       expect(MemoryTrim.constrained, isFalse);

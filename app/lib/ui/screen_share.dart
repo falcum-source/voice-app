@@ -17,6 +17,7 @@ import '../api.dart' show shownName;
 import '../desktop.dart';
 import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
+import '../memory_trim.dart';
 import '../page_title.dart' show setPageFullScreen;
 import '../stream_out.dart';
 import '../track_volume.dart' show maxStreamVolume;
@@ -1476,16 +1477,14 @@ class _WatchedScreenPageState extends State<WatchedScreenPage> {
     final screen = _screen;
     if (Desktop.available && !TickerMode.valuesOf(context).enabled) return const SizedBox.shrink();
     if (screen != null) return KeyedSubtree(key: ObjectKey(screen.track), child: widget.builder(screen));
-    return ScreensOnView(
-      child: CallbackShortcuts(
-        bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            appBar: AppBar(backgroundColor: Colors.black, leading: const CloseButton(color: Colors.white)),
-            body: const Center(child: CircularProgressIndicator(semanticsLabel: 'Waiting for screen share')),
-          ),
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(backgroundColor: Colors.black, leading: const CloseButton(color: Colors.white)),
+          body: const Center(child: CircularProgressIndicator(semanticsLabel: 'Waiting for screen share')),
         ),
       ),
     );
@@ -1688,7 +1687,20 @@ class _TrueFullScreenState extends State<_TrueFullScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  // Keep the mini player suppressed across track changes and reconnect gaps.
+  Widget build(BuildContext context) => ScreensOnView(child: widget.child);
+}
+
+/// A covered Windows window can still receive and upload every video frame.
+/// Release just the view after the background grace period. LiveKit can then
+/// suspend video through adaptive stream without changing watch or audio state.
+Widget watchedVideo(Widget child) {
+  if (!Desktop.available) return child;
+  return ValueListenableBuilder<bool>(
+    valueListenable: MemoryTrim.hidden,
+    child: child,
+    builder: (_, hidden, video) => hidden ? const SizedBox.expand() : video!,
+  );
 }
 
 /// Someone's shared screen at the copy picked under "Watch in" (Full, 720p, 360p) however small it's shown. The voice
@@ -1706,7 +1718,7 @@ class AtChosenCopy extends StatelessWidget {
   Widget build(BuildContext context) {
     final id = userId;
     if (id == null) return child;
-    return ListenableBuilder(
+    return watchedVideo(ListenableBuilder(
       listenable: voice,
       builder: (context, _) {
         if (!voice.streamViewOf(id).fixed) return child;
@@ -1720,7 +1732,7 @@ class AtChosenCopy extends StatelessWidget {
           ),
         );
       },
-    );
+    ));
   }
 }
 
@@ -1751,7 +1763,7 @@ class _FullScreen extends StatelessWidget {
     child: _view(context),
   );
 
-  Widget _view(BuildContext context) => ScreensOnView(child: SnowShield(child: CallbackShortcuts(
+  Widget _view(BuildContext context) => SnowShield(child: CallbackShortcuts(
     bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context)},
     child: Focus(
       autofocus: true,
@@ -1790,7 +1802,7 @@ class _FullScreen extends StatelessWidget {
         ),
       ),
     ),
-  )));
+  ));
 }
 
 /// Where the call's buttons sit on a stream watched full screen: always the dock at the bottom centre (the user
@@ -2412,9 +2424,11 @@ class _ScreensOnViewState extends State<ScreensOnView> {
   }
 
   void _update([AnimationStatus? _]) {
-    _count(mounted && (_covered?.isDismissed ?? true));
-    // Only once fully covered, and back as soon as the page on top starts going.
-    if (mounted) _hidden.value = _covered?.isCompleted ?? false;
+    // Keep ownership until the tile actually stops drawing. Otherwise the
+    // mini player creates a second video texture during page transitions.
+    final hidden = _covered?.isCompleted ?? false;
+    _count(mounted && !hidden);
+    if (mounted) _hidden.value = hidden;
   }
 
   // After the frame: the mini player rebuilds when the count changes, which can't happen mid-build.
