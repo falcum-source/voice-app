@@ -718,6 +718,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
   bool _panelSearching = false;
+  bool _panelExpanded = false;
+  double? _panelDragHeight;
 
   ChannelChat get chat => widget.chat;
 
@@ -1113,7 +1115,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Shows the emojis or GIFs where the keyboard is, and puts the keyboard away.
   void _openPanel(String which) {
-    setState(() => _panel = which);
+    setState(() {
+      _panel = which;
+      _panelExpanded = false;
+      _panelSearching = false;
+      _panelDragHeight = null;
+    });
     focus.unfocus();
   }
 
@@ -3621,10 +3628,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// The emojis or GIFs, sized and placed as the keyboard was, with a tab for each.
-  Widget _keyboardPanel() {
+  Widget _keyboardPanel(double maximum) {
     final which = editing == null ? _panel! : 'emoji';
     final screen = MediaQuery.sizeOf(context).height;
-    final double height = _panelSearching ? 230 : _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble();
+    final compact = math.min(maximum, _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble());
+    final height = _panelSearching
+        ? math.min(230.0, maximum)
+        : (_panelDragHeight ?? (_panelExpanded ? maximum : compact)).clamp(compact, maximum).toDouble();
+
+    void snap(bool expanded) => setState(() {
+      _panelExpanded = expanded;
+      _panelDragHeight = null;
+    });
+
     Widget tab(String value, String label, IconData icon) => Padding(
       padding: const EdgeInsets.only(right: 6),
       child: ChoiceChip(
@@ -3651,8 +3667,39 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           child: Column(
             children: [
               const Divider(height: 1, color: _theirBorder),
+              if (!_panelSearching && maximum > compact)
+                Semantics(
+                  button: true,
+                  label: _panelExpanded ? 'Collapse picker' : 'Expand picker',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => snap(!_panelExpanded),
+                    onVerticalDragUpdate: (details) => setState(() {
+                      _panelDragHeight = ((_panelDragHeight ?? height) - details.delta.dy)
+                          .clamp(compact, maximum).toDouble();
+                    }),
+                    onVerticalDragCancel: () => snap(_panelExpanded),
+                    onVerticalDragEnd: (details) {
+                      final velocity = details.primaryVelocity ?? 0;
+                      snap(velocity.abs() > 350
+                          ? velocity < 0
+                          : (_panelDragHeight ?? height) > (compact + maximum) / 2);
+                    },
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 28,
+                      child: Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(color: Theme.of(context).colorScheme.outline, borderRadius: BorderRadius.circular(2)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Row(
                   children: [
                     tab('emoji', 'Emoji', Icons.sentiment_satisfied_alt_outlined),
@@ -4305,9 +4352,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
+            // The composer scrolls in landscape. Use its bounded viewport, not
+            // the scroll view's unbounded child constraints.
             MotionSize(
               alignment: Alignment.bottomCenter,
-              child: _panel != null && !recording ? _keyboardPanel() : null,
+              enabled: _panelDragHeight == null,
+              child: _panel != null && !recording
+                  ? _keyboardPanel(math.max(0.0, space.maxHeight - lineHeight - 48))
+                  : null,
             ),
           ],
         ),

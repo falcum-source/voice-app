@@ -412,9 +412,14 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                       ),
                     ),
                   ),
-                  Text(
-                    _touch ? 'Hold one to favourite it' : 'Right-click one to favourite it',
-                    style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                  Flexible(
+                    flex: 3,
+                    child: Text(
+                      _touch ? 'Hold one to favourite it' : 'Right-click one to favourite it',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                    ),
                   ),
                 ],
               ),
