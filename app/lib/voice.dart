@@ -5141,12 +5141,24 @@ class VoiceController extends ChangeNotifier {
     if (room == null) return Future.value();
     return _micChange = _micChange.then((_) async {
       if (_room != room || serverMuted) return;
-      final track = _localMic(room.localParticipant);
-      if (track == null) return;
+      final local = room.localParticipant;
+      final track = _localMic(local);
+      if (local == null || track == null) return;
+      bool current() => _room == room && !serverMuted && track == _localMic(room.localParticipant);
       try {
-        if (await MicStartup.updateLive(track, _captureOptions(room))) return;
-        if (_room != room || serverMuted || track != _localMic(room.localParticipant)) return;
-        if (await MicStartup.restart(track, _captureOptions(room)) && _room == room) _restartOnUnmute = true;
+        final deferred = await _micStartup.reconfigure(
+          track,
+          options: () => _captureOptions(room),
+          current: current,
+          live: () => sending || _screenSoundOn,
+          republish: () async {
+            final mic = local.getTrackPublicationBySource(TrackSource.microphone);
+            if (mic == null || mic.track != track) return;
+            await local.removePublishedTrack(mic.sid);
+            if (_room == room && !serverMuted) await _publishMic(room, local);
+          },
+        );
+        if (deferred && current()) _restartOnUnmute = true;
       } catch (e) {
         debugPrint('Mic settings: $e');
       } finally {

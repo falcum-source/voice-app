@@ -163,6 +163,35 @@ class MicStartup {
     }
   }
 
+  /// Older drivers can reject a live change to echo control or suppression.
+  /// Arm the same guard as on join before replacing any active native capture.
+  /// If the driver has no guard, publish a disabled track with fallback
+  /// processing. Return true to defer a change until the next unmute.
+  Future<bool> reconfigure(
+    LocalAudioTrack track, {
+    required AudioCaptureOptions Function() options,
+    required bool Function() current,
+    required bool Function() live,
+    required Future<void> Function() republish,
+  }) async {
+    if (!current() || await updateLive(track, options()) || !current()) return false;
+    if (track.muted || !track.isActive || !appMicrophone) return restart(track, options());
+    if (!live()) return true;
+    final armed = await settle();
+    if (!current()) return false;
+    if (!live() || track.muted) return true;
+    cancelWait();
+    if (armed) {
+      if (await restart(track, options())) return true;
+      if (!current() || await settle() || !current()) return false;
+    }
+    // restartTrack replaces the sender with an enabled microphone. A
+    // processor can disappear with the old capture device.
+    await track.disable();
+    if (current()) await republish();
+    return false;
+  }
+
   /// LiveKit's restartTrack always opens and replaces the sender's input.
   /// While muted, save the choice for unmute instead. Return true when that
   /// next unmute must reopen the device, including between push-to-talk presses.

@@ -326,6 +326,58 @@ void main() {
     }
   });
 
+  for (final (before, after) in [(true, true), (true, false), (false, false)]) {
+    testWidgets('a driver rejecting live changes checks protection before $before and after $after', (tester) async {
+      final track = _Capture()..acceptsLive = false;
+      var guard = 0;
+      var replaced = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'settle');
+        return ++guard == 1 ? before : after;
+      });
+      startup.waitForCleanup(track, () => fail('stale warmup'));
+      final deferred = await startup.reconfigure(
+        track,
+        options: () => const AudioCaptureOptions(noiseSuppression: false),
+        current: () => true,
+        live: () => true,
+        republish: () async {
+          expect(track.silenced, isTrue);
+          replaced++;
+        },
+      );
+      await tester.pump(MicStartup.settling);
+      expect(deferred, isFalse);
+      expect(track.opens, before ? 1 : 0);
+      expect(guard, before ? 2 : 1);
+      expect(replaced, after ? 0 : 1);
+      expect(startup.attached, after);
+    }, variant: platforms);
+  }
+
+  testWidgets('a settings change racing a mute or hangup cannot open a new microphone', (tester) async {
+    for (final leave in [false, true]) {
+      final track = _Capture()..acceptsLive = false;
+      var current = true;
+      var live = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        current = !leave;
+        live = false;
+        if (leave) startup.leave();
+        return true;
+      });
+      final deferred = await startup.reconfigure(
+        track,
+        options: () => const AudioCaptureOptions(noiseSuppression: false),
+        current: () => current,
+        live: () => live,
+        republish: () async => fail('cancelled'),
+      );
+      expect(deferred, !leave);
+      expect(track.opens, 0);
+    }
+  }, variant: platforms);
+
   test('mute during a live switch silences the replacement mic', () async {
     final track = _Capture();
     final changing = MicStartup.restart(track, const AudioCaptureOptions(deviceId: 'headset'));
