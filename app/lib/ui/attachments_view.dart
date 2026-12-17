@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../file_saver.dart';
 import '../voice_messages.dart';
+import 'media_seek.dart';
 import 'snowfall.dart';
 import 'theme.dart';
 
@@ -204,10 +205,10 @@ class _ChatVoiceBubbleState extends State<ChatVoiceBubble> {
     _shown = _display();
     final current = _shown != null;
     final whole = current ? player.length ?? length : length;
-    final played = _shown?.$1 ?? 0;
-    void seekTo(double dx, double width) {
-      if (voice != null && current) unawaited(player.seek(voice, dx / width));
-    }
+    final visualise = current && player.playing && wave.isNotEmpty && !MediaQuery.disableAnimationsOf(context);
+    final progress = !current || whole.inMilliseconds <= 0
+        ? 0.0
+        : (player.position.inMilliseconds / whole.inMilliseconds).clamp(0.0, 1.0);
 
     return SizedBox(
       width: 250,
@@ -216,7 +217,7 @@ class _ChatVoiceBubbleState extends State<ChatVoiceBubble> {
         child: Row(
           children: [
             SizedBox.square(
-              dimension: 40,
+              dimension: 48,
               child: current && player.loading
                   ? const Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2))
                   : IconButton.filled(
@@ -228,27 +229,77 @@ class _ChatVoiceBubbleState extends State<ChatVoiceBubble> {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, box) => DragsItself(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapDown: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                    onHorizontalDragUpdate: (d) => seekTo(d.localPosition.dx, box.maxWidth),
-                    child: SizedBox(height: 30, child: CustomPaint(painter: _WavePainter(wave, played, accent))),
+              child: MediaSeek(
+                    key: ValueKey(voice?.id),
+                    position: current ? player.position : Duration.zero,
+                    duration: whole,
+                    onSeek: voice != null && current && !player.loading && whole.inMilliseconds > 0 ? (at) => unawaited(player.seek(voice, at.inMilliseconds / whole.inMilliseconds)) : null,
+                    track: (fraction) => SizedBox(
+                      height: 48,
+                      child: Center(
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 30,
+                          child: CustomPaint(painter: _WavePainter(wave, ((wave.isEmpty ? defaultVoiceBars : wave.length) * fraction).floor(), accent)),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              durationText(current && player.position > Duration.zero ? player.position : whole),
-              style: const TextStyle(color: mutedText, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
-            ),
+                const SizedBox(width: 8),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (visualise)
+                      SizedBox(
+                        width: 32,
+                        height: 16,
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween(end: progress),
+                          duration: const Duration(milliseconds: 150),
+                          builder: (context, at, _) => CustomPaint(painter: _VoiceLevels(wave, at, accent)),
+                        ),
+                      ),
+                    Text(
+                      durationText(current && player.position > Duration.zero ? player.position : whole),
+                      style: const TextStyle(color: mutedText, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]),
+                    ),
+                  ],
+                ),
           ],
         ),
       ),
     );
   }
+}
+
+/// A moving window of the recording's loudness, centred on the playback position.
+/// Interpolate between samples so even short recordings with few bars move smoothly.
+class _VoiceLevels extends CustomPainter {
+  _VoiceLevels(this.wave, this.progress, this.color);
+  final List<int> wave;
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 7; i++) {
+      final sample = progress * wave.length + i - 3.5;
+      final index = sample.floor();
+      double level(int j) => j < 0 || j >= wave.length ? 0 : wave[j] / 9;
+      final amplitude = level(index) + (level(index + 1) - level(index)) * (sample - index);
+      final half = amplitude * (size.height - 4) / 2;
+      final x = size.width * (i + .5) / 7;
+      paint.color = color.withValues(alpha: 1 - (i - 3).abs() * .18);
+      canvas.drawLine(Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_VoiceLevels old) => old.progress != progress || old.wave != wave || old.color != color;
 }
 
 /// A voice message's waveform: a bar per moment (0-9 loud), the played part in the accent colour. Without bars (an
