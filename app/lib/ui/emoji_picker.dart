@@ -2,7 +2,6 @@
 // the servers you're in), with a search, in a frosted-glass panel. Opened from the + in the reactions bar and "More
 // emoji" beside the message box.
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
@@ -104,7 +103,7 @@ class Glass extends StatelessWidget {
       child: ClipRRect(
         borderRadius: shape,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          filter: popupBlur(context, mobileSigma: 22),
           child: Container(
             padding: padding,
             decoration: BoxDecoration(

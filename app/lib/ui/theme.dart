@@ -812,14 +812,24 @@ Future<T?> showAppDialog<T>({
       ? AnimationStyle.noAnimation
       : const AnimationStyle(duration: Duration(milliseconds: 180), curve: Curves.easeOutCubic, reverseCurve: Curves.easeInQuad),
   barrierDismissible: barrierDismissible,
-  barrierColor: barrierColor ?? (Appearance.instance.glassy ? Colors.black.withValues(alpha: .35) : null),
-  builder: (context) => _blurBehind(context) ? BackdropFilter(filter: _blur, child: builder(context)) : builder(context),
+  barrierColor: barrierColor ??
+      (Appearance.instance.glassy ? Colors.black.withValues(alpha: _blurBehind(context) ? .24 : .35) : null),
+  builder: (context) => _blurBehind(context)
+      ? BackdropFilter(filter: popupBlur(context), child: builder(context))
+      : builder(context),
   );
 }
 
-// A medium blur on its own. Stronger ones (sigma 32, or two passes of 14, with a colour boost) came out as blocky
-// squares on Windows: the graphics engine blurs a much smaller copy of the screen and stretches it back up.
-final _blur = ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+// Large blurs can look blocky on Windows when the renderer stretches a downsampled backdrop.
+// Keep one pass near 14 physical pixels at desktop scaling, with enough softness on high-DPI screens.
+ImageFilter popupBlur(BuildContext context, {double mobileSigma = 14}) {
+  if (_mobilePlatform) return ImageFilter.blur(sigmaX: mobileSigma, sigmaY: mobileSigma);
+  final sigma = (14 / MediaQuery.devicePixelRatioOf(context)).clamp(8.0, 10.0).toDouble();
+  return ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: ui.TileMode.mirror);
+}
+
+bool get _mobilePlatform =>
+    defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
 /// A colour filter that makes colours [s] times as saturated (1: as they are).
 ColorFilter saturate(double s) {
@@ -862,8 +872,7 @@ class _DisposeWithState extends State<DisposeWith> {
 // (even a blinking cursor), which phones feel; there the popup just gets a darker backdrop.
 bool _blurBehind(BuildContext context) =>
     Appearance.instance.glassy &&
-    defaultTargetPlatform != TargetPlatform.android &&
-    defaultTargetPlatform != TargetPlatform.iOS &&
+    !_mobilePlatform &&
     MediaQuery.sizeOf(context).shortestSide >= 600;
 
 ThemeData buildTheme() {

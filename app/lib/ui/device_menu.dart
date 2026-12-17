@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
@@ -151,7 +150,7 @@ class _FrostedMenu extends StatelessWidget {
     borderRadius: BorderRadius.circular(10),
     child: BackdropFilter(
       enabled: Appearance.instance.glassy,
-      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+      filter: popupBlur(context, mobileSigma: 24),
       child: ColoredBox(
         color: const Color(0xFF1E2026).withValues(alpha: Appearance.instance.glassy ? .78 : 1),
         child: Padding(
