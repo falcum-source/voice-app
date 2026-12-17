@@ -29,7 +29,7 @@ class MiniPlayer extends StatefulWidget {
 class _MiniPlayerState extends State<MiniPlayer> {
   // Where it is, from the bottom right corner (so it stays there when the window is resized). Kept while the app runs.
   static Offset _fromCorner = const Offset(16, 96);
-  int _shown = 0; // which of the watched screens, when there are several
+  String? _shown; // Keep the selection when a replacement track changes the order.
   // A drag works from where it started (the player and the pointer), not from the last frame's position: several
   // pointer moves can come in before the next frame, and adding each to that stale position made it lag behind.
   Offset _dragFrom = Offset.zero, _pointerFrom = Offset.zero;
@@ -64,10 +64,9 @@ class _MiniPlayerState extends State<MiniPlayer> {
           ? voice.screens.where((s) => !s.isYou && voice.isWatching(s.id)).toList()
           : const <Never>[];
       if (watched.isEmpty || PcPip.on.value) return const SizedBox.shrink();
-      final index = isPhone
-          ? watched.indexWhere((s) => s.id == voice.preferredScreen)
-          : _shown % watched.length;
-      final screen = watched[index < 0 ? 0 : index];
+      final selected = isPhone ? voice.preferredScreen : _shown;
+      final screen = watched.where((s) => s.id == selected).firstOrNull ?? watched.first;
+      if (!isPhone && (selected == null || !voice.isWatching(selected))) _shown = screen.id;
       return LayoutBuilder(
         builder: (context, space) {
           final margin = MediaQuery.paddingOf(context) + const EdgeInsets.all(8);
@@ -234,15 +233,16 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                       Icons.swap_horiz_rounded,
                                       'Next stream (${watched.length})',
                                       () {
-                                        setState(() => _shown = (watched.indexOf(screen) + 1) % watched.length);
-                                        voice.preferScreen(watched[_shown].id);
+                                        final next = watched[(watched.indexOf(screen) + 1) % watched.length].id;
+                                        setState(() => _shown = next);
+                                        voice.preferScreen(next);
                                       },
                                     ),
                                   if (PcPip.available)
                                     _Button(
                                       Icons.picture_in_picture_alt_rounded,
                                       'Picture in picture (stays above other windows)',
-                                      () => unawaited(PcPip.enter()),
+                                      () => unawaited(PcPip.enter(screenId: screen.id)),
                                     ),
                                   _Button(Icons.open_in_full_rounded, 'Back to the call', widget.onOpen),
                                   _Button(Icons.close_rounded, 'Stop watching', () => voice.stopWatching(screen.id)),

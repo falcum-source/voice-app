@@ -1,3 +1,4 @@
+import 'package:destinova/state.dart';
 import 'package:destinova/ui/pc_pip.dart';
 import 'package:destinova/ui/screen_share.dart';
 import 'package:destinova/voice.dart';
@@ -8,6 +9,12 @@ import 'package:material_ui/material_ui.dart';
 
 class _Track extends Fake implements VideoTrack {}
 
+class _App extends Fake implements AppState {
+  _App(this.voice);
+  @override
+  final _Call voice;
+}
+
 class _Call extends Fake with ChangeNotifier implements VoiceController {
   @override
   bool connected = true;
@@ -15,11 +22,58 @@ class _Call extends Fake with ChangeNotifier implements VoiceController {
   final screens = <SharedScreen>[];
   bool watching = true;
   @override
-  bool isWatching(String id) => watching && id == 'chosen';
+  bool isWatching(String id) => watching && (id == 'chosen' || id == 'other');
   void update() => notifyListeners();
 }
 
 void main() {
+  testWidgets('PiP waits for full-screen exit and keeps the selected stream through a track gap', (tester) async {
+    final voice = _Call()..screens.add(SharedScreen(id: 'other', name: 'Other', track: _Track(), isYou: false));
+    final app = _App(voice);
+    final nav = GlobalKey<NavigatorState>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('window_manager');
+    final measurements = <bool>[];
+    var exited = false;
+    var width = 1210.0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isMaximized') return false;
+      if (call.method == 'setBounds') width = call.arguments['width'] as double;
+      if (call.method == 'getBounds') {
+        measurements.add(exited);
+        return {'x': 70.0, 'y': 80.0, 'width': width, 'height': width * 9 / 16};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      builder: (_, child) => PcPipHost(app, child: child!),
+      home: const Text('Call'),
+    ));
+    final route = MaterialPageRoute<void>(builder: (_) => const Text('Full screen'));
+    nav.currentState!.push(route);
+    route.completed.then((_) => exited = true);
+    await tester.pumpAndSettle();
+    final entry = PcPip.fromFullScreen(tester.element(find.text('Full screen')), voice, 'chosen');
+    await tester.pump();
+    expect(measurements, isEmpty);
+    for (var i = 0; i < 10 && !exited; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(exited, isTrue);
+    await entry;
+    await tester.pump();
+    expect(measurements, [true, true]);
+    expect(PcPip.on.value, isTrue);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    voice.watching = false;
+    voice.update();
+    await tester.pumpAndSettle();
+    expect(PcPip.on.value, isFalse);
+    expect(find.text('Call'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('a stream ending during PiP entry restores the normal Windows window', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const channel = MethodChannel('window_manager');

@@ -1948,8 +1948,14 @@ class _CallDockState extends State<CallDock> {
   // One of the bar's own buttons (Close, full screen): round like the call's, the same on the right and at the bottom.
   // The small window above everything: this full view closes, so the app is as it was when you come back.
   void _pictureInPicture() {
-    (widget.onClose ?? () => Navigator.maybePop(context))();
-    unawaited(PcPip.enter());
+    final closePanel = widget.onClose;
+    final id = widget.stream?.id;
+    if (closePanel == null) {
+      unawaited(PcPip.fromFullScreen(context, widget.voice, id));
+    } else {
+      closePanel();
+      unawaited(PcPip.enter(screenId: id));
+    }
   }
 
   Widget _barButton(IconData icon, String label, VoidCallback onTap) => Tooltip(

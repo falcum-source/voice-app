@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../api.dart' show shownName;
 import '../state.dart';
+import '../voice.dart' show VoiceController;
 import 'glass_window.dart';
 import 'snowfall.dart' show SnowShield;
 import 'window_frame.dart' show hasCustomTitleBar;
@@ -27,6 +28,7 @@ class PcPip {
   static bool _maximized = false;
   static bool _busy = false;
   static bool _leaveAfterEnter = false;
+  static String? _initialScreen;
   // Where and how big the small window last was, while the app runs.
   static Rect? _last;
 
@@ -34,7 +36,18 @@ class PcPip {
   static const _smallest = Size(240, 135);
   static const _appSmallest = Size(380, 520); // as window_frame.dart sets it
 
-  static Future<void> enter() async {
+  // The full-screen route restores the native window on disposal. Let it
+  // finish before reading the normal bounds or resizing for picture in picture.
+  static Future<void> fromFullScreen(BuildContext context, VoiceController voice, String? screenId) async {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent || !available || _busy) return;
+    if (!await Navigator.maybePop(context) || route.isActive) return;
+    await route.completed;
+    if (!voice.connected || (screenId != null && !voice.isWatching(screenId))) return;
+    await enter(screenId: screenId);
+  }
+
+  static Future<void> enter({String? screenId}) async {
     if (!available || on.value || _busy) return;
     _busy = true;
     _leaveAfterEnter = false;
@@ -46,6 +59,7 @@ class PcPip {
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
       _before = await windowManager.getBounds();
+      _initialScreen = screenId;
       on.value = true; // the stream alone first, so the app's pages are never laid out in the small window
       await windowManager.setMinimumSize(_smallest);
       final to = _last ??
@@ -84,6 +98,7 @@ class PcPip {
       debugPrint('Picture in picture: $e');
     } finally {
       on.value = false;
+      _initialScreen = null;
       _busy = false;
       unawaited(reapplySeeThrough());
     }
@@ -122,7 +137,7 @@ class _PipView extends StatefulWidget {
 }
 
 class _PipViewState extends State<_PipView> {
-  String? _shown;
+  String? _shown = PcPip._initialScreen;
   bool _over = false;
 
   @override
