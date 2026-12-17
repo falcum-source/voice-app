@@ -88,10 +88,11 @@ const _categories = <(String, IconData, String)>[
 
 /// A frosted-glass panel: whatever is behind shows through, blurred, under a light tint and a thin bright edge.
 class Glass extends StatelessWidget {
-  const Glass({super.key, required this.child, this.radius = 16, this.padding});
+  const Glass({super.key, required this.child, this.radius = 16, this.padding, this.blur = true});
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
+  final bool blur;
 
   @override
   Widget build(BuildContext context) {
@@ -109,15 +110,18 @@ class Glass extends StatelessWidget {
             padding: padding,
             decoration: BoxDecoration(
               borderRadius: shape,
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [Color(0x38FFFFFF), Color(0x14FFFFFF)],
+                colors: blur
+                    ? const [Color(0x38FFFFFF), Color(0x14FFFFFF)]
+                    : const [Color(0xFF454548), Color(0xFF303033)],
               ),
               border: Border.all(color: const Color(0x33FFFFFF)),
             ),
             child: child,
           ),
+          enabled: blur,
         ),
       ),
     );

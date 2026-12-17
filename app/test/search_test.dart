@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/main.dart';
+import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/message_search.dart';
 import 'package:destinova/ui/settings_screen.dart';
@@ -91,6 +92,53 @@ class _Dm extends Fake implements ChannelChat {
 }
 
 void main() {
+  testWidgets('two thumbs open search without live blur on Android', (tester) async {
+    final (state, context) = await _app(tester);
+    tester.view.physicalSize = const Size(400, 840);
+    await tester.pump();
+    final swipe = TwoThumbSwipeDown(() => unawaited(showMessageSearch(context, state, null)))..start();
+    addTearDown(swipe.stop);
+    final left = await tester.startGesture(const Offset(60, 200));
+    final right = await tester.startGesture(const Offset(340, 200));
+    await left.moveBy(const Offset(0, 70));
+    await right.moveBy(const Offset(0, 70));
+    await left.up();
+    await right.up();
+    await _frames(tester, 3);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isEmpty);
+    await _frames(tester, 4);
+    expect(tester.testTextInput.isVisible, isTrue);
+    Navigator.pop(context);
+    await _frames(tester, 7);
+    expect(find.byType(TextField), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Android message hold lifts and restores the bubble without live blur', (tester) async {
+    final (state, context) = await _app(tester);
+    tester.view.physicalSize = const Size(400, 840);
+    final chat = ChannelChat(state.api, 'test', channelName: 'Test', myId: 'me', myName: 'Me', live: state.live)
+      ..loaded = true
+      ..messages = [
+        ChatMessage(id: '1', seq: 1, userId: 'me', username: 'Me', mine: true, text: 'Hold this', at: DateTime.now()),
+      ];
+    state.live.stop();
+    addTearDown(chat.dispose);
+    unawaited(Navigator.push<void>(context, MaterialPageRoute(
+      builder: (_) => Scaffold(body: ChatView(state, chat, showHeader: false, showCall: false)),
+    )));
+    await _frames(tester, 10);
+    await tester.longPress(find.text('Hold this'));
+    await _frames(tester, 3);
+    expect(find.text('Reply'), findsOneWidget);
+    expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isEmpty);
+    await _frames(tester, 5);
+    await tester.tapAt(const Offset(10, 10));
+    await _frames(tester);
+    expect(find.text('Reply'), findsNothing);
+    expect(find.text('Hold this').hitTestable(), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('DM filters work without words and narrow loaded encrypted messages', (tester) async {
     final (state, context) = await _app(tester);
     final chat = _Dm();
