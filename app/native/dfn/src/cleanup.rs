@@ -243,6 +243,9 @@ impl Gate {
             && !starting
             && self.after_chime == 0
             && self.fallback == 0
+            // Don't count the filter's tail after a steady motor unless
+            // the microphone level also changed.
+            && (self.steady < 10 || loud > quiet * 1.6)
             && chance >= 0.6
             && previous >= 0.6
             && voice > all * 0.5

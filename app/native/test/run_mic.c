@@ -211,6 +211,24 @@ static void quietWordAfterFan(void) {
       mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
       assert(g.speech == (k == 3));
     }
+
+    // On a warm headset the detector can still give a 125 Hz motor a
+    // speech score near 1 when the filter abruptly removes the tone.
+    // A single frame of harmonics in the residue isn't a new word.
+    mic_gate_init(&g, n * 100);
+    const MicBands motor = {level, level * 0.022, 0};
+    const MicBands tone = {level * 0.68, level * 0.006, level * 0.49};
+    const MicBands tail = {level * 0.022, level * 0.003, level * 0.028};
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, motor, tone, n, 2, 0.99f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    mic_gate_update(&g, motor, tail, n, 2, 0.97f, 2, 65, 26, 0);
+    assert(!g.hold);
+    for (int k = 1; k <= 2; k++) {
+      mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(g.speech == (k == 2));
+    }
   }
 }
 

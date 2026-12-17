@@ -140,8 +140,10 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   // A soft word over a fan can lose most of its energy but keep its
   // harmonics. After startup, compare the fraction above 1 kHz on both
   // sides of the filter. Require two speech detections and reject hiss
-  // at the input and a low hum at the output. Keep the usual onset checks.
+  // at the input and a low hum at the output. After a steady tone, the
+  // filter can leave one bright frame without any increase at the mic.
   const int softWord = strength == 2 && !starting && !g->afterChime && !g->fallback &&
+                       (g->steady < 10 || loud > quiet * 1.6) &&
                        chance >= 0.6f && previous >= 0.6f && voice > all * 0.5 && all > original * 0.02 &&
                        source.upper < original * 0.4 && clean.upper > all * 0.04 &&
                        clean.upper * original > source.upper * all * 0.25;
