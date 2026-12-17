@@ -3064,7 +3064,11 @@ class Api {
   Future<(String, User)> resetPassword(String email, String code, String password, {String? factor}) async =>
       _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password, 'factor': ?factor}));
 
+  /// Set when the last sign-in brought back an account that was closed for deletion; read once by [AppState].
+  bool deletionCancelled = false;
+
   (String, User) _session(Map<String, dynamic> json) {
+    deletionCancelled = json['deletionCancelled'] == true;
     final token = json['token'];
     final user = json['user'];
     if (token is! String || token.isEmpty || user is! Map<String, dynamic> || user['id'] is! String || user['username'] is! String) {
@@ -3132,10 +3136,12 @@ class Api {
   String _dmMode(Map<String, dynamic> json) =>
       json['dms'] as String? ?? (json['dmsFriendsOnly'] == true ? 'friends' : 'open');
 
-  /// The address to write to within 7 days to have it brought back, when the server has one.
-  Future<String?> deleteAccount(String password, {String? factor}) async {
+  /// When the account is deleted for good (it's closed until then; signing in brings it back), and the address to
+  /// write to after that. Servers from before the 7 days delete it at once (deleteAt null).
+  Future<({DateTime? deleteAt, String? restoreEmail})> deleteAccount(String password, {String? factor}) async {
     final json = await _send('DELETE', '/api/me', {'password': password, 'factor': ?factor});
-    return json['restoreEmail'] as String?;
+    final at = json['deleteAt'];
+    return (deleteAt: at is int ? DateTime.fromMillisecondsSinceEpoch(at) : null, restoreEmail: json['restoreEmail'] as String?);
   }
 
   Future<bool> twoFactorEnabled() async => (await _send('GET', '/api/me/2fa'))['enabled'] == true;

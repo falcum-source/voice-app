@@ -424,6 +424,18 @@ class DestinovaApp extends StatelessWidget {
       if (GameOverlay.available) unawaited(GameChat.instance.endSession());
       _navigator.currentState?.popUntil((route) => route.isFirst);
     };
+    state.onNotice = (title, message) => WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context == null) return;
+      unawaited(showAppDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: message.isEmpty ? null : SelectableText(message),
+          actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+        ),
+      ));
+    });
   }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();

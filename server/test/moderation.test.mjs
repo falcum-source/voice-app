@@ -17,7 +17,7 @@ const picture = last => Buffer.concat([PNG, Buffer.from([last])]);
 
 let server, base;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
+  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, accountGraceMs: 0,
     mail: { ready: false, trustTestOwners: true }, adminEmails: ['mod@example.com'], legal: { email: 'safety@example.com' }, scanner }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;

@@ -1084,6 +1084,10 @@ class AppState extends ChangeNotifier {
     final (token, me) = await request;
     api.token = token;
     user = me;
+    if (api.deletionCancelled) {
+      api.deletionCancelled = false;
+      onNotice?.call('Welcome back', 'Your account won’t be deleted. Everything is as you left it.');
+    }
     // A new sign-in supersedes any incomplete migration.
     for (final name in ['e2ee.key', 'token']) {
       if (_prefs.containsKey(name)) await _prefs.remove(name);
@@ -1260,12 +1264,23 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  /// Returns the address to email within 7 days to have the account brought back (null if the server has none).
-  Future<String?> deleteAccount(String password, {String? factor}) async {
-    final restoreEmail = await api.deleteAccount(password, factor: factor);
+  /// Closes the account (deleted for good after 7 days, unless you sign in again before then) and signs out.
+  Future<void> deleteAccount(String password, {String? factor}) async {
+    final (:deleteAt, :restoreEmail) = await api.deleteAccount(password, factor: factor);
     await _forget();
-    return restoreEmail;
+    final day = deleteAt == null ? null : '${deleteAt.day}/${deleteAt.month}/${deleteAt.year}';
+    onNotice?.call(
+      deleteAt == null ? 'Your account is deleted' : 'Your account is closed',
+      [
+        if (day != null) 'It will be deleted for good on $day. Sign in before then to bring it back as it was.',
+        if (day == null && restoreEmail != null && restoreEmail.isNotEmpty)
+          'Deleted it by mistake? Email $restoreEmail within 7 days and we can bring it back.',
+      ].join(' '),
+    );
   }
+
+  /// Shows a short message with an OK button (set by DestinovaApp), e.g. after deleting the account.
+  void Function(String title, String message)? onNotice;
 
   /// Sets your profile picture to [bytes] (a PNG or GIF, see preparePicture), or removes it when null.
   Future<void> setPicture(Uint8List? bytes, {String type = 'image/png'}) async {

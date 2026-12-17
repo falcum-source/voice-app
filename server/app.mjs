@@ -154,7 +154,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -238,7 +238,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, delete_at FROM users WHERE id = ?'),
+    // Accounts their owner deleted: closed until delete_at, then deleted for good (see DELETE /api/me).
+    closeAccount: db.prepare('UPDATE users SET delete_at = ? WHERE id = ?'),
+    cancelDeletion: db.prepare('UPDATE users SET delete_at = NULL WHERE id = ? AND delete_at IS NOT NULL'),
+    dueForDeletion: db.prepare('SELECT id FROM users WHERE delete_at IS NOT NULL AND delete_at <= ? LIMIT 20'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
@@ -1008,7 +1012,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const session = tokenHash && q.session.get(tokenHash, sessionCutoff());
     if (!session) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
-    if (!user) return next(new ApiError(401, 'Please sign in again.'));
+    // A closed account (deleted, within its 7 days) has no sign-ins; one made just before it was closed doesn't work.
+    if (!user || user.delete_at != null) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
     if (suspended) return next(new ApiError(401, suspended));
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
@@ -1915,7 +1920,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
     securityAlert('password_reset', user.id);
-    return { token: startSession(user.id), user: publicUser(user) };
+    const deletionCancelled = cancelDeletion(user.id);
+    return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
 
   // The test site (accountsFrom = the live site's address): the admins (ADMIN_EMAILS) can sign in with their live
@@ -1929,7 +1935,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
           ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password, factor }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password, factor, keepClosed: true }),
         signal: AbortSignal.timeout(8000),
       });
       if (response.status === 428) fail(428, 'Enter your live account’s authenticator code.');
@@ -2010,7 +2016,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     // At most 50 sign-ins an account: the ones longest unused go (nobody has that many devices; a script might).
     q.trimSessions.run(user.id, user.id);
     if (reviewAccounts.some(a => user.email === a.email)) noteReviewLogin(req);
-    return { token: startSession(user.id), user: publicUser(user) };
+    // Signing in to an account closed for deletion (within its 7 days) brings it back as it was. The test site checking
+    // a live password (keepClosed) mustn't do that.
+    if (user.delete_at != null && req.body.keepClosed === true) fail(401, 'Wrong email/username or password.');
+    const deletionCancelled = cancelDeletion(user.id);
+    return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
 
   const clearOtherSessions = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?');
@@ -2125,14 +2135,56 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     return privacyOf(req.user.id);
   }));
 
-  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
+  // Deleting an account closes it at once: signed out everywhere, no notifications, out of every call, shown as away.
+  // Its servers and chats stay as they are, and signing in within accountGraceMs (7 days) brings it all back. After
+  // that, deleteAccountNow removes the person, their sign-ins, memberships, blocks and the servers they own. Their
   // messages in other servers and chats stay, shown as from "Deleted user".
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
     if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     factors.verify(req.user.id, req.body.factor);
-    // The username can change while the password is being checked.
+    if (accountGraceMs <= 0) {
+      await deleteAccountNow(req.user.id);
+      return { restoreEmail: legal.email ?? null };
+    }
+    const deleteAt = now() + accountGraceMs;
+    const servers = q.groupsOf.all(req.user.id);
+    const joinedRooms = servers.flatMap(g => q.rooms.all(g.id));
+    const chats = q.chatsOf.all(req.user.id);
+    transaction(() => {
+      q.closeAccount.run(deleteAt, req.user.id);
+      q.deleteSessionsOf.run(req.user.id);
+      db.prepare('DELETE FROM push_devices WHERE user_id = ?').run(req.user.id); // made by push.mjs, after q
+    });
+    lastSeen.delete(req.user.id);
+    wentAway.delete(req.user.id);
+    activities.delete(req.user.id);
+    streams.delete(req.user.id);
+    presenceChanged(req.user.id);
+    await Promise.all([...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
+      ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
+    return { deleteAt, restoreEmail: legal.email ?? null };
+  }));
+
+  /** Whether [userId]'s account was closed for deletion, and is now back (signing in within the 7 days). */
+  function cancelDeletion(userId) {
+    return q.cancelDeletion.run(userId).changes > 0;
+  }
+
+  // Accounts whose 7 days are over are deleted for good, a few at a time, every hour (and a minute after starting).
+  async function deleteDueAccounts() {
+    try {
+      for (const { id } of q.dueForDeletion.all(now())) await deleteAccountNow(id);
+    } catch (error) {
+      console.error('Deleting a closed account failed:', error.message);
+    }
+  }
+  setTimeout(deleteDueAccounts, Math.min(60e3, deletionCheckMs)).unref();
+  setInterval(deleteDueAccounts, deletionCheckMs).unref();
+
+  async function deleteAccountNow(userId) {
+    const req = { user: { id: userId } };
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
     const servers = q.groupsOf.all(req.user.id);
@@ -2161,9 +2213,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
       // And out of any call they were in: the pass for it would otherwise work for hours yet.
       ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
-    // Deleted by mistake: the daily copies (14 kept) let us bring it back, and we promise that for 7 days.
-    return { restoreEmail: legal.email ?? null, restoreDays: 7 };
-  }));
+  }
 
   // ---------- Profile pictures ----------
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).

@@ -493,8 +493,8 @@ class AccountSettings extends StatelessWidget {
     if (!await confirm(
       context,
       title: 'Delete your account?',
-      message: 'Servers you own are deleted for everyone. Deleted it by mistake? Email us within 7 days and we can '
-          'bring it back with your servers. After that it’s gone for good.',
+      message: 'Your account is closed at once and deleted for good after 7 days, with the servers you own. Changed '
+          'your mind? Sign in before then and everything comes back as it was.',
       action: 'Continue',
     )) {
       return;
@@ -508,10 +508,9 @@ class AccountSettings extends StatelessWidget {
       obscure: true,
     );
     if (password == null) return;
-    String? restoreEmail;
     try {
       try {
-        restoreEmail = await state.deleteAccount(password);
+        await state.deleteAccount(password);
       } on ApiException catch (e) {
         if (e.status != 428 || !context.mounted) rethrow;
         final factor = await askText(
@@ -523,23 +522,9 @@ class AccountSettings extends StatelessWidget {
           autofillHints: const [AutofillHints.oneTimeCode],
         );
         if (factor == null) return;
-        restoreEmail = await state.deleteAccount(password, factor: factor.trim());
+        await state.deleteAccount(password, factor: factor.trim());
       }
-      if (!context.mounted) return;
-      final navigator = Navigator.of(context);
-      navigator.popUntil((route) => route.isFirst);
-      final email = restoreEmail;
-      if (email != null && email.isNotEmpty) {
-        await showAppDialog<void>(
-          context: navigator.context,
-          builder: (context) => AlertDialog(
-            title: const Text('Your account is deleted'),
-            content: SelectableText('Deleted it by mistake? Email $email within 7 days from the address you signed up '
-                'with, and we can bring it back with your servers.'),
-            actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
-          ),
-        );
-      }
+      if (context.mounted) Navigator.popUntil(context, (route) => route.isFirst);
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     } catch (_) {

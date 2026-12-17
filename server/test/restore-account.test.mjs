@@ -14,7 +14,7 @@ const tool = new URL('../tools/restore-account.mjs', import.meta.url).pathname;
 
 async function start(dir) {
   const db = openDatabase(dir);
-  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, accountGraceMs: 0 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = async (method, path, { token, body } = {}) => {

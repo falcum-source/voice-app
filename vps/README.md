@@ -142,7 +142,7 @@ The apps don't need an update: they use the same addresses.
   settings turns that off).
 - The database makes its own daily copy in `/var/lib/destinova/<site>/backups` (14 kept). Hetzner's backups copy the
   whole server.
-- Bringing back a deleted account (someone emails within 7 days, as the privacy policy promises): use the newest copy
+- Bringing back an account deleted for good (its 7 closed days are over, and someone emails): use the newest copy
   from before they deleted it. It puts back the account, the servers it owned with everyone in them, and its messages
   elsewhere, and changes nothing anyone else did since. Look first, then stop the site, apply, and start it:
   ```bash

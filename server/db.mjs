@@ -749,6 +749,9 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['look_cycle_minutes', 'INTEGER'], ['look_cycle_next', 'INTEGER'], ['look_cycle_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // An account its owner deleted: closed at once and deleted for good at delete_at (7 days on); signing in before then
+  // cancels it (see DELETE /api/me in app.mjs).
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'delete_at')) db.exec('ALTER TABLE users ADD COLUMN delete_at INTEGER');
   // Why the apps closed unexpectedly (Android keeps a record of it; the app sends it at its next start), for finding
   // crashes nobody can show us. Only the newest few hundred are kept.
   db.exec(`CREATE TABLE IF NOT EXISTS crash_reports (
