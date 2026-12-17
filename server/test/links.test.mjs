@@ -1,3 +1,5 @@
+import https from 'node:https';
+import { Readable } from 'node:stream';
 // Link cards: read from a small local website (private addresses allowed only in this test), and refused for
 // private addresses by default.
 import { test, before, after } from 'node:test';
@@ -121,4 +123,26 @@ test('GIF links show as the GIF: GIPHY and Tenor pages too', async () => {
   const page = await links.preview(siteUrl + '/view/cat-gif-123');
   assert.equal(page.imageOnly, false);
   assert.equal(page.title, 'Cat GIF');
+});
+
+test('oversized GIPHY originals fall back to a cached smaller animation', async t => {
+  const requests = [];
+  const small = Buffer.from('GIF89a');
+  t.mock.method(https, 'request', (url, options, done) => {
+    requests.push(url.href);
+    const res = Readable.from([requests.length === 1 ? Buffer.alloc(6 * 1024 * 1024 + 1) : small]);
+    res.statusCode = 200;
+    res.headers = { 'content-type': 'image/gif' };
+    return { on() {}, end() { done(res); } };
+  });
+  const r = await get(open.base, '/api/links/preview?url=https://giphy.com/gifs/cat-JIX9t2j0ZTN9S', token);
+  const { preview } = await r.json();
+  for (let i = 0; i < 2; i++) {
+    const image = await get(open.base, preview.image, token);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), small);
+  }
+  assert.deepEqual(requests, [
+    'https://i.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif',
+    'https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif',
+  ]);
 });

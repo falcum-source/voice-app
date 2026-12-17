@@ -177,6 +177,16 @@ class _LinkCard extends StatefulWidget {
 class _LinkCardState extends State<_LinkCard> {
   late Future<LinkPreview?> card = LinkCards.instance.card(widget.api, widget.url);
 
+  bool _pictureFailed = false;
+
+  // Image errors can arrive during build. Replace the whole GIF so the link
+  // isn't clipped to the failed image's dimensions or wired to its viewer.
+  void _showLink() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_pictureFailed) setState(() => _pictureFailed = true);
+    });
+  }
+
   void _open() => launchUrl(Uri.parse(widget.url), mode: LaunchMode.externalApplication);
 
   /// A GIF's (or a picture's) link: the picture big, with the link a button away.
@@ -188,7 +198,7 @@ class _LinkCardState extends State<_LinkCard> {
     initialData: settledValue(card),
     builder: (context, snapshot) {
       final c = snapshot.data;
-      if (c == null) {
+      if (c == null || _pictureFailed) {
         final orElse = widget.orElse;
         return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
       }
@@ -203,7 +213,13 @@ class _LinkCardState extends State<_LinkCard> {
                 ? GifFavouriteStar(
                     api: widget.api,
                     url: widget.url,
-                    child: _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
+                    child: _Picture(
+                      api: widget.api,
+                      path: c.image!,
+                      onTapPicture: _openBig,
+                      radius: 8,
+                      onFailure: _showLink,
+                    ),
                   )
                 : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
           ),
@@ -344,6 +360,7 @@ class _Picture extends StatelessWidget {
     required this.api,
     required this.path,
     this.onTap,
+    this.onFailure,
     this.onTapPicture,
     this.radius = 0,
     this.cover = false,
@@ -352,6 +369,7 @@ class _Picture extends StatelessWidget {
   final Api api;
   final String path;
   final VoidCallback? onTap;
+  final VoidCallback? onFailure;
   final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
   final double radius;
   final bool cover;
@@ -368,6 +386,7 @@ class _Picture extends StatelessWidget {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null) {
+          if (snapshot.connectionState == ConnectionState.done) onFailure?.call();
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
           // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
           final known = cover ? null : LinkCards.instance.sizeOf(path);
@@ -382,7 +401,10 @@ class _Picture extends StatelessWidget {
           bytes,
           pixels,
           fit: cover ? BoxFit.cover : BoxFit.contain,
-          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          errorBuilder: (_, _, _) {
+            onFailure?.call();
+            return const SizedBox.shrink();
+          },
         );
         Widget image = natural == null
             ? decode(width)

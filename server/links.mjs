@@ -422,6 +422,24 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   }
 
   async function fetchImage(url) {
+    // The full animation can exceed IMAGE_BYTES. Cache a smaller rendition under
+    // the same signed URL so subsequent views don't download the original again.
+    const giphy = /^https:\/\/i\.giphy\.com\/media\/([A-Za-z0-9]+)\/giphy\.gif$/.exec(url);
+    const result = giphy
+      ? await downloadImage(url).catch(() => null) ?? await downloadImage(`https://media.giphy.com/media/${giphy[1]}/200w.gif`)
+      : await downloadImage(url);
+    if (!result) return null;
+    images.set(url, result);
+    imageBytes += result.bytes.length;
+    while (imageBytes > 40 * 1024 * 1024 && images.size) {
+      const [oldest, old] = images.entries().next().value;
+      images.delete(oldest);
+      imageBytes -= old.bytes.length;
+    }
+    return result;
+  }
+
+  async function downloadImage(url) {
     let { res } = await safeFetch(url, 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5');
     // Not every YouTube video has the full-size thumbnail; the smaller one always exists.
     // (A live stream's, `_live`, see livePicture in app.mjs: its smaller one is the same shape.)
@@ -436,15 +454,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     }
     const bytes = await readUpTo(res, IMAGE_BYTES + 1);
     if (bytes.length > IMAGE_BYTES) return null;
-    const result = await smaller(type, bytes).catch(() => null) ?? { type, bytes };
-    images.set(url, result);
-    imageBytes += result.bytes.length;
-    while (imageBytes > 40 * 1024 * 1024 && images.size) {
-      const [oldest, old] = images.entries().next().value;
-      images.delete(oldest);
-      imageBytes -= old.bytes.length;
-    }
-    return result;
+    return await smaller(type, bytes).catch(() => null) ?? { type, bytes };
   }
 
   // A big link picture (a GIF of several MB) made smaller once here: the apps show it at most 420 points across, but
