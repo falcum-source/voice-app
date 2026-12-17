@@ -91027,7 +91027,7 @@ a9=b4.r
 a9.k(0,"content-type","application/json")
 a9.k(0,"x-e2ee","1")
 a9.k(0,"x-platform","web")
-a9.k(0,"x-app-build","2097")
+a9.k(0,"x-app-build","2099")
 a9.k(0,"x-app-version","0.1.38")
 a9.k(0,"x-app-store","none")
 b0=t.N
@@ -141373,7 +141373,7 @@ o.fU=j==null?o.fU:j
 m=A.ag(n.a.h(0,"screenAv1None"))
 if(m!=null){j=A.czE()
 if(j==null)j="usual"
-j=m==="2097 "+j}else j=!1
+j=m==="2099 "+j}else j=!1
 if(j){$.aqy.E(0,"av1")
 $.K9.E(0,"av1")
 $.Ka.k(0,"av1","this graphics card has no AV1 encoder")}if(n.a.an("screenKbps"))J.jI(n,"screenKbps")
@@ -144637,7 +144637,7 @@ return A.c(A.jq(),$async$$0)
 case 6:n=b
 m=A.czE()
 s=7
-return A.c(n.b8("String","screenAv1None","2097 "+(m==null?"usual":m)),$async$$0)
+return A.c(n.b8("String","screenAv1None","2099 "+(m==null?"usual":m)),$async$$0)
 case 7:q=1
 s=5
 break
