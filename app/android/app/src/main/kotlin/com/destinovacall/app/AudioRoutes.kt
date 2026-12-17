@@ -18,24 +18,43 @@ import io.flutter.plugin.common.MethodChannel
 internal fun bluetoothAddress(address: String?): String? =
     address?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
 
-// AudioDeviceInfo.TYPE_BLE_HEADSET and TYPE_BLE_SPEAKER (Android 12), written out so older phones' builds are fine.
-private const val TYPE_BLE_HEADSET = 26
-private const val TYPE_BLE_SPEAKER = 27
+// Android keeps a communication-device selection until its owner clears
+// it. Release only our own successful selection. A failed switch leaves
+// the previous selection in effect.
+internal class CommunicationRoute {
+    private var release: (() -> Unit)? = null
+
+    fun selected(success: Boolean, clear: () -> Unit): Boolean {
+        if (success) release = clear
+        return success
+    }
+
+    fun clear() {
+        val action = release ?: return
+        release = null
+        try {
+            action()
+        } catch (_: RuntimeException) {
+            // A disconnected device or unavailable audio service mustn't block hangup.
+        }
+    }
+}
 
 private fun kindOf(type: Int): String? = when (type) {
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
     AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired"
-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER -> "bluetooth"
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "bluetooth"
     else -> null
 }
 
 // Android reports an LE loudspeaker as Bluetooth too. Leave echo
 // cancellation and the speaker chime guard on for that route.
-internal fun isHeadphoneOutput(type: Int): Boolean = when (kindOf(type)) {
-    "wired" -> true
-    "bluetooth" -> type != TYPE_BLE_SPEAKER
-    else -> false
+internal fun isHeadphoneOutput(type: Int): Boolean = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+    else -> kindOf(type) == "wired"
 }
 
 // A connected headset might be idle while media plays over the phone
@@ -58,6 +77,9 @@ object AudioRoutes {
     private var channel: MethodChannel? = null
     private var watching = false
     private val main = Handler(Looper.getMainLooper())
+    private val directRoute = CommunicationRoute()
+
+    fun releaseOutput() = directRoute.clear()
 
     fun register(context: Context, messenger: BinaryMessenger) {
         val app = context.applicationContext
@@ -77,7 +99,7 @@ object AudioRoutes {
             }
         }
         VoiceCall.onRouteChanged = { changed() }
-        if (!watching && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (!watching) {
             watching = true
             val audio = app.getSystemService(AudioManager::class.java)
             audio?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
@@ -170,7 +192,7 @@ object AudioRoutes {
         for (device in outputDevices) {
             if (kindOf(device.type) == "bluetooth") {
                 val address = bluetoothAddress(addressOf(device)) ?: continue
-                if (device.type == TYPE_BLE_SPEAKER) btSpeakers.add(address)
+                if (device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) btSpeakers.add(address)
                 if (!btNames.containsKey(address)) btNames[address] = nameOf(device, "bluetooth")
             }
         }
@@ -221,7 +243,7 @@ object AudioRoutes {
             val seen = mutableSetOf<String>()
             for (device in outputDevices) {
                 val kind = kindOf(device.type) ?: continue
-                if (device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || device.type == TYPE_BLE_SPEAKER) continue
+                if (device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) continue
                 if (!seen.add(kind)) continue
                 outputs.add(entry(kind, nameOf(device, kind)))
             }
@@ -240,7 +262,7 @@ object AudioRoutes {
                 // flutter_webrtc uses the numeric port ID for these inputs.
                 AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY ->
                     Triple(device.id.toString(), "usb", device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "USB microphone")
-                TYPE_BLE_HEADSET -> Triple(device.id.toString(), "bluetooth", nameOf(device, "bluetooth"))
+                AudioDeviceInfo.TYPE_BLE_HEADSET -> Triple(device.id.toString(), "bluetooth", nameOf(device, "bluetooth"))
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> Triple(
                     "bluetooth", "bluetooth",
                     device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth headset"
@@ -284,12 +306,13 @@ object AudioRoutes {
                 devices.firstOrNull { kindOf(it.type) == kind && (address == null || bluetoothRoute(it) == address) }
             }
         ) ?: return false
-        return audio.setCommunicationDevice(device)
+        return directRoute.selected(audio.setCommunicationDevice(device)) { audio.clearCommunicationDevice() }
     }
 
     /// A call Android knows about: its route is changed through the call.
     @Suppress("DEPRECATION")
     fun applyTelecom(call: Connection, state: CallAudioState, kind: String?, address: String?): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val mask = state.supportedRouteMask
         val wanted = (
             if (kind == "auto" || kind == null) {
