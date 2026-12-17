@@ -1,7 +1,7 @@
 // A text channel, texted like the dashboard's family chat (iMessage style): your messages on the right in green,
 // everyone else's on the left with their picture, replies, reactions as a small badge on the bubble's bottom corner, "Seen by"
 // under your newest message, and who is typing.
-// Press and hold a message on a phone (or right-click it on a computer): the chat dims and blurs, the message lifts
+// Press and hold a message on a phone (or right-click it on a computer): the chat dims, the message lifts
 // out, the reactions spring up above it and its actions (Reply, Copy, Copy image, Edit, Delete) below.
 // Dragging the mouse over messages (or Select after holding one) highlights them, to reply to one, or forward or
 // delete them together.
@@ -620,7 +620,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   /// The message lifted out by holding it: its place in the chat stays empty meanwhile.
-  String? heldId;
+  // Only the lifted row needs to rebuild when the menu opens or closes.
+  final heldId = ValueNotifier<String?>(null);
   final _showJump = ValueNotifier(false);
 
   /// Messages highlighted together (by id): by dragging the mouse over them, or with Select after holding one. While
@@ -1091,6 +1092,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     scroll.dispose();
     input.dispose();
     focus.dispose();
+    heldId.dispose();
     _keyboardNow.dispose();
     recorder.dispose();
     super.dispose();
@@ -2405,7 +2407,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The left mouse button went down on the messages: maybe the start of a drag over them.
   void _dragDown(PointerDownEvent event) {
     if (event.kind != PointerDeviceKind.mouse || event.buttons != kPrimaryMouseButton) return;
-    if (_drag != null || heldId != null || _pickBusy || recorder.recording) return;
+    if (_drag != null || heldId.value != null || _pickBusy || recorder.recording) return;
     final list = _listBox.currentContext?.findRenderObject();
     // Not on the scroll bar along the right edge: that drag scrolls.
     if (list is! RenderBox || event.localPosition.dx > list.size.width - 14) return;
@@ -2675,7 +2677,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Lifts the message out with your reactions above it and its actions below; with [reactOnly] (the React button),
   /// only the reactions.
   Future<void> _hold(ChatMessage message, GlobalKey bubbleKey, {bool reactOnly = false}) async {
-    if (message.pending || message.failed || heldId != null || _picking || _dragging) return;
+    if (message.pending || message.failed || heldId.value != null || _picking || _dragging) return;
     final source = chat;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
@@ -2720,7 +2722,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? recent
         : [...extra, ...recent].take(math.max(recent.length, math.min(extra.length, 5))).toList();
     final still = MediaQuery.disableAnimationsOf(context);
-    setState(() => heldId = message.id);
+    heldId.value = message.id;
     final picked = await Navigator.of(context).push<Object>(
       PageRouteBuilder<Object>(
         opaque: false,
@@ -2741,7 +2743,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ),
     );
     if (!mounted) return;
-    setState(() => heldId = null);
+    heldId.value = null;
     if (!_stillHere(source)) return;
     try {
       switch (picked) {
@@ -3418,7 +3420,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               (m.pending ? m.id != pending : !m.mine && m.seq > previous),
           startsRun: startsRun,
           endsRun: endsRun,
-          hidden: heldId == m.id,
+          heldId: heldId,
           rows: _rows,
           picking: _picking,
           picked: _lit.contains(m.id),
@@ -5093,7 +5095,7 @@ class _MessageRow extends StatefulWidget {
     required this.arriving,
     required this.startsRun,
     required this.endsRun,
-    required this.hidden,
+    required this.heldId,
     required this.rows,
     required this.picking,
     required this.picked,
@@ -5116,7 +5118,8 @@ class _MessageRow extends StatefulWidget {
   final bool arriving;
   final bool startsRun;
   final bool endsRun;
-  final bool hidden;
+  final ValueListenable<String?> heldId;
+  bool get hidden => heldId.value == message.id;
 
   /// The chat's rows on screen by message id: this one adds itself while it's there.
   final Map<String, BuildContext> rows;
@@ -5218,7 +5221,14 @@ class _MessageRowState extends State<_MessageRow> {
   void initState() {
     super.initState();
     widget.rows[widget.message.id] = context;
+    widget.heldId.addListener(_holdChanged);
     DoubleTapReply.on.addListener(_doubleTapChanged);
+  }
+
+  late bool _hidden = widget.hidden;
+
+  void _holdChanged() {
+    if (_hidden != widget.hidden) setState(() => _hidden = widget.hidden);
   }
 
   // Double tap to reply was turned on or off in Settings: the row takes double taps again, or stops.
@@ -5229,6 +5239,11 @@ class _MessageRowState extends State<_MessageRow> {
   @override
   void didUpdateWidget(_MessageRow old) {
     super.didUpdateWidget(old);
+    _hidden = widget.hidden;
+    if (old.heldId != widget.heldId) {
+      old.heldId.removeListener(_holdChanged);
+      widget.heldId.addListener(_holdChanged);
+    }
     if (old.message.id != widget.message.id || !identical(old.rows, widget.rows)) {
       if (identical(old.rows[old.message.id], context)) old.rows.remove(old.message.id);
       widget.rows[widget.message.id] = context;
@@ -5237,6 +5252,7 @@ class _MessageRowState extends State<_MessageRow> {
 
   @override
   void dispose() {
+    widget.heldId.removeListener(_holdChanged);
     DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
     leaving?.cancel();
@@ -5327,7 +5343,7 @@ class _MessageRowState extends State<_MessageRow> {
           duration: Motion.time(context, 260),
           curve: Curves.easeOut,
           child: Opacity(
-            opacity: widget.hidden ? 0 : (m.pending && widget.receipt == null ? .6 : 1),
+            opacity: _hidden ? 0 : (m.pending && widget.receipt == null ? .6 : 1),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxBubble),
               child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
@@ -5377,7 +5393,7 @@ class _MessageRowState extends State<_MessageRow> {
     );
     // When it was sent, beside the message while the pointer is over it.
     final time = Opacity(
-      opacity: hovering && !widget.hidden ? 1 : 0,
+      opacity: hovering && !_hidden ? 1 : 0,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
@@ -5387,7 +5403,7 @@ class _MessageRowState extends State<_MessageRow> {
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
-        if (!hovering || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
+        if (!hovering || !canHold || _hidden || widget.picking) return const SizedBox.shrink();
         // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
         // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
         final area = _listArea(overlay);
@@ -6829,6 +6845,8 @@ class _HoldLayer extends StatelessWidget {
 
     final pop = animation.drive(CurveTween(curve: surfaceCurve));
     final springy = Tween<double>(begin: .88, end: 1).animate(pop);
+    // Avoid sampling the entire chat and then blurring it again under each moving panel on Android.
+    final android = defaultTargetPlatform == TargetPlatform.android;
     final barWidth = (emojis.length + 1) * 44.0 + 12;
 
     return Material(
@@ -6840,20 +6858,22 @@ class _HoldLayer extends StatelessWidget {
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
-              child: AnimatedBuilder(
-                animation: pop,
-                builder: (context, _) => BackdropFilter(
-                  filter: ImageFilter.compose(
-                    outer: saturate(1 + .6 * pop.value),
-                    inner: ImageFilter.blur(
-                      sigmaX: 10 * pop.value,
-                      sigmaY: 10 * pop.value,
-                      tileMode: TileMode.mirror,
+              child: android
+                  ? FadeTransition(opacity: pop, child: const ColoredBox(color: Colors.black54))
+                  : AnimatedBuilder(
+                    animation: pop,
+                    builder: (context, _) => BackdropFilter(
+                      filter: ImageFilter.compose(
+                        outer: saturate(1 + .6 * pop.value),
+                        inner: ImageFilter.blur(
+                          sigmaX: 10 * pop.value,
+                          sigmaY: 10 * pop.value,
+                          tileMode: TileMode.mirror,
+                        ),
+                      ),
+                      child: ColoredBox(color: Colors.black.withValues(alpha: .2 * pop.value)),
                     ),
                   ),
-                  child: ColoredBox(color: Colors.black.withValues(alpha: .2 * pop.value)),
-                ),
-              ),
             ),
           ),
           // The message, lifting out with a small pop from where it was.
@@ -6891,6 +6911,7 @@ class _HoldLayer extends StatelessWidget {
                 child: FadeTransition(
                   opacity: pop,
                   child: Glass(
+                    blur: !android,
                     radius: 26,
                     child: Container(
                       height: _barHeight,
@@ -6924,6 +6945,7 @@ class _HoldLayer extends StatelessWidget {
                 child: FadeTransition(
                   opacity: pop,
                   child: Glass(
+                    blur: !android,
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Column(

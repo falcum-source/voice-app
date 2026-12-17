@@ -1249,6 +1249,8 @@ class _SearchState extends State<_Search> {
         ? 'Tip: start with @ to find people, # for channels, * for servers.'
         : null;
 
+    final blur = defaultTargetPlatform != TargetPlatform.android;
+    final tint = dark ? const Color(0xC8262629) : const Color(0xD0F4F4F7);
     final radius = BorderRadius.circular(inBar != null ? 10 : (wide ? 16 : 14));
     final box = DecoratedBox(
       decoration: BoxDecoration(
@@ -1264,7 +1266,7 @@ class _SearchState extends State<_Search> {
         child: BackdropFilter(
           filter: _blur,
           child: Material(
-            color: dark ? const Color(0xC8262629) : const Color(0xD0F4F4F7),
+            color: blur ? tint : tint.withAlpha(255),
             shape: RoundedRectangleBorder(
               borderRadius: radius,
               side: BorderSide(color: dark ? Colors.white24 : Colors.black12, width: .5),
@@ -1301,6 +1303,7 @@ class _SearchState extends State<_Search> {
               ],
             ),
           ),
+          enabled: blur,
         ),
       ),
     );
