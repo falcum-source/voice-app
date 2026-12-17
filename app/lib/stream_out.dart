@@ -1,5 +1,5 @@
 // Streaming your phone's screen to Twitch, YouTube or another site that takes RTMP, straight from the phone:
-// Destinova's server isn't involved and the stream key never leaves the phone (it's kept in the app's own settings).
+// Only optional public chat uses the relay. The stream key stays on the phone.
 // The screen, the phone's sound (the game, and friends in the call in game audio mode) and your voice.
 //  * Android: StreamService.kt and StreamSound.kt. It answers "started" once Android's prompt is answered, and sends
 //    what the stream is doing ("state") and, with the replay buffer or the full recording on (ReplayRecorder.kt),
@@ -19,6 +19,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart' show isAndroid, isIOS;
 import 'device_heat.dart';
+import 'api.dart' show Api;
+import 'stream_chat.dart';
 import 'stream_alerts.dart';
 import 'stream_overlay.dart';
 import 'twitch_sign_in.dart';
@@ -412,7 +414,7 @@ class StreamOut extends ChangeNotifier {
   /// Starts streaming: the phone asks first. Null when it started (or is waiting for the person's yes), else what to
   /// tell the person. [inVoice]: whether you're in a voice room (your voice then comes from the call).
   /// [noWatermark]: a member's (shop.mjs): no "Powered by Destinova" anywhere.
-  Future<String?> start({bool inVoice = false, String verticalKey = '', bool noWatermark = false}) async {
+  Future<String?> start({required Api api, bool inVoice = false, String verticalKey = '', bool noWatermark = false}) async {
     if (on) return null;
     if (localOnly && !replayEnabled && !fullRecording) return 'Enable replay or full recording first.';
     final secondKey = youtube && dual ? verticalKey.trim() : '';
@@ -466,7 +468,10 @@ class StreamOut extends ChangeNotifier {
       if (alerts != null && site == StreamSite.twitch && await TwitchAccount.instance.check()) {
         if (TwitchAccount.instance.forAlerts() case final twitch?) alerts['twitch'] = twitch;
       }
+      // Respect the existing native Twitch source when present.
+      final linkedChat = localOnly || alerts?['chat'] != null ? null : await (await StreamChat.load()).open(api);
       final answer = await _channel.invokeMethod<String>('start', {
+        'chat': ?linkedChat,
         if (!localOnly) 'url': isIOS ? url.substring(0, cut) : url,
         if (isIOS && !localOnly) 'name': url.substring(cut + 1),
         if (isIOS) 'localOnly': localOnly,

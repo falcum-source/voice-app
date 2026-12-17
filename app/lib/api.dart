@@ -2967,6 +2967,11 @@ class Api {
   Future<void> setStreaming({String? roomId, String? callId}) =>
       _send('PUT', '/api/me/streaming', {'room': ?roomId, 'call': ?callId});
 
+  Future<String> openStreamChat(Map<String, Object> options) async {
+    final answer = await _send('POST', '/api/me/stream-chat', options);
+    return answer['ticket'] as String;
+  }
+
   /// The Twitch and YouTube channels you linked (null: none), whether they're on your profile card all the time, and
   /// which are live right now.
   Future<MyChannels> myChannels() async => MyChannels.fromJson(await _send('GET', '/api/me/channels'));
