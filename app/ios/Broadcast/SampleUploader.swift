@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import QuartzCore
 import ReplayKit
 import OSLog
 
@@ -22,12 +23,14 @@ class SampleUploader {
     
     private static let imageContext = CIContext(options: [.cacheIntermediates: false])
     
-    @Atomic private var isReady = false
+    // Hold one encoded frame if ReplayKit starts before WebRTC opens its
+    // socket. A static screen may not produce another sample on connection.
+    @Atomic private var isReady = true
     private let connection: SocketConnection
   
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
-    private var lastSent = CMTime.invalid
+    private var lastSent: TimeInterval?
 
     init(connection: SocketConnection) {
         self.connection = connection
@@ -39,18 +42,16 @@ class SampleUploader {
         guard isReady else {
             return false
         }
-        let time = CMSampleBufferGetPresentationTimeStamp(buffer)
-        if lastSent.isValid && time.isValid && CMTimeGetSeconds(CMTimeSubtract(time, lastSent)) < Constants.minFrameGap {
-            return false
-        }
-        lastSent = time
-        
+        // A ReplayKit timestamp reset must not suppress all subsequent frames.
+        let now = CACurrentMediaTime()
+        if let lastSent, now - lastSent < Constants.minFrameGap { return false }
         isReady = false
 
         guard let message = autoreleasepool(invoking: { prepare(sample: buffer) }) else {
             isReady = true
             return false
         }
+        lastSent = now
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dataToSend = message
@@ -66,7 +67,7 @@ private extension SampleUploader {
     
     func setupConnection() {
         connection.didOpen = { [weak self] in
-            self?.isReady = true
+            self?.sendDataChunk()
         }
         connection.streamHasSpaceAvailable = { [weak self] in
             self?.sendDataChunk()
