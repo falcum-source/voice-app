@@ -23,7 +23,7 @@ class SampleUploader {
     private static let imageContext = CIContext(options: [.cacheIntermediates: false])
     
     @Atomic private var isReady = false
-    private var connection: SocketConnection
+    private let connection: SocketConnection
   
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
@@ -77,19 +77,22 @@ private extension SampleUploader {
         // A writable socket during JPEG preparation must not admit another frame.
         guard let dataToSend else { return }
       
-        let length = dataToSend.write(from: byteIndex) { ptr, length in
-            connection.writeToStream(buffer: ptr, maxLength: length)
-        }
-        if length > 0 {
-            byteIndex += length
-            if byteIndex == dataToSend.count {
-                self.dataToSend = nil
-                byteIndex = 0
-                isReady = true
+        // A writable event can cover several packet chunks. Resume from the
+        // actual offset on the next event if the socket applies backpressure.
+        while byteIndex < dataToSend.count {
+            let length = dataToSend.write(from: byteIndex) { ptr, length in
+                connection.writeToStream(buffer: ptr, maxLength: length)
             }
-        } else if length < 0 {
-            os_log(.error, log: broadcastLogger, "writeBufferToStream failure")
+            if length < 0 {
+                os_log(.error, log: broadcastLogger, "writeBufferToStream failure")
+                return
+            }
+            guard length > 0 else { return }
+            byteIndex += length
         }
+        self.dataToSend = nil
+        byteIndex = 0
+        isReady = true
       
     }
     
