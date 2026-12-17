@@ -1264,6 +1264,7 @@ class _SearchState extends State<_Search> {
       child: ClipRRect(
         borderRadius: radius,
         child: BackdropFilter(
+          enabled: blur,
           filter: popupBlur(context, mobileSigma: 40),
           child: Material(
             color: blur ? tint : tint.withAlpha(255),
@@ -1303,7 +1304,6 @@ class _SearchState extends State<_Search> {
               ],
             ),
           ),
-          enabled: blur,
         ),
       ),
     );

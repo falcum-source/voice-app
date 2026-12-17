@@ -1,3 +1,4 @@
+import 'package:destinova/api.dart' show Api;
 import 'package:destinova/stream_out.dart';
 import 'package:destinova/stream_overlay.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +28,7 @@ void main() {
       const MethodChannel('plugins.flutter.io/path_provider'),
       (_) async => '/tmp/replay-layout-test',
     );
+    final api = Api('https://example.invalid');
     final out = StreamOut.instance;
     await out.load();
     out.localOnly = true;
@@ -38,7 +40,7 @@ void main() {
     expect(out.scene.aspect, 9 / 16);
     await out.save(fit: StreamFit.crop, portrait: true);
     await tester.runAsync(() async {
-      expect(await out.start(), isNull);
+      expect(await out.start(api: api), isNull);
     });
     expect(config?['width'], 1440);
     expect(config?['height'], 2560);
@@ -50,7 +52,7 @@ void main() {
     expect(out.scene, StreamOverlay.instance);
     expect(out.fit, StreamFit.stretch);
     await tester.runAsync(() async {
-      expect(await out.start(), isNull);
+      expect(await out.start(api: api), isNull);
     });
     expect(config?['dualReplay'], true);
     expect(config?['width'], 2560);
@@ -64,7 +66,7 @@ void main() {
     await out.saveCaptureQuality(StreamQuality.p1080fps60);
     await out.saveCaptureQuality(StreamQuality.p720, secondary: true);
     await tester.runAsync(() async {
-      expect(await out.start(), isNull);
+      expect(await out.start(api: api), isNull);
     });
     expect(config?['width'], 1920);
     expect(config?['height'], 1080);
@@ -85,7 +87,7 @@ void main() {
     out.replayEnabled = false;
     await out.selectLayout(ReplayLayout.vertical);
     await tester.runAsync(() async {
-      expect(await out.start(), isNull);
+      expect(await out.start(api: api), isNull);
     });
     expect(config?['url'], StreamSite.youtube.server);
     expect(config?['name'], 'main-key');
@@ -96,16 +98,16 @@ void main() {
     expect(config?.containsKey('verticalKey'), false);
 
     await out.selectLayout(ReplayLayout.both);
-    expect(await out.start(), contains('vertical YouTube stream key'));
-    expect(await out.start(verticalKey: 'main-key'), contains('different key'));
+    expect(await out.start(api: api), contains('vertical YouTube stream key'));
+    expect(await out.start(api: api, verticalKey: 'main-key'), contains('different key'));
     await tester.runAsync(() async {
-      expect(await out.start(verticalKey: 'portrait-key'), isNull);
+      expect(await out.start(api: api, verticalKey: 'portrait-key'), isNull);
     });
     expect(config?['dualReplay'], false);
     expect(config?['verticalKey'], 'portrait-key');
     out.replayEnabled = true;
     await tester.runAsync(() async {
-      expect(await out.start(verticalKey: 'portrait-key'), isNull);
+      expect(await out.start(api: api, verticalKey: 'portrait-key'), isNull);
     });
     expect(config?['dualReplay'], true);
     expect(config?['vertical1080'], true);

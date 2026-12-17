@@ -1,3 +1,4 @@
+import 'package:destinova/api.dart' show Api;
 import 'package:destinova/stream_out.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,7 @@ void main() {
       config = call.arguments as Map<Object?, Object?>;
       return 'declined';
     });
+    final api = Api('https://example.invalid');
     final out = StreamOut.instance;
     await out.load();
     expect(out.preferLightCapture, isTrue);
@@ -25,7 +27,7 @@ void main() {
     await out.selectLayout(ReplayLayout.both);
     expect(out.portraitQuality, StreamQuality.p720);
     await tester.runAsync(() async {
-      expect(await out.start(), isNull);
+      expect(await out.start(api: api), isNull);
     });
     expect(config?['width'], 1280);
     expect(config?['height'], 720);

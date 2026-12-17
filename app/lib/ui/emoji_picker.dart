@@ -104,6 +104,7 @@ class Glass extends StatelessWidget {
       child: ClipRRect(
         borderRadius: shape,
         child: BackdropFilter(
+          enabled: blur,
           filter: popupBlur(context, mobileSigma: 22),
           child: Container(
             padding: padding,
@@ -120,7 +121,6 @@ class Glass extends StatelessWidget {
             ),
             child: child,
           ),
-          enabled: blur,
         ),
       ),
     );
