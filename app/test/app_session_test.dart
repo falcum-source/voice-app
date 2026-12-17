@@ -93,7 +93,7 @@ class _Api extends Api {
   }
 
   @override
-  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>)> dms() async {
     dmLoads++;
     final dm = DmChat.fromJson({
       'id': _dm.id,
@@ -104,7 +104,7 @@ class _Api extends Api {
       'unread': unread,
       if (preview != null) 'last': {'text': preview, 'at': lastAt},
     });
-    return ([dm], <DmChat>[], '$unread/$lastAt', <DmChat>[]);
+    return ([dm], <DmChat>[], '$unread/$lastAt', <DmChat>[], <Story>[]);
   }
 
   @override

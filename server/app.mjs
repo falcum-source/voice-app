@@ -2,6 +2,7 @@
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
+import { storyStore } from './stories.mjs';
 import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -2115,6 +2116,41 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
+  const activeStories = db.prepare(`SELECT s.id, s.author, u.username, s.expires, v.story IS NOT NULL AS seen
+    FROM stories s JOIN users u ON u.id = s.author
+    LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
+    WHERE s.expires > @at AND s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me)
+    ORDER BY s.expires, s.id`);
+  const visibleStory = db.prepare(`SELECT type FROM stories WHERE id = @id AND expires > @at
+    AND (author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
+  const stories = storyStore(db, media.dir + '-stories');
+  stories.sweep();
+  const cleanupStories = setInterval(() => {
+    if (db.isOpen === false) return clearInterval(cleanupStories);
+    try { stories.sweep(); }
+    catch (error) { console.error('Story cleanup failed:', error.message); }
+  }, 60000).unref();
+
+  app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
+    express.raw({ type: () => true, limit: '5mb' }), route(async req => {
+      const type = Buffer.isBuffer(req.body) && imageType(req.body);
+      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+      await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
+      return { id: stories.save(req.user.id, type, req.body) };
+    }));
+  app.get('/api/stories/:id', auth, (req, res, next) => {
+    const id = req.params.id;
+    const story = visibleStory.get({ id, me: req.user.id, at: now() });
+    if (!story) return next(new ApiError(404, 'Story unavailable.'));
+    res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
+      .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
+  });
+  app.post('/api/stories/:id/view', auth, route(req => {
+    const id = req.params.id;
+    if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
+    db.prepare('INSERT OR IGNORE INTO story_views (story, viewer) VALUES (?, ?)').run(id, req.user.id);
+  }));
+
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
     readAvatar, route(async req => {
       const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -3379,6 +3415,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const closed = new Map(q.closedOf.all(req.user.id).map(c => [c.group_id, c.closed_at]));
     const shown = d => !closed.has(d.id) || (d.last?.at ?? 0) > closed.get(d.id) || d.inCall.length > 0;
     return {
+      stories: activeStories.all({ me, at: now() }),
       dms: chats.map(g => withCall(summary(g), inCalls.get(callRoom(g.id))))
         .filter(d => (d.kind !== 'dm' || d.members.length === 2) && shown(d))
         .sort(newest),

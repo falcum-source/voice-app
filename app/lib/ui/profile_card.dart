@@ -33,6 +33,7 @@ import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip;
 import 'theme.dart';
+import 'stories.dart';
 import 'window_active.dart' show windowShown;
 import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
@@ -808,6 +809,7 @@ class _ProfileCardState extends State<_ProfileCard> {
 
                     ],
                   ),
+                  StoryReplay(state, person.id),
                   // Small, under the name: their name with its # number, what people add them with (tap to copy).
                   // The only place it shows.
                   if (nickname != null)
