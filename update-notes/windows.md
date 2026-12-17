@@ -1,5 +1,9 @@
-<!-- id: 2026-12-15-translate-and-speed -->
+<!-- id: 2026-12-17-stories-and-watch-together -->
 ## Added
+- Share 24-hour Stories with friends.
+- Watch YouTube together in a call and follow the host.
+- Show game history on your profile if you choose.
+- Voice messages now show a waveform.
 - Picture in picture for streams.
   A button on the small stream player, and next to Full screen, turns the window into a small one that stays above other windows.
   Drag to move it, resize by its edges, double-click to go back.
@@ -11,6 +15,10 @@
 - Smoother transitions across the app.
 
 ## Fixed
+- Fixed GIF previews, spaced player names and ranked clip blur.
+- Restored the original voice channel join sound.
+- Improved microphone startup, memory use and screen sharing.
+- Fixed picture-in-picture and popup blur.
 - Pictures, icons and emoji show at once when you open the app again.
   They are kept on your PC now (up to 150 MB for chat pictures) and removed when you sign out.
 - Chats use less processor while things happen in the background.

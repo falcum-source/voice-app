@@ -1,3 +1,4 @@
-# Destinova test server
+# Destinova server, ready to run
 
-Private testing of integration 953d8f96b3c23ab129f35a7d64f2a1ed98ee28df. Existing test downloads and update manifests preserved.
+Made automatically from main (4b088f8) for the test site. Do not edit here.
+Start: npm install && npm start

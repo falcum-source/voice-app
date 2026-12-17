@@ -1,5 +1,11 @@
-<!-- id: 2026-12-15-translate-and-speed -->
+<!-- id: 2026-12-17-stories-and-watch-together -->
 ## Added
+- Share 24-hour Stories with friends.
+- Watch YouTube together in a call and follow the host.
+- Show game history on your profile if you choose.
+- Voice messages now show a waveform.
+- Expand the GIF and emoji panels.
+- Show linked stream chat while broadcasting.
 - Translate a message from its menu.
   Not shown in encrypted chats: the text would have to leave your device.
 - See who has read your message from its menu.
@@ -12,6 +18,9 @@
 - Smoother transitions across the app.
 
 ## Fixed
+- Fixed GIF previews, spaced player names and ranked clip blur.
+- Improved message reconnects, video playback and headset switching.
+- Smoother chat gestures.
 - Pictures, icons and emoji show at once when you open the app again.
   They are kept on your phone now (up to 80 MB for chat pictures) and removed when you sign out.
 - Streaming to Twitch or YouTube stays sharp after a calm scene.
