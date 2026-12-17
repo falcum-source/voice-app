@@ -274,6 +274,8 @@ jobs:
           cp server/package.json server/package-lock.json server/*.mjs server/core.wasm server/.env.example out/
           # Apple's root certificate, which in-app purchases are checked against (server/apple-store.mjs).
           cp server/*.pem out/
+          (cd follow-host && zip -q ../out/Follow-Host.zip manifest.json bridge.js source.js worker.js README.md)
+          unzip -t out/Follow-Host.zip
           # The update's notes (posted in updates channels, see server/server.mjs) and which version this is.
           if [ -d server/update-notes ]; then cp -r server/update-notes out/; fi
           # The font the picture of a shared invite link is drawn with (server/invite-card.mjs).

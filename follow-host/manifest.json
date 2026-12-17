@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Destinova Follow Host",
+  "description": "Share playback from a dedicated YouTube tab with your Destinova voice call.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "106",
+  "permissions": ["storage", "scripting", "webNavigation"],
+  "host_permissions": ["https://www.youtube.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [{
+    "matches": ["https://destinovacall.com/watch*", "https://test.destinovacall.com/watch*"],
+    "js": ["bridge.js"]
+  }]
+}

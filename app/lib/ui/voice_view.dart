@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../audio_mode.dart';
@@ -27,6 +28,42 @@ import 'theme.dart';
 import 'window_active.dart' show whileShown, windowActive;
 import 'resize_edge.dart';
 import 'swipe_back.dart';
+
+Future<void> _watchTogether(BuildContext context, AppState state) async {
+  final voice = state.voice;
+  if (!voice.connected || voice.roomId == null) return;
+  try {
+    final url = await state.api.watchTogether(voice.roomId!, dmCall: voice.dmCall);
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Watch together'),
+        content: const Text(
+          'Everyone in the call can open this player in their browser. '
+          'The first person to load a YouTube link controls playback. Stay in the call to keep watching.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(dialog);
+              try {
+                if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+              } catch (_) {
+                // Browser or device refused to open the player.
+              }
+              if (context.mounted) showError(context, 'Couldn’t open the player. Allow pop-ups and try again.');
+            },
+            child: const Text('Open player'),
+          ),
+        ],
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) showError(context, e);
+  }
+}
 
 /// The room you're talking in: everyone as a tile that lights up when they speak, and the call controls.
 class VoiceView extends StatefulWidget {
@@ -289,6 +326,12 @@ class _VoiceViewState extends State<VoiceView> {
                   ],
                 ),
         ),
+        if (voice.connected && !filled && voice.roomId != null)
+          TextButton.icon(
+            icon: const Icon(Icons.smart_display_rounded),
+            label: const Text('Watch together · YouTube'),
+            onPressed: () => _watchTogether(context, state),
+          ),
         // A server's room: its soundboard (see room_sounds.dart).
         if (voice.connected && !voice.dmCall && !filled) SoundboardBar(state.roomSounds),
         if (!filled)
@@ -1400,6 +1443,15 @@ class DmCallPanel extends StatelessWidget {
                     ),
                     if (isPhone) ...[const SizedBox(width: 12), const _AudioRouteButton(small: true)],
                     if (voice.connected) ...[const SizedBox(width: 12), _CameraButton(voice, small: true)],
+                    if (voice.connected && voice.roomId != null) ...[
+                      const SizedBox(width: 12),
+                      _RoundButton(
+                        small: true,
+                        icon: Icons.smart_display_rounded,
+                        label: 'Watch together · YouTube',
+                        onTap: () => _watchTogether(context, state),
+                      ),
+                    ],
                     if (VoiceController.canShareScreen && voice.connected) ...[
                       const SizedBox(width: 12),
                       _ShareButton(voice, small: true),
