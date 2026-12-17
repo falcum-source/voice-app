@@ -313,7 +313,7 @@ class _DashboardBodyState extends State<_DashboardBody> {
       ], empty: 'Nobody was in voice then.'),
       _Ranked('How people joined', [
         for (final s in _list(d['joinSources']).cast<Map<String, dynamic>>())
-          _Rank(_via(s['via'] as String?), s['joins'] as num? ?? 0, '${_num(s['joins'])}'),
+          _Rank(_via(s['via'] as String?), s['joins'] as num? ?? 0, _num(s['joins'])),
       ], empty: 'Nobody joined then.'),
       _Tiles('Moderation', [
         _Tile(Icons.person_remove_outlined, 'Kicks', now['kicks'], before: before['kicks'], lowerIsBetter: true),
