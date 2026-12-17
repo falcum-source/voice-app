@@ -703,8 +703,8 @@ class _ProfileCardState extends State<_ProfileCard> {
     }
   }
 
-  /// Friend buttons act right here and the card shows the new state.
-  Future<void> _friend(Future<void> Function() action) async {
+  /// Profile actions run right here and the card shows the new state.
+  Future<void> _updateProfile(Future<void> Function() action) async {
     setState(() => busy = true);
     try {
       await action();
@@ -938,6 +938,10 @@ class _ProfileCardState extends State<_ProfileCard> {
                         const SizedBox(height: 8),
                         _Playing(playing, userId: person.id, api: state.api),
                       ]),
+                      const SizedBox(height: 12),
+                    ],
+                    if ((isMe && p.canManageHistory) || (p.gameHistory?.isNotEmpty ?? false)) ...[
+                      _historyBox(p),
                       const SizedBox(height: 12),
                     ],
                     // What's on their linked Spotify: the song, who it's by, its cover and how far in it is.
@@ -1393,6 +1397,82 @@ class _ProfileCardState extends State<_ProfileCard> {
   Color get _accent => _light ? Color.lerp(accent, Colors.black, .5)! : accent;
   TextStyle get _sectionStyle => _section.copyWith(color: _muted);
 
+  PlayWindow _window = PlayWindow.week;
+  bool _allGames = false;
+
+  String _playtime(Duration time) {
+    if (time.inMinutes == 0) return '<1 min';
+    if (time.inHours == 0) return '${time.inMinutes} min';
+    return '${time.inHours} h ${time.inMinutes % 60} min';
+  }
+
+  Widget _historyBox(Profile p) {
+    final enabled = p.gameHistory != null;
+    final games = [
+      for (final game in p.gameHistory ?? const <GameTime>[])
+        if (game.played[_window]! > Duration.zero) game,
+    ];
+    final total = games.fold(Duration.zero, (sum, game) => sum + game.played[_window]!);
+    return _box([
+      Row(children: [
+        Expanded(child: Text('GAME HISTORY', style: _sectionStyle)),
+        if (isMe)
+          Switch(
+            value: enabled,
+            onChanged: busy ? null : (on) => _updateProfile(() => state.api.setGameHistory(on)),
+          ),
+      ]),
+      if (isMe)
+        Text(
+          enabled
+              ? 'Visible on your profile. Turning this off clears your history.'
+              : 'Save and share up to 30 days of game time from Windows on your profile.',
+          style: TextStyle(color: _muted, fontSize: 12),
+        ),
+      if (enabled) ...[
+        const SizedBox(height: 8),
+        Row(children: [
+          for (final window in PlayWindow.values)
+            Expanded(
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  foregroundColor: _window == window ? _ink : _muted,
+                  backgroundColor: _window == window ? _ink.withValues(alpha: .12) : null,
+                ),
+                onPressed: () => setState(() {
+                  _window = window;
+                  _allGames = false;
+                }),
+                child: Text(window.label),
+              ),
+            ),
+        ]),
+        const SizedBox(height: 8),
+        Text(games.isEmpty ? 'No games recorded in this period.' : '${_playtime(total)} total',
+            style: TextStyle(color: _muted, fontSize: 12)),
+        for (final game in games.take(_allGames ? games.length : 3))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(children: [
+              Icon(Icons.sports_esports_outlined, color: _muted, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text(game.name, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: _ink, fontWeight: FontWeight.w600))),
+              const SizedBox(width: 6),
+              Text(_playtime(game.played[_window]!), style: TextStyle(color: _ink)),
+            ]),
+          ),
+        if (games.length > 3)
+          TextButton(
+            onPressed: () => setState(() => _allGames = !_allGames),
+            child: Text(_allGames ? 'Show less' : 'Show all ${games.length} games',
+                style: TextStyle(color: _ink)),
+          ),
+      ],
+    ]);
+  }
+
   // Mutual servers / friends start closed; tapping the header opens the list.
   bool _serversOpen = false;
   bool _friendsOpen = false;
@@ -1434,19 +1514,19 @@ class _ProfileCardState extends State<_ProfileCard> {
         label: const Text('Unfriend'),
       ),
       'incoming' => FilledButton.tonalIcon(
-        onPressed: busy ? null : () => _friend(() => state.acceptFriend(widget.person.id)),
+        onPressed: busy ? null : () => _updateProfile(() => state.acceptFriend(widget.person.id)),
         icon: const Icon(Icons.check, size: 18),
         label: const Text('Accept'),
       ),
       'outgoing' => OutlinedButton.icon(
-        onPressed: busy ? null : () => _friend(() => state.removeFriend(widget.person.id)),
+        onPressed: busy ? null : () => _updateProfile(() => state.removeFriend(widget.person.id)),
         icon: const Icon(Icons.hourglass_top, size: 18),
         label: const Text('Requested'),
       ),
       _ => FilledButton.tonalIcon(
         onPressed: busy || p.blocked
             ? null
-            : () => _friend(() async {
+            : () => _updateProfile(() async {
                 final message = await state.addFriend(widget.person.username);
                 if (mounted) showMessage(context, message);
               }),

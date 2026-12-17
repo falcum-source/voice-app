@@ -2952,6 +2952,9 @@ class Api {
     return CustomStatus.fromJson(json['customStatus']);
   }
 
+  Future<void> setGameHistory(bool enabled) =>
+      _send('PUT', '/api/me/game-history', {'enabled': enabled});
+
   /// What you're playing ([activity] null: nothing), so others see it on your profile card.
   Future<void> setActivity(Activity? activity) => _send('PUT', '/api/me/activity', {
     'name': activity?.name,
@@ -4670,6 +4673,28 @@ class MySpotify {
   );
 }
 
+enum PlayWindow {
+  day('24 hours', 'hours24'),
+  week('7 days', 'days7'),
+  month('30 days', 'days30');
+
+  const PlayWindow(this.label, this.key);
+  final String label;
+  final String key;
+}
+
+class GameTime {
+  GameTime.fromJson(Map<String, dynamic> json)
+      : name = json['name'] as String,
+        played = {
+          for (final window in PlayWindow.values)
+            window: Duration(milliseconds: json[window.key] as int),
+        };
+
+  final String name;
+  final Map<PlayWindow, Duration> played;
+}
+
 /// Someone's profile card: who they are, what you share, and how you're connected.
 class Profile {
   Profile({
@@ -4685,6 +4710,8 @@ class Profile {
     this.badges = const [],
     this.channels = const [],
     this.apps,
+    this.canManageHistory = false,
+    this.gameHistory,
     this.callTimeTogether,
     this.dmMineCount = 0,
     this.dmTheirsCount = 0,
@@ -4694,6 +4721,8 @@ class Profile {
 
   /// How long you and they have been in calls together (null on your own card, or from an older server).
   final Duration? callTimeTogether;
+  final bool canManageHistory;
+  final List<GameTime>? gameHistory;
 
   /// Messages in your DM with them: yours and theirs.
   final int dmMineCount;
@@ -4724,6 +4753,10 @@ class Profile {
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
+      canManageHistory: json.containsKey('gameHistory'),
+      gameHistory: (json['gameHistory'] as List?)
+          ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))
+          .toList(),
       user: User.fromJson(user),
       look: ProfileLook.fromJson(user),
       joinedAt: DateTime.fromMillisecondsSinceEpoch((user['joinedAt'] as num).toInt()),

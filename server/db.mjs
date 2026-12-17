@@ -25,6 +25,15 @@ export function openDatabase(dataDir) {
       password TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS game_history_enabled (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS game_play (
+      user_id TEXT NOT NULL REFERENCES game_history_enabled(user_id) ON DELETE CASCADE,
+      name TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS game_play_user ON game_play(user_id, ended);
+    CREATE INDEX IF NOT EXISTS game_play_expiry ON game_play(ended);
     CREATE TABLE IF NOT EXISTS authenticators (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       secret BLOB NOT NULL,
