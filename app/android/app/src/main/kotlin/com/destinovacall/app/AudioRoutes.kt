@@ -12,6 +12,11 @@ import android.telecom.Connection
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
+// Several devices can report the same placeholder when Bluetooth details
+// are unavailable. Don't pair a microphone and a speaker by that value.
+internal fun bluetoothAddress(address: String?): String? =
+    address?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
+
 /// Where voice plays (speaker, earpiece, headphones, Bluetooth) and which microphones there are, for choosing them on
 /// Android (lib/phone_audio.dart). The microphone itself is switched through the voice engine (flutter_webrtc's
 /// selectAudioInput, whose ids "inputs" below matches).
@@ -45,10 +50,15 @@ object AudioRoutes {
         VoiceCall.onRouteChanged = { changed() }
         if (!watching && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             watching = true
-            app.getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+            val audio = app.getSystemService(AudioManager::class.java)
+            audio?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = changed()
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = changed()
             }, main)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Changing the active headset needn't add or remove a port.
+                audio?.addOnCommunicationDeviceChangedListener(app.mainExecutor) { changed() }
+            }
         }
     }
 
@@ -77,6 +87,11 @@ object AudioRoutes {
 
     private fun addressOf(device: AudioDeviceInfo): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) device.address else ""
+
+    // Audio port numbers change on reconnect. Use the same route as Telecom
+    // when Android supplies an address, retaining the port as a fallback.
+    private fun bluetoothRoute(device: AudioDeviceInfo): String =
+        bluetoothAddress(addressOf(device)) ?: device.id.toString()
 
     private fun entry(kind: String, name: String, address: String? = null) =
         mapOf("kind" to kind, "name" to name, "address" to address)
@@ -116,8 +131,8 @@ object AudioRoutes {
         val outputDevices = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: emptyArray()
         for (device in outputDevices) {
             if (kindOf(device.type) == "bluetooth") {
-                val address = addressOf(device)
-                if (address.isNotEmpty() && !btNames.containsKey(address)) btNames[address] = nameOf(device, "bluetooth")
+                val address = bluetoothAddress(addressOf(device)) ?: continue
+                if (!btNames.containsKey(address)) btNames[address] = nameOf(device, "bluetooth")
             }
         }
         val telecom = callState()
@@ -131,7 +146,7 @@ object AudioRoutes {
                 var listed = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     for (device in state.supportedBluetoothDevices) {
-                        val address = device.address ?: continue
+                        val address = bluetoothAddress(device.address) ?: continue
                         outputs.add(entry("bluetooth", btNames[address] ?: "Bluetooth", address))
                         btRoutes[address] = address
                         listed = true
@@ -140,25 +155,26 @@ object AudioRoutes {
                 if (!listed) outputs.add(entry("bluetooth", btNames.values.firstOrNull() ?: "Bluetooth"))
             }
             val kind = telecomKind(state.route)
-            val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) state.activeBluetoothDevice?.address else null
-            now = outputs.firstOrNull { it["kind"] == kind && (kind != "bluetooth" || active == null || it["address"] == active) }
+            val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                bluetoothAddress(state.activeBluetoothDevice?.address)
+            } else null
+            now = outputs.singleOrNull { it["kind"] == kind && (kind != "bluetooth" || active == null || it["address"] == active) }
         } else if (audio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val seen = mutableSetOf<String>()
             for (device in audio.availableCommunicationDevices) {
                 val kind = kindOf(device.type) ?: continue
-                val key = if (kind == "bluetooth") "bluetooth:${device.id}" else kind
+                val route = if (kind == "bluetooth") bluetoothRoute(device) else null
+                val key = if (route != null) "bluetooth:$route" else kind
                 if (!seen.add(key)) continue
-                if (kind == "bluetooth" && addressOf(device).isNotBlank()) {
-                    btRoutes[addressOf(device)] = device.id.toString()
-                }
-                outputs.add(entry(kind, nameOf(device, kind), if (kind == "bluetooth") device.id.toString() else null))
+                if (route != null) bluetoothAddress(addressOf(device))?.let { btRoutes[it] = route }
+                outputs.add(entry(kind, nameOf(device, kind), route))
             }
             if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
                 val current = audio.communicationDevice
                 if (current != null) {
                     val kind = kindOf(current.type)
                     now = outputs.firstOrNull {
-                        it["kind"] == kind && (kind != "bluetooth" || it["address"] == current.id.toString())
+                        it["kind"] == kind && (kind != "bluetooth" || it["address"] == bluetoothRoute(current))
                     }
                 }
             }
@@ -234,7 +250,7 @@ object AudioRoutes {
                     devices.firstOrNull { kindOf(it.type) == want }
                 }
             } else {
-                devices.firstOrNull { kindOf(it.type) == kind && (address == null || it.id.toString() == address) }
+                devices.firstOrNull { kindOf(it.type) == kind && (address == null || bluetoothRoute(it) == address) }
             }
         ) ?: return false
         return audio.setCommunicationDevice(device)

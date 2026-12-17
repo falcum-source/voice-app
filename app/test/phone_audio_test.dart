@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:destinova/audio_mode.dart';
 import 'package:destinova/phone_audio.dart';
+import 'package:destinova/ui/phone_audio_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _ios = MethodChannel('destinova/mic');
 const _android = MethodChannel('destinova/audioRoutes');
@@ -190,6 +192,29 @@ void _routeChecks() {
   }, variant: ios);
 
   const other = {'type': 'BluetoothHFP', 'uid': 'mic2', 'name': 'Other headset'};
+  testWidgets('a known iPhone call port takes priority over an identical headset name', (tester) async {
+    final audio = await start();
+    final selected = (await audio.load()).inputs.last;
+    await audio.setInput(selected);
+    audio.left();
+    const second = {'type': 'BluetoothHFP', 'uid': 'mic2', 'name': 'Headset'};
+    pending = Future.value({
+      'headset': true,
+      'inputs': [phone, headset, second],
+      'outputs': [second],
+    });
+    expect((await audio.load()).now?.id, 'port:mic2');
+    pending = Future.value({
+      'headset': true,
+      'inputs': [phone, second],
+      'outputs': [second],
+    });
+    await audio.joined();
+    expect(iphoneCallProcessing, isFalse);
+    expect(audio.input, selected);
+    expect(recorded, isNot(contains('mic2')));
+  }, variant: ios);
+
   testWidgets('a different headset already on a call profile cannot take the music headset selection', (tester) async {
     final audio = await start();
     pending = Future.value({
@@ -383,5 +408,186 @@ void _routeChecks() {
     scan.complete(devices);
     await pending;
     expect(microphones, ['usb']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Android remembers a USB mic through unplug and never trusts a recycled port', (tester) async {
+    final audio = PhoneAudio.forTesting();
+    addTearDown(audio.left);
+    final microphones = <String>[];
+    const usb = PhoneAudioDevice(id: '12', name: 'Desk', kind: PhoneAudioKind.usb);
+    const phone = {'id': 'internal', 'kind': 'builtin'};
+    const other = {'id': '12', 'kind': 'usb', 'name': 'Dock'};
+    const returned = {'id': '17', 'kind': 'usb', 'name': 'Desk'};
+    var inputs = [phone, other];
+    messenger.setMockMethodCallHandler(_android, (_) async => {'inputs': inputs});
+    messenger.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (call) async {
+      if (call.method == 'selectAudioInput') microphones.add(call.arguments['deviceId'] as String);
+      return null;
+    });
+    Future<void> connect() async {
+      audio.left();
+      final joining = audio.joined();
+      await tester.pump(const Duration(milliseconds: 800));
+      await joining;
+    }
+
+    await audio.setInput(usb);
+    await connect();
+    expect(microphones, ['internal']);
+    expect(audio.input, usb);
+    expect((await audio.load()).matchingInput(usb), isNull);
+    inputs = [
+      phone,
+      other,
+      returned,
+      {...returned, 'id': '20'},
+    ];
+    await connect();
+    expect(microphones.last, 'internal');
+    expect(audio.input, usb);
+    inputs = [phone, other, returned];
+    await connect();
+    expect(microphones, ['internal', 'internal', '17']);
+    expect(audio.input?.id, '17');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('an unplugged microphone can be cleared in the device chooser', (tester) async {
+    final audio = PhoneAudio.instance;
+    final saved = audio.input;
+    addTearDown(() {
+      audio.left();
+      audio.input = saved;
+    });
+    audio.input = const PhoneAudioDevice(id: '12', name: 'Desk', kind: PhoneAudioKind.usb);
+    messenger.setMockMethodCallHandler(
+      _android,
+      (_) async => {
+        'inputs': [
+          {'id': '12', 'name': 'Dock', 'kind': 'usb'},
+          {'id': 'phone', 'kind': 'builtin'},
+        ],
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Call'))));
+    unawaited(showPhoneAudioSheet(tester.element(find.text('Call')), microphone: true));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Desk is unavailable'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
+    await tester.tap(find.text('Automatic'));
+    await tester.pumpAndSettle();
+    expect(audio.input, isNull);
+    expect(find.textContaining('Desk is unavailable'), findsNothing);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Android automatic follows the active Bluetooth route, including after a port change', (tester) async {
+    final audio = PhoneAudio.forTesting();
+    final game = gameAudioAtStart;
+    gameAudioAtStart = false;
+    addTearDown(() {
+      audio.left();
+      gameAudioAtStart = game;
+    });
+    const original = PhoneAudioDevice(id: '5', name: 'Pods', kind: PhoneAudioKind.bluetooth, address: 'chosen');
+    const active = {'name': 'Pods', 'kind': 'bluetooth', 'address': 'chosen'};
+    const devices = {
+      'inputs': [
+        {'id': '5', 'name': 'Pods', 'kind': 'bluetooth', 'address': 'other'},
+        {...active, 'id': '9'},
+        {'id': 'internal', 'kind': 'builtin'},
+      ],
+      'now': active,
+    };
+    final microphones = <String>[];
+    messenger.setMockMethodCallHandler(_android, (_) async => devices);
+    messenger.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (call) async {
+      if (call.method == 'selectAudioInput') microphones.add(call.arguments['deviceId'] as String);
+      return null;
+    });
+    await audio.setInput(original);
+    final joining = audio.joined();
+    await tester.pump(const Duration(milliseconds: 800));
+    await joining;
+    expect(audio.input?.id, '9');
+    await audio.setInput(null);
+    expect(microphones, ['9', '9']);
+    audio.left();
+    await audio.setInput(original);
+    gameAudioAtStart = true;
+    final media = audio.joined();
+    await tester.pump(const Duration(milliseconds: 800));
+    await media;
+    expect(microphones.last, 'internal');
+    expect(audio.input, original);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a returning Android output restores its own microphone after a route change', (tester) async {
+    final audio = PhoneAudio.instance;
+    final game = gameAudioAtStart;
+    gameAudioAtStart = false;
+    addTearDown(() {
+      audio.left();
+      audio.input = null;
+      audio.output = null;
+      gameAudioAtStart = game;
+    });
+    const selected = PhoneAudioDevice(
+      id: 'bluetooth:preferred',
+      kind: PhoneAudioKind.bluetooth,
+      name: 'Pod',
+      address: 'preferred',
+    );
+    const first = {'kind': 'bluetooth', 'name': 'Pod', 'address': 'preferred'};
+    const second = {'kind': 'bluetooth', 'name': 'Pod', 'address': 'second'};
+    var attached = false;
+    var active = second;
+    final picks = <String>[];
+    final inputs = <String>[];
+    messenger.setMockMethodCallHandler(_android, (call) async {
+      if (call.method == 'setOutput') {
+        picks.add(call.arguments['address'] as String);
+        if (attached) active = first;
+        return attached;
+      }
+      return {
+        'inputs': [
+          if (attached) {...first, 'id': '7'},
+          {...second, 'id': '9'},
+        ],
+        'outputs': [if (attached) first, second],
+        'now': active,
+      };
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (call) async {
+      if (call.method == 'selectAudioInput') inputs.add(call.arguments['deviceId'] as String);
+      return null;
+    });
+    Future<void> changed() async {
+      await messenger.handlePlatformMessage(
+        _android.name,
+        _android.codec.encodeMethodCall(const MethodCall('changed')),
+        null,
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await audio.setOutput(selected);
+    await audio.setInput(const PhoneAudioDevice(id: 'USB', name: 'Desk', kind: PhoneAudioKind.usb));
+    await audio.setInput(null);
+    final joining = audio.joined();
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pump(const Duration(milliseconds: 300));
+    await joining;
+    expect(inputs, ['9']);
+    attached = true;
+    await changed();
+    expect(picks, ['preferred', 'preferred']);
+    expect(inputs.last, '7');
+    // A subsequent OS switch is intentional. Don't force the output back.
+    active = second;
+    await changed();
+    expect(picks, hasLength(2));
+    expect(inputs.last, '9');
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
