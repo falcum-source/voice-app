@@ -129,8 +129,7 @@ class Alerts extends ChangeNotifier {
   /// A chat was read ('dm:…', 'mention:…', 'update:…'): the iPhone also takes its pushes for it away (push.dart).
   void Function(String about)? onDismiss;
 
-  /// The iPhone gets push notifications from the server (see push.dart): while the app isn't in front, it then shows
-  /// and sounds nothing itself, so nothing comes twice.
+  /// Remote push handles background chat alerts after the server confirms registration.
   bool Function() pushActive = () => false;
 
   /// "Push notifications" was turned on or off on this device.
@@ -157,8 +156,18 @@ class Alerts extends ChangeNotifier {
   Map<String, int>? _unread; // DM or group chat → unread messages
 
   /// DMs and group chats you marked unread yourself: their count going up next isn't a new message.
-  final Set<String> _markedUnread = {};
-  void markedUnread(String dmId) => _markedUnread.add(dmId);
+  final Map<String, int?> _markedUnread = {};
+
+  Future<void> markUnread(DmChat dm, Future<void> Function() save) async {
+    _markedUnread[dm.id] = dm.lastAt;
+    try {
+      await save();
+    } catch (_) {
+      _markedUnread.remove(dm.id);
+      rethrow;
+    }
+  }
+
   int _shownCount = -1;
   bool _shownInCall = false;
   bool _inFront = true;
@@ -434,7 +443,7 @@ class Alerts extends ChangeNotifier {
         // Keep local notifications grouped with the same conversation's Apple pushes.
         final thread = item.groupKey;
         if (thread == null || thread.isEmpty) continue;
-        tag = _messageTag(thread.startsWith('group:') ? 'mention:${thread.substring(6)}' : thread);
+        tag = _messageTag(thread.startsWith('group:') ? 'mention:${thread.split(':')[1]}' : thread);
       }
       // A reused Android PendingIntent ID would also change where an older notification opens.
       if (id >= _nextId) _nextId = id + 1;
@@ -568,7 +577,8 @@ class Alerts extends ChangeNotifier {
     // The website keeps its "started a call" message notification; the iPhone, its push.
     if (fresh.isEmpty || kIsWeb || quiet() || !notificationsOn) return;
     final inFront = await _appInFront();
-    if (inFront || pushActive() || quiet() || !notificationsOn) return;
+    // Running Android clients retain their local Answer and Decline buttons.
+    if (inFront || (pushActive() && defaultTargetPlatform == TargetPlatform.iOS) || quiet() || !notificationsOn) return;
     unawaited(Desktop.flash());
     for (final c in fresh) {
       if (_ringing.contains(c.chatId)) await _callNotice(c);
@@ -732,7 +742,7 @@ class Alerts extends ChangeNotifier {
           title: hasPreview ? '$who ${tagged > 0 ? 'tagged you' : 'replied to you'}' : place,
           conversation: hasPreview ? place : null,
           body: hasPreview ? words : summary,
-          target: 'group:${g.id}',
+          target: ['group', g.id, ?g.latestChannelId, if (g.latestChannelId != null) ?g.latestMessageId].join(':'),
           about: 'mention:${g.id}',
           from: hasPreview ? from : null,
           serverId: g.id,
@@ -761,7 +771,7 @@ class Alerts extends ChangeNotifier {
       return; // just started or back: what was already there isn't new
     }
     for (final d in dms) {
-      if (_markedUnread.remove(d.id)) continue;
+      if (_markedUnread.containsKey(d.id) && _markedUnread.remove(d.id) == d.lastAt) continue;
       if (isMuted(d.id)) continue;
       if (d.unread > (before[d.id] ?? 0)) {
         final c = choice(d.isGroup ? AlertKind.groupChat : AlertKind.dm);
@@ -801,6 +811,7 @@ class Alerts extends ChangeNotifier {
     _tags = null;
     _updates = null;
     _unread = null;
+    _markedUnread.clear();
     _ringing.clear();
     _updateCount();
     _clearLocal();
@@ -898,8 +909,8 @@ class Alerts extends ChangeNotifier {
     final looking = _lookingNow();
     // A new message in the chat you're looking at needs no telling.
     if (dmId != null && looking && openDm() == dmId) return;
-    // In the background on an iPhone with push: the push from the server tells you instead.
-    if (!looking && pushActive()) return;
+    // Updates are local. Chat alerts can arrive through APNs or Firebase.
+    if (!looking && pushActive() && !(about?.startsWith('update:') ?? false)) return;
     if (sound) {
       if (ping) {
         Sounds.instance.pinged();
@@ -980,7 +991,7 @@ class Alerts extends ChangeNotifier {
           ),
           iOS: DarwinNotificationDetails(
             subtitle: conversation,
-            threadIdentifier: key.startsWith('update:') ? key : target,
+            threadIdentifier: key.startsWith('update:') ? key : target.split(':').take(2).join(':'),
             presentSound: false, // the app plays its own sound
             attachments: pictureFile == null ? null : [DarwinNotificationAttachment(pictureFile)],
           ),

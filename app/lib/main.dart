@@ -95,6 +95,7 @@ Future<void> main(List<String> args) async {
   AvailableUpdate? update;
   try {
     update = await findUpdate(server);
+    await recordUpdateCheck(prefs, args);
   } catch (e) {
     debugPrint('Update check failed: $e');
   }
@@ -210,7 +211,7 @@ Future<void> launch(AppState state) async {
     builtInServer,
     app.showUpdate,
     onOldApp: app.askToRemoveOldApp,
-    openedFromNotification: state.alerts.openedFromNotification,
+    openedFromNotification: () async => await state.alerts.openedFromNotification() || await state.push.openedFromNotification(),
   ));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();

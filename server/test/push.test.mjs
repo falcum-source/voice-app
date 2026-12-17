@@ -116,11 +116,13 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   await say(ana, channelId, 'hello all');
   await settle();
   assert.equal(sent.length, 0);
-  await say(ana, channelId, 'hi @pushben');
+  const mention = (await say(ana, channelId, 'hi @pushben')).body.message;
   await settle();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].token, tokenFor(1));
   assert.equal(sent[0].payload.target, `group:${group.id}`);
+  assert.equal(sent[0].payload.channelId, channelId);
+  assert.equal(sent[0].payload.messageId, mention.id);
   assert.equal(sent[0].payload.aps.alert.title, 'Server · pushana');
   assert.equal(sent[0].payload.aps.alert.subtitle, 'Pushers · #general');
   sent.length = 0;
@@ -415,4 +417,64 @@ test('expired sign-ins stop receiving notifications before the next login cleanu
   assert.equal((await say(a, dm.channelId, 'After expiry')).status, 200);
   await settle();
   assert.equal(sent.length, 0);
+});
+
+test('offline logout revokes only the old session and stops its pushes, even on retry', async () => {
+  const { createHash } = await import('node:crypto');
+  const a = await person('pendingalice'), b = await person('pendingbob');
+  await befriend(a, b);
+  const dm = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.id] } })).body.dm;
+  const device = tokenFor(7);
+  await api('POST', '/api/me/push', { token: b.token, body: { token: device } });
+  const digest = createHash('sha256').update(b.token).digest('hex');
+  assert.equal((await api('GET', '/api/me', { token: digest })).status, 401);
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await api('POST', '/api/logout-pending', { body: { digest } })).status, 204);
+  }
+  assert.equal((await api('GET', '/api/me', { token: b.token })).status, 401);
+  assert.equal((await api('GET', '/api/me', { token: a.token })).status, 200);
+  sent.length = 0;
+  await say(a, dm.channelId, 'after logout');
+  await settle();
+  assert.equal(sent.some(d => d.token === device), false);
+});
+
+test('Android background delivery follows session, mute, read and opt-out without transmitting message text', async t => {
+  const deliveries = [];
+  const local = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+    fcm: async (token, data) => { deliveries.push({ token, data }); return 'sent'; } }).listen(0, '127.0.0.1');
+  await new Promise(resolve => local.once('listening', resolve));
+  const previous = base;
+  base = 'http://127.0.0.1:' + local.address().port;
+  t.after(() => { base = previous; local.closeAllConnections(); local.close(); });
+  const a = await person('androidalice'), b = await person('androidbob');
+  await befriend(a, b);
+  const dm = (await api('POST', '/api/dms', { token: a.token, body: { userIds: [b.id] } })).body.dm;
+  const token = b.token, body = { token: 'android:fake_token_123456', binding: 'b'.repeat(64) };
+  const register = () => api('POST', '/api/me/push/android', { token, body });
+  assert.equal((await register()).body.on, true);
+  await say(a, dm.channelId, 'private');
+  assert.deepEqual(deliveries.pop(), { token: body.token, data: { binding: body.binding, kind: 'dm', sound: 'true', target: 'dm:' + dm.id } });
+  const login = await api('POST', '/api/login', { body: { login: 'androidbob@example.com', password: 'password123' } });
+  await api('POST', '/api/channels/' + dm.channelId + '/read', { token: login.body.token, body: {} });
+  assert.deepEqual(JSON.parse(deliveries.pop().data.read), ['dm:' + dm.id]);
+  await api('POST', '/api/dms/' + dm.id + '/call/joined', { token: a.token });
+  await api('POST', '/api/dms/' + dm.id + '/call/decline', { token });
+  assert.equal(deliveries.pop().data.call, '1');
+  const group = (await api('POST', '/api/groups', { token: a.token, body: { name: 'Android' } })).body.group;
+  await api('POST', '/api/groups/join', { token, body: { code: group.inviteCode } });
+  const channelId = group.channels[0].id;
+  const message = (await say(a, channelId, 'hi @androidbob')).body.message;
+  assert.deepEqual(deliveries.pop().data, { target: 'group:' + group.id, kind: 'mention',
+    channelId, messageId: message.id, sound: 'true', binding: body.binding });
+  const mute = muted => api('PUT', '/api/me/settings', { token, body: { settings: { notifications: { muted } } } });
+  await mute([dm.id]);
+  await say(a, dm.channelId, 'muted');
+  await mute([]);
+  await api('DELETE', '/api/me/push/android', { token, body });
+  await say(a, dm.channelId, 'off');
+  await register();
+  await api('POST', '/api/logout', { token });
+  await say(a, dm.channelId, 'logged out');
+  assert.deepEqual(deliveries, []);
 });

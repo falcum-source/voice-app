@@ -35,6 +35,11 @@ class MainActivity : FlutterActivity() {
     private var inVoice = false
     private val player by lazy { ScreenPlayer(this) }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        AndroidPush.open(intent)
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < 31) player.enter()
@@ -109,6 +114,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        AndroidPush.detach(this)
         MicChainPlugin.stop()
         mobileDisplay?.close()
         mobileDisplay = null
@@ -131,6 +137,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        AndroidPush.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/push"))
         val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/device")
         mobileDisplay = MobileDisplay(this) { level -> device.invokeMethod("thermal", level) }
         device.setMethodCallHandler { call, result ->

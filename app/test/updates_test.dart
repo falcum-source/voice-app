@@ -126,6 +126,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     expect(firstStartThisSession(prefs, ['--session=abc:500']), isTrue);
+    expect(firstStartThisSession(prefs, ['--session=abc:511']), isTrue, reason: 'failed checks can retry');
+    await recordUpdateCheck(prefs, ['--session=abc:500']);
     expect(firstStartThisSession(prefs, ['--session=abc:511']), isFalse);
     expect(firstStartThisSession(prefs, ['--session=abc:4000']), isTrue);
     expect(firstStartThisSession(prefs, ['--session=def:4000']), isTrue);

@@ -82,8 +82,20 @@ class _Api extends Api {
     String? mark,
   }) async => delayed == null ? messagePage : await delayed!.future;
 
+  Completer<void>? readBarrier;
+  int? unreadFrom;
+
   @override
-  Future<void> markRead(String channelId, int seq) async => marks.add(seq);
+  Future<void> markRead(String channelId, int seq) async {
+    marks.add(seq);
+    await readBarrier?.future;
+  }
+
+  @override
+  Future<int> markUnread(String channelId, int seq) async {
+    unreadFrom = seq;
+    return seq - 1;
+  }
 }
 
 class _Watch extends LiveWatch {
@@ -135,6 +147,26 @@ void main() {
       live: watch,
     );
     addTearDown(chat.dispose);
+  });
+
+  test('a manual unread waits for outstanding receipts and holds through refresh', () async {
+    api.readBarrier = Completer<void>();
+    final last = _message(3);
+    api.messagePage = _page([last], read: 1);
+    await watch.refresh();
+    expect(api.marks, [3]);
+    final operation = chat.markUnread(last);
+    await Future<void>.delayed(Duration.zero);
+    expect(api.unreadFrom, isNull);
+    api.readBarrier!.complete();
+    await operation;
+    expect(api.unreadFrom, 3);
+    await watch.refresh();
+    expect(chat.markedUnread, isTrue);
+    expect(api.marks, [3]);
+    api.messagePage = _page([last, _message(4)], read: 2);
+    await watch.refresh();
+    expect(api.marks, [3, 4]);
   });
 
   test('a scroll and a search share the older page and keep one copy per row', () async {

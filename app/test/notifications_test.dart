@@ -18,6 +18,12 @@ class _PushApi extends Api {
   final reply = Completer<bool>();
 
   @override
+  Future<bool> saveAndroidPushToken(String token, String binding) async {
+    calls.add('android $token $binding');
+    return true;
+  }
+
+  @override
   Future<bool> savePushToken(String token, {bool sandbox = false}) {
     calls.add('save $token');
     return reply.future;
@@ -64,7 +70,53 @@ void main() {
     _channel.setMethodCallHandler(null);
   });
 
-  testWidgets('Android still alerts for an encrypted DM without a preview and clears it on read', (tester) async {
+  testWidgets('Android only hands off local delivery after registration and restores the tap once', (tester) async {
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call);
+      return call.method == 'takeOpened' ? 'group:team:room:m1' : null;
+    });
+    final api = _PushApi();
+    final opened = <String>[];
+    final push = Push(api)..onOpen = opened.add;
+    await push.set(true);
+    expect(push.active, isFalse);
+    await _native(tester, 'token', 'device');
+    expect(push.active, isTrue);
+    final binding = calls.singleWhere((c) => c.method == 'binding').arguments as String;
+    expect(binding, hasLength(64));
+    expect(api.calls.single, 'android device $binding');
+    expect(await push.openedFromNotification(), isTrue);
+    await push.ready();
+    await push.ready();
+    expect(opened, ['group:team:room:m1']);
+    await push.set(false);
+    expect(push.active, isFalse);
+    expect(api.calls.last, 'remove device');
+    expect(calls.last.method, 'signedOut');
+  }, variant: android);
+
+  testWidgets('a background mention keeps its channel and message in the tap payload', (tester) async {
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final shown = <Map>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+      if (call.method == 'show') shown.add(call.arguments as Map);
+      return call.method == 'initialize' ? true : null;
+    });
+    SharedPreferences.setMockInitialValues({});
+    final alerts = Alerts(await SharedPreferences.getInstance())..setChoice(AlertKind.mention, sound: false);
+    await alerts.start();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    alerts.groupsLoaded([GroupSummary('team', 'Team', false)]);
+    alerts.groupsLoaded([GroupSummary('team', 'Team', false, mentions: 1, tags: 1,
+      latestChannelId: 'private', latestMessageId: 'm1')]);
+    await tester.pump();
+    expect(shown.single['payload'], 'group:team:private:m1');
+    alerts.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }, variant: android);
+
+  testWidgets('Android still alerts after a failed Mark unread and clears the encrypted DM on read', (tester) async {
     AndroidFlutterLocalNotificationsPlugin.registerWith();
     final shown = <Map>[];
     final cancelled = <int>[];
@@ -78,6 +130,8 @@ void main() {
     await alerts.start();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     alerts.dmsLoaded([_dm(0)]);
+    await expectLater(alerts.markUnread(_dm(0), () async => throw ApiException(503, 'offline')),
+        throwsA(isA<ApiException>()));
     alerts.dmsLoaded([_dm(1, unreadableText)]);
     await tester.pump();
     expect(shown.single['title'], 'DM · Sam');

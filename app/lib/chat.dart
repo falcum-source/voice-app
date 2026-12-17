@@ -429,21 +429,33 @@ class ChannelChat extends ChangeNotifier {
     if (!fromCache) markRead();
   }
 
-  /// Marked unread: up to this message the chat isn't marked read again while it stays open (only a newer message,
-  /// or opening it again, reads it). 0 when not.
+  // Wait for earlier receipts before moving the read cursor backwards.
+  final _pendingReads = <Future<void>>{};
+  bool _markingUnread = false;
+  // Hold through the current newest message until another arrives or the chat reopens.
   int _heldUnread = 0;
   bool get markedUnread => _heldUnread > 0;
 
   /// Mark unread from [message] on: the DM list (and the server) count it as unread again, and the "New messages"
   /// line moves above it.
   Future<void> markUnread(ChatMessage message) async {
-    if (message.seq <= 0) return;
-    final read = await api.markUnread(channelId, message.seq);
+    if (message.seq <= 0 || _markingUnread || !active) return;
+    _markingUnread = true;
+    final newest = _newestSeq;
+    final int read;
+    try {
+      await Future.wait(_pendingReads);
+      if (!_sameSession) return;
+      read = await api.markUnread(channelId, message.seq);
+    } finally {
+      _markingUnread = false;
+    }
     if (_closed) return;
-    _heldUnread = _newestSeq;
+    _heldUnread = newest;
     _readSent = _readConfirmed = read;
     openedReadSeq = read;
     _openedNewestSeq = _heldUnread;
+    markRead();
     notifyListeners();
   }
 
@@ -456,7 +468,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
-    if (!visible || !active || _mark == null) return;
+    if (_markingUnread || !visible || !active || _mark == null) return;
     final newest = _newestSeq;
     if (_heldUnread > 0) {
       if (newest <= _heldUnread) return;
@@ -464,7 +476,9 @@ class ChannelChat extends ChangeNotifier {
     }
     if (newest <= _readSent || newest <= _readConfirmed) return;
     _readSent = newest;
-    unawaited(_saveRead(newest));
+    final pending = _saveRead(newest);
+    _pendingReads.add(pending);
+    unawaited(pending.whenComplete(() { _pendingReads.remove(pending); }));
   }
 
   Future<void> _saveRead(int seq) async {

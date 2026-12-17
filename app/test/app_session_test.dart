@@ -46,6 +46,14 @@ class _Api extends Api {
   @override
   E2ee get e2ee => _keys;
   final pending = Completer<Group>();
+  final friendLoads = <Completer<(Friends, String)>>[];
+  @override
+  Future<(Friends, String)> friends() {
+    final load = Completer<(Friends, String)>();
+    friendLoads.add(load);
+    return load.future;
+  }
+
   final custom = Completer<MyEmojis>();
   final recent = Completer<List<String>>();
   int loads = 0;
@@ -173,6 +181,40 @@ Future<(AppState, _Api)> _open(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('obsolete friend refresh cannot roll back presence or a local mutation', (tester) async {
+    final (state, api) = await _open(tester);
+    final old = state.loadFriends();
+    final fresh = state.loadFriends();
+    final friend = User('friend', 'friend#0001');
+    api.friendLoads[1].complete((Friends([friend], [], []), 'new'));
+    await fresh;
+    api.friendLoads[0].complete((Friends.empty(), 'old'));
+    await old;
+    expect(state.friends.friends.single.id, 'friend');
+    final pending = state.loadFriends();
+    state.friends = Friends.empty();
+    api.friendLoads.last.complete((Friends([friend], [], []), 'new'));
+    await pending;
+    expect(state.friends.friends, isEmpty);
+    state.dispose();
+  });
+
+  testWidgets('a server notification checks current visibility and skips the default channel', (tester) async {
+    final (state, api) = await _open(tester);
+    api.pending.complete(Group(id: 'team', name: 'Team', isOwner: false, inviteCode: '', rooms: [], members: [],
+      channels: [TextChannel('main', 'main'), TextChannel('other', 'other')]));
+    final shown = <String>[];
+    void show(TextChannel channel) => shown.add(channel.id);
+    state.openTarget('group:team:other:m1', showChannel: show);
+    await tester.pump();
+    expect(shown, ['other']);
+    expect(state.chat, isNull);
+    state.openTarget('group:team:removed:m2', showChannel: show);
+    await tester.pump();
+    expect(shown, ['other']);
+    state.dispose();
+  });
+
   testWidgets('a phone refreshes the open chat immediately on each return to the foreground', (tester) async {
     final (state, api) = await _open(tester);
     addTearDown(() => windowActive.value = true);

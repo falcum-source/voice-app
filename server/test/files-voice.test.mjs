@@ -195,3 +195,12 @@ test('encrypted videos: the app sends the first frame (scrambled), once and befo
   });
   assert.equal(plainPut.status, 400);
 });
+
+test('file names preserve Unicode boundaries and leave room for collision suffixes', () => {
+  for (const name of ['a'.repeat(115) + '😀.pdf', '文'.repeat(110) + '.pdf']) {
+    const saved = fileName(name);
+    assert.ok(saved.isWellFormed());
+    assert.ok(saved.endsWith('.pdf'));
+    assert.ok(Buffer.byteLength(saved) <= 240);
+  }
+});

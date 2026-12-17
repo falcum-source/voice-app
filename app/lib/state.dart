@@ -27,6 +27,7 @@ import 'device_secrets.dart';
 import 'picture_cache.dart';
 import 'pictures.dart';
 import 'push.dart';
+import 'pending_logout.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
 import 'soundboard.dart';
@@ -230,12 +231,36 @@ class AppState extends ChangeNotifier {
   }
 
   /// Opens a notification's DM ('dm:…') or server ('group:…').
-  void openTarget(String target) {
+  void openTarget(String target, {void Function(TextChannel)? showChannel}) {
     if (target.startsWith('dm:')) {
       final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm != null) openDmChat(dm);
     } else if (target.startsWith('group:')) {
-      unawaited(openGroup(target.substring(6)).catchError((Object _) {}));
+      final parts = target.split(':');
+      if (parts.length == 2) {
+        unawaited(openGroup(parts[1]).catchError((Object _) {}));
+      } else {
+        unawaited(_openMention(parts, showChannel ?? openChannel).catchError((Object _) {}));
+      }
+    }
+  }
+
+  Future<void> _openMention(List<String> parts, void Function(TextChannel) show) async {
+    final session = api.token;
+    final id = parts[1];
+    _opening = id;
+    try {
+      // Verify current channel visibility before following an old notification.
+      final (fresh, mark, raw) = await _fetchGroup(id);
+      if (_opening != id || session != api.token) return;
+      await _show(fresh, mark: mark, raw: raw, restoreChannel: false);
+      if (_opening != id || session != api.token || group?.id != id || showFriends) return;
+      final channel = group!.channels.where((c) => c.id == parts[2]).firstOrNull;
+      if (channel == null) return;
+      show(channel);
+      if (parts.length == 4 && chat?.channelId == channel.id) unawaited(chat!.focusOn(parts[3], null));
+    } finally {
+      if (_opening == id && session == api.token) _opening = null;
     }
   }
 
@@ -289,6 +314,7 @@ class AppState extends ChangeNotifier {
       state.signInNote = 'Could not move your old sign-in or key to protected storage. Unlock your device and restart '
           'to retry. Signing in again removes the old local copies.';
     }
+    if (!kIsWeb && onPhone) unawaited(state._pendingLogout.retry());
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
     MemoryTrim.trimRequests.addListener(state._trimInactive);
@@ -584,10 +610,13 @@ class AppState extends ChangeNotifier {
 
   /// People you restricted (Privacy & Security): their DMs go to [dmRestricted], and they can't see your status.
   List<User> restricted = [];
+  int _friendRequest = 0, _friendsShownThrough = 0;
   Friends _friends = Friends.empty();
   Friends get friends => _friends;
   set friends(Friends value) {
     _friends = value;
+    _friendsShownThrough = ++_friendRequest;
+    _friendsAnswer = null;
     _noteFriendRequests();
   }
 
@@ -862,8 +891,11 @@ class AppState extends ChangeNotifier {
     final open = chat;
     if (open == null) return;
     final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
-    if (dm != null) alerts.markedUnread(dm.id);
-    await open.markUnread(message);
+    if (dm == null) {
+      await open.markUnread(message);
+    } else {
+      await alerts.markUnread(dm, () => open.markUnread(message));
+    }
     _dmReadTicket.remove(open.channelId);
     if (dm != null) _readDms.remove(dm.id);
     notifyListeners();
@@ -1090,14 +1122,25 @@ class AppState extends ChangeNotifier {
     await _forget();
   }
 
+  late final _pendingLogout = PendingLogout(_prefs);
+
   Future<void> signOut() async {
     final session = api.token;
+    final server = api.baseUrl;
     // What keeps checking the server stops first, so nothing still asks with the old sign-in once it's ended.
     _stopPolls();
     live.stop();
     try {
       await api.signOut();
-    } catch (_) {}
+    } catch (_) {
+      if (!kIsWeb && onPhone && session != null && session == api.token) {
+        try {
+          await _pendingLogout.remember(server, session);
+        } catch (_) {
+          signInNote = 'Could not finish signing out online. Use Sign out everywhere on another device.';
+        }
+      }
+    }
     if (session != api.token) return;
     await tutorialDone(); // the next account to sign in here isn't new
     if (session != api.token) return;
@@ -1135,6 +1178,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _backInFront() {
+    if (!kIsWeb && onPhone && windowActive.value) unawaited(_pendingLogout.retry());
     if (windowActive.value && reconnecting) return retryConnection();
     if (!onPhone || !signedIn) return;
     _syncListPoll();
@@ -1786,7 +1830,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _show(Group g, {String? mark, String? raw}) async {
+  Future<void> _show(Group g, {String? mark, String? raw, bool restoreChannel = true}) async {
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
@@ -1795,7 +1839,7 @@ class AppState extends ChangeNotifier {
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
     // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
-    if (wideLayout && chat == null && g.channels.isNotEmpty) {
+    if (restoreChannel && wideLayout && chat == null && g.channels.isNotEmpty) {
       final last = _prefs.getString('lastChannel.${g.id}');
       openChannel(g.channels.firstWhere((c) => c.id == last, orElse: () => g.channels.first));
     } else {
@@ -2500,13 +2544,16 @@ class AppState extends ChangeNotifier {
     _pollFriends = true;
     _syncListPoll();
     final session = api.token;
+    final ticket = ++_friendRequest;
     final (loaded, raw) = await api.friends();
-    if (api.token != session) return;
+    if (api.token != session || ticket < _friendsShownThrough) return;
+    _friendsShownThrough = ticket;
     final answer = (session, raw);
     final same = answer == _friendsAnswer;
+    if (poll && same) return;
+    _friends = loaded;
+    _noteFriendRequests();
     _friendsAnswer = answer;
-    if (poll && same) return; // nothing new (as in refreshGroups)
-    friends = loaded;
     _noteStatuses(friends.friends);
     notifyListeners();
   }

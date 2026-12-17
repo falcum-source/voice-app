@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -29,8 +30,7 @@ Future<SavedFile> saveFile(String name, String type, Uint8List bytes) async {
     // Kept with the app's temporary files, where Android's "Open with" may read it (res/xml/update_paths.xml).
     final folder = Directory('${(await getTemporaryDirectory()).path}/files');
     await folder.create(recursive: true);
-    final file = File('${folder.path}/$name');
-    await file.writeAsBytes(bytes, flush: true);
+    final file = await saveUniqueFile(folder, name, bytes);
     final opened = await _files
         .invokeMethod<bool>('open', {'path': file.path, 'type': type})
         .catchError((Object _) => false);
@@ -39,9 +39,8 @@ Future<SavedFile> saveFile(String name, String type, Uint8List bytes) async {
   }
   // iPhone and iPad: the app's own folder, which the Files app shows (UIFileSharingEnabled in Info.plist).
   final folder = await getApplicationDocumentsDirectory();
-  final file = File('${folder.path}/$name');
-  await file.writeAsBytes(bytes, flush: true);
-  const where = 'Saved. Find it in the Files app, under On My iPhone › Destinova.';
+  final file = await saveUniqueFile(folder, name, bytes);
+  final where = 'Saved ${file.uri.pathSegments.last} in Files › Destinova.';
   return (path: file.path, message: where, canOpen: false);
 }
 
@@ -67,7 +66,7 @@ Future<String?> saveMedia(int count, Future<MediaFile> Function(int index) load)
     if (folder == null) return null;
     for (var i = 0; i < count; i++) {
       final file = await load(i);
-      await File(_freeName(folder, file.name)).writeAsBytes(file.bytes, flush: true);
+      await saveUniqueFile(Directory(folder), file.name, file.bytes);
     }
     return 'Saved $count to $folder';
   }
@@ -98,13 +97,34 @@ Future<String?> saveMedia(int count, Future<MediaFile> Function(int index) load)
   return Platform.isIOS ? '$what to Photos' : '$what to your gallery';
 }
 
-/// [name] in [folder], or with " (2)", " (3)" … before its ending if that's taken.
-String _freeName(String folder, String name) {
+/// Reserve atomically so concurrent downloads cannot truncate one another.
+/// Keep a byte budget even for names from older servers and encrypted DMs.
+Future<File> saveUniqueFile(Directory folder, String name, Uint8List bytes) async {
+  name = name.split(RegExp(r'[/\\]')).last;
+  if (name.isEmpty || name == '.' || name == '..') name = 'file';
   final dot = name.lastIndexOf('.');
-  final (stem, ending) = dot > 0 ? (name.substring(0, dot), name.substring(dot)) : (name, '');
-  var path = '$folder${Platform.pathSeparator}$name';
-  for (var n = 2; File(path).existsSync(); n++) {
-    path = '$folder${Platform.pathSeparator}$stem ($n)$ending';
+  final extension = dot > 0 && name.length - dot <= 12 ? name.substring(dot) : '';
+  final stem = name.substring(0, name.length - extension.length);
+  for (var n = 1; ; n++) {
+    final suffix = n == 1 ? extension : ' ($n)$extension';
+    var budget = 255 - utf8.encode(suffix).length;
+    final base = StringBuffer();
+    for (final rune in stem.runes) {
+      budget -= utf8.encode(String.fromCharCode(rune)).length;
+      if (budget < 0) break;
+      base.writeCharCode(rune);
+    }
+    final file = File('${folder.path}${Platform.pathSeparator}$base$suffix');
+    try {
+      await file.create(exclusive: true);
+    } on PathExistsException {
+      continue;
+    }
+    try {
+      return await file.writeAsBytes(bytes, flush: true);
+    } catch (_) {
+      await file.delete().catchError((Object _) => file);
+      rethrow;
+    }
   }
-  return path;
 }

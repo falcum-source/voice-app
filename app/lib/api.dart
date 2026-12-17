@@ -984,6 +984,8 @@ class GroupSummary {
     this.latestFromName,
     this.latestText,
     this.latestChannel,
+    this.latestChannelId,
+    this.latestMessageId,
   });
   final String id;
   final String name;
@@ -994,6 +996,8 @@ class GroupSummary {
   final String? latestFromName;
   final String? latestText;
   final String? latestChannel;
+  final String? latestChannelId;
+  final String? latestMessageId;
 
   /// Its icon's version, if it has one (see [Api.groupIcon]).
   final String? icon;
@@ -1029,6 +1033,8 @@ class GroupSummary {
     latestFrom: (json['latest'] as Map?)?['username'] as String?,
     latestFromName: (json['latest'] as Map?)?['displayName'] as String?,
     latestText: (json['latest'] as Map?)?['text'] as String?,
+    latestChannelId: (json['latest'] as Map?)?['channelId'] as String?,
+    latestMessageId: (json['latest'] as Map?)?['messageId'] as String?,
     latestChannel: (json['latest'] as Map?)?['channel'] as String?,
   );
   Map<String, dynamic> toJson() => {
@@ -2820,7 +2826,8 @@ class Api {
     return (available: list('available'), shown: list('shown'));
   }
 
-  Future<void> saveSettings(Map<String, dynamic> settings) => _send('PUT', '/api/me/settings', {'settings': settings});
+  Future<void> saveSettings(Map<String, dynamic> settings, {Set<String>? changed}) =>
+      _send('PUT', '/api/me/settings', {'settings': settings, if (changed != null) 'changed': changed.toList()});
 
   /// The picture you chose for one of your server folders (see server_folders.dart): its new version.
   Future<String> setFolderPicture(String folderId, Uint8List bytes, String type) async {
@@ -2836,8 +2843,11 @@ class Api {
   Future<bool> savePushToken(String token, {bool sandbox = false}) async =>
       (await _send('POST', '/api/me/push', {'token': token, 'sandbox': sandbox}))['on'] == true;
 
-  /// Push notifications turned off on this iPhone.
-  Future<void> removePushToken(String token) => _send('DELETE', '/api/me/push', {'token': token});
+  Future<bool> saveAndroidPushToken(String token, String binding) async =>
+      (await _send('POST', '/api/me/push/android', {'token': token, 'binding': binding}))['on'] == true;
+
+  /// Remove this phone's registration.
+  Future<void> removePushToken(String token) => _send('DELETE', platformName == 'android' ? '/api/me/push/android' : '/api/me/push', {'token': token});
 
   /// iPhone pushes without a sound for [seconds] (0 ends it): the silentPush fix, while in voice (audio_mode.dart).
   Future<void> quietPushes(int seconds) => _send('POST', '/api/me/push/quiet', {'seconds': seconds});

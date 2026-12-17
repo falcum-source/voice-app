@@ -123,3 +123,12 @@ dependencies {
     // Streaming your screen to Twitch, YouTube or another RTMP server (StreamService.kt), from JitPack.
     implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
 }
+
+// No Firebase dependency or initialization in ordinary builds.
+val remotePush = providers.gradleProperty("androidPush").orNull == "true"
+android.sourceSets.getByName("main").java.srcDir(if (remotePush) "src/remote/java" else "src/local/java")
+if (remotePush) {
+    android.sourceSets.getByName("main").res.srcDir("src/remote/res")
+    android.buildTypes.configureEach { android.sourceSets.getByName(name).manifest.srcFile("src/remote/AndroidManifest.xml") }
+    dependencies.add("implementation", "com.google.firebase:firebase-messaging:25.0.1")
+}

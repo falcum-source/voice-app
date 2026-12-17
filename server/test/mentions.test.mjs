@@ -44,11 +44,11 @@ test('a server counts only mentions and replies; other messages just mark the ch
 
   await say(ben, '@ANA you coming?');
   assert.equal((await listed()).latest.channel, 'general');
-  await say(ben, 'yes', mine.id);
+  const reply = (await say(ben, 'yes', mine.id)).body.message;
   assert.equal((await channel()).mentions, 2);
   assert.deepEqual([(await listed()).unread, (await listed()).mentions, (await listed()).tags], [true, 2, 1]); // one @, one reply
   // The newest one, for the notification: who sent it and its words.
-  assert.deepEqual((await listed()).latest, { username: ben.username, channel: 'general', text: 'yes' });
+  assert.deepEqual((await listed()).latest, { channelId, messageId: reply.id, username: ben.username, channel: 'general', text: 'yes' });
   assert.equal((await api('GET', `/api/groups/${group.id}`, { token: ann.token })).body.group.channels[0].mentions, 1);
 
   // Opening the channel clears both.

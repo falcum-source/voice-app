@@ -24,8 +24,9 @@ class FakeApi extends Api {
   }
 
   @override
-  Future<void> saveSettings(Map<String, dynamic> settings) async {
+  Future<void> saveSettings(Map<String, dynamic> settings, {Set<String>? changed}) async {
     if (offline) throw ApiException(0, 'offline');
+    if (changed != null) settings = {...account.settings, for (final k in changed) k: settings[k]};
     final json = jsonEncode(settings);
     if (json != jsonEncode(account.settings)) account.mark++;
     account.settings = jsonDecode(json) as Map<String, dynamic>;
@@ -69,6 +70,23 @@ class Device {
 
 void main() {
   const second = Duration(seconds: 1);
+
+  test('two devices fetching the same snapshot update separate sections', () {
+    fakeAsync((async) {
+      final account = Account();
+      final first = Device(account), secondDevice = Device(account);
+      first.sync.start();
+      secondDevice.sync.start();
+      async.flushMicrotasks();
+      first.hidden = ['hidden'];
+      first.sync.hiddenStreaksChanged();
+      secondDevice.pins = ['pinned'];
+      secondDevice.sync.pinnedDmsChanged();
+      async.elapse(second);
+      expect(account.settings['hiddenStreaks'], ['hidden']);
+      expect(account.settings['pinnedDms'], ['pinned']);
+    });
+  });
 
   test('a setting changed on a device left open doesn\'t put its older server order back', () {
     fakeAsync((async) {

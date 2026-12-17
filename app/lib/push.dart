@@ -1,10 +1,9 @@
-// Push notifications on the iPhone, through Apple. iOS freezes the app a few seconds after you leave it, so the app
-// can't tell you about new messages itself then: instead it gives the server this iPhone's push token
-// (`POST /api/me/push`), and the server sends DMs, group chat messages, @mentions and replies through Apple, as you
-// chose in Settings → Notifications (see the server's push.mjs). Turning "Push notifications" off takes the token back.
-// The native side is in ios/Runner/AppDelegate.swift (channel `destinova/push`).
+// iOS uses APNs. Configured Android builds use Firebase data messages.
+// Keep local delivery until the server confirms remote registration.
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -13,19 +12,31 @@ import 'api.dart';
 class Push {
   Push(this.api) {
     if (!available) return;
-    _channel.setMethodCallHandler(_fromIos);
+    _channel.setMethodCallHandler(_fromNative);
+    if (_android) _launchTap = _takeOpened();
   }
 
   final Api api;
   static const _channel = MethodChannel('destinova/push');
 
-  /// Only the iPhone app (Android and the PC app still show their own notifications).
-  static bool get available => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get available => _android || (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
+  Future<String?>? _launchTap;
+  bool _tapped = false;
+  Future<bool> openedFromNotification() async => await _launchTap != null || _tapped;
+
+  Future<String?> _takeOpened() async {
+    try {
+      return await _channel.invokeMethod<String>('takeOpened');
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// A push was tapped: opens its chat ('dm:…' or 'group:…').
   void Function(String target)? onOpen;
 
-  /// The server has this iPhone's token and sends pushes (so the app doesn't show its own notifications as well).
+  /// The server has this device's token and sends pushes (so the app doesn't show its own notifications as well).
   bool get active => _active;
   bool _active = false;
   String? _token;
@@ -34,13 +45,14 @@ class Push {
   Future<void> _changes = Future.value();
   int _launch = 0;
 
-  /// Signed in (or notifications turned on): asks iOS for the token (and to allow notifications, the first time),
+  /// Signed in (or notifications turned on): asks the platform for the token (and to allow notifications, the first time),
   /// then gives it to the server. [on] false takes it back.
   Future<void> set(bool on) async {
     if (!available) return;
     _wanted = on;
     if (!on) {
       _active = false;
+      if (_android) unawaited(_channel.invokeMethod<void>('signedOut').catchError((Object _) {}));
       final token = _token;
       final session = api.token;
       _sentFor = null;
@@ -71,6 +83,9 @@ class Push {
   /// Signed out: the server stops sending to the old sign-in by itself.
   void signedOut() {
     _launch++;
+    _launchTap = null;
+    _tapped = false;
+    _token = null;
     _wanted = false;
     _active = false;
     _ready = false;
@@ -87,8 +102,15 @@ class Push {
     await (_changes = _changes.then((_) async {
       if (!_wanted || session != api.token || token != _token || _sentFor == session) return;
       try {
-        final active = await api.savePushToken(token, sandbox: kDebugMode);
+        final binding = sha256.convert(utf8.encode('android-push:$session')).toString();
+        final active = _android
+            ? await api.saveAndroidPushToken(token, binding)
+            : await api.savePushToken(token, sandbox: kDebugMode);
         if (!_wanted || session != api.token || token != _token) return;
+        if (_android) {
+          await _channel.invokeMethod<void>('binding', active ? binding : null);
+          if (!_wanted || session != api.token || token != _token) return;
+        }
         _active = active;
         _sentFor = session;
       } catch (e) {
@@ -114,10 +136,7 @@ class Push {
     final session = api.token;
     if (!available || session == null || _ready) return;
     final launch = ++_launch;
-    String? initial;
-    try {
-      initial = await _channel.invokeMethod<String>('takeOpened');
-    } catch (_) {}
+    final initial = await (_launchTap ?? _takeOpened());
     if (launch != _launch || session != api.token) return;
     _ready = true;
     // A live tap may have arrived while iOS was handing over the launch notification.
@@ -133,7 +152,7 @@ class Push {
   /// A chat was read ('dm:…' for a DM or group chat; 'mention:…' for a server's mentions and replies): its pushes go
   /// from Notification Centre and the lock screen (iOS keeps them there after you've read them in the app).
   void read(String about) {
-    if (!available) return;
+    if (!available || (_android && !_active)) return;
     final target = about.startsWith('mention:') ? 'group:${about.substring(8)}' : about;
     if (!target.startsWith('dm:') && !target.startsWith('group:')) return;
     _read.add(target);
@@ -147,16 +166,21 @@ class Push {
     });
   }
 
-  Future<Object?> _fromIos(MethodCall call) async {
+  Future<Object?> _fromNative(MethodCall call) async {
     switch (call.method) {
       case 'token':
+        if (!_wanted || api.token == null) return null;
         final token = call.arguments as String?;
-        if (token != null && token != _token) _sentFor = null;
+        if (token != _token) {
+          _sentFor = null;
+          _active = false;
+        }
         _token = token;
         await _send();
       case 'error':
         debugPrint('Push registration failed: ${call.arguments}');
       case 'opened':
+        _tapped = true;
         final target = call.arguments as String?;
         if (target != null && target.isNotEmpty) _open(target);
         return true;
