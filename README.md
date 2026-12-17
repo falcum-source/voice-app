@@ -68,6 +68,8 @@ family chat:
 - **Starting a call** lets speech through while the filters learn the room. On speakers, Auto plays a short
   opening sound and waits for its echo to fade. Headphones skip the speaker echo wait. Choose Full or Off under
   **Mic opening sounds**. If playback or the startup filter is unconfirmed, a two-second safety guard remains.
+  On a fresh iPhone call with an 8 or 16 kHz headset and the default settings, RNNoise carries speech
+  while the Standard model learns the room. It can take over in a pause after the first 800 ms.
 - **Noise removal** defaults to Standard on Windows and iOS, Lighter on 64-bit ARM Android and Speed on
   other Android devices. Windows and Android use Speed (RNNoise) while downloading a DeepFilterNet model
   for the first time. iOS bundles both models. If processing regularly falls behind, the app can use Speed

@@ -89,6 +89,7 @@ impl Energy {
 const START_BLOCKS: u32 = 200;
 const HOLD_BLOCKS: u32 = 30;
 const RELEARN_BLOCKS: u32 = 40;
+const COLD_HEADSET_BLOCKS: u32 = 80;
 
 #[derive(Default)]
 struct Gate {
@@ -606,7 +607,7 @@ pub struct Cleanup {
     budget: Budget,
     scale: ModelScale,
     current_model: usize,
-    relearning: bool,
+    learn_until: u32,
 }
 
 impl Drop for Cleanup {
@@ -634,7 +635,11 @@ impl Cleanup {
         if restart {
             self.gate = Gate::new(rate as f32);
             self.pending.fill(0.0);
-            self.relearning = self.current_model != 0;
+            self.learn_until = if self.current_model != 0 {
+                RELEARN_BLOCKS
+            } else {
+                0
+            };
         }
         if strength == 3 && (self.strength != 3 || restart) {
             self.declick = Declick::new(rate);
@@ -694,7 +699,7 @@ impl Cleanup {
             filtered = process_mic_scaled(
                 model,
                 frame.as_mut_ptr(),
-                (quiet || self.relearning) as i32,
+                (quiet || self.learn_until != 0) as i32,
                 input_gain,
                 output_gain,
             ) != 0;
@@ -758,9 +763,24 @@ impl Cleanup {
         // load. It still holds audio when a headset change resets the budget.
         if model as usize != self.current_model {
             self.current_model = model as usize;
-            self.relearning = false;
+            // A cold low-latency model can reject an entire soft first
+            // word on a call-profile headset. Let RNNoise carry live audio
+            // while the model learns the room, then change over in a gap.
+            // A model downloaded mid-call mustn't restart this interval.
+            self.learn_until = if self.ios
+                && call
+                && low_latency
+                && self.strength == 2
+                && x.len() <= 160
+                && !model.is_null()
+                && g.frames == 0
+            {
+                COLD_HEADSET_BLOCKS
+            } else {
+                0
+            };
             self.scale = ModelScale::default();
-        } else if self.relearning && g.frames >= RELEARN_BLOCKS {
+        } else if self.learn_until != 0 && g.frames >= self.learn_until {
             // Give a quiet HFP onset enough time to separate from hiss.
             // A low tone alone mustn't delay switching the model back.
             let headset_onset = call
@@ -776,7 +796,7 @@ impl Cleanup {
                 g.in_word() || headset_onset
             };
             if !in_word {
-                self.relearning = false;
+                self.learn_until = 0;
             }
         }
         let model = if self.budget.limited {
@@ -847,7 +867,7 @@ impl Cleanup {
             } else {
                 // Temporarily align RNNoise with the reused model's extra
                 // frame, so switching at a pause can't repeat a syllable.
-                if self.relearning {
+                if self.learn_until != 0 {
                     self.pending[..x.len()].swap_with_slice(x);
                 }
                 g.fade(x);
@@ -900,7 +920,7 @@ pub extern "C" fn mic_cleanup_new(ios: i32) -> *mut Cleanup {
         budget: Budget::default(),
         scale: ModelScale::default(),
         current_model: 0,
-        relearning: false,
+        learn_until: 0,
     }))
 }
 
