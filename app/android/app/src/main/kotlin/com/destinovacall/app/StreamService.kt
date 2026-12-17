@@ -40,6 +40,7 @@ import io.flutter.plugin.common.MethodChannel
 /// projection at a time; the Dart side keeps them apart).
 class StreamService : Service(), ConnectChecker {
     private var stream: RtmpStream? = null
+    private var chat: StreamChat? = null
     private var scene: StreamScene? = null
     private var projection: MediaProjection? = null
     // The video bitrate follows the connection, not the picture. The library's own adapter set it from the bitrate
@@ -144,6 +145,15 @@ class StreamService : Service(), ConnectChecker {
             replay?.let { s.startRecord(cacheDir.path, null, RecordController.Listener { }) }
         }
         scene = StreamScene(this, s.getGlInterface(), size.first, size.second)
+        settings.chat?.let { options ->
+            scene?.onFiltersRebuilt = {
+                chat?.stop()
+                val layer = StreamChat(options, size.first, size.second)
+                chat = layer
+                s.getGlInterface().addFilter(layer.filter)
+                layer.start()
+            }
+        }
         scene?.applyScene(settings.layers)
         if (replay != null) main.post(tick)
         if (settings.replaySeconds > 0 && settings.bubble) showBubble(true)
@@ -194,6 +204,8 @@ class StreamService : Service(), ConnectChecker {
     private fun finish(error: String?, quiet: Boolean = false) {
         if (stopping) return
         stopping = true
+        chat?.stop()
+        chat = null
         main.removeCallbacks(tick)
         showBubble(false)
         scene?.close()
@@ -341,6 +353,7 @@ class StreamService : Service(), ConnectChecker {
     }
 
     private class Settings(
+        val chat: Map<String, Any>?,
         val url: String, val where: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int, val layers: StreamScene.Layers,
         val replaySeconds: Int, val full: Boolean, val bubble: Boolean,
     )
@@ -380,6 +393,7 @@ class StreamService : Service(), ConnectChecker {
                                 if (service != null || waiting != null) return@setMethodCallHandler result.success("busy")
                                 pending = Settings(
                                     layers = StreamScene.Layers(call),
+                                    chat = call.argument<Map<String, Any>>("chat"),
                                     url = call.argument<String>("url") ?: "",
                                     where = call.argument<String>("where") ?: "the stream",
                                     width = call.argument<Int>("width") ?: 1280,

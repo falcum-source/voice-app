@@ -1475,6 +1475,9 @@ final class StreamOut: NSObject {
                                    alerts: (map["alerts"] as? [String: Any]).flatMap {
                                        StreamAlerts(config: $0, container: container, width: width, height: height)
                                    },
+                                   chat: (map["chat"] as? [String: Any]).flatMap {
+                                       StreamChat(config: $0, width: width, height: height)
+                                   },
                                    cameras: (map["cameras"] as? [[String: Any]] ?? []).compactMap {
                                        CameraInset(config: $0, canvas: CGSize(width: width, height: height), registry: &cameras)
                                    }, screen: StreamPicture.rect(map["screenRect"]), bufferLimit: map["limitCaptureBuffers"] as? Bool == true ? 4 : 8),
@@ -1580,6 +1583,7 @@ final class StreamOut: NSObject {
             }
         }
         picture.prepareBadge(fallback: vertical?.picture)
+        picture.chat?.start()
         picture.alerts?.start()
         cameras.forEach { $0.start() }
         let header = "\(width)x\(height) at \(fps) fps, \(hevc ? "HEVC" : "H.264 High"), \(bitrate / 1_000_000) Mbit/s, "
@@ -1671,6 +1675,7 @@ final class StreamOut: NSObject {
         sceneTimer?.cancel()
         sceneTimer = nil
         try? FileManager.default.removeItem(at: sceneFile)
+        picture.chat?.stop()
         picture.alerts?.stop()
         cameras.forEach { $0.stop() }
         timer?.cancel()
@@ -1911,6 +1916,7 @@ final class StreamPicture {
     private let sceneLock = NSLock()
     private var overlay: CIImage?
     private let badge: CIImage?
+    let chat: StreamChat?
     let alerts: StreamAlerts?
     /// Live cameras (VDO.Ninja), drawn over the screen and under the layout.
     private(set) var cameras: [CameraInset]
@@ -1942,7 +1948,8 @@ final class StreamPicture {
 
     /// [overlay]: the picture and where it goes in the stream, in pixels from the top left.
     init(width: Int, height: Int, motionFilter: Bool, fit: String, overlay: (URL, CGRect)?, badge: (URL, CGRect)?, alerts: StreamAlerts?,
-         cameras: [CameraInset] = [], screen: CGRect? = nil, bufferLimit: Int = 8) {
+         chat: StreamChat? = nil, cameras: [CameraInset] = [], screen: CGRect? = nil, bufferLimit: Int = 8) {
+        self.chat = chat
         self.screen = screen
         poolLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: bufferLimit] as CFDictionary
         size = CGSize(width: width, height: height)
@@ -2266,7 +2273,7 @@ final class StreamPicture {
             let layer = t >= 1.8 && t <= StreamPicture.badgeLength - 0.6 ? badge : badgeFrame(badge, at: t)
             picture = layer.composited(over: picture)
         }
-        if let chat = alerts?.chatLayer(at: elapsed) { picture = chat.composited(over: picture) }
+        if let layer = chat?.layer() ?? alerts?.chatLayer(at: elapsed) { picture = layer.composited(over: picture) }
         if let pop = alerts?.layer(at: elapsed) { picture = pop.composited(over: picture) }
         CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
@@ -3036,6 +3043,123 @@ final class StreamAlertSound {
             }
             cursor += Self.rate / rate
         }
+    }
+}
+
+/// The extension keeps running when the streamer switches apps. Cache one transparent layer
+/// and redraw only on changes, off the video thread. Coordinates in the settings start at top left.
+final class StreamChat {
+    private let config: [String: Any]
+    private let request: URLRequest
+    private let box: CGRect
+    private let scale: CGFloat
+    private let font: UIFont
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.chat")
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var stopped = false
+    private var previous: Data?
+    private var image: CIImage?
+    private var changed: TimeInterval = 0
+
+    init?(config: [String: Any], width: Int, height: Int) {
+        guard let address = config["url"] as? String, let url = URL(string: address),
+              let ticket = config["ticket"] as? String else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        req.setValue(ticket, forHTTPHeaderField: "x-stream-chat")
+        request = req
+        self.config = config
+        func number(_ key: String) -> CGFloat { CGFloat((config[key] as? NSNumber)?.doubleValue ?? 0) }
+        let w = CGFloat(width), h = CGFloat(height)
+        box = CGRect(x: number("x") * w, y: (1 - number("y") - number("height")) * h,
+                     width: number("width") * w, height: number("height") * h)
+        let factor = max(1, h / 1080)
+        scale = factor
+        let size = number("size") * h / 1080 / factor
+        let weights: [UIFont.Weight] = [.regular, .medium, .semibold, .bold, .heavy, .black]
+        let weight = weights[min(5, max(0, Int(number("weight")) - 4))]
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        let design: UIFontDescriptor.SystemDesign = number("font") == 1 ? .serif : number("font") == 2 ? .monospaced : .default
+        font = UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: size)
+    }
+
+    func start() { queue.async { self.poll() } }
+    func stop() { queue.async { self.stopped = true; self.task?.cancel() } }
+
+    private func poll() {
+        guard !stopped else { return }
+        task = URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self = self else { return }
+            self.queue.async {
+                guard !self.stopped else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode
+                let payload = status == 200 ? data : nil
+                if self.previous != payload {
+                    self.previous = payload
+                    let result = payload.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    let layer = self.draw(result?["rows"] as? [[String: Any]] ?? [])
+                    self.lock.lock()
+                    self.image = layer
+                    self.changed = CACurrentMediaTime()
+                    self.lock.unlock()
+                }
+                if status != 404 {
+                    self.queue.asyncAfter(deadline: .now() + (payload == nil ? 4.0 : 1.0)) { self.poll() }
+                }
+            }
+        }
+        task?.resume()
+    }
+
+    func layer() -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let image = image else { return nil }
+        let progress = config["animate"] as? Bool == true ? max(0, 1 - (CACurrentMediaTime() - changed) / 0.18) : 0
+        let shift = CGFloat(progress * progress) * font.lineHeight * scale * 0.5
+        return image.transformed(by: CGAffineTransform(translationX: box.minX, y: box.minY - shift))
+            .cropped(to: box)
+    }
+
+    private func draw(_ rows: [[String: Any]]) -> CIImage? {
+        guard !rows.isEmpty else { return nil }
+        let size = CGSize(width: ceil(box.width / scale), height: ceil(box.height / scale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let pad = font.pointSize * 0.18
+        let width = size.width - 2 * pad
+        let background = CGFloat((config["background"] as? NSNumber)?.doubleValue ?? 0) / 100
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            var y = size.height
+            for row in rows.reversed() {
+                guard let name = row["name"] as? String, let text = row["text"] as? String,
+                      let source = row["source"] as? String, let rgb = row["color"] as? Int else { continue }
+                let prefix = (config["sources"] as? Bool == true ? source + "  " : "")
+                    + (config["names"] as? Bool == true ? name + ": " : "")
+                let line = NSMutableAttributedString(string: prefix + text, attributes: [.font: font, .foregroundColor: UIColor.white])
+                let color = UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
+                line.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: prefix.utf16.count))
+                if config["shadow"] as? Bool == true {
+                    let shadow = NSShadow()
+                    shadow.shadowColor = UIColor.black
+                    shadow.shadowBlurRadius = pad
+                    shadow.shadowOffset = CGSize(width: 0, height: 1)
+                    line.addAttribute(.shadow, value: shadow, range: NSRange(location: 0, length: line.length))
+                }
+                let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+                let bounds = CGSize(width: width, height: min(size.height - pad, ceil(font.lineHeight * 3)))
+                let height = min(bounds.height, ceil(line.boundingRect(with: bounds, options: options, context: nil).height))
+                y -= height + pad
+                if y < 0 { break }
+                UIColor(white: 0, alpha: background).setFill()
+                context.fill(CGRect(x: 0, y: y, width: size.width, height: height + pad))
+                line.draw(with: CGRect(x: pad, y: y + pad / 2, width: width, height: height), options: options, context: nil)
+            }
+        }
+        guard let cg = rendered.cgImage else { return nil }
+        return CIImage(cgImage: cg, options: [.colorSpace: NSNull()]).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
     }
 }
 

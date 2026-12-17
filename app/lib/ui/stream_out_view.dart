@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../audio_mode.dart' show isAndroid, isIOS;
 import '../main.dart' show AppScope;
 import '../stream_out.dart';
+import '../stream_chat.dart';
+import 'stream_chat_view.dart';
 import '../stream_overlay.dart';
 import '../twitch_sign_in.dart';
 import '../visible_timer.dart';
@@ -118,7 +120,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
       return;
     }
     if (!out.localOnly) await out.save(key: keyField.text, server: serverField.text);
-    final problem = await out.start(inVoice: voice.connected, verticalKey: verticalKey.text, noWatermark: state.noWatermark);
+    final problem = await out.start(api: state.api, inVoice: voice.connected, verticalKey: verticalKey.text, noWatermark: state.noWatermark);
     if (problem != null && mounted) showMessage(context, problem);
   }
 
@@ -403,6 +405,23 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
           ])
         else
           SettingsSection('Scenes', [Padding(padding: const EdgeInsets.all(12), child: wideEditor)]),
+        if (!out.localOnly)
+          SettingsSection('On-stream chat', [
+            ListTile(
+              title: const Text('Twitch and YouTube chat'),
+              subtitle: const Text('Show public messages from linked channels. An existing Twitch chat source takes priority.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: busy ? null : () async {
+                final api = AppScope.of(context).api;
+                final initial = await StreamChat.load();
+                final linked = await StreamChat.linkedChannels(api);
+                if (!context.mounted) return;
+                await Navigator.push(context, MaterialPageRoute<StreamChat>(
+                  builder: (_) => StreamChatScreen(initial: initial, linked: linked),
+                ));
+              },
+            ),
+          ]),
         SettingsSection(out.localOnly ? 'Local capture' : 'Go live', [
           Padding(
             padding: const EdgeInsets.all(16),

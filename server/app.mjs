@@ -7,6 +7,7 @@ import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { installerRoute } from './installer.mjs';
+import { createStreamChat } from './stream-chat.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -2273,6 +2274,23 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!same || lapsed) presenceChanged(req.user.id);
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
+  const streamChat = createStreamChat();
+  app.post('/api/me/stream-chat', auth, limiter(12, 60000, req => req.user.id), route(req => {
+    const twitch = twitchChannel(req.body.twitch), youtube = youtubeChannel(req.body.youtube);
+    if (twitch === undefined || youtube === undefined || !(twitch || youtube)) fail(400, 'Check your chat channels.');
+    const { count, seconds, commands } = req.body;
+    if (!Number.isInteger(count) || count < 1 || count > 15 ||
+        !Number.isInteger(seconds) || seconds < 0 || seconds > 300) fail(400, 'Check your chat settings.');
+    const ticket = streamChat.open(req.user.id, { twitch, youtube, count, seconds, commands: commands === true });
+    if (!ticket) fail(503, 'Stream chat is busy. Try again later.');
+    return { ticket };
+  }));
+  app.get('/api/stream-chat', route(req => {
+    const rows = streamChat.read(req.get('x-stream-chat'));
+    if (!rows) fail(404, 'Stream chat expired.');
+    return { rows };
+  }));
+
   // Your Twitch and YouTube channels, to show "Streaming now" with a link while one is live: { twitch, youtube }, each
   // its name, @handle or link as typed (null or empty: none), and `show`: whether they're also on your profile card
   // all the time (left out: as it was). Answers with them as kept, and what's live right now.

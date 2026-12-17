@@ -18,6 +18,7 @@ import io.flutter.plugin.common.MethodCall
  * scene places it (screenRect), is moved into its place first, under everything else (ScreenPlaceFilter).
  */
 class StreamScene(private val context: Context, private val gl: GlInterface, private val width: Int, private val height: Int) {
+    var onFiltersRebuilt: (() -> Unit)? = null
     class Layers(call: MethodCall) {
         val cameras = call.argument<List<Map<String, Any>>>("cameras").orEmpty()
         val png = call.argument<ByteArray>("overlay")
@@ -62,7 +63,8 @@ class StreamScene(private val context: Context, private val gl: GlInterface, pri
             }
         }
         // The screen's filter must stay first: adding or taking it away rebuilds the filters.
-        if (next.cameras != current?.cameras || (next.screen != null) != (screen != null)) {
+        val rebuild = next.cameras != current?.cameras || (next.screen != null) != (screen != null)
+        if (rebuild) {
             if (current != null) gl.clearFilters()
             close()
             next.screen?.let { rect ->
@@ -86,6 +88,7 @@ class StreamScene(private val context: Context, private val gl: GlInterface, pri
         if (overlay != null) gl.addFilter(overlay)
         image = overlay
         current = next
+        if (rebuild) onFiltersRebuilt?.invoke()
     }
 
     fun close() {
