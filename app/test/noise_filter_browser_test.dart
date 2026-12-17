@@ -15,6 +15,7 @@ void main() {
   test('a late mic is stopped, settings follow the latest mic and leaving cancels startup', () async {
     final old = globalContext['destinovaNoise'];
     addTearDown(() => globalContext['destinovaNoise'] = old);
+    final started = List.generate(3, (_) => Completer<void>());
     final pending = <Completer<JSObject>>[];
     final stopped = <JSObject>[];
     final settings = <int>[];
@@ -22,6 +23,7 @@ void main() {
     bridge['start'] = ((JSObject track, JSObject config) {
       final result = Completer<JSObject>();
       pending.add(result);
+      started[pending.length - 1].complete();
       return result.future.toJS;
     }).toJS;
     bridge['stop'] = ((JSObject track) {
@@ -36,8 +38,15 @@ void main() {
     final options = AudioProcessorOptions(
       track: MediaStreamTrackWeb(web.EventTarget() as web.MediaStreamTrack),
     );
-    final first = filter.init(options);
+    // A restart first waits for the previous capture to stop. If superseded
+    // during that wait, it must never request another microphone.
+    final superseded = filter.init(options);
+    final first = filter.restart(options);
+    await superseded;
+    await started[0].future;
+    expect(pending, hasLength(1));
     final second = filter.restart(options);
+    await started[1].future;
     filter.set(strength: 3, chain: {'boost': 2});
     final current = web.EventTarget();
     pending[1].complete(current);
@@ -49,11 +58,18 @@ void main() {
     expect(stopped, [lateTrack]);
     expect(filter.processedTrack, isNotNull);
     final third = filter.restart(options);
+    await started[2].future;
     await filter.destroy();
     final last = web.EventTarget();
     pending[2].complete(last);
     await third;
     expect(stopped, [lateTrack, current, last]);
+    expect(pending, hasLength(3));
+    expect(filter.processedTrack, isNull);
+    final cancelled = filter.restart(options);
+    await filter.destroy();
+    await cancelled;
+    expect(pending, hasLength(3));
     expect(filter.processedTrack, isNull);
   });
 }
