@@ -123,8 +123,9 @@ encrypted before can no longer be opened on your account. Text channels in serve
 <h2>5. How long we keep it</h2>
 <ul>
 <li>Your account and what you shared: until you delete it, or delete the account. Deleting your account (Settings → Your
-account → Delete account) removes your profile, your messages, pictures and reactions, your memberships, and the
-servers you own.</li>
+account → Delete account) closes it at once: you are signed out everywhere and get no more notifications. 7 days later
+it is deleted for good: your profile, your messages, pictures and reactions, your memberships, and the servers you own.
+Signing in again within those 7 days cancels the deletion and brings everything back as it was.</li>
 <li>A message or picture you delete for everyone is erased at once.</li>
 <li>Pictures uploaded but never sent: 1 day. Sign-up and reset codes: 15 minutes. Sign-ins: 90 days without use.</li>
 <li>Backups of the database: up to 14 days, after which deleted data is gone from them too.</li>
@@ -234,6 +235,8 @@ phone (it is on by default). Headphones are recommended, so your friends don't h
 Server owners can remove and ban members.</li>
 <li><b>I want to delete my account.</b> Settings → Your account → Delete account. Settings → Privacy &amp; Security →
 Download your data gives you a copy of everything first.</li>
+<li><b>I deleted my account by mistake.</b> Sign in again within 7 days: the deletion is cancelled and everything is back
+as it was. Can't sign in? Email ${mail} from the address you signed up with.</li>
 </ul>
 `);
 
