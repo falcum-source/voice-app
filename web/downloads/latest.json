@@ -1,16 +1,16 @@
 {
-  "version": "0.1.2083",
-  "name": "0.1.36",
-  "build": 2083,
+  "version": "0.1.2097",
+  "name": "0.1.38",
+  "build": 2097,
   "windows": {
-    "url": "https://github.com/falcum-source/voice-app/releases/download/v0.1.36/DestinovaSetup.exe",
-    "sha256": "bc773da26280d9f07ff8299b849decfa8abf34eab51dae0b1bf028e9b25e5cd6"
+    "url": "https://github.com/falcum-source/voice-app/releases/download/v0.1.38/DestinovaSetup.exe",
+    "sha256": "bf2c8ea16530524f6a30fa289c791dd96c1ef92ccd9dfcd5033305326df5e871"
   },
   "android": {
-    "version": "0.1.2083",
-    "name": "0.1.36",
-    "build": 2083,
-    "url": "https://github.com/falcum-source/voice-app/releases/download/v0.1.36/Destinova.apk",
-    "sha256": "46f51201806d2aaa42beea2787d9a1e26f6f074a56ab4220119a77eadada8198"
+    "version": "0.1.2097",
+    "name": "0.1.38",
+    "build": 2097,
+    "url": "https://github.com/falcum-source/voice-app/releases/download/v0.1.38/Destinova.apk",
+    "sha256": "b0340875bb62af7690f9f08e584dae530fac237a4e8b1362b6de9b42fb2e505c"
   }
 }
