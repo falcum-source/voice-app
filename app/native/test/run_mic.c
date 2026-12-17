@@ -183,6 +183,37 @@ static void background(void) {
   }
 }
 
+static void quietWordAfterFan(void) {
+  const int blocks[] = {80, 160, 480};
+  for (int j = 0; j < 3; j++) {
+    const int n = blocks[j];
+    MicGate g;
+    mic_gate_init(&g, n * 100);
+    const double level = n * 1e6;
+    const MicBands fan = {level, level * 0.2, 0};
+    const MicBands hiss = {level, level * 0.8, 0};
+    const MicBands word = {level * 0.1, level * 0.012, level * 0.066};
+    const MicBands hum = {level * 0.1, level * 0.001, level * 0.066};
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, hiss, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    for (int k = 0; k < 40; k++) {
+      mic_gate_update(&g, fan, hum, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(!g.hold);
+    }
+    // One residual frame is insufficient. A sustained quiet syllable
+    // with the same overall power as the hum should get through.
+    mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+    assert(!g.hold);
+    mic_gate_update(&g, fan, hum, n, 2, 0.1f, 2, 65, 26, 0);
+    for (int k = 1; k <= 3; k++) {
+      mic_gate_update(&g, fan, word, n, 2, 0.82f, 2, 65, 26, 0);
+      assert(g.speech == (k == 3));
+    }
+  }
+}
+
 static void startupNoise(void) {
   MicGate g;
   // Headset hiss can look voiced while the denoiser is warming up. A
@@ -550,6 +581,7 @@ int main(void) {
   bands();
   idle();
   background();
+  quietWordAfterFan();
   startupNoise();
   fallback();
   joining();

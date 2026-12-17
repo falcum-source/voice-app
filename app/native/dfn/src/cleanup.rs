@@ -237,8 +237,22 @@ impl Gate {
         let headset = x.len() <= 160 && strength >= 2;
         let narrowband = x.len() < 160 && strength == 2;
         let voiced = chance > 0.98 && previous > 0.98 && source.upper > original * 0.06;
-        let distinct = detail || change || voiced || voice > all * 0.7;
-        let clear = all > original * 0.32
+        // A quiet word can lose absolute energy while retaining its
+        // harmonics. Compare the share above 1 kHz, as in mic_gate.h.
+        let soft_word = strength == 2
+            && !starting
+            && self.after_chime == 0
+            && self.fallback == 0
+            && chance >= 0.6
+            && previous >= 0.6
+            && voice > all * 0.5
+            && all > original * 0.02
+            && source.upper < original * 0.4
+            && upper > all * 0.04
+            && upper * original > source.upper * all * 0.25;
+        let distinct = soft_word || detail || change || voiced || voice > all * 0.7;
+        let clear = soft_word
+            || all > original * 0.32
             || (chance >= 0.98 && all > original * if starting { 0.08 } else { 0.04 })
             || (voice > all * 0.85 && all > original * 0.08);
         let present = all > original * 0.2

@@ -137,8 +137,16 @@ static inline void mic_gate_update(MicGate *g, MicBands input, MicBands clean, i
   const int headset = n <= 160 && strength >= 2;
   const int narrowband = n < 160 && strength == 2;
   const int voiced = chance > 0.98f && previous > 0.98f && source.upper > original * 0.06;
-  const int distinct = detail || change || voiced || voice > all * 0.7;
-  const int clear = all > original * 0.32 || (chance >= 0.98f && all > original * (starting ? 0.08 : 0.04)) ||
+  // A soft word over a fan can lose most of its energy but keep its
+  // harmonics. After startup, compare the fraction above 1 kHz on both
+  // sides of the filter. Require two speech detections and reject hiss
+  // at the input and a low hum at the output. Keep the usual onset checks.
+  const int softWord = strength == 2 && !starting && !g->afterChime && !g->fallback &&
+                       chance >= 0.6f && previous >= 0.6f && voice > all * 0.5 && all > original * 0.02 &&
+                       source.upper < original * 0.4 && clean.upper > all * 0.04 &&
+                       clean.upper * original > source.upper * all * 0.25;
+  const int distinct = softWord || detail || change || voiced || voice > all * 0.7;
+  const int clear = softWord || all > original * 0.32 || (chance >= 0.98f && all > original * (starting ? 0.08 : 0.04)) ||
                     (voice > all * 0.85 && all > original * 0.08);
   const int present = all > original * 0.2 || clean.upper > source.upper * 0.03 ||
                       (chance >= 0.98f && all > original * 0.04);
