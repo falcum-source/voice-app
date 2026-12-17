@@ -19,6 +19,22 @@ static inline void mic_auto_level_reset(MicAutoLevel *s) {
   memset(s, 0, sizeof(*s));
 }
 
+// Tighten a falling gain ramp just enough to reach each peak in time.
+// For stereo playback pass the returned step into the next channel, then
+// use the same ramp on both. The mic can remove only the automatic boost.
+static inline float audio_peak_step(const float *samples, int n, float from, float to,
+                                    float step, float ceiling, float minimum) {
+  for (int i = 0; i < n; i++) {
+    const float gain = from + step * (i + 1);
+    if (gain <= to) break;
+    const float magnitude = fabsf(samples[i]);
+    if (gain > minimum && magnitude * gain > ceiling) {
+      step = (fmaxf(minimum, ceiling / magnitude) - from) / (i + 1);
+    }
+  }
+  return step;
+}
+
 // 16-bit samples held as floats. A high level alone (fan, keyboard, music)
 // must never be enough to turn up the room. Speech probability comes from
 // the same pass of RNNoise the microphone already runs.
@@ -77,14 +93,7 @@ static inline void mic_auto_level_process(MicAutoLevel *s, const MicAutoLevelSet
     // Find the gentlest ramp that reaches each peak in time. Use only
     // this 10 ms block, with no delay or change to the final limiter.
     const float ceiling = (32768.0f * 0.85f) / settings->boost;
-    for (int i = 0; i < n; i++) {
-      const float gain = from + step * (i + 1);
-      if (gain <= to) break;
-      const float magnitude = fabsf(samples[i]);
-      if (gain > 1 && magnitude * gain > ceiling) {
-        step = (fmaxf(1, ceiling / magnitude) - from) / (i + 1);
-      }
-    }
+    step = audio_peak_step(samples, n, from, to, step, ceiling, 1);
     for (int i = 0; i < n; i++) samples[i] *= fmaxf(to, from + step * (i + 1));
   } else {
     for (int i = 0; i < n; i++) samples[i] *= from + step * (i + 1);

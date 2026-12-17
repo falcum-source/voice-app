@@ -204,21 +204,34 @@ static void updatePlayBoost(void) {
   const float want = atomic_load(&gPlayBoost) ? kPlayBoost : 1;
   if (want == 1 && _gain == 1) return;
   // The block's loudest sample decides how far it can go up (the limiter: no sample over kPlayCeiling).
-  float peak = 0;
+  float peak = 0, firstPeak = 0;
   for (size_t c = 0; c < channels; c++) {
     const float *x = [audioBuffer rawBufferForChannel:c];
+    firstPeak = fmaxf(firstPeak, fabsf(x[0]));
     for (size_t i = 0; i < frames; i++) peak = fmaxf(peak, fabsf(x[i]));
   }
   float target = want;
   if (peak * target > kPlayCeiling) target = kPlayCeiling / peak;
-  // Down at once within the block (no clipping), back up over about 100 ms.
+  // Start turning down within this block, reaching each peak in time.
+  // Applying the lowest gain to the entire block made a step at the
+  // boundary, even when the peak was near the end. Recover over ~100 ms.
   const float start = _gain;
   const float end = target < start ? target : start + (target - start) * 0.1f;
+  // Carry the previous block's final gain over to the first sample when
+  // it is safe. An immediate loud sample still needs immediate limiting.
+  const size_t offset = end < start && frames > 1 && firstPeak * start <= kPlayCeiling ? 1 : 0;
+  float step = (end - start) / (frames - offset);
+  if (end < start && peak * start > kPlayCeiling) {
+    for (size_t c = 0; c < channels; c++) {
+      const float *x = [audioBuffer rawBufferForChannel:c];
+      step = audio_peak_step(x + offset, (int)(frames - offset), start, end, step, kPlayCeiling, 0);
+    }
+  }
   for (size_t c = 0; c < channels; c++) {
     float *x = [audioBuffer rawBufferForChannel:c];
     for (size_t i = 0; i < frames; i++) {
-      const float g = target < start ? fminf(start, target) : start + (end - start) * (float)(i + 1) / frames;
-      x[i] *= g;
+      const float gain = start + step * (float)(i + 1 - offset);
+      x[i] *= end < start ? fmaxf(end, gain) : gain;
     }
   }
   _gain = fabsf(end - 1) < 1e-3f ? 1 : end;

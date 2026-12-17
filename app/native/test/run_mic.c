@@ -9,7 +9,29 @@
 #include "../mic_auto_level.h"
 #include "../mic_resample.h"
 
+static void playback(int n) {
+  // HFP playback boosts quiet calls by 6 dB. A peak in either ear must
+  // stay below the ceiling without a gain step on the other channel.
+  const float from = 2, ceiling = 29000, to = ceiling / 32000;
+  float left[960], right[960];
+  for (int i = 0; i < n; i++) left[i] = right[i] = 2200;
+  left[n - 2] = 32000;
+  right[n / 4] = -24000;
+  float step = audio_peak_step(left, n, from, to, (to - from) / n, ceiling, 0);
+  step = audio_peak_step(right, n, from, to, step, ceiling, 0);
+  assert(from + step > 1.95f);
+  for (int i = 0; i < n; i++) {
+    const float gain = fmaxf(to, from + step * (i + 1));
+    assert(fabsf(gain * left[i]) <= ceiling + 0.01f);
+    assert(fabsf(gain * right[i]) <= ceiling + 0.01f);
+  }
+  right[0] = -32000;
+  step = audio_peak_step(right, n, from, to, step, ceiling, 0);
+  assert(fabsf(from + step - to) < 1e-6f);
+}
+
 static void volume(int n) {
+  playback(n);
   MicAutoLevelSettings settings = {1, -20, 12, -55, 1};
   MicAutoLevel level;
   mic_auto_level_reset(&level);
