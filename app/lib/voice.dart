@@ -1193,10 +1193,15 @@ class VoiceController extends ChangeNotifier {
   // A change asked for while one is already waiting to run joins it (it reads the state when it starts), so a burst of
   // presses doesn't queue a microphone restart per press.
   Future<void>? _micWaiting;
-  Future<void> _applyMic() => _micWaiting ??= _micChange = _micChange.then((_) {
-    _micWaiting = null;
-    return _applyMicNow();
-  });
+  Future<void> _applyMic() {
+    // A broadcast can still be reading the phone's mic while a previous
+    // track change is pending. Silence it immediately on key release or mute.
+    if (!sending) unawaited(setVoiceGoesOut(false));
+    return _micWaiting ??= _micChange = _micChange.then((_) {
+      _micWaiting = null;
+      return _applyMicNow();
+    });
+  }
 
   Future<void> _applyMicNow() async {
     final room = _room;
@@ -1240,7 +1245,9 @@ class VoiceController extends ChangeNotifier {
         await _micStartup.settle();
         if (!current()) return;
       }
-      unawaited(setVoiceGoesOut(!_screenSoundOn || sending));
+      // Stopping a screen share mustn't reopen a muted mic. The phone's
+      // broadcast writer also reads this flag when no screen is shared.
+      if (sending) unawaited(setVoiceGoesOut(true));
       if (reopening) {
         final track = publication?.track;
         if (!current()) return;
@@ -4731,7 +4738,7 @@ class VoiceController extends ChangeNotifier {
       _screenSoundOn = false;
       unawaited(setScreenSound(false));
     }
-    unawaited(setVoiceGoesOut(true));
+    unawaited(setVoiceGoesOut(false));
     notifyListeners();
   }
 
@@ -4768,6 +4775,8 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> _toggled(({bool micOn, bool deafened}) before) {
     _toggleFrom ??= before;
+    // The restart throttle below mustn't delay a mute.
+    if (!sending) unawaited(setVoiceGoesOut(false));
     notifyListeners();
     final done = _toggleDone ??= Completer<void>();
     if (_toggleTimer == null) {

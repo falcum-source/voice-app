@@ -242,8 +242,8 @@ Future<String?> iphoneScreenEchoStatus() async {
   }
 }
 
-/// Phones: whether your voice goes out in the microphone's stream; false silences it while the stream stays on to
-/// carry your shared screen's sound.
+/// On phones, silence the voice before the broadcast writer and the screen
+/// mixer. The track can stay open to carry screen sound or for push-to-talk.
 Future<void> setVoiceGoesOut(bool on) async {
   if (!isPhone) return;
   try {

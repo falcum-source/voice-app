@@ -112,6 +112,41 @@ void main() {
     expect(mic.copyWith(autoGain: false).chain['level'], isFalse);
   }, variant: platforms);
 
+  testWidgets('phone mute closes the broadcast tap before queued track changes and leaves it closed', (tester) async {
+    final voice = VoiceController();
+    await tester.pump();
+    final output = calls.where((c) => c.method == 'voice').map((c) => c.arguments);
+    calls.clear();
+    final mute = voice.toggleMic();
+    await tester.pump(const Duration(milliseconds: 1));
+    await mute;
+    expect(output, isNotEmpty);
+    expect(output, everyElement(isFalse));
+
+    // Both changes are inside the throttle window. Even if the track has
+    // not been restarted, the second mute must reach the native writer now.
+    final unmute = voice.toggleMic();
+    calls.clear();
+    final muteAgain = voice.toggleMic();
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(output, [false]);
+    await tester.pump(const Duration(milliseconds: 300));
+    await Future.wait([unmute, muteAgain]);
+
+    calls.clear();
+    voice.micOn = true;
+    await voice.setPushToTalk(on: true);
+    await tester.pump();
+    expect(voice.sending, isFalse);
+    expect(output, isNotEmpty);
+    expect(output, everyElement(isFalse));
+    calls.clear();
+    await voice.leave();
+    await tester.pump(const Duration(seconds: 3));
+    expect(output, isNotEmpty);
+    expect(output, everyElement(isFalse));
+  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
   testWidgets('iOS pairs voiceChat with Apple processing on open and after a route change', (tester) async {
     final oldGame = iphoneGameAudio.value;
     final oldBluetooth = iphoneBluetoothMic;

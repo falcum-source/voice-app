@@ -243,7 +243,6 @@ static void updatePlayBoost(void) {
 
 @interface ScreenSoundMixer : NSObject <ExternalAudioProcessingDelegate>
 @property(atomic) BOOL remoteSpeaking;
-@property(atomic) BOOL voice; // NO: your voice is silenced (muted while sharing), the screen's sound still goes out
 - (BOOL)setOn:(BOOL)on;
 - (NSString *)echoStatus;
 @end
@@ -257,7 +256,6 @@ static void updatePlayBoost(void) {
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
-    self.voice = YES;
   }
   return self;
 }
@@ -333,9 +331,6 @@ static void updatePlayBoost(void) {
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
-  if (!self.voice) {
-    for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
-  }
   os_unfair_lock_lock(&_lock);
   if (_map == NULL) {
     os_unfair_lock_unlock(&_lock);
@@ -358,6 +353,7 @@ static void updatePlayBoost(void) {
 /// stream's sound (StreamVoice in app/ios/Broadcast/SampleHandler.swift). The same layout as the shared screen's
 /// sound: the count of samples written so far, then a ring of mono 48 kHz samples (16-bit values held as floats).
 @interface StreamVoiceWriter : NSObject <ExternalAudioProcessingDelegate>
+@property(atomic) BOOL voice;
 - (void)setOn:(BOOL)on;
 @end
 
@@ -371,6 +367,7 @@ static void updatePlayBoost(void) {
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
+    self.voice = YES;
   }
   return self;
 }
@@ -410,8 +407,15 @@ static void updatePlayBoost(void) {
 - (void)audioProcessingProcess:(RTC_OBJC_TYPE(RTCAudioBuffer) *)audioBuffer {
   const size_t frames = audioBuffer.frames;
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
+  // Capture can stay live during screen sharing and push-to-talk standby.
+  // Silence both the stream and the call here, before mixing screen sound.
+  const BOOL sending = self.voice;
+  if (!sending) {
+    for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
+  }
   os_unfair_lock_lock(&_lock);
   if (_map != NULL) {
+    if (!sending) _resampler = (VoiceResampler){0};
     const float *voice = [audioBuffer rawBufferForChannel:0];
     float *ring = (float *)((uint8_t *)_map + sizeof(uint64_t));
     _written = stream_voice_write(&_resampler, ring, _written, voice, (int)frames);
@@ -997,7 +1001,7 @@ static void askForDfn(int engine) {
       [streamVoice setOn:[call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]];
       result(nil);
     } else if ([call.method isEqualToString:@"voice"]) {
-      screen.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
+      streamVoice.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
       result(nil);
     } else if ([call.method isEqualToString:@"fixes"]) {
       NSDictionary *map = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
