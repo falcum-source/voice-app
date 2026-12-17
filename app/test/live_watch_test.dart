@@ -18,6 +18,27 @@ class _Api extends Api {
 }
 
 void main() {
+  test('resume during a pending chat refresh retries immediately and only once', () {
+    fakeAsync((clock) {
+      final api = _Api();
+      final live = LiveWatch(api);
+      final old = Completer<String?>();
+      var attempts = 0;
+      live.follow('channel:a', () async => ++attempts == 1 ? await old.future : 'fresh');
+      clock.flushMicrotasks();
+      live.retry('channel:a');
+      live.retry('channel:a');
+      clock.flushMicrotasks();
+      expect(attempts, 1);
+      old.complete(null);
+      clock.flushMicrotasks();
+      expect(attempts, 2);
+      expect(api.waits.single, {'channel:a': 'fresh'});
+      live.stop();
+      expect(clock.nonPeriodicTimerCount, 0);
+    });
+  });
+
   test('changing subscriptions shares a refresh that is already running', () {
     fakeAsync((clock) {
       final api = _Api();

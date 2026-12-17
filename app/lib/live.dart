@@ -16,6 +16,7 @@ class _Followed {
   final Future<String?> Function() refresh;
   String? mark;
   Future<void>? pending;
+  bool retryAfterPending = false;
   Timer? retry;
   int failures = 0;
 }
@@ -52,7 +53,13 @@ class LiveWatch {
   /// Try a failed request now, for example when someone taps Retry.
   void retry(String key) {
     final followed = _followed[key];
-    if (followed == null || followed.pending != null) return;
+    if (followed == null) return;
+    // Resuming can close the old socket before its refresh has completed.
+    // Coalesce resume events and refresh once the old request settles.
+    if (followed.pending != null) {
+      followed.retryAfterPending = true;
+      return;
+    }
     followed.retry?.cancel();
     followed.retry = null;
     followed.mark = null;
@@ -142,6 +149,11 @@ class LiveWatch {
     } catch (_) {}
     followed.pending = null;
     if (!identical(_followed[key], followed)) return;
+    if (followed.retryAfterPending) {
+      followed.retryAfterPending = false;
+      retry(key);
+      return;
+    }
     followed.mark = mark;
     if (mark != null) {
       followed.failures = 0;
