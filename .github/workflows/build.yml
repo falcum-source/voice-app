@@ -283,9 +283,8 @@ jobs:
           printf '{"version":"%s"}\n' "$APP_VERSION" > out/version.json
           printf 'node_modules/\n.env\n' > out/.gitignore
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
-      # Replaces the branch, keeping the app downloads already on it. deploy-apps can publish meanwhile (it has its own
-      # concurrency group, so a waiting one isn't cancelled by newer pushes): the push only replaces the commit the
-      # downloads were taken from, else it takes them again and retries, so new apps are never thrown away.
+      # Start from the commit that supplied the downloads. If deploy-apps advances
+      # the branch meanwhile, the push fails and we retry with its new downloads.
       - name: Publish to the deploy branch
         run: |
           repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
@@ -293,22 +292,18 @@ jobs:
           for attempt in 1 2 3 4 5; do
             cd "$top"
             rm -rf previous site && cp -r out site
-            if git clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" previous; then
-              base=$(git -C previous rev-parse HEAD)
-              if [ -d previous/web/downloads ]; then cp -r previous/web/downloads site/web/; fi
-            else
-              base=""  # no branch yet
-            fi
+            git clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" previous
+            if [ -d previous/web/downloads ]; then cp -r previous/web/downloads site/web/; fi
+            mv previous/.git site/
             # The website's update post, keeping the app builds' entries already on the branch.
             node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes/web.md previous/update-builds.json
             ls -la site/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
             cd site
-            git init -q -b "$DEPLOY_BRANCH"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
-            git commit -q -m "Deploy site ${GITHUB_SHA::7}"
-            if git push --force-with-lease="$DEPLOY_BRANCH:$base" "$repo" "$DEPLOY_BRANCH"; then exit 0; fi
+            git commit -q --allow-empty -m "Deploy site ${GITHUB_SHA::7}"
+            if git push origin "HEAD:refs/heads/$DEPLOY_BRANCH"; then exit 0; fi
             echo "The deploy branch changed meanwhile; trying again."
             sleep $((attempt * 5))
           done
