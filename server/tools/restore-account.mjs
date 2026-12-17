@@ -165,8 +165,14 @@ try {
   for (const [name, rows] of restore) {
     if (!rows.size) continue;
     const { shared } = info.get(name);
-    const insert = live.prepare(`INSERT INTO ${quote(name)} (${shared.map(quote).join(', ')}) VALUES (${shared.map(() => '?').join(', ')})`);
-    for (const row of rows.values()) insert.run(...shared.map(c => row[c]));
+    // node:sqlite binds an empty blob as NULL, so empty ones (videos moved out to files) are written as X''.
+    const empty = v => v instanceof Uint8Array && v.length === 0;
+    const statements = new Map();
+    for (const row of rows.values()) {
+      const shape = shared.map(c => (empty(row[c]) ? "X''" : '?')).join(', ');
+      if (!statements.has(shape)) statements.set(shape, live.prepare(`INSERT INTO ${quote(name)} (${shared.map(quote).join(', ')}) VALUES (${shape})`));
+      statements.get(shape).run(...shared.filter(c => !empty(row[c])).map(c => row[c]));
+    }
   }
   for (const { name, row, columns } of fixes.values()) {
     const { key } = info.get(name);

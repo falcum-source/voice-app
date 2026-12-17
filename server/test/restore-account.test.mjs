@@ -46,6 +46,9 @@ test('a deleted owner comes back with their server, its members and their messag
     await api('POST', `/api/channels/${mainChannel}/messages`, { token: cleo.token, body: { text: 'in main' } });
     const elsewhere = (await api('POST', `/api/channels/${benChannel}/messages`, { token: owner.token, body: { text: 'hi ben' } })).body.message;
 
+    // A video kept as a file has an empty image in the database; it must go back as empty, not NULL.
+    db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, file)
+      VALUES ('vid1', ?, ?, X'', 'video/mp4', 1, 1, 1, 1, 'vid1-file')`).run(mainChannel, owner.id);
     const copy = join(dir, 'backup.sqlite');
     db.exec(`VACUUM INTO '${copy}'`);
     // After the copy: dan deletes his own account, and ben says something new. Neither may be undone.
@@ -60,7 +63,9 @@ test('a deleted owner comes back with their server, its members and their messag
     assert.match(look, /Nothing written/);
     execFileSync('node', [tool, copy, live, 'rowner', '--apply'], { encoding: 'utf8' });
 
-    ({ api, stop } = await start(dir));
+    let db2;
+    ({ api, stop, db: db2 } = await start(dir));
+    { const d = db2; db2 = () => d; }
     try {
       const login = await api('POST', '/api/login', { body: { login: 'rowner', password: 'password123' } });
       assert.equal(login.status, 200);
@@ -72,6 +77,8 @@ test('a deleted owner comes back with their server, its members and their messag
       assert.ok(!listed.includes('rdan'));
       const messages = (await api('GET', `/api/channels/${mainChannel}/messages`, { token: login.body.token })).body.messages;
       assert.ok(messages.some(m => m.text === 'in main'));
+      const video = db2().prepare("SELECT length(image) AS n, image IS NULL AS missing FROM pictures WHERE id = 'vid1'").get();
+      assert.deepEqual({ ...video }, { n: 0, missing: 0 });
       const benMessages = (await api('GET', `/api/channels/${benChannel}/messages`, { token: login.body.token })).body.messages;
       assert.equal(benMessages.find(m => m.id === elsewhere.id).mine, true);
       assert.ok(benMessages.some(m => m.text === 'after'));
