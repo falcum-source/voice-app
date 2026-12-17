@@ -16,6 +16,7 @@ import 'home_screen.dart' show openFriendsScreen;
 import 'inbox_view.dart';
 import 'message_search.dart' show showMessageSearch, SearchShortcut;
 import 'theme.dart';
+import 'stories.dart';
 import 'swipe_back.dart';
 import 'role_name.dart' show StreakFlame;
 
@@ -244,6 +245,7 @@ class DmList extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
         children: [
+          StoryRow(state),
           if (showHeader)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 0, 4),

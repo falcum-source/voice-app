@@ -644,6 +644,33 @@ class AppState extends ChangeNotifier {
   /// The text channel that's open, if any: a server's channel, a DM or a group chat.
   ChannelChat? chat;
 
+  List<Story> stories = [];
+  final _watched = <String>{};
+  Timer? _storyExpiry;
+
+  bool watched(Story story) => story.seen || _watched.contains(story.id);
+
+  Future<void> markWatched(Story story) async {
+    if (watched(story) || story.author == user?.id) return;
+    final session = api.token;
+    await api.viewStory(story.id);
+    if (_disposed || session != api.token) return;
+    _watched.add(story.id);
+    notifyListeners();
+  }
+
+  void _updateStories(List<Story> loaded) {
+    _storyExpiry?.cancel();
+    stories = loaded.where((s) => s.active).toList();
+    _watched.retainAll(stories.map((s) => s.id));
+    if (stories.isEmpty) return;
+    // The server returns the oldest first.
+    _storyExpiry = Timer(stories.first.expires.difference(DateTime.now()), () {
+      _updateStories(stories);
+      notifyListeners();
+    });
+  }
+
   /// Your DMs and group chats, newest first.
   List<DmChat> dms = [];
 
@@ -1215,6 +1242,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _storyExpiry?.cancel();
     _screenAdminRequest++;
     _voiceHover?.cancel();
     _stopPolls();
@@ -1385,6 +1413,7 @@ class AppState extends ChangeNotifier {
     noWatermark = false;
     _stopPolls();
     dms = [];
+    _updateStories([]);
     dmRequests = [];
     myEmojis = const MyEmojis();
     closeChannel(notify: false);
@@ -2026,7 +2055,7 @@ class AppState extends ChangeNotifier {
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final (loaded, requests, raw, restrictedDms) = await api.dms();
+    final (loaded, requests, raw, restrictedDms, loadedStories) = await api.dms();
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
     final answer = (session, raw);
@@ -2049,6 +2078,7 @@ class AppState extends ChangeNotifier {
         : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : _applyDmRead(d)];
     dmRequests = requests;
     dmRestricted = restrictedDms;
+    _updateStories(loadedStories);
     alerts.dmsLoaded(dms);
     _deliverNotification(freshDms: true);
     _noteStatuses([for (final d in dms) ...d.members]);

@@ -104,6 +104,19 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, friend_id)
     );
+    CREATE TABLE IF NOT EXISTS stories (
+      id TEXT PRIMARY KEY,
+      author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires INTEGER NOT NULL,
+      type TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS stories_author ON stories(author, expires, id);
+    CREATE INDEX IF NOT EXISTS stories_expiry ON stories(expires);
+    CREATE TABLE IF NOT EXISTS story_views (
+      story TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+      viewer TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY(story, viewer)
+    );
     -- Text channels: each group has its own, next to its voice rooms.
     CREATE TABLE IF NOT EXISTS channels (
       id TEXT PRIMARY KEY,

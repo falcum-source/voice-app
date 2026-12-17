@@ -8,6 +8,7 @@ import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/stories.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Api {
   _Api() : super('http://test', token: 'first');
+  final views = <String>[];
+  @override
+  Future<void> viewStory(String id) async { views.add(id); }
+
   final requests = <Completer<Profile>>[];
 
   @override
@@ -82,6 +87,44 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('watching stories leaves replay and live streams available', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final now = DateTime.now();
+    Story story(String id) => Story({
+      'author': friend.id, 'username': friend.username, 'id': id, 'seen': 0,
+      'expires': now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+    });
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = User('me', 'me#0001')
+      ..friends = Friends([User(friend.id, friend.username, streaming: Streaming(now))], [], [])
+      ..stories = [story('first'), story('second')];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: ListenableBuilder(
+          listenable: state,
+          builder: (_, _) => Column(children: [StoryRow(state), StoryReplay(state, friend.id)]),
+        )),
+      ),
+    ));
+    expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('Ari'), findsNWidgets(2));
+    await state.markWatched(state.stories.first);
+    await tester.pump();
+    expect(find.text('Ari'), findsNWidgets(2));
+    await state.markWatched(state.stories.last);
+    await tester.pump();
+    expect(find.text('Ari'), findsOneWidget);
+    expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('Replay story'), findsOneWidget);
+    expect(api.views, ['first', 'second']);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
 
   testWidgets(
     'a centered profile stays mounted as data arrives and its menu closes independently',

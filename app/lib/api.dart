@@ -2393,6 +2393,20 @@ class VoicePass {
   final bool muted;
 }
 
+class Story {
+  Story(Map<String, dynamic> json)
+      : id = json['id'] as String,
+        author = json['author'] as String,
+        username = json['username'] as String,
+        expires = DateTime.fromMillisecondsSinceEpoch(json['expires'] as int),
+        seen = json['seen'] == 1;
+
+  final String id, author, username;
+  final DateTime expires;
+  final bool seen;
+  bool get active => expires.isAfter(DateTime.now());
+}
+
 class Api {
   Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs})
       : e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
@@ -2801,6 +2815,11 @@ class Api {
     if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Couldn’t load the picture.');
     return (response.bodyBytes, response.headers['etag']);
   }
+
+  Future<void> postStory(OutgoingPicture picture) =>
+      _bytes('POST', '/api/stories', body: picture.bytes, type: picture.type);
+  Future<Uint8List?> storyImage(String id) => _bytes('GET', '/api/stories/$id');
+  Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
 
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
   Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
@@ -4396,7 +4415,7 @@ class Api {
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
   /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>)> dms() async {
+  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>)> dms() async {
     final session = token;
     final (json, raw) = await _pollList('/api/dms');
     // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
@@ -4414,6 +4433,7 @@ class Api {
       [for (final d in json['requests'] as List? ?? []) await open(d)],
       raw,
       [for (final d in json['restricted'] as List? ?? []) await open(d)],
+      [for (final s in json['stories'] as List? ?? []) Story(s as Map<String, dynamic>)],
     );
     _checkSession(session);
     // One that couldn't be opened yet (its key comes later) is opened again next time.
@@ -4426,7 +4446,7 @@ class Api {
     return made;
   }
 
-  (List<DmChat>, List<DmChat>, String, List<DmChat>)? _lastDms;
+  (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>
