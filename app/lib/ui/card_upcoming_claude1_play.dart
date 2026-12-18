@@ -639,7 +639,7 @@ void _c1PlayGoldvault(_C1 k) {
   final c = k.canvas;
   final ground = k.h;
   _c1PlayWash(k, const Color(0xF5241806));
-  // The light: it pours out of the open vault, two fans of rays turning against each other, and the gold along
+  // The light: it pours out of the open vault, a fan of rays slowly turning, and the gold along
   // the bottom glows in it.
   final vault = Offset(66 * u, 18.5 * u);
   // The long rays light the wall and stay out of the person's banner with it; round the vault itself they are
@@ -647,7 +647,7 @@ void _c1PlayGoldvault(_C1 k) {
   final near = Paint()
     ..shader = const RadialGradient(colors: [Color(0x4DFFD66E), Color(0x33FFD66E), Color(0x00FFD66E)], stops: [0, .5, 1]).createShader(Rect.fromCircle(center: vault, radius: 30 * u));
   final fans = <(Path, double)>[];
-  for (final (count, way, alpha, wide) in const [(14, 1, .08, .1), (9, -1, .055, .16)]) {
+  for (final (count, way, alpha, wide) in const [(12, 1, .1, .12)]) {
     final rays = Path();
     final turn = way * 2 * pi * k.loop(1) / count;
     for (var i = 0; i < count; i++) {
@@ -661,8 +661,8 @@ void _c1PlayGoldvault(_C1 k) {
     fans.add((rays, alpha));
   }
   k.backdrop(() {
-    k.glow(Offset(50 * u, ground + 4 * u), 72 * u, const Color(0x66E08A10));
-    k.glow(vault, 84 * u, const Color(0x61E08A10));
+    k.glow(Offset(50 * u, ground + 4 * u), 46 * u, const Color(0x66E08A10));
+    k.glow(vault, 66 * u, const Color(0x6BE08A10));
     for (final (rays, alpha) in fans) {
       k.fill(rays, Color.fromRGBO(255, 214, 110, alpha));
     }
@@ -783,18 +783,17 @@ void _c1PlayGoldvault(_C1 k) {
   final dice = Random(19);
   for (var row = 0; row < 5; row++) {
     final edges = Path(), faces = Path(), rings = Path(), shines = Path();
-    final count = 10 + row;
+    final count = 8 + row;
     for (var i = 0; i < count; i++) {
       final f = ((i + .2 + .6 * dice.nextDouble()) / count * 2 - 1) * 1.04;
       final c = Offset((50 + f * 50) * u, ground - (top(f.clamp(-1.0, 1.0)) - 2.6) * (1 - row * .22) * u + dice.nextDouble() * .8 * u);
-      final rx = (5 + 1.1 * dice.nextDouble()) * u, ry = rx * (.34 + .2 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .6;
+      final rx = (5.9 + 1.2 * dice.nextDouble()) * u, ry = rx * (.34 + .2 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .6;
       _c1PlayOval(edges, c + Offset(0, 1.35 * u), rx, ry, tilt);
       _c1PlayOval(faces, c, rx, ry, tilt);
-      _c1PlayOval(rings, c, rx * .7, ry * .7, tilt);
+      if (row > 1) _c1PlayOval(rings, c, rx * .7, ry * .7, tilt);
       _c1PlayOval(shines, c + Offset(-rx * .3, -ry * .35), rx * .28, ry * .2, tilt);
     }
     k.fill(edges, _c1PlayGoldDeep);
-    k.stroke(edges, _c1PlayGoldDark, .3 * u);
     k.fill(faces, Color.lerp(const Color(0xFFE39A16), _c1PlayGold, row / 4)!);
     k.stroke(faces, _c1PlayGoldDark, .3 * u);
     k.stroke(rings, const Color(0xCCA86208), .32 * u);
