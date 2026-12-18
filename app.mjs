@@ -45,6 +45,7 @@ import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
 import { createGrowth } from './growth.mjs';
+import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
@@ -154,7 +155,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -238,7 +239,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, delete_at FROM users WHERE id = ?'),
+    // Accounts their owner deleted: closed until delete_at, then deleted for good (see DELETE /api/me).
+    closeAccount: db.prepare('UPDATE users SET delete_at = ? WHERE id = ?'),
+    cancelDeletion: db.prepare('UPDATE users SET delete_at = NULL WHERE id = ? AND delete_at IS NOT NULL'),
+    dueForDeletion: db.prepare('SELECT id FROM users WHERE delete_at IS NOT NULL AND delete_at <= ? LIMIT 20'),
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
@@ -886,6 +891,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const growth = createGrowth({ db, now, tickMs: growthTickMs,
     online: () => { let n = 0; for (const at of lastSeen.values()) if (now() - at <= ONLINE_MS) n++; return n; },
     inVoice: async () => await liveKit?.inVoice?.(ourRoom) ?? null });
+  // Each server's own dashboard: joins and leaves, moderation, messages and voice (see dashboard.mjs).
+  const dashboard = createDashboard({ db, now });
   function seen(userId) {
     growth.seen(userId);
     const was = lastSeen.get(userId);
@@ -1008,7 +1015,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const session = tokenHash && q.session.get(tokenHash, sessionCutoff());
     if (!session) return next(new ApiError(401, 'Please sign in again.'));
     const user = q.userById.get(session.user_id);
-    if (!user) return next(new ApiError(401, 'Please sign in again.'));
+    // A closed account (deleted, within its 7 days) has no sign-ins; one made just before it was closed doesn't work.
+    if (!user || user.delete_at != null) return next(new ApiError(401, 'Please sign in again.'));
     const suspended = moderation.suspension(user);
     if (suspended) return next(new ApiError(401, suspended));
     if (now() - session.used_at > 3600e3) q.touchSession.run(now(), tokenHash);
@@ -1568,7 +1576,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     effect: INVITE_EFFECTS.includes(s?.invite_button_effect) ? s.invite_button_effect : '' });
   const fill = (template, user, group) => template.replaceAll('{user}', seenName(user.username)).replaceAll('{server}', group.name);
 
-  function memberJoined(group, user) {
+  // [via]: how they came in, for the dashboard ('invite:CODE', 'added', 'auto'); [actorId]: who brought them.
+  function memberJoined(group, user, { via = null, actorId = null } = {}) {
+    dashboard.record(group.id, 'join', user.id, { via, actorId });
     chat.markGroupRead(group.id, user.id);
     for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, user.id);
     // Back after leaving: the reward roles for the level they had.
@@ -1580,7 +1590,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const s = settingsJson(group.id);
     if (s.welcomeChannelId) chat.postNotice(s.welcomeChannelId, user.id, 'join', fill(s.welcomeText, user, group));
   }
-  function memberLeft(group, user) {
+  // [kind]: 'leave' (they left), 'kick' or 'ban', by [actorId] (none: the word filter, with [detail]).
+  function memberLeft(group, user, { kind = 'leave', actorId = null, detail = null } = {}) {
+    dashboard.record(group.id, kind, user.id, { actorId, detail, removed: true });
     rq.takeAll.run(group.id, user.id);
     oq.forget.run(group.id, user.id);
     const s = settingsJson(group.id);
@@ -1915,7 +1927,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
     securityAlert('password_reset', user.id);
-    return { token: startSession(user.id), user: publicUser(user) };
+    const deletionCancelled = cancelDeletion(user.id);
+    return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
 
   // The test site (accountsFrom = the live site's address): the admins (ADMIN_EMAILS) can sign in with their live
@@ -1929,7 +1942,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       if (source.protocol !== 'https:' && !(source.protocol === 'http:' &&
           ['127.0.0.1', '[::1]', 'localhost'].includes(source.hostname))) return null;
       const response = await fetch(`${accountsFrom.replace(/\/$/, '')}/api/login`, {
-        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password, factor }),
+        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, password, factor, keepClosed: true }),
         signal: AbortSignal.timeout(8000),
       });
       if (response.status === 428) fail(428, 'Enter your live account’s authenticator code.');
@@ -2010,7 +2023,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     // At most 50 sign-ins an account: the ones longest unused go (nobody has that many devices; a script might).
     q.trimSessions.run(user.id, user.id);
     if (reviewAccounts.some(a => user.email === a.email)) noteReviewLogin(req);
-    return { token: startSession(user.id), user: publicUser(user) };
+    // Signing in to an account closed for deletion (within its 7 days) brings it back as it was. The test site checking
+    // a live password (keepClosed) mustn't do that.
+    if (user.delete_at != null && req.body.keepClosed === true) fail(401, 'Wrong email/username or password.');
+    const deletionCancelled = cancelDeletion(user.id);
+    return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
 
   const clearOtherSessions = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?');
@@ -2125,14 +2142,56 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     return privacyOf(req.user.id);
   }));
 
-  // Deleting an account removes the person, their sign-ins, memberships, blocks and the servers they own. Their
+  // Deleting an account closes it at once: signed out everywhere, no notifications, out of every call, shown as away.
+  // Its servers and chats stay as they are, and signing in within accountGraceMs (7 days) brings it all back. After
+  // that, deleteAccountNow removes the person, their sign-ins, memberships, blocks and the servers they own. Their
   // messages in other servers and chats stay, shown as from "Deleted user".
   app.delete('/api/me', auth, signLimit, route(async req => {
     const stored = q.passwordOf.get(req.user.id).password;
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(401, 'That password is not right.');
     if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     factors.verify(req.user.id, req.body.factor);
-    // The username can change while the password is being checked.
+    if (accountGraceMs <= 0) {
+      await deleteAccountNow(req.user.id);
+      return { restoreEmail: legal.email ?? null };
+    }
+    const deleteAt = now() + accountGraceMs;
+    const servers = q.groupsOf.all(req.user.id);
+    const joinedRooms = servers.flatMap(g => q.rooms.all(g.id));
+    const chats = q.chatsOf.all(req.user.id);
+    transaction(() => {
+      q.closeAccount.run(deleteAt, req.user.id);
+      q.deleteSessionsOf.run(req.user.id);
+      db.prepare('DELETE FROM push_devices WHERE user_id = ?').run(req.user.id); // made by push.mjs, after q
+    });
+    lastSeen.delete(req.user.id);
+    wentAway.delete(req.user.id);
+    activities.delete(req.user.id);
+    streams.delete(req.user.id);
+    presenceChanged(req.user.id);
+    await Promise.all([...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
+      ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
+    return { deleteAt, restoreEmail: legal.email ?? null };
+  }));
+
+  /** Whether [userId]'s account was closed for deletion, and is now back (signing in within the 7 days). */
+  function cancelDeletion(userId) {
+    return q.cancelDeletion.run(userId).changes > 0;
+  }
+
+  // Accounts whose 7 days are over are deleted for good, a few at a time, every hour (and a minute after starting).
+  async function deleteDueAccounts() {
+    try {
+      for (const { id } of q.dueForDeletion.all(now())) await deleteAccountNow(id);
+    } catch (error) {
+      console.error('Deleting a closed account failed:', error.message);
+    }
+  }
+  setTimeout(deleteDueAccounts, Math.min(60e3, deletionCheckMs)).unref();
+  setInterval(deleteDueAccounts, deletionCheckMs).unref();
+
+  async function deleteAccountNow(userId) {
+    const req = { user: { id: userId } };
     const currentName = nameOfUser.get(req.user.id)?.username;
     const ownedRooms = q.roomsOwnedBy.all(req.user.id);
     const servers = q.groupsOf.all(req.user.id);
@@ -2161,7 +2220,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
       // And out of any call they were in: the pass for it would otherwise work for hours yet.
       ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
-  }));
+  }
 
   // ---------- Profile pictures ----------
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
@@ -2192,8 +2251,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     catch (error) { console.error('Story cleanup failed:', error.message); }
   }, 60000).unref();
 
+  const storyBody = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
+  const readStory = (req, res, next) => storyBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: '5mb' }), route(async req => {
+    readStory, route(async req => {
       const type = Buffer.isBuffer(req.body) && imageType(req.body);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
@@ -2206,6 +2268,17 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
       .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
   });
+  app.get('/api/stories/:id/viewers', auth, route((req, res) => {
+    const id = req.params.id;
+    const owner = req.user.id;
+    if (!db.prepare('SELECT 1 FROM stories WHERE id = ? AND author = ? AND expires > ?').get(id, owner, now())) {
+      fail(404, 'Story unavailable.');
+    }
+    res.set('cache-control', 'private, no-store');
+    const viewers = db.prepare(`SELECT u.username FROM story_views v JOIN users u ON u.id = v.viewer
+      WHERE v.story = ? AND v.viewer <> ? ORDER BY u.username COLLATE NOCASE`).all(id, owner);
+    return { viewers: viewers.map(v => v.username) };
+  }));
   app.post('/api/stories/:id/view', auth, route(req => {
     const id = req.params.id;
     if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
@@ -2848,6 +2921,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     transaction(() => {
       q.insertGroup.run(id, name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
+      dashboard.record(id, 'join', req.user.id, { via: 'created' });
       // Like Discord: a category for the text channels and one for the voice rooms, which can be renamed or deleted.
       const [text, voice] = [randomUUID(), randomUUID()];
       q.insertCategory.run(text, id, 'Text channels', 0, now());
@@ -2882,6 +2956,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     transaction(() => {
       q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
+      dashboard.record(id, 'join', req.user.id, { via: 'created' });
       const roleIds = plan.roles.map((role, i) => {
         const roleId = randomUUID();
         rq.insertRole.run(roleId, id, role.name, roleColor(role.color ?? 0x99aab5), i + 1, 0, now(), role.permissions.join(','), null, 0, 0, role.color ? 0 : 1,
@@ -2925,7 +3000,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!group) fail(404, 'No server has that invite code.');
     if (q.banned.get(group.id, req.user.id)) fail(403, 'You were banned from that server.');
     if (q.insertMember.run(group.id, req.user.id, now()).changes) {
-      memberJoined(group, req.user);
+      memberJoined(group, req.user, { via: `invite:${code}` });
       audit(group, req, `joined with the invite code ${code}`);
     }
     groupChanged(group.id);
@@ -3039,7 +3114,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       if (ban) q.insertBan.run(group.id, target);
       return gone;
     });
-    if (left && removed) memberLeft(group, removed);
+    if (left && removed) memberLeft(group, removed, { kind: ban ? 'ban' : 'kick', actorId: req.user.id });
+    else if (ban) dashboard.record(group.id, 'ban', target, { actorId: req.user.id });
     audit(group, req, `${ban ? 'banned' : 'kicked'} ${seenName(removed.username)}`);
     await Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     groupChanged(group.id);
@@ -3049,8 +3125,67 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/groups/:groupId/bans', auth, route(req => ({ bans: rq.bans.all(allowedGroup(req, 'ban').id) })));
   app.delete('/api/groups/:groupId/bans/:userId', auth, route(req => {
     const group = allowedGroup(req, 'ban');
-    if (rq.unban.run(group.id, req.params.userId).changes) audit(group, req, `unbanned ${nameOf(req.params.userId)}`);
+    if (rq.unban.run(group.id, req.params.userId).changes) {
+      audit(group, req, `unbanned ${nameOf(req.params.userId)}`);
+      dashboard.record(group.id, 'unban', req.params.userId, { actorId: req.user.id });
+    }
     return { bans: rq.bans.all(group.id) };
+  }));
+
+  // ---------- The server's dashboard (Server settings → Dashboard; see dashboard.mjs) ----------
+  // Only the server owner and admins can view the overview and member log.
+  function dashboardGroup(req) {
+    const group = memberGroup(req);
+    const mine = powers(group, req.user.id);
+    if (!mine.owner && !mine.perms.has('admin')) fail(403, 'Only the server owner and admins can see the dashboard.');
+    return group;
+  }
+  // The viewer's time zone, as minutes ahead of UTC (days and hours are theirs).
+  const offsetOf = value => {
+    const minutes = Math.round(Number(value));
+    return Number.isFinite(minutes) ? Math.max(-14 * 60, Math.min(14 * 60, minutes)) * 60e3 : 0;
+  };
+  const dashboardLimit = limiter(30, 60e3, mine);
+  const dashboardCache = new Map(); // `group range offset` → { at, data }: the same look within 30 seconds is reused
+  app.get('/api/groups/:groupId/dashboard', auth, dashboardLimit, route(async req => {
+    const group = dashboardGroup(req);
+    const range = DASHBOARD_RANGES[req.query.range] ? String(req.query.range) : '7d';
+    const offsetMs = offsetOf(req.query.tz);
+    const key = `${group.id} ${range} ${offsetMs}`;
+    const cached = dashboardCache.get(key);
+    if (cached && now() - cached.at < 30e3) return { dashboard: cached.data };
+    const members = q.members.all(group.id);
+    const roomIds = q.rooms.all(group.id).map(room => voiceRoom(room.id));
+    let inVoice = null, roomsInUse = null;
+    try {
+      const occupants = await liveKit.occupants?.(roomIds, { wait: 1500 });
+      if (occupants) {
+        const people = new Set();
+        roomsInUse = 0;
+        for (const id of roomIds) {
+          const ids = occupants.get(id) ?? [];
+          if (ids.length) roomsInUse++;
+          for (const person of ids) people.add(person);
+        }
+        inVoice = people.size;
+      }
+    } catch { /* LiveKit didn't answer: not shown */ }
+    dashboardGroup(req); // Roles may have changed while waiting for LiveKit.
+    const live = { online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length, inVoice, roomsInUse };
+    const data = dashboard.overview(group.id, range, { offsetMs, live });
+    if (dashboardCache.size > 500) dashboardCache.clear();
+    dashboardCache.set(key, { at: now(), data });
+    return { dashboard: data };
+  }));
+  // The member log: joins, leaves, kicks, bans and mutes, newest first, 50 at a time (`before`: the last page's next).
+  app.get('/api/groups/:groupId/dashboard/log', auth, dashboardLimit, route(req => {
+    const group = dashboardGroup(req);
+    const before = Number(req.query.before);
+    return dashboard.log(group.id, {
+      filter: String(req.query.filter ?? 'all'),
+      beforeId: Number.isSafeInteger(before) && before > 0 ? before : null,
+      search: String(req.query.search ?? '').slice(0, 64),
+    });
   }));
 
   // ---------- Muting (the /mute command; Mute members) ----------
@@ -3119,7 +3254,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         if (ban) q.insertBan.run(group.id, userId);
         fq.drop.run(group.id, userId);
       });
-      if (user) memberLeft(group, user);
+      if (user) memberLeft(group, user, { kind: ban ? 'ban' : 'kick', detail: 'by the word filter' });
       chat.audit(group.id, userId, `was ${ban ? 'banned' : 'kicked'} by the word filter`);
       void Promise.all(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), userId)));
       groupChanged(group.id);
@@ -3130,6 +3265,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     mq.put.run(group.id, userId, at + minutes * 60e3);
     void setVoiceMuted(group.id, userId, true);
     chat.audit(group.id, userId, `was muted for ${forHowLong(minutes)} by the word filter`);
+    dashboard.record(group.id, 'mute', userId, { detail: `${forHowLong(minutes)}, by the word filter` });
     if (channelId) chat.postNotice(channelId, userId, 'mute', `${nameOf(userId)}, you’ve been muted for ${forHowLong(minutes)}.`);
     groupChanged(group.id);
     const removeNext = p.kickAfter && mutes + 1 >= p.kickAfter;
@@ -3148,6 +3284,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const until = now() + minutes * 60e3;
     mq.put.run(group.id, target, until);
     audit(group, req, `muted ${nameOf(target)} for ${forHowLong(minutes)}`);
+    dashboard.record(group.id, 'mute', target, { actorId: req.user.id, detail: forHowLong(minutes) });
     // LiveKit is told in the background: waiting for it (a call per voice room) made /mute slow to answer.
     void setVoiceMuted(group.id, target, true);
     // The channel /mute was typed in (apps from before this send none) tells them, so they know why they can't write.
@@ -3171,6 +3308,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (target !== req.user.id || group.owner_id !== req.user.id) mustOutrank(group, req, target, 'unmute');
     if (mq.drop.run(group.id, target).changes) {
       audit(group, req, `unmuted ${nameOf(target)}`);
+      dashboard.record(group.id, 'unmute', target, { actorId: req.user.id });
       void setVoiceMuted(group.id, target, false);
       groupChanged(group.id);
     }
@@ -3244,7 +3382,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (q.banned.get(group.id, friend.id)) fail(403, `${seenName(friend.username)} was banned from this server.`);
     if (q.member.get(group.id, friend.id)) fail(400, `${seenName(friend.username)} is already in ${group.name}.`);
     if (q.insertMember.run(group.id, friend.id, now()).changes) {
-      memberJoined(group, friend);
+      memberJoined(group, friend, { via: 'added', actorId: req.user.id });
       audit(group, req, `added ${seenName(friend.username)} to the server`);
     }
     groupChanged(group.id);
@@ -4852,8 +4990,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // Time in calls together, for profile cards (see together.mjs).
   const addCallTime = db.prepare(`INSERT INTO call_time (user_a, user_b, ms) VALUES (?, ?, ?)
     ON CONFLICT (user_a, user_b) DO UPDATE SET ms = ms + excluded.ms`);
+  // The same look also counts time in each server's voice rooms, and the most in its voice at once, for its dashboard.
+  let voiceNow = new Map(); // group id → who is in its voice in this look
   const together = togetherWatch({ liveKit, ownsRoom: ourRoom, now, add: (a, b, ms) => {
     try { addCallTime.run(a, b, ms); } catch { /* an id that isn't an account (a guest gone): skip */ }
+  }, each: (name, ids, ms) => {
+    if (!name.startsWith(voiceRoom(''))) return;
+    const room = q.room.get(name.slice(voiceRoom('').length));
+    if (!room) return;
+    dashboard.voiceStep(room.group_id, room.id, ids, ms);
+    if (!voiceNow.has(room.group_id)) voiceNow.set(room.group_id, new Set());
+    for (const id of ids) voiceNow.get(room.group_id).add(id);
+  }, done: () => {
+    for (const [groupId, people] of voiceNow) dashboard.voicePeak(groupId, people.size);
+    voiceNow = new Map();
   } });
   if (liveKit?.rooms) setInterval(() => void together.check(), togetherCheckMs).unref();
   app.post('/api/rooms/:roomId/stay', auth, route(req => {
@@ -6187,10 +6337,13 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!q.insertMember.run(group.id, userId, now()).changes) return null;
     if (!welcome) chat.markGroupRead(group.id, userId);
     if (welcome) {
-      memberJoined(group, q.userById.get(userId));
+      memberJoined(group, q.userById.get(userId), { via: 'auto' });
       chat.audit(group.id, userId, 'joined (new account, put in this server automatically)');
     }
-    else for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
+    else {
+      for (const r of rq.autoRoles.all(group.id)) rq.give.run(r.id, group.id, userId);
+      dashboard.record(group.id, 'join', userId, { via: 'auto' });
+    }
     return group;
   }
   {

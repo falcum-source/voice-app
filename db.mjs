@@ -2,7 +2,7 @@
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function openDatabase(dataDir) {
@@ -749,6 +749,9 @@ export function openDatabase(dataDir) {
   for (const [column, type] of [['look_cycle_minutes', 'INTEGER'], ['look_cycle_next', 'INTEGER'], ['look_cycle_last', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
+  // An account its owner deleted: closed at once and deleted for good at delete_at (7 days on); signing in before then
+  // cancels it (see DELETE /api/me in app.mjs).
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'delete_at')) db.exec('ALTER TABLE users ADD COLUMN delete_at INTEGER');
   // Why the apps closed unexpectedly (Android keeps a record of it; the app sends it at its next start), for finding
   // crashes nobody can show us. Only the newest few hundred are kept.
   db.exec(`CREATE TABLE IF NOT EXISTS crash_reports (
@@ -1135,8 +1138,10 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
   return null;
 }
 
-// A full copy of the database every day in DATA_DIR/backups (the last 14 are kept).
-export function startBackups(db, dataDir) {
+// A full copy of the database every day in DATA_DIR/backups (the last 14 are kept). A day's copy is never replaced:
+// a restart later that day would otherwise swap it for one made after whatever it was needed to undo (a deleted
+// account was lost that way on 2026-12-17).
+export function startBackups(db, dataDir, { delayMs = 60e3 } = {}) {
   const folder = join(dataDir, 'backups');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);
@@ -1144,14 +1149,19 @@ export function startBackups(db, dataDir) {
   const backUp = () => {
     try {
       const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
-      rmSync(join(folder, name), { force: true });
-      db.exec(`VACUUM INTO '${join(folder, name).replaceAll("'", "''")}'`);
-      chmodSync(join(folder, name), 0o600);
+      if (existsSync(join(folder, name))) return;
+      rmSync(join(folder, `${name}.part`), { force: true });
+      // Made under another name and renamed, so a copy cut short (a restart midway) isn't taken for the day's.
+      db.exec(`VACUUM INTO '${join(folder, `${name}.part`).replaceAll("'", "''")}'`);
+      chmodSync(join(folder, `${name}.part`), 0o600);
+      renameSync(join(folder, `${name}.part`), join(folder, name));
       for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));
     } catch (error) {
       console.error('Backup failed:', error.message);
     }
   };
-  setTimeout(backUp, 60e3).unref();
-  setInterval(backUp, 24 * 3600e3).unref();
+  setTimeout(backUp, delayMs).unref();
+  // Checked every hour, so a day isn't skipped when the server started late the day before.
+  setInterval(backUp, 3600e3).unref();
+  return backUp;
 }
