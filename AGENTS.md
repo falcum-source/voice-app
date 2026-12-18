@@ -117,6 +117,10 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   owner every time before you do this**, in plain words: what the reviewer will see, on which site, and for which
   submission. Only after their yes, change `review` in server/server.mjs, and turn it back off afterwards if they say so.
 - Never mention the review accounts in update notes.
+- Launching the shop for everyone is the owner's own switch (Settings → Admins → Shop, "Launch the shop for everyone";
+  stored on the server, `/api/admin/shop-launch`; SHOP_EVERYONE=1 also turns it on). Never flip it yourself. Accounts
+  from before the launch stay testers and keep every style the shop had then (and 1440p); accounts made after get the
+  7-day trial, then buy. The review accounts don't see the shop either way unless `review` is on (above).
 
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:
