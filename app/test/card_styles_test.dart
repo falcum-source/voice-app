@@ -157,7 +157,7 @@ void main() {
         check(CardParts(colours: 'nebula', frame: choice.id == CardParts.noFrame ? null : choice.id, decor: CardDecor.stars));
       }
     }
-    for (final decor in CardDecor.values) {
+    for (final decor in CardDecor.selectable) {
       check(CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'darkedge-purple', decor: decor));
     }
   });
@@ -166,7 +166,7 @@ void main() {
     tester.view.physicalSize = const Size(1000, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final styles = [for (final decor in CardDecor.values) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
+    final styles = [for (final decor in CardDecor.selectable) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
     await tester.pumpWidget(
       MaterialApp(
         home: Material(
@@ -345,8 +345,8 @@ void main() {
       expect({for (final p in picks) p.id}.length, picks.length);
       expect({for (final p in picks) p.name}.length, picks.length);
     }
-    expect(effects.toSet(), CardDecor.values.toSet());
-    expect(effects.length, CardDecor.values.length);
+    expect(effects.toSet(), CardDecor.selectable.toSet());
+    expect(effects.length, CardDecor.selectable.length);
     // Every listed one is a real background or frame, and every one left out opens on a listed one.
     final colourIds = {for (final p in colours) p.id}, frameIds = {for (final p in frames) p.id};
     expect(colourIds.difference({for (final s in CardParts.backgrounds) s.id, CardParts.customColours}), isEmpty);

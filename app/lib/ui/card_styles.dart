@@ -6,11 +6,13 @@ import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
+import 'gpt1_ink.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
 part 'card_motifs.dart';
 part 'card_anime.dart';
+part 'card_upcoming_gpt1.dart';
 
 /// Stable names are also used in saved mixes.
 enum CardTint {
@@ -91,7 +93,65 @@ enum CardDecor {
   equalizer,
   planets,
   ripples,
-  pixels;
+  pixels,
+
+  // Excluded from both the picker and saved mixes, even for hand-written ids.
+  gpt1ThornOath.private('Thorn oath'),
+  gpt1RedRoost.private('Red roost'),
+  gpt1LastMass.private('Last mass'),
+  gpt1SoulTax.private('Soul tax'),
+  gpt1BlackGuard.private('Black guard'),
+  gpt1FlashBoil.private('Flash boil'),
+  gpt1HexTide.private('Hex tide'),
+  gpt1SplitSky.private('Split sky'),
+  gpt1DrawCut.private('Draw cut'),
+  gpt1LimitBreak.private('Limit break'),
+  gpt1PeachMail.private('Peach mail'),
+  gpt1LilacSpell.private('Lilac spell'),
+  gpt1PetalPark.private('Petal park'),
+  gpt1MilkBun.private('Milk bun'),
+  gpt1MoonRibbon.private('Moon ribbon'),
+  gpt1NightOps.private('Night ops'),
+  gpt1CoreLock.private('Core lock'),
+  gpt1GhostUnit.private('Ghost unit'),
+  gpt1DropPoint.private('Drop point'),
+  gpt1Overclock.private('Overclock'),
+  gpt1ColdBrass.private('Cold brass'),
+  gpt1LongSight.private('Long sight'),
+  gpt1RailShot.private('Rail shot'),
+  gpt1WildFinish.private('Wild finish'),
+  gpt1HotBore.private('Hot bore'),
+  gpt1VelvetPot.private('Velvet pot'),
+  gpt1AceHigh.private('Ace high'),
+  gpt1LuckyPair.private('Lucky pair'),
+  gpt1GoldRush.private('Gold rush'),
+  gpt1NightStrip.private('Night strip'),
+  gpt1InsertCoin.private('Insert coin'),
+  gpt1RedLine.private('Red line'),
+  gpt1DeepOrbit.private('Deep orbit'),
+  gpt1RainMarket.private('Rain market'),
+  gpt1FinalCup.private('Final cup'),
+  gpt1RuneFlask.private('Rune flask'),
+  gpt1Mimic.private('Mimic'),
+  gpt1DuskGate.private('Dusk gate'),
+  gpt1BlackSail.private('Black sail'),
+  gpt1AshBird.private('Ash bird'),
+  gpt1GraveShift.private('Grave shift'),
+  gpt1StormGod.private('Storm god'),
+  gpt1SerpentPeak.private('Serpent peak'),
+  gpt1NightMix.private('Night mix'),
+  gpt1OnAir.private('On air'),
+  gpt1PineRain.private('Pine rain'),
+  gpt1BlueHourBay.private('Blue hour bay'),
+  gpt1CafePaws.private('Cafe paws'),
+  gpt1StillPond.private('Still pond'),
+  gpt1FineTime.private('Fine time');
+
+  const CardDecor() : _privateLabel = null;
+  const CardDecor.private(this._privateLabel);
+  final String? _privateLabel;
+  bool get isPrivate => _privateLabel != null;
+  static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
   Duration? get opening => switch (this) {
@@ -103,7 +163,7 @@ enum CardDecor {
   };
 
   /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
-  bool get behind => const {
+  bool get behind => isPrivate || const {
     smoke, inksmoke, sadrain, fire, water, voidorb, blaze, dragon, glow, darkflame,
     aura, seal, wings, vortex, crescent, shards, fox, lotusbloom, eclipse, speedlines, feathers, wisps,
     koi, jellies, butterflies, leaves, lanterns, hearts, confetti, fireworks, skyline, equalizer, planets, ripples,
@@ -144,7 +204,7 @@ enum CardDecor {
   }
 
   static final _saved = {
-    for (final effect in values)
+    for (final effect in selectable)
       if (effect.defaultTint == null)
         effect.name: (effect, null)
       else
@@ -210,6 +270,7 @@ enum CardDecor {
     roulette => 'Roulette',
     bullets => 'Shootout',
     pixels => 'Pixels',
+    _ => _privateLabel!,
   };
 }
 
@@ -1555,6 +1616,8 @@ class _Frame extends CustomPainter {
         _nightlife(canvas, size);
       case CardDecor.none:
         break;
+      default:
+        _paintGpt1(canvas, size, decor, time);
     }
     canvas.restore();
     final colors = this.colors;
