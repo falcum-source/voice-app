@@ -1196,7 +1196,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
   // Once the shop is launched for everyone (see createShopLaunch in shop.mjs), the testers are the accounts from before
   // the launch (or before testersBefore, if that's earlier): they keep the styles they had.
-  const shopLaunch = createShopLaunch({ db, now: shopOptions.now ?? now, envEveryone: shopOptions.everyone === true });
+  const shopLaunch = createShopLaunch({ db, now: shopOptions.now ?? now,
+    envEveryone: shopOptions.everyone === true && shopOptions.enabled === true });
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
     testersBefore: () => Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
