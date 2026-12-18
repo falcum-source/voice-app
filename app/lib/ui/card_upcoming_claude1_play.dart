@@ -5,9 +5,9 @@ part of 'card_styles.dart';
 const _c1PlayStyles = <CardStyle>[
   CardStyle('claude1-high-roller', 'High roller', colors: [Color(0xFF0E4A30), Color(0xFF07291C), Color(0xFF020F0A)], decor: CardDecor.highroller),
   CardStyle('claude1-vegas-nights', 'Vegas nights', colors: [Color(0xFF2A0E3A), Color(0xFF160822), Color(0xFF07030D)], decor: CardDecor.vegas),
-  CardStyle('claude1-gold-rush', 'Gold rush', colors: [Color(0xFF3A2A0A), Color(0xFF1E1608), Color(0xFF0A0704)], decor: CardDecor.goldrush),
-  CardStyle('claude1-ace-high', 'Ace high', colors: [Color(0xFF1A1A20), Color(0xFF0F0F13), Color(0xFF060607)], frame: [Color(0xFFE8C06A), Color(0xFF6E5420), Color(0xFFFFF0C0), Color(0xFF6E5420)], turning: true, decor: CardDecor.acehigh),
-  CardStyle('claude1-arcade', 'Arcade', colors: [Color(0xFF1E1A4A), Color(0xFF100E2C), Color(0xFF050412)], frame: [Color(0xFF4A3AB8), Color(0xFF140C2A), Color(0xFFFFC83C)], edge: FrameKind.pixel, decor: CardDecor.arcade),
+  CardStyle('claude1-gold-vault', 'Gold vault', colors: [Color(0xFF3A2A0A), Color(0xFF1E1608), Color(0xFF0A0704)], decor: CardDecor.goldvault),
+  CardStyle('claude1-house-of-cards', 'House of cards', colors: [Color(0xFF1A1A20), Color(0xFF0F0F13), Color(0xFF060607)], frame: [Color(0xFFE8C06A), Color(0xFF6E5420), Color(0xFFFFF0C0), Color(0xFF6E5420)], turning: true, decor: CardDecor.houseofcards),
+  CardStyle('claude1-pixel-quest', 'Pixel quest', colors: [Color(0xFF1E1A4A), Color(0xFF100E2C), Color(0xFF050412)], frame: [Color(0xFF4A3AB8), Color(0xFF140C2A), Color(0xFFFFC83C)], edge: FrameKind.pixel, decor: CardDecor.pixelquest),
   CardStyle('claude1-turbo', 'Turbo', colors: [Color(0xFF2A1010), Color(0xFF160A0C), Color(0xFF070405)], decor: CardDecor.turbo),
   CardStyle('claude1-champion', 'Champion', colors: [Color(0xFF1C2448), Color(0xFF10142C), Color(0xFF050712)], decor: CardDecor.champion),
   CardStyle('claude1-drop-zone', 'Drop zone', colors: [Color(0xFF1E4A6A), Color(0xFF123050), Color(0xFF061426)], decor: CardDecor.dropzone),
@@ -18,9 +18,9 @@ const _c1PlayStyles = <CardStyle>[
 const _c1PlayEffects = <CardDecor, _C1Effect>{
   CardDecor.highroller: _C1Effect(_c1PlayHighroller, _c1PlayHighrollerFront),
   CardDecor.vegas: _C1Effect(_c1PlayVegas, _c1PlayVegasFront),
-  CardDecor.goldrush: _C1Effect(_c1PlayGoldrush, _c1PlayGoldrushFront),
-  CardDecor.acehigh: _C1Effect(_c1PlayAcehigh, _c1PlayAcehighFront),
-  CardDecor.arcade: _C1Effect(_c1PlayArcade, _c1PlayArcadeFront),
+  CardDecor.goldvault: _C1Effect(_c1PlayGoldvault, _c1PlayGoldvaultFront),
+  CardDecor.houseofcards: _C1Effect(_c1PlayHouseofcards, _c1PlayHouseofcardsFront),
+  CardDecor.pixelquest: _C1Effect(_c1PlayPixelquest, _c1PlayPixelquestFront),
   CardDecor.turbo: _C1Effect(_c1PlayTurbo, _c1PlayTurboFront),
   CardDecor.champion: _C1Effect(_c1PlayChampion, _c1PlayChampionFront),
   CardDecor.dropzone: _C1Effect(_c1PlayDropzone, _c1PlayDropzoneFront),
@@ -172,7 +172,7 @@ void _c1PlayHighroller(_C1 k) {
   const gold = Color(0xFFE8C06A);
   // The felt: lit by a lamp over the upper right, dark at the edges.
   _c1PlayWash(k, const Color(0xEB0F5536));
-  k.glow(Offset(72 * u, 16 * u), 74 * u, const Color(0x7030B878));
+  k.backdrop(() => k.glow(Offset(72 * u, 16 * u), 74 * u, const Color(0x7030B878)));
   // The table's lines: a double arc through the banner, a fainter one under the words with the fields between.
   final ctr = Offset(50 * u, -34 * u);
   Offset on(double rx, double ry, double a) => ctr + Offset(rx * u * cos(a), ry * u * sin(a));
@@ -192,9 +192,12 @@ void _c1PlayHighroller(_C1 k) {
     final g = on(79.2, 65.2, a + .06 * pi);
     gems.addPath(_C1.sparklePath(g, 2.1 * u, 0, .42), Offset.zero);
   }
-  k.stroke(far, gold.withValues(alpha: .13), .32 * u);
-  k.stroke(near, gold.withValues(alpha: .5), .34 * u);
-  k.fill(gems, gold.withValues(alpha: .75));
+  // (They are printed on the felt, and stay out of the person's banner with it.)
+  k.backdrop(() {
+    k.stroke(far, gold.withValues(alpha: .13), .32 * u);
+    k.stroke(near, gold.withValues(alpha: .5), .34 * u);
+    k.fill(gems, gold.withValues(alpha: .75));
+  });
   k.vignette(const Color(0xFF010A06), .7);
 
   // Chips flipped up the sides, far off.
@@ -209,11 +212,11 @@ void _c1PlayHighroller(_C1 k) {
 
   // The big chip, turning on its edge in the lamp's light.
   final hero = Offset(75 * u, 17.5 * u + .6 * u * k.wave(2)), r = 11.5 * u;
-  k.glow(hero, r * 2.7, const Color(0x66FFD27A));
+  k.glow(hero, r * 2.2, const Color(0x66FFD27A));
   k.glow(hero, r * 1.5, const Color(0x55FFF0C0));
   final spin = 2 * pi * k.loop(1);
   // Its shadow on the felt.
-  k.canvas.drawOval(Rect.fromCenter(center: Offset(hero.dx + 1.5 * u, 31 * u), width: r * (.5 + 1.5 * cos(spin).abs()), height: r * .24), k._fill..color = const Color(0x55010A06));
+  k.canvas.drawOval(Rect.fromCenter(center: Offset(hero.dx + 1.5 * u, 35.4 * u), width: r * (.5 + 1.5 * cos(spin).abs()), height: r * .24), k._fill..color = const Color(0x55010A06));
   _c1PlayDisc(k, hero, r, spin, .16, r * .26, _c1PlayChipRed[1], _c1PlayChipRed[2], (r, heads) {
     _c1PlayChipFace(k, r, heads ? _c1PlayChipRed : _c1PlayChipBlack, heads ? .2 : .5);
     k.canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: r * .9), pi * 1.08, pi * .42, false, k._pen..color = const Color(0x8CFFFFFF)..strokeWidth = r * .055);
@@ -351,24 +354,33 @@ void _c1PlayVegas(_C1 k) {
   for (var i = 0; i < 16; i++) {
     stars.addOval(Rect.fromCircle(center: Offset(k.w * sky.nextDouble(), 40 * u * sky.nextDouble()), radius: (.15 + .22 * sky.nextDouble()) * u));
   }
-  k.fill(stars, Color.fromRGBO(255, 230, 255, .35 + .2 * k.pulse(3)));
-  for (final (x, lean, phase) in const [(30.0, -.15, .0), (64.0, .2, .45)]) {
-    final a = -pi / 2 + lean + .32 * k.wave(1, phase);
-    final from = Offset(x * u, ground - 8 * u);
-    final beam = Path()
-      ..moveTo(from.dx, from.dy)
-      ..lineTo(from.dx + cos(a - .05) * k.h, from.dy + sin(a - .05) * k.h)
-      ..lineTo(from.dx + cos(a + .05) * k.h, from.dy + sin(a + .05) * k.h)
-      ..close();
-    k.fill(beam, const Color(0x12FFC8F0));
-  }
+  // (The sky and what is in it stay out of the person's banner.)
+  k.backdrop(() {
+    k.fill(stars, Color.fromRGBO(255, 230, 255, .35 + .2 * k.pulse(3)));
+    for (final (x, lean, phase) in const [(30.0, -.15, .0), (64.0, .2, .45)]) {
+      final a = -pi / 2 + lean + .32 * k.wave(1, phase);
+      final from = Offset(x * u, ground - 8 * u);
+      final beam = Path()
+        ..moveTo(from.dx, from.dy)
+        ..lineTo(from.dx + cos(a - .05) * k.h, from.dy + sin(a - .05) * k.h)
+        ..lineTo(from.dx + cos(a + .05) * k.h, from.dy + sin(a + .05) * k.h)
+        ..close();
+      k.fill(beam, const Color(0x12FFC8F0));
+    }
+  });
 
-  // The starburst in the upper left: the tube that flickers.
-  final burst = Offset(23 * u, 9.5 * u);
+  // The starburst in the upper left: the tube that flickers, on a round board of its own hung from the top (the
+  // board carries it over a light banner).
+  final burst = Offset(28 * u, 9.8 * u + .3 * u * k.wave(1, .4));
+  k.line(Offset(28 * u, 0), burst + Offset(0, -8.6 * u), const Color(0xFF7A5A46), .55 * u);
+  k.disc(burst + Offset(.7 * u, .9 * u), 8.8 * u, const Color(0x6605020A));
+  k.disc(burst, 8.6 * u, const Color(0xFF2E0A26));
+  k.ring(burst, 8.6 * u, const Color(0xFFE0A23C), .5 * u);
+  k.ring(burst, 7.6 * u, const Color(0x66E0A23C), .2 * u);
   final flicker = _c1PlayFlicker(k);
   final rays = Path();
   for (var i = 0; i < 8; i++) {
-    final a = i * pi / 4 + pi / 8, far = (i.isEven ? 7.2 : 4.4) * u;
+    final a = i * pi / 4 + pi / 8, far = (i.isEven ? 6.7 : 4.2) * u;
     final p = burst + Offset.fromDirection(a, 1.9 * u), q = burst + Offset.fromDirection(a, far);
     rays
       ..moveTo(p.dx, p.dy)
@@ -381,9 +393,9 @@ void _c1PlayVegas(_C1 k) {
   // The marquee arrow: a wine-red board hung from the top, bulbs chasing round its edge, a tube inside it.
   final c = k.canvas;
   final sign = Offset(72 * u, 16 * u + .35 * u * k.wave(1));
-  k.glow(sign, 34 * u, const Color(0x55FF6A3C));
-  k.line(Offset(62 * u, 0), sign + Offset(-9 * u, -5 * u), const Color(0xFF05020A), .7 * u);
-  k.line(Offset(86 * u, 0), sign + Offset(13 * u, -5 * u), const Color(0xFF05020A), .7 * u);
+  k.glow(sign, 27 * u, const Color(0x4DFF6A3C));
+  k.line(Offset(62 * u, 0), sign + Offset(-9 * u, -5 * u), const Color(0xFF7A5A46), .55 * u);
+  k.line(Offset(86 * u, 0), sign + Offset(13 * u, -5 * u), const Color(0xFF7A5A46), .55 * u);
   c.save();
   c.translate(sign.dx, sign.dy);
   c.rotate(-.2);
@@ -588,7 +600,7 @@ void _c1PlayVegasFront(_C1 k) {
   k.fill(lit, const Color(0xFFFFF3C8));
 }
 
-// ---- Gold rush ----
+// ---- Gold vault ----
 // A gold vault: in the upper right a round vault door stands swung open, a thick steel door with a spoked wheel
 // that keeps turning, and warm light pours out of the vault with slowly turning rays; gold bars are stacked inside,
 // and a low bed of coins and bars lies along the bottom of the card. In front: glints and gold dust.
@@ -622,7 +634,7 @@ void _c1PlayBar(_C1 k, Offset c, double length, double turn) {
   k.canvas.restore();
 }
 
-void _c1PlayGoldrush(_C1 k) {
+void _c1PlayGoldvault(_C1 k) {
   final u = k.u;
   final c = k.canvas;
   final ground = k.h;
@@ -630,8 +642,11 @@ void _c1PlayGoldrush(_C1 k) {
   // The light: it pours out of the open vault, two fans of rays turning against each other, and the gold along
   // the bottom glows in it.
   final vault = Offset(66 * u, 18.5 * u);
-  k.glow(Offset(50 * u, ground + 4 * u), 72 * u, const Color(0x66E08A10));
-  k.glow(vault, 84 * u, const Color(0x61E08A10));
+  // The long rays light the wall and stay out of the person's banner with it; round the vault itself they are
+  // drawn once more, short and fading out, as its own light.
+  final near = Paint()
+    ..shader = const RadialGradient(colors: [Color(0x4DFFD66E), Color(0x33FFD66E), Color(0x00FFD66E)], stops: [0, .5, 1]).createShader(Rect.fromCircle(center: vault, radius: 30 * u));
+  final fans = <(Path, double)>[];
   for (final (count, way, alpha, wide) in const [(14, 1, .08, .1), (9, -1, .055, .16)]) {
     final rays = Path();
     final turn = way * 2 * pi * k.loop(1) / count;
@@ -643,9 +658,20 @@ void _c1PlayGoldrush(_C1 k) {
         ..lineTo(vault.dx + cos(a + wide) * k.h * 1.3, vault.dy + sin(a + wide) * k.h * 1.3)
         ..close();
     }
-    k.fill(rays, Color.fromRGBO(255, 214, 110, alpha));
+    fans.add((rays, alpha));
   }
-  k.glow(vault, 34 * u, const Color(0x8CFFC040));
+  k.backdrop(() {
+    k.glow(Offset(50 * u, ground + 4 * u), 72 * u, const Color(0x66E08A10));
+    k.glow(vault, 84 * u, const Color(0x61E08A10));
+    for (final (rays, alpha) in fans) {
+      k.fill(rays, Color.fromRGBO(255, 214, 110, alpha));
+    }
+  });
+  k.glow(vault, 27 * u, const Color(0x80FFC040));
+  c.save();
+  c.clipRect(Rect.fromCircle(center: vault, radius: 30 * u));
+  c.drawPath(fans[0].$1, near);
+  c.restore();
   k.vignette(const Color(0xFF080502), .62);
 
   // The vault's mouth: a round steel frame in the wall, and inside, in the light, gold bars stacked in a pyramid.
@@ -661,7 +687,12 @@ void _c1PlayGoldrush(_C1 k) {
   k.fill(studs, steelDark);
   c.save();
   c.clipPath(Path()..addOval(Rect.fromCircle(center: vault, radius: hole)));
-  k.radial(vault + Offset(0, 2 * u), 14 * u, const [Color(0xFFFFF6CC), Color(0xFFFFC23C), Color(0xFF8A5208)], const [0, .5, 1]);
+  c.drawCircle(
+    vault,
+    hole + u,
+    Paint()
+      ..shader = const RadialGradient(colors: [Color(0xFFFFF6CC), Color(0xFFFFC23C), Color(0xFF8A5208)], stops: [0, .5, 1]).createShader(Rect.fromCircle(center: vault + Offset(0, 2 * u), radius: 14 * u)),
+  );
   // Light standing in the vault's air.
   final shafts = Path();
   for (var i = 0; i < 7; i++) {
@@ -792,7 +823,7 @@ void _c1PlayGoldrush(_C1 k) {
   });
 }
 
-void _c1PlayGoldrushFront(_C1 k) {
+void _c1PlayGoldvaultFront(_C1 k) {
   final u = k.u;
   // Glitter coming down.
   k.each(14, 52, (i, dice, life) {
@@ -810,7 +841,7 @@ void _c1PlayGoldrushFront(_C1 k) {
   });
 }
 
-// ---- Ace high ----
+// ---- House of cards ----
 // Black and gold art deco: a gold sunburst and fine line work, the four suits drifting by embossed in the dark, and
 // in the upper right a house of cards, three tiers high, that is built card by card once a loop, stands, and is
 // carried off again; loose cards lie in the bottom corners. In front: one card drifting down past the edge and gold
@@ -890,6 +921,8 @@ void _c1PlayCard(_C1 k, double wide, double tall, int suit, [double alpha = 1]) 
   final c = k.canvas;
   const gold = Color(0xFFE8C06A);
   final shape = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: wide, height: tall), Radius.circular(wide * .1));
+  // A dark rim outside the gold edge: the card reads on a light banner too.
+  c.drawRRect(shape.inflate(wide * .055), k._fill..color = const Color(0xFF2A1E0C).withValues(alpha: .8 * alpha));
   if (suit < 0) {
     c.drawRRect(shape, k._fill..color = const Color(0xFF7A1128).withValues(alpha: alpha));
     c.drawRRect(shape.deflate(wide * .15), k._pen..color = gold.withValues(alpha: .75 * alpha)..strokeWidth = wide * .04);
@@ -912,15 +945,16 @@ void _c1PlayStoodCard(_C1 k, Offset foot, Offset tip, Offset depth, int suit, do
   k.canvas.restore();
 }
 
-void _c1PlayAcehigh(_C1 k) {
+void _c1PlayHouseofcards(_C1 k) {
   final u = k.u;
   const gold = Color(0xFFE8C06A), pale = Color(0xFFFFF0C0);
   final c = k.canvas;
   _c1PlayWash(k, const Color(0xF5121217));
   final pivot = Offset(73 * u, 38 * u);
 
-  // The four suits, embossed in the dark and drifting up: a shadow below, a lit edge above.
-  k.each(5, 15, (i, dice, life) {
+  // The four suits, embossed in the dark and drifting up: a shadow below, a lit edge above. (Backdrop: they stay
+  // out of the person's banner.)
+  k.backdrop(() => k.each(5, 15, (i, dice, life) {
     final s = (24 + 14 * dice.nextDouble()) * u;
     final at = Offset(k.w * (.1 + .8 * ((i * .23 + dice.nextDouble() * .1) % 1)) + 4 * u * sin(2 * pi * life), k.h + s - (k.h + 2 * s) * life);
     c.save();
@@ -934,27 +968,55 @@ void _c1PlayAcehigh(_C1 k) {
     c.translate(.5 * u, .6 * u);
     k.fill(shape, const Color(0xFF16161B));
     c.restore();
-  });
+  }));
 
   // The sunburst behind the house of cards: gold rays stepping out from under it, a shimmer running across them.
-  k.glow(pivot + Offset(0, -14 * u), 46 * u, const Color(0x40E8C06A));
-  for (var band = 0; band < 3; band++) {
-    final rays = Path();
-    for (var i = band; i < 21; i += 3) {
-      final a = -pi + (i + .5) * pi / 21, reach = (i.isEven ? 62 : 50) * u;
-      rays
-        ..moveTo(pivot.dx + cos(a) * 9 * u, pivot.dy + sin(a) * 9 * u)
-        ..lineTo(pivot.dx + cos(a - .045) * reach, pivot.dy + sin(a - .045) * reach)
-        ..lineTo(pivot.dx + cos(a + .045) * reach, pivot.dy + sin(a + .045) * reach)
-        ..close();
+  // The wide one is backdrop and stays out of the person's banner; the house of cards stands in a pointed arch of
+  // its own, dark with a gold rim, which carries the rays over any banner, light or dark.
+  final bands = [
+    for (var band = 0; band < 3; band++)
+      () {
+        final rays = Path();
+        for (var i = band; i < 21; i += 3) {
+          final a = -pi + (i + .5) * pi / 21, reach = (i.isEven ? 62 : 50) * u;
+          rays
+            ..moveTo(pivot.dx + cos(a) * 9 * u, pivot.dy + sin(a) * 9 * u)
+            ..lineTo(pivot.dx + cos(a - .045) * reach, pivot.dy + sin(a - .045) * reach)
+            ..lineTo(pivot.dx + cos(a + .045) * reach, pivot.dy + sin(a + .045) * reach)
+            ..close();
+        }
+        return rays;
+      }(),
+  ];
+  k.backdrop(() {
+    k.glow(pivot + Offset(0, -14 * u), 46 * u, const Color(0x40E8C06A));
+    for (var band = 0; band < 3; band++) {
+      k.fill(bands[band], gold.withValues(alpha: .1 + .1 * k.pulse(1, band / 3)));
     }
-    k.fill(rays, gold.withValues(alpha: .1 + .1 * k.pulse(1, band / 3)));
+    k.stroke(Path()..addArc(Rect.fromCircle(center: pivot, radius: 46 * u), pi, pi), gold.withValues(alpha: .34), .3 * u);
+  });
+  final spring = Offset(73.8 * u, 31.8 * u);
+  Path pointed(double half, double high) {
+    final r = (half * half + high * high) / (2 * half);
+    return Path()
+      ..moveTo(spring.dx - half, spring.dy)
+      ..arcToPoint(spring + Offset(0, -high), radius: Radius.circular(r))
+      ..arcToPoint(spring + Offset(half, 0), radius: Radius.circular(r))
+      ..close();
   }
-  final arcs = Path();
-  for (final r in const [33.0, 34.4, 46.0]) {
-    arcs.addArc(Rect.fromCircle(center: pivot, radius: r * u), pi, pi);
+
+  final arch = pointed(20.5 * u, 31.2 * u);
+  k.fill(arch, const Color(0xF2121217));
+  c.save();
+  c.clipPath(arch);
+  k.glow(spring + Offset(0, -6 * u), 30 * u, const Color(0x38E8C06A));
+  for (var band = 0; band < 3; band++) {
+    k.fill(bands[band], gold.withValues(alpha: .16 + .16 * k.pulse(1, band / 3)));
   }
-  k.stroke(arcs, gold.withValues(alpha: .34), .3 * u);
+  c.restore();
+  k.stroke(pointed(18.2 * u, 28.4 * u), gold.withValues(alpha: .4), .25 * u);
+  k.stroke(arch, const Color(0xFF7A5A1E), .9 * u);
+  k.stroke(arch, gold, .45 * u);
 
   // Line work: fans of arcs along the bottom, stepped corners.
   final ground = k.h;
@@ -1001,7 +1063,7 @@ void _c1PlayAcehigh(_C1 k) {
   // The house of cards on its table: three tiers of cards leaning in pairs, flat cards between the tiers. It is
   // built card by card (each slides in and tips up into place), stands most of the loop, the top pair never quite
   // still, and is carried off again from the top down.
-  final base = 33.2 * u, cx = 72 * u, t = k.t;
+  final base = 33.2 * u, cx = 72 * u, t = k.loop(1, .45);
   const lean = 1.12;
   final long = 10.2 * u, half = long * cos(lean), rise = long * sin(lean) + .3 * u;
   final depth = Offset(3.6 * u, -1.9 * u);
@@ -1062,7 +1124,7 @@ void _c1PlayAcehigh(_C1 k) {
   k.sparkle(Offset(cx + 2.4 * half + depth.dx, base - 1.4 * rise), 1.8 * u * stands * k.pulse(3, .7), pale, halo: gold);
 }
 
-void _c1PlayAcehighFront(_C1 k) {
+void _c1PlayHouseofcardsFront(_C1 k) {
   final u = k.u;
   const gold = Color(0xFFE8C06A);
   final c = k.canvas;
@@ -1109,7 +1171,7 @@ void _c1PlayAcehighFront(_C1 k) {
   }, speed: 2);
 }
 
-// ---- Arcade ----
+// ---- Pixel quest ----
 // A living 8-bit world, everything on a grid of pixels: a banded night sky with twinkling stars and a moon, clouds
 // and two rows of hills scrolling by at their own speeds, two floating islands over the banner with gems turning
 // on one and a heart on the other, a strip of hearts and gem blocks in the top left corner, and along the bottom a
@@ -1136,6 +1198,28 @@ void _c1PlayPxSprite(Map<Color, Path> ink, double px, int x, int y, List<String>
       c = end;
     }
   }
+}
+
+/// Adds a sprite as [_c1PlayPxSprite] does, with a dark pixel round it, so that it reads on a light banner as well
+/// as on a dark one. [ink] must be empty of the outline's colour or have it first: the outline goes underneath.
+void _c1PlayPxOutlined(Map<Color, Path> ink, double px, int x, int y, List<String> rows, Map<String, Color> palette) {
+  final dark = _c1PlayPxInk['K']!;
+  for (var r = 0; r < rows.length; r++) {
+    final row = rows[r];
+    var c = 0;
+    while (c < row.length) {
+      var end = c + 1;
+      while (end < row.length && palette.containsKey(row[end]) == palette.containsKey(row[c])) {
+        end++;
+      }
+      if (palette.containsKey(row[c])) {
+        _c1PlayPx(ink, px, dark, x + c - 1, y + r, end - c + 2);
+        _c1PlayPx(ink, px, dark, x + c, y + r - 1, end - c, 3);
+      }
+      c = end;
+    }
+  }
+  _c1PlayPxSprite(ink, px, x, y, rows, palette);
 }
 
 /// Draws what has been gathered in [ink], hard-edged, and empties it.
@@ -1240,100 +1324,125 @@ void _c1PlayPxIsland(Map<Color, Path> ink, double px, int x, int y, int wide) {
   }
 }
 
-void _c1PlayArcade(_C1 k) {
+void _c1PlayPixelquest(_C1 k) {
   final (px, rows, lift) = _c1PlayPxGrid(k);
   final ink = <Color, Path>{};
   final paint = Paint()..isAntiAlias = false;
   final c = k.canvas;
-  c.save();
-  c.translate(0, lift);
   void flush() => _c1PlayPxFlush(k, ink, paint);
-
-  // The sky: flat bands, lighter towards the hills, a row of checks where two meet.
-  const bands = [Color(0xFF0C0A2A), Color(0xFF120E3A), Color(0xFF19124C), Color(0xFF21175E), Color(0xFF2E1E74), Color(0xFF4A2A8E), Color(0xFF7A3A9E), Color(0xFFB8508E)];
   final ground = rows - 6;
-  final edges = [0, 12, 28, (rows * .42).round(), (rows * .6).round(), ground - 30, ground - 20, ground - 12, rows];
-  for (var i = 0; i < bands.length; i++) {
-    _c1PlayPx(ink, px, bands[i], 0, edges[i] - (i == 0 ? 1 : 0), 80, edges[i + 1] - edges[i] + (i == 0 ? 1 : 0));
-  }
-  flush();
-  for (var i = 1; i < bands.length; i++) {
-    for (var x = 0; x < 80; x += 2) {
-      _c1PlayPx(ink, px, bands[i], x, edges[i] - 1);
-      _c1PlayPx(ink, px, bands[i - 1], x + 1, edges[i]);
+
+  // What is in the sky: the moon and the clouds. Drawn with the backdrop, and once more over the person's banner,
+  // where the sky itself is left out.
+  void aloft() {
+    // The moon: a round of pixels with a shaded side and craters.
+    const mx = 68, my = 10, mr = 6;
+    for (var dy = -mr - 2; dy <= mr + 2; dy++) {
+      final glow = sqrt(max(0, (mr + 2.4) * (mr + 2.4) - dy * dy)).round();
+      if (glow > 0) _c1PlayPx(ink, px, const Color(0x1FFFF4B0), mx - glow, my + dy, glow * 2 + 1);
     }
-  }
-  flush();
-
-  // Stars: dots and little crosses, each blinking in steps.
-  final sky = Random(5);
-  for (var i = 0; i < 30; i++) {
-    final x = sky.nextInt(80), y = sky.nextInt(max(ground - 30, 10));
-    final beat = ((k.t * 12 + sky.nextDouble() * 12).floor() + i) % 6;
-    final color = const [Color(0xFFFFFFFF), Color(0xFFFFF0A8), Color(0xFF9CE8FF)][i % 3];
-    if (beat == 0) continue;
-    _c1PlayPx(ink, px, color.withValues(alpha: beat == 1 ? .45 : .9), x, y);
-    if (i % 5 == 0 && beat > 2) {
-      _c1PlayPx(ink, px, color.withValues(alpha: .55), x - 1, y, 3);
-      _c1PlayPx(ink, px, color.withValues(alpha: .55), x, y - 1, 1, 3);
+    for (var dy = -mr - 1; dy <= mr + 1; dy++) {
+      final rim = sqrt((mr + 1.5) * (mr + 1.5) - dy * dy).floor();
+      _c1PlayPx(ink, px, _c1PlayPxInk['K']!, mx - rim, my + dy, rim * 2 + 1);
     }
-  }
-  // The moon: a round of pixels with a shaded side and craters.
-  const mx = 68, my = 10, mr = 6;
-  for (var dy = -mr - 2; dy <= mr + 2; dy++) {
-    final glow = sqrt(max(0, (mr + 2.4) * (mr + 2.4) - dy * dy)).round();
-    if (glow > 0) _c1PlayPx(ink, px, const Color(0x1FFFF4B0), mx - glow, my + dy, glow * 2 + 1);
-  }
-  for (var dy = -mr; dy <= mr; dy++) {
-    final half = sqrt((mr + .4) * (mr + .4) - dy * dy).floor();
-    _c1PlayPx(ink, px, const Color(0xFFFFF2B8), mx - half, my + dy, half * 2 + 1);
-    // Its shaded side, lower right.
-    final shade = sqrt(max(0, (mr + .4) * (mr + .4) - (dy - 3) * (dy - 3))).floor();
-    final from = mx - shade + 5;
-    if (from <= mx + half && dy > -3) _c1PlayPx(ink, px, const Color(0xFFD9C27A), max(from, mx - half), my + dy, mx + half - max(from, mx - half) + 1);
-  }
-  flush();
-  _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 3, my - 3, 2, 2);
-  _c1PlayPx(ink, px, const Color(0xFFC4A860), mx + 1, my + 1, 2);
-  _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 2, my + 3);
-  _c1PlayPx(ink, px, const Color(0xFFFFFFFF), mx - 2, my - 5, 2);
-  flush();
+    flush();
+    for (var dy = -mr; dy <= mr; dy++) {
+      final half = sqrt((mr + .4) * (mr + .4) - dy * dy).floor();
+      _c1PlayPx(ink, px, const Color(0xFFFFF2B8), mx - half, my + dy, half * 2 + 1);
+      // Its shaded side, lower right.
+      final shade = sqrt(max(0, (mr + .4) * (mr + .4) - (dy - 3) * (dy - 3))).floor();
+      final from = mx - shade + 5;
+      if (from <= mx + half && dy > -3) _c1PlayPx(ink, px, const Color(0xFFD9C27A), max(from, mx - half), my + dy, mx + half - max(from, mx - half) + 1);
+    }
+    flush();
+    _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 3, my - 3, 2, 2);
+    _c1PlayPx(ink, px, const Color(0xFFC4A860), mx + 1, my + 1, 2);
+    _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 2, my + 3);
+    _c1PlayPx(ink, px, const Color(0xFFFFFFFF), mx - 2, my - 5, 2);
+    flush();
 
-  // Clouds going by, the far ones slower.
-  for (final (y, speed, phase) in const [(5, 1, .1), (22, 1, .62), (15, 2, .4)]) {
-    final x = (96 * (1 - k.loop(speed, phase))).floor() - 15;
-    _c1PlayPxSprite(ink, px, x, y + (speed == 2 ? (rows * .3).round() : 0), _c1PlayPxCloud, _c1PlayPxInk);
-  }
-  flush();
-
-  // Two rows of hills: the far ones pass once a loop, the near ones twice.
-  for (final (base, amp, speed, body, rim, seed) in const [
-    (15, 6.0, 1, Color(0xFF3A2484), Color(0xFF5A3AA8), 1.0),
-    (8, 5.0, 2, Color(0xFF1E1458), Color(0xFF34207C), 3.4),
-  ]) {
-    final scroll = (80 * k.loop(speed)).floor();
-    for (var x = 0; x < 80; x++) {
-      final wx = (x + scroll) % 80;
-      final tall = (base + amp * sin(2 * pi * wx / 80 + seed) + amp * .5 * sin(2 * pi * wx / 40 + seed * 2.1)).round();
-      _c1PlayPx(ink, px, body, x, ground - tall, 1, tall);
-      _c1PlayPx(ink, px, rim, x, ground - tall);
-      if (speed == 2 && wx % 16 == 5) _c1PlayPxSprite(ink, px, x - 2, ground - tall - 6, _c1PlayPxTree, _c1PlayPxInk);
+    // Clouds going by, the far ones slower.
+    for (final (y, speed, phase) in const [(5, 1, .1), (22, 1, .62), (15, 2, .4)]) {
+      final x = (96 * (1 - k.loop(speed, phase))).floor() - 15;
+      _c1PlayPxSprite(ink, px, x, y + (speed == 2 ? (rows * .3).round() : 0), _c1PlayPxCloud, _c1PlayPxInk);
     }
     flush();
   }
 
-  // The ground: grass on earth, sliding under the hero's feet.
-  final slide = (320 * k.t).floor();
-  _c1PlayPx(ink, px, const Color(0xFF2E9A5A), 0, ground, 80, 2);
-  _c1PlayPx(ink, px, const Color(0xFF5A3424), 0, ground + 2, 80, 5);
-  for (var x = 0; x < 80; x++) {
-    final wx = (x + slide) % 8;
-    if (wx == 0 || wx == 3) _c1PlayPx(ink, px, const Color(0xFF5AE08A), x, ground);
-    if (wx == 5) _c1PlayPx(ink, px, const Color(0xFF1E6A3E), x, ground + 1, 2);
-    if (wx == 1) _c1PlayPx(ink, px, const Color(0xFF7A4A30), x, ground + 3, 2);
-    if (wx == 6) _c1PlayPx(ink, px, const Color(0xFF3E2216), x, ground + 4, 2);
+  // The backdrop (the sky and its stars, the hills, the ground) stays out of the person's banner.
+  k.backdrop(() {
+    c.save();
+    c.translate(0, lift);
+    // The sky: flat bands, lighter towards the hills, a row of checks where two meet.
+    const bands = [Color(0xFF0C0A2A), Color(0xFF120E3A), Color(0xFF19124C), Color(0xFF21175E), Color(0xFF2E1E74), Color(0xFF4A2A8E), Color(0xFF7A3A9E), Color(0xFFB8508E)];
+    final edges = [0, 12, 28, (rows * .42).round(), (rows * .6).round(), ground - 30, ground - 20, ground - 12, rows];
+    for (var i = 0; i < bands.length; i++) {
+      _c1PlayPx(ink, px, bands[i], 0, edges[i] - (i == 0 ? 1 : 0), 80, edges[i + 1] - edges[i] + (i == 0 ? 1 : 0));
+    }
+    flush();
+    for (var i = 1; i < bands.length; i++) {
+      for (var x = 0; x < 80; x += 2) {
+        _c1PlayPx(ink, px, bands[i], x, edges[i] - 1);
+        _c1PlayPx(ink, px, bands[i - 1], x + 1, edges[i]);
+      }
+    }
+    flush();
+
+    // Stars: dots and little crosses, each blinking in steps.
+    final sky = Random(5);
+    for (var i = 0; i < 30; i++) {
+      final x = sky.nextInt(80), y = sky.nextInt(max(ground - 30, 10));
+      final beat = ((k.t * 12 + sky.nextDouble() * 12).floor() + i) % 6;
+      final color = const [Color(0xFFFFFFFF), Color(0xFFFFF0A8), Color(0xFF9CE8FF)][i % 3];
+      if (beat == 0) continue;
+      _c1PlayPx(ink, px, color.withValues(alpha: beat == 1 ? .45 : .9), x, y);
+      if (i % 5 == 0 && beat > 2) {
+        _c1PlayPx(ink, px, color.withValues(alpha: .55), x - 1, y, 3);
+        _c1PlayPx(ink, px, color.withValues(alpha: .55), x, y - 1, 1, 3);
+      }
+    }
+    flush();
+    aloft();
+    // Two rows of hills: the far ones pass once a loop, the near ones twice.
+    for (final (base, amp, speed, body, rim, seed) in const [
+      (15, 6.0, 1, Color(0xFF3A2484), Color(0xFF5A3AA8), 1.0),
+      (8, 5.0, 2, Color(0xFF1E1458), Color(0xFF34207C), 3.4),
+    ]) {
+      final scroll = (80 * k.loop(speed)).floor();
+      for (var x = 0; x < 80; x++) {
+        final wx = (x + scroll) % 80;
+        final tall = (base + amp * sin(2 * pi * wx / 80 + seed) + amp * .5 * sin(2 * pi * wx / 40 + seed * 2.1)).round();
+        _c1PlayPx(ink, px, body, x, ground - tall, 1, tall);
+        _c1PlayPx(ink, px, rim, x, ground - tall);
+        if (speed == 2 && wx % 16 == 5) _c1PlayPxSprite(ink, px, x - 2, ground - tall - 6, _c1PlayPxTree, _c1PlayPxInk);
+      }
+      flush();
+    }
+
+    // The ground: grass on earth, sliding under the hero's feet.
+    final slide = (320 * k.t).floor();
+    _c1PlayPx(ink, px, const Color(0xFF2E9A5A), 0, ground, 80, 2);
+    _c1PlayPx(ink, px, const Color(0xFF5A3424), 0, ground + 2, 80, 5);
+    for (var x = 0; x < 80; x++) {
+      final wx = (x + slide) % 8;
+      if (wx == 0 || wx == 3) _c1PlayPx(ink, px, const Color(0xFF5AE08A), x, ground);
+      if (wx == 5) _c1PlayPx(ink, px, const Color(0xFF1E6A3E), x, ground + 1, 2);
+      if (wx == 1) _c1PlayPx(ink, px, const Color(0xFF7A4A30), x, ground + 3, 2);
+      if (wx == 6) _c1PlayPx(ink, px, const Color(0xFF3E2216), x, ground + 4, 2);
+    }
+    flush();
+    c.restore();
+  });
+  final banner = k.banner;
+  if (banner != null) {
+    c.save();
+    c.clipRect(banner, doAntiAlias: false);
+    c.translate(0, lift);
+    aloft();
+    c.restore();
   }
-  flush();
+  c.save();
+  c.translate(0, lift);
 
   // Two islands floating over the banner, each rising and sinking a pixel: gems turning on the lower one, a
   // heart beating on the higher one.
@@ -1342,13 +1451,15 @@ void _c1PlayArcade(_C1 k) {
   _c1PlayPxIsland(ink, px, 29, low, 21);
   _c1PlayPxIsland(ink, px, 49, high, 11);
   flush();
-  _c1PlayPxSprite(ink, px, 33, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][frame % 4]], _c1PlayPxGemInk[0]);
-  _c1PlayPxSprite(ink, px, 41, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][(frame + 2) % 4]], _c1PlayPxGemInk[1]);
-  _c1PlayPxSprite(ink, px, 51, high - 7 - (frame % 12 < 2 ? 1 : 0), _c1PlayPxHeart, _c1PlayPxInk);
+  _c1PlayPxOutlined(ink, px, 33, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][frame % 4]], _c1PlayPxGemInk[0]);
+  _c1PlayPxOutlined(ink, px, 41, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][(frame + 2) % 4]], _c1PlayPxGemInk[1]);
+  _c1PlayPxOutlined(ink, px, 51, high - 7 - (frame % 12 < 2 ? 1 : 0), _c1PlayPxHeart, _c1PlayPxInk);
   flush();
 
   // The strip in the top left corner: three hearts, and a block for each gem taken so far this loop.
-  _c1PlayPx(ink, px, const Color(0x990C0A2A), 2, 2, 41, 9);
+  _c1PlayPx(ink, px, const Color(0xFF4A3AB8), 2, 2, 41, 9);
+  _c1PlayPx(ink, px, const Color(0xFF7A6AE0), 2, 2, 41, 1);
+  _c1PlayPx(ink, px, const Color(0xF2140C2A), 3, 3, 39, 7);
   flush();
   for (var i = 0; i < 3; i++) {
     _c1PlayPxSprite(ink, px, 4 + 6 * i, 4, _c1PlayPxHeartSmall, _c1PlayPxInk);
@@ -1391,16 +1502,24 @@ void _c1PlayArcade(_C1 k) {
   for (var y = 0; y < rows; y += 2) {
     lines.addRect(Rect.fromLTWH(0, (y + .6) * px, k.w, px * .4));
   }
-  c.drawPath(lines, paint..color = const Color(0x14000000));
   c.restore();
-  for (var i = 0; i < 2; i++) {
-    final bar = k.h * (((k.loop(1) + i * .5) % 1) * 1.2 - .1);
-    k.shade(const [Color(0x00FFFFFF), Color(0x17C8D8FF), Color(0x00FFFFFF)], area: Rect.fromLTRB(0, bar - 9 * k.u, k.w, bar + 9 * k.u));
-    k.line(Offset(0, bar), Offset(k.w, bar), const Color(0x1FE0E8FF), .35 * k.u);
-  }
+  // Both belong to the screen, not to the person's banner.
+  k.backdrop(() {
+    c.drawPath(lines.shift(Offset(0, lift)), paint..color = const Color(0x14000000));
+    for (var i = 0; i < 2; i++) {
+      final bar = k.h * (((k.loop(1) + i * .5) % 1) * 1.2 - .1);
+      c.drawRect(
+        Rect.fromLTRB(0, bar - 9 * k.u, k.w, bar + 9 * k.u),
+        Paint()
+          ..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00FFFFFF), Color(0x17C8D8FF), Color(0x00FFFFFF)])
+              .createShader(Rect.fromLTRB(0, bar - 9 * k.u, k.w, bar + 9 * k.u)),
+      );
+      k.line(Offset(0, bar), Offset(k.w, bar), const Color(0x1FE0E8FF), .35 * k.u);
+    }
+  });
 }
 
-void _c1PlayArcadeFront(_C1 k) {
+void _c1PlayPixelquestFront(_C1 k) {
   final (px, rows, lift) = _c1PlayPxGrid(k);
   final ink = <Color, Path>{};
   final paint = Paint()..isAntiAlias = false;
@@ -1482,11 +1601,14 @@ void _c1PlayTurbo(_C1 k) {
   final surge = _c1PlaySmooth((t - go) / .04) * (1 - _c1PlaySmooth((t - go - .04) / .34));
   k.shade(const [Color(0x00E5202E), Color(0x47C81A2A), Color(0xB8FF5A3C)], area: Rect.fromLTRB(0, horizon - 30 * u, k.w, horizon), stops: const [0, .65, 1]);
   k.glow(far, 26 * u, const Color(0x99FFB48A));
-  k.speedLines(far, 36 * u, k.h, 22, 4, const Color(0x0BFFFFFF), spin: (k.t * 24).floor() * .7);
-  // Tyre smoke drifting up off the road into the dusk, and the heat standing over it: both faint.
-  k.each(6, 31, (i, dice, life) {
-    final x = (16 + 68 * dice.nextDouble() + 12 * (dice.nextDouble() - .5) * life) * u + 3 * u * sin(2 * pi * (life + dice.nextDouble()));
-    k.glow(Offset(x, horizon - 2 * u - 40 * u * life), (7 + 13 * life) * u, Color.fromRGBO(226, 204, 208, .1 * sin(pi * life)));
+  // (The dusk's own lines and smoke: they stay out of the person's banner.)
+  k.backdrop(() {
+    k.speedLines(far, 36 * u, k.h, 22, 4, const Color(0x0BFFFFFF), spin: (k.t * 24).floor() * .7);
+    // Tyre smoke drifting up off the road into the dusk, and the heat standing over it: both faint.
+    k.each(6, 31, (i, dice, life) {
+      final x = (16 + 68 * dice.nextDouble() + 12 * (dice.nextDouble() - .5) * life) * u + 3 * u * sin(2 * pi * (life + dice.nextDouble()));
+      k.glow(Offset(x, horizon - 2 * u - 40 * u * life), (7 + 13 * life) * u, Color.fromRGBO(226, 204, 208, .1 * sin(pi * life)));
+    });
   });
   final shimmer = Path();
   for (var j = 0; j < 5; j++) {
@@ -1583,8 +1705,9 @@ void _c1PlayTurbo(_C1 k) {
   k.glow(bar.center, 34 * u, Color.fromRGBO(255, 40, 40, .07 * lit));
   if (green > 0) k.glow(bar.center, 40 * u, Color.fromRGBO(60, 232, 106, .42 * green));
   for (final x in const [63.5, 87.5]) {
-    k.line(Offset(x * u, 0), Offset(x * u, 13 * u), const Color(0xFF1C1D22), 1.8 * u);
-    k.line(Offset((x - .5) * u, 0), Offset((x - .5) * u, 13 * u), const Color(0xFF4A4D57), .3 * u);
+    k.line(Offset(x * u, 0), Offset(x * u, 13 * u), const Color(0xFF4A4D57), 2.3 * u);
+    k.line(Offset(x * u, 0), Offset(x * u, 13 * u), const Color(0xFF1C1D22), 1.7 * u);
+    k.line(Offset((x - .45) * u, 0), Offset((x - .45) * u, 13 * u), const Color(0xFF5A5E68), .3 * u);
   }
   final shape = RRect.fromRectAndRadius(bar, Radius.circular(2.6 * u));
   c.drawRRect(shape.shift(Offset(.6 * u, 1 * u)), k._fill..color = const Color(0xA6000000));
@@ -1656,18 +1779,21 @@ void _c1PlayChampion(_C1 k) {
   final medal = hang + Offset(-sin(swing), cos(swing)) * (25.8 * u);
 
   // The spotlights: each a wide soft beam with a brighter one inside it.
-  for (final (x, lean, phase, tint) in const [(4.0, .42, .0, Color(0xFFBFD4FF)), (96.0, -.42, .5, Color(0xFFFFE2A0))]) {
-    final a = -pi / 2 + lean + .22 * k.wave(1, phase);
-    final from = Offset(x * u, ground + 6 * u);
-    for (final (wide, alpha) in const [(.16, .055), (.07, .07)]) {
-      k.fill(
-        Path()..addPolygon([from, from + Offset.fromDirection(a - wide, k.h * 1.4), from + Offset.fromDirection(a + wide, k.h * 1.4)], true),
-        tint.withValues(alpha: alpha),
-      );
+  // (They light the hall, and stay out of the person's banner with it.)
+  k.backdrop(() {
+    for (final (x, lean, phase, tint) in const [(4.0, .42, .0, Color(0xFFBFD4FF)), (96.0, -.42, .5, Color(0xFFFFE2A0))]) {
+      final a = -pi / 2 + lean + .22 * k.wave(1, phase);
+      final from = Offset(x * u, ground + 6 * u);
+      for (final (wide, alpha) in const [(.16, .055), (.07, .07)]) {
+        k.fill(
+          Path()..addPolygon([from, from + Offset.fromDirection(a - wide, k.h * 1.4), from + Offset.fromDirection(a + wide, k.h * 1.4)], true),
+          tint.withValues(alpha: alpha),
+        );
+      }
     }
-  }
+  });
   // The light on the medal, and small rays turning behind it.
-  k.glow(medal, 36 * u, const Color(0x5CFFC040));
+  k.glow(medal, 29 * u, const Color(0x5CFFC040));
   k.speedLines(medal, 13.5 * u, 26 * u, 20, 8, const Color(0x24FFD060), spin: 2 * pi * k.loop(1), thick: 3);
 
   c.save();
@@ -1868,11 +1994,13 @@ void _c1PlayDropzone(_C1 k) {
   // The sea, far below.
   _c1PlayWash(k, const Color(0xF50F3E60), to: 70);
   // The island: shallows, a beach, grass, woods, a lake, a hill, roads between its few buildings.
-  final isle = Offset(56 * u, 29 * u);
+  // It lies low on the right, so that most of the person's banner stays free.
+  final isle = Offset(63 * u, 36 * u);
+  final turn = -.12 + .025 * k.wave(1), grow = .72 * (1 + .015 * k.wave(1, .25));
   c.save();
   c.translate(isle.dx, isle.dy);
-  c.rotate(-.12 + .025 * k.wave(1));
-  c.scale(1 + .015 * k.wave(1, .25));
+  c.rotate(turn);
+  c.scale(grow);
   Path blob(double r, int seed, {Offset at = Offset.zero, double squash = .78, double rough = 1}) {
     final dice = Random(seed);
     final p1 = dice.nextDouble() * 6, p2 = dice.nextDouble() * 6, p3 = dice.nextDouble() * 6;
@@ -1886,7 +2014,8 @@ void _c1PlayDropzone(_C1 k) {
     return path..close();
   }
 
-  k.fill(blob(33 * u, 4), const Color(0x8C1F6E8E));
+  final shore = blob(33 * u, 4);
+  k.fill(shore, const Color(0x8C1F6E8E));
   k.fill(blob(30.5 * u, 4), const Color(0xFF3C93A6));
   k.fill(blob(28.6 * u, 4), const Color(0xFFCDBF8C));
   k.fill(blob(26.6 * u, 4), const Color(0xFF4E9A6A));
@@ -1913,9 +2042,23 @@ void _c1PlayDropzone(_C1 k) {
   }
   k.fill(towns, const Color(0xFFF2EBD8));
   c.restore();
-  // The air between: the map goes blue with distance, and darker down the card, under the words.
-  c.drawRect(Rect.fromLTRB(0, 0, k.w, 72 * u), k._fill..color = const Color(0x4D1A5A86));
-  // The map's grid.
+  // The island's outline on the card. What lies over the whole map (the blue of the air, the grid, the storm's
+  // violet) is backdrop and stays out of the person's banner, except on the island itself, which would otherwise
+  // change colour where the banner ends.
+  final land = shore.transform(Matrix4(grow * cos(turn), grow * sin(turn), 0, 0, -grow * sin(turn), grow * cos(turn), 0, 0, 0, 0, 1, 0, isle.dx, isle.dy, 0, 1).storage);
+  void over(void Function() draw) {
+    k.backdrop(draw);
+    final banner = k.banner;
+    if (banner == null) return;
+    c.save();
+    c.clipRect(banner);
+    c.clipPath(land);
+    draw();
+    c.restore();
+  }
+
+  // The air between: the map goes blue with distance, and darker down the card, under the words. And the map's
+  // grid.
   final grid = Path();
   for (var i = 1; i < 10; i++) {
     grid
@@ -1927,15 +2070,18 @@ void _c1PlayDropzone(_C1 k) {
         ..lineTo(k.w, (i * 10 + 1) * u);
     }
   }
-  k.stroke(grid, const Color(0x1FFFFFFF), .22 * u);
+  over(() {
+    c.drawRect(Rect.fromLTRB(0, 0, k.w, 72 * u), k._fill..color = const Color(0x4D1A5A86));
+    k.stroke(grid, const Color(0x1FFFFFFF), .22 * u);
+  });
 
   // The storm: everything outside its wall goes violet, and the wall closes on the ring it is heading for. As one
   // wall gets there the next one comes up out at the edge.
-  final eye = Offset(60 * u, 27 * u);
+  final eye = Offset(66.5 * u, 34.5 * u);
   final life = k.loop(1);
   final crackle = Random((k.t * 30).floor());
   final next = ((life - .86) / .14).clamp(0.0, 1.0);
-  for (final (reach, shown) in [((33 - 14 * _c1PlaySmooth(life / .8)) * u, 1 - next), (33 * u, next)]) {
+  for (final (reach, shown) in [((24.5 - 11 * _c1PlaySmooth(life / .8)) * u, 1 - next), (24.5 * u, next)]) {
     if (shown <= 0) continue;
     final wall = Path();
     for (var i = 0; i < 56; i++) {
@@ -1944,44 +2090,46 @@ void _c1PlayDropzone(_C1 k) {
       i == 0 ? wall.moveTo(p.dx, p.dy) : wall.lineTo(p.dx, p.dy);
     }
     wall.close();
-    k.fill(
-      Path()
-        ..fillType = PathFillType.evenOdd
-        ..addRect(Rect.fromLTRB(0, 0, k.w, 78 * u))
-        ..addPath(wall, Offset.zero),
-      Color.fromRGBO(98, 50, 230, .36 * shown),
-    );
-    k.stroke(wall, Color.fromRGBO(122, 92, 255, .3 * shown), 3 * u);
+    final outside = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Rect.fromLTRB(0, 0, k.w, 78 * u))
+      ..addPath(wall, Offset.zero);
+    over(() => k.fill(outside, Color.fromRGBO(98, 50, 230, .36 * shown)));
+    k.stroke(wall, Color.fromRGBO(122, 92, 255, .3 * shown), 2.4 * u);
     k.stroke(wall, Color.fromRGBO(150, 120, 255, .9 * shown), 1 * u);
     k.stroke(wall, Color.fromRGBO(232, 224, 255, shown), .35 * u);
     // Sparks jumping off the wall.
     for (var i = 0; i < 3; i++) {
       final a = crackle.nextDouble() * 2 * pi;
       final from = eye + Offset.fromDirection(a, reach), to = eye + Offset.fromDirection(a + .25, reach + (2 + 5 * crackle.nextDouble()) * u);
-      k.fill(_C1.boltPath(from, to, crackle.nextInt(999), width: 1.1 * u, forks: 1, joints: 4), Color.fromRGBO(214, 200, 255, .9 * shown));
+      k.fill(_C1.boltPath(from, to, crackle.nextInt(999), width: 1.1 * u, forks: 1, joints: 4), Color.fromRGBO(188, 166, 255, .9 * shown));
     }
   }
   // Where it will stop: a thin white ring.
   final ring = Path();
   for (var i = 0; i < 28; i++) {
-    ring.addArc(Rect.fromCircle(center: eye, radius: 18.2 * u), i * 2 * pi / 28 + 2 * pi * k.loop(1) / 28, pi / 28);
+    ring.addArc(Rect.fromCircle(center: eye, radius: 13.5 * u), i * 2 * pi / 28 + 2 * pi * k.loop(1) / 28, pi / 28);
   }
   k.stroke(ring, const Color(0xB3FFFFFF), .3 * u);
   // The flight path: a dotted line across the island. The plane is [along] it (it comes from off the card and
   // leaves it again); a squad leaves the plane at each of [leaves], bound for a ring at [lands].
   final t = k.t;
-  final from = Offset(30 * u, 1 * u), to = Offset(104 * u, 44 * u);
+  final from = Offset(24 * u, 2 * u), to = Offset(104 * u, 46 * u);
   final along = -.25 + 1.5 * t;
   const leaves = [.3, .4, .5, .6];
   const squad = [Color(0xFF4FE3FF), Color(0xFFFFD84A), Color(0xFFFF7AC8), Color(0xFF8CFF6A)];
-  final lands = [Offset(45 * u, 26 * u), Offset(57 * u, 34 * u), Offset(63 * u, 20 * u), Offset(73 * u, 32 * u)];
+  final lands = [Offset(54 * u, 33 * u), Offset(63 * u, 40 * u), Offset(67.5 * u, 28.5 * u), Offset(75 * u, 38 * u)];
   final drops = [for (final s in leaves) (s + .25) / 1.5];
-  final ahead = Path(), behind = Path();
+  // (Each dot has a dark rim: the line crosses the banner, which may be light.)
+  final ahead = Path(), behind = Path(), rims = Path();
   for (var i = 0; i <= 30; i++) {
-    (i / 30 > along ? ahead : behind).addOval(Rect.fromCircle(center: from + (to - from) * (i / 30), radius: .42 * u));
+    final dot = from + (to - from) * (i / 30);
+    (i / 30 > along ? ahead : behind).addOval(Rect.fromCircle(center: dot, radius: .42 * u));
+    rims.addOval(Rect.fromCircle(center: dot, radius: .78 * u));
   }
-  k.fill(ahead, const Color(0xB3FFFFFF));
-  k.fill(behind, const Color(0x4DFFFFFF));
+  k.fill(rims, const Color(0x800C2238));
+  k.fill(ahead, const Color(0xE6FFFFFF));
+  k.fill(behind, const Color(0x66FFFFFF));
   // The landing rings: each shows once its squad has left the plane, and pulses.
   for (var i = 0; i < 4; i++) {
     final shown = _c1PlaySmooth((t - drops[i]) / .03) * (1 - _c1PlaySmooth((t - .9) / .06));
@@ -1991,7 +2139,7 @@ void _c1PlayDropzone(_C1 k) {
     k.ring(lands[i], (2.6 + 4.4 * ping) * u, squad[i].withValues(alpha: .6 * (1 - ping) * shown), .3 * u);
   }
   // Loot: thin pillars of light standing on the map.
-  for (final (x, y, tall, ink, phase) in const [(49.0, 19.5, 8.0, Color(0xFFFFD84A), .0), (68.0, 26.0, 9.5, Color(0xFF7AF0FF), .3), (53.0, 37.0, 7.0, Color(0xFFC79CFF), .6), (75.0, 20.0, 7.5, Color(0xFFFFD84A), .8)]) {
+  for (final (x, y, tall, ink, phase) in const [(58.0, 29.5, 6.0, Color(0xFFFFD84A), .0), (71.5, 33.5, 7.0, Color(0xFF7AF0FF), .3), (60.5, 42.0, 5.5, Color(0xFFC79CFF), .6), (77.0, 30.0, 5.5, Color(0xFFFFD84A), .8)]) {
     final at = Offset(x * u, y * u), high = tall * (.82 + .18 * k.pulse(2, phase)) * u;
     k.fill(Path()..addPolygon([at + Offset(-.7 * u, 0), at + Offset(.7 * u, 0), at + Offset(.15 * u, -high), at + Offset(-.15 * u, -high)], true), ink.withValues(alpha: .38));
     k.line(at, at + Offset(0, -high * .72), const Color(0xCCFFFFFF), .22 * u);
@@ -2009,7 +2157,12 @@ void _c1PlayDropzone(_C1 k) {
     c.translate(3 * u, 4.5 * u);
     k.fill(cloud, const Color(0x1F04121E));
     c.restore();
-    k.fill(cloud, const Color(0x61DCEEFF));
+    // A grey-blue underside, so that the cloud is there on a light banner too.
+    c.save();
+    c.translate(0, .9 * u);
+    k.fill(cloud, const Color(0x475A7C9C));
+    c.restore();
+    k.fill(cloud, const Color(0x70E6F2FF));
   }
 
   // The plane, high over the clouds, with its shadow on them and a thin trail behind; squad markers leave it one
@@ -2025,6 +2178,7 @@ void _c1PlayDropzone(_C1 k) {
     if (glide < 1) k.line(where(glide - .14), at, ink.withValues(alpha: .5), .35 * u);
     final size = (2.1 - .9 * _c1PlaySmooth(glide)) * u;
     final mark = Path()..addPolygon([at + Offset(0, -size), at + Offset(size * .8, 0), at + Offset(0, size), at + Offset(-size * .8, 0)], true);
+    k.stroke(mark, const Color(0xFF0C2238).withValues(alpha: .7 * gone), .9 * u);
     k.fill(mark, ink.withValues(alpha: gone));
     k.stroke(mark, const Color(0xFFFFFFFF).withValues(alpha: .9 * gone), .25 * u);
   }
@@ -2042,7 +2196,7 @@ void _c1PlayDropzone(_C1 k) {
     } else {
       k.line(Offset(-5 * u, 0), Offset(-19 * u, 0), const Color(0x40FFFFFF), .5 * u);
       k.fill(body, const Color(0xFFF2F6FA));
-      k.stroke(body, const Color(0xFF8FA2B4), .2 * u);
+      k.stroke(body, const Color(0xFF3E5670), .3 * u);
       k.disc(Offset(3.2 * u, 0), .45 * u, const Color(0xFF2A4A6A));
       k.disc(Offset(-1.6 * u, -5.4 * u), .5 * u * k.pulse(6), const Color(0xFFFF5A5A));
       k.disc(Offset(-1.6 * u, 5.4 * u), .5 * u * k.pulse(6, .5), const Color(0xFF6AFF9A));
@@ -2163,16 +2317,18 @@ void _c1PlayNeoncity(_C1 k) {
   final ground = k.h, street = ground - 9 * u;
   _c1PlayWash(k, const Color(0xF5140A30));
   // The city's light on the low cloud.
-  k.glow(Offset(22 * u, ground - 30 * u), 60 * u, const Color(0x52FF2E9A));
-  k.glow(Offset(84 * u, ground - 44 * u), 56 * u, const Color(0x473CE8FF));
-  k.glow(Offset(76 * u, 16 * u), 34 * u, const Color(0x383CE8FF));
-
-  // The far towers, hazy, their windows faint.
+  // The far towers, hazy, their windows faint. (The skyline stays out of the person's banner: over it are only
+  // the hologram, the hanging sign and what flies.)
   var body = Path(), cool = Path(), warm = Path();
   _c1PlayTowers(k, 5, 11, 54 * u, 6 * u, body, cool, warm, pane: .8);
-  k.fill(body, const Color(0xFF2A1A5E));
-  k.fill(cool, const Color(0x4078D8FF));
-  k.fill(warm, const Color(0x59FF7AC8));
+  k.backdrop(() {
+    k.glow(Offset(22 * u, ground - 30 * u), 60 * u, const Color(0x52FF2E9A));
+    k.glow(Offset(84 * u, ground - 44 * u), 56 * u, const Color(0x473CE8FF));
+    k.fill(body, const Color(0xFF2A1A5E));
+    k.fill(cool, const Color(0x4078D8FF));
+    k.fill(warm, const Color(0x59FF7AC8));
+  });
+  k.glow(Offset(75 * u, 16.5 * u), 30 * u, const Color(0x333CE8FF));
   k.shade(const [Color(0x00FF2E9A), Color(0x3DFF2E9A)], area: Rect.fromLTRB(0, ground - 60 * u, k.w, ground));
 
   // The hologram over the roofs: a pane of light thrown up from a mast, an eye that looks from side to side, a line
@@ -2181,6 +2337,8 @@ void _c1PlayNeoncity(_C1 k) {
   final power = _c1PlayFlicker(k) * (.82 + .18 * k.pulse(7));
   k.fill(Path()..addPolygon([Offset(75 * u, 40 * u), holo.bottomLeft + Offset(3 * u, 0), holo.bottomRight - Offset(3 * u, 0)], true), cyan.withValues(alpha: .1 * power));
   k.line(Offset(75 * u, 36 * u), Offset(75 * u, 44 * u), night, .8 * u);
+  // Its pane is dark glass under the light, so that the picture reads on a light banner as well as on a dark one.
+  c.drawRect(holo, k._fill..color = const Color(0xC707122E));
   c.drawRect(holo, k._fill..color = cyan.withValues(alpha: .13 * power));
   final scan = Path();
   for (var i = 0; i < 12; i++) {
@@ -2228,15 +2386,23 @@ void _c1PlayNeoncity(_C1 k) {
   cool = Path();
   warm = Path();
   _c1PlayTowers(k, 23, 7, ground - 26 * u, 38 * u, body, cool, warm);
-  k.fill(body, const Color(0xFF160C3A));
-  k.fill(cool, const Color(0x8C6AE0FF));
-  k.fill(warm, const Color(0xBFFFC27A));
+  k.backdrop(() {
+    k.fill(body, const Color(0xFF160C3A));
+    k.fill(cool, const Color(0x8C6AE0FF));
+    k.fill(warm, const Color(0xBFFFC27A));
+  });
   // Signs: a tall board down the right and a long one over the roofs in the upper left, their strokes glowing.
   for (final (x, y, count, tall, ink, phase) in const [(88.0, 50.0, 5, true, pink, .0), (5.0, 4.5, 5, false, cyan, .5)]) {
     final board = RRect.fromRectAndRadius(
       tall ? Rect.fromLTWH((x - 3.2) * u, y * u, 6.4 * u, (count * 5 + 1.6) * u) : Rect.fromLTWH(x * u, y * u, (count * 5 + 1.6) * u, 6.4 * u),
       Radius.circular(1 * u),
     );
+    // The long one hangs from the top on two wires.
+    if (!tall) {
+      for (final wire in const [4.0, 22.6]) {
+        k.line(Offset((x + wire) * u, 0), Offset((x + wire) * u, y * u), const Color(0xFF5A548A), .4 * u);
+      }
+    }
     c.drawRRect(board, k._fill..color = const Color(0xE605031A));
     final signs = Path();
     for (var i = 0; i < count; i++) {
@@ -2377,9 +2543,12 @@ void _c1PlayClubnight(_C1 k) {
   final kick = _c1PlayKick(k);
   _c1PlayWash(k, const Color(0xF5100620));
   // Haze, lit from the sides.
-  for (final (x, y, r, ink, phase) in const [(12.0, .3, 46.0, Color(0x40FF2E9A), .0), (92.0, .55, 50.0, Color(0x383C7CFF), .4), (40.0, .95, 54.0, Color(0x38B03CFF), .7)]) {
-    k.glow(Offset(x * u + 6 * u * k.wave(1, phase), k.h * y), r * u, ink);
-  }
+  // (The room's haze stays out of the person's banner.)
+  k.backdrop(() {
+    for (final (x, y, r, ink, phase) in const [(12.0, .3, 46.0, Color(0x40FF2E9A), .0), (92.0, .55, 50.0, Color(0x383C7CFF), .4), (40.0, .95, 54.0, Color(0x38B03CFF), .7)]) {
+      k.glow(Offset(x * u + 6 * u * k.wave(1, phase), k.h * y), r * u, ink);
+    }
+  });
 
   // The lasers: a fan of thin beams from the ceiling, opening and closing as it swings.
   final rig = Offset(9 * u, -1.5 * u);
@@ -2389,7 +2558,7 @@ void _c1PlayClubnight(_C1 k) {
     final ink = const [lime, pink, cyan][i % 3];
     final end = rig + Offset.fromDirection(a, k.h * 1.5);
     k.fill(Path()..addPolygon([rig, rig + Offset.fromDirection(a - .012, k.h * 1.5), rig + Offset.fromDirection(a + .012, k.h * 1.5)], true), ink.withValues(alpha: .13));
-    k.line(rig, end, ink.withValues(alpha: .3), .22 * u);
+    k.line(rig, end, ink.withValues(alpha: .42), .26 * u);
   }
   k.glow(rig, 7 * u, const Color(0x99FFFFFF));
 
@@ -2415,13 +2584,13 @@ void _c1PlayClubnight(_C1 k) {
     final a = (i + spin) * 2 * pi / 9;
     beams.addPolygon([ball, ball + Offset.fromDirection(a - .035, k.h), ball + Offset.fromDirection(a + .035, k.h)], true);
   }
-  k.fill(beams, const Color(0x0DE2D4FF));
+  k.backdrop(() => k.fill(beams, const Color(0x0DE2D4FF)));
   final links = Path();
   for (var y = 0.0; y < ball.dy - br - .4 * u; y += 1.5 * u) {
     links.addOval(Rect.fromCenter(center: Offset(ball.dx, y + .7 * u), width: .9 * u, height: 1.7 * u));
   }
   k.stroke(links, const Color(0xFFA09CC0), .3 * u);
-  k.glow(ball, br * 2.3, const Color(0x4DD8C8FF));
+  k.glow(ball, br * 2, const Color(0x4DD8C8FF));
   k.disc(ball + Offset(0, -br), 1.3 * u, const Color(0xFF8C88A8));
   k.disc(ball, br, const Color(0xFF3E3A62));
   final dim = Path(), mid = Path(), bright = Path(), rosy = Path(), cool = Path();
