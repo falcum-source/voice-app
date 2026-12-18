@@ -157,7 +157,8 @@ void main() {
         check(CardParts(colours: 'nebula', frame: choice.id == CardParts.noFrame ? null : choice.id, decor: CardDecor.stars));
       }
     }
-    for (final decor in CardDecor.values) {
+    // (Private effects aren't in the menu and can't be saved: see card_upcoming_claude1_test.dart.)
+    for (final decor in CardDecor.values.where((d) => !d.private)) {
       check(CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'darkedge-purple', decor: decor));
     }
   });
@@ -218,7 +219,9 @@ void main() {
   // An effect behind the card's text is drawn over the banner too. It was drawn over the whole card there, so the
   // top half of the profile picture (which overlaps the banner) was under the flames.
   testWidgets('an effect over the banner stays under the profile picture and lets clicks through', (tester) async {
-    for (final decor in CardDecor.values.where((d) => d.behind)) {
+    // (An effect with a layer in front of the card passes over the picture on purpose; its clicks are checked in
+    // card_upcoming_claude1_test.dart.)
+    for (final decor in CardDecor.values.where((d) => d.behind && !d.front)) {
       final key = GlobalKey();
       var taps = 0;
       await tester.pumpWidget(
@@ -345,8 +348,10 @@ void main() {
       expect({for (final p in picks) p.id}.length, picks.length);
       expect({for (final p in picks) p.name}.length, picks.length);
     }
-    expect(effects.toSet(), CardDecor.values.toSet());
-    expect(effects.length, CardDecor.values.length);
+    // Every effect but the private ones, which the menu must not offer.
+    final released = CardDecor.values.where((d) => !d.private);
+    expect(effects.toSet(), released.toSet());
+    expect(effects.length, released.length);
     // Every listed one is a real background or frame, and every one left out opens on a listed one.
     final colourIds = {for (final p in colours) p.id}, frameIds = {for (final p in frames) p.id};
     expect(colourIds.difference({for (final s in CardParts.backgrounds) s.id, CardParts.customColours}), isEmpty);
