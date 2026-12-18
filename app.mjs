@@ -1,9 +1,10 @@
+import { notificationPreview } from './notification-preview.mjs';
 import { watchTogether } from './watch.mjs';
 // The app's API: accounts, servers with invite codes, DMs and group chats, friends, profile cards, voice rooms and
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
-import { storyStore } from './stories.mjs';
+import { storyStore, validLayers } from './stories.mjs';
 import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -2259,12 +2260,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       const type = Buffer.isBuffer(req.body) && imageType(req.body);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
-      return { id: stories.save(req.user.id, type, req.body) };
+      const layers = req.get('x-story-layers');
+      if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
+      return { id: stories.save(req.user.id, type, req.body, layers) };
     }));
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
     const story = visibleStory.get({ id, me: req.user.id, at: now() });
     if (!story) return next(new ApiError(404, 'Story unavailable.'));
+    const layers = stories.layers(id);
+    if (layers) res.set('x-story-layers', layers);
     res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
       .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
   });
@@ -3539,10 +3544,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!push.on) return;
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
-    const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : plain.slice(0, 300)) || 'New message';
+    const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : notificationPreview(plain)) || 'New message';
     // iOS can hide the subtitle of a communication notification.
-    const source = group.kind === 'dm' ? 'DM' : group.kind === 'server' ? 'Server' : 'Group chat';
-    const title = `${source} · ${seenName(sender.username)}`;
+    const name = seenName(sender.username);
+    const title = group.kind === 'dm' ? name : group.kind === 'server' ? 'Server · ' + name : 'Group chat · ' + name;
     // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
     const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
@@ -3561,8 +3566,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       return;
     }
     push.tell((pinged ?? []).map(id => ({
-      userId: id, channelId: channel.id, messageId, kind: tagged.has(id) ? 'mention' : 'reply', title, body, target: `group:${group.id}`, groupId: group.id,
-      subtitle: `${group.name} · #${channel.name}`, from,
+      userId: id, channelId: channel.id, messageId, kind: tagged.has(id) ? 'mention' : 'reply',
+      title: tagged.has(id) ? name + ' tagged you in ' + group.name : title, body, target: `group:${group.id}`, groupId: group.id,
+      subtitle: tagged.has(id) ? undefined : group.name + ' · #' + channel.name, from,
     })));
   }
   // Chats someone read (or wrote in) on the device signed in as [session]: their pushes leave Notification Centre on
