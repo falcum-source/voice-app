@@ -2445,6 +2445,9 @@ class Api {
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
 
+  /// Called when the server says it's about to restart for an update (see server_update.dart).
+  VoidCallback? onServerUpdating;
+
   Future<Map<String, dynamic>> _send(
     String method,
     String path, [
@@ -3056,6 +3059,9 @@ class Api {
 
   /// Whether this server lets people join as a guest (the test site), without an email or code.
   Future<bool> guestsAllowed() async => (await _send('GET', '/api/health'))['guests'] == true;
+
+  /// Whether the server answers at all (throws if not).
+  Future<void> ping() => _send('GET', '/api/health', null, const Duration(seconds: 5));
 
   /// Makes a guest account with only a name (where [guestsAllowed]).
   Future<(String, User)> joinAsGuest(String username, String password) async =>
@@ -3934,6 +3940,12 @@ class Api {
       const Duration(seconds: 40),
       client,
     );
+    // The server is about to restart for an update: the app says so until it's back. Every app hears it at once, so
+    // each waits a moment at random before asking the new copy, rather than all at the same instant.
+    if (json['updating'] == true) {
+      onServerUpdating?.call();
+      await Future<void>.delayed(Duration(milliseconds: math.Random().nextInt(3000)));
+    }
     final current = json['marks'];
     if (current is! Map<String, dynamic> ||
         !marks.keys.every(current.containsKey) ||

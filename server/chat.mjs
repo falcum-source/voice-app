@@ -2758,5 +2758,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }

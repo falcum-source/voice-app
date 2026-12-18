@@ -66,23 +66,9 @@ async function healthy(port, expected = '', asCaddy = false, tries = 30) {
 function connections(port) {
   return run('/usr/bin/ss', '-Htn', 'state', 'established', 'sport = :' + port).split('\n').filter(Boolean).length;
 }
-// A busy upstream pool can reuse old sockets indefinitely, even after new
-// connections have switched ports. Reload only an unchanged HTTP config, with
-// no LiveKit rooms (including test), TURN TLS or RTC TCP connections.
-function voiceIdle() {
-  try {
-    const result = run('/usr/sbin/runuser','-u','destinova','--','/usr/bin/node',
-      '--env-file=/etc/destinova/live.env','--input-type=module','-e',`
-        import {liveKit} from './livekit.mjs';
-        const lk = liveKit({url:'ws://127.0.0.1:7880', apiKey:process.env.LIVEKIT_API_KEY?.trim(),
-          apiSecret:process.env.LIVEKIT_API_SECRET?.trim()});
-        if (lk.ready && await lk.status() === 'ok' && (await lk.rooms()).length === 0)
-          console.log('idle');
-      `);
-    return result === 'idle' && !connections(5349) && !connections(7881);
-  } catch { return false; }
-}
-export async function refreshPool(idle, verify, request = fetch) {
+// A busy upstream pool can reuse old sockets indefinitely, even after new connections have switched ports. Reload
+// only an unchanged HTTP config. LiveKit isn't part of it, so calls carry on; apps reconnect to the API at once.
+export async function refreshPool(verify, request = fetch) {
   const origin = 'http://127.0.0.1:2019';
   const endpoint = origin + '/config/apps/http';
   const readConfig = async () => {
@@ -94,7 +80,6 @@ export async function refreshPool(idle, verify, request = fetch) {
   };
   const {body,tag} = await readConfig();
   verify();
-  check(idle(), 'voice active or idle status unknown, leaving proxy alone');
   const response = await request(endpoint, {method:'PATCH', redirect:'error', body,
     headers:{Origin:origin,'Content-Type':'application/json','If-Match':tag,'Cache-Control':'must-revalidate'},
     signal:AbortSignal.timeout(90000)});
@@ -198,96 +183,118 @@ export async function switchBackend(ops) {
   await ops.finish();
 }
 
-// `now`: the owner chose not to wait for voice to be empty. LiveKit itself isn't restarted, so calls carry on;
-// apps may reconnect to the API and voice signalling for a moment when the proxy is refreshed.
-// Without it, a backend release goes when voice is empty, or else at the quietest time of day: every minute this
-// updater notes how many people are in voice (both sites), and once it has a few days of that it waits for the
-// hour that's usually quietest, or for a moment as quiet as that hour. It never waits longer than MAX_WAIT_MS.
-// Until it has enough days, it waits VOICE_WAIT_MS at most, as before.
-let skipVoiceWait = false;
-const voiceReady = () => skipVoiceWait || voiceIdle();
-export const VOICE_WAIT_MS = 30 * 60e3;
-export const MAX_WAIT_MS = 24 * 3600e3;
-export const HISTORY_MS = 14 * 24 * 3600e3;
-export const MIN_HISTORY_HOURS = 72;
-const HOUR = 3600e3;
-const historyFile = journal + '/voice-history.json';
-export const voiceWaitOver = (firstSeen, now) => Number.isFinite(firstSeen) && now - firstSeen >= VOICE_WAIT_MS;
-// Adds one count of people in voice to [history] ({ "<hour start ms>": [sum, samples] }), dropping old hours.
-export function noteVoice(history, people, now) {
-  const out = {};
-  for (const [hour, v] of Object.entries(history ?? {}))
-    if (now - Number(hour) < HISTORY_MS && Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) out[hour] = v;
-  if (Number.isFinite(people) && people >= 0) {
-    const hour = String(Math.floor(now / HOUR) * HOUR);
-    const [sum, n] = out[hour] ?? [0, 0];
-    out[hour] = [sum + people, n + 1];
-  }
-  return out;
-}
-// The usual number of people in voice for each hour of the day (UTC), or null without enough history.
-export function quietProfile(history) {
-  const hours = Object.entries(history ?? {}).filter(([, v]) => v[1] > 0);
-  if (hours.length < MIN_HISTORY_HOURS) return null;
-  const by = Array.from({length:24}, () => []);
-  for (const [hour, [sum, n]] of hours) by[new Date(Number(hour)).getUTCHours()].push(sum / n);
-  return by.map(v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
-}
-// Whether a waiting backend release should go now. [people]: in voice now (null when unknown).
-export function quietEnough({ firstSeen, now, people, history }) {
-  if (!Number.isFinite(firstSeen)) return { go:false, why:'just seen' };
-  if (now - firstSeen >= MAX_WAIT_MS) return { go:true, why:'waited ' + MAX_WAIT_MS / HOUR + ' h' };
-  const profile = quietProfile(history);
-  if (!profile) return voiceWaitOver(firstSeen, now)
-    ? { go:true, why:'not enough voice history yet, waited ' + VOICE_WAIT_MS / 60e3 + ' min' }
-    : { go:false, why:'not enough voice history yet, goes ' + VOICE_WAIT_MS / 60e3 + ' min after it was first seen' };
-  const known = profile.filter(v => v !== null);
-  const quietest = Math.min(...known), hour = profile.indexOf(quietest);
-  if (Number.isFinite(people) && people <= Math.ceil(quietest))
-    return { go:true, why:people + ' in voice, as quiet as it usually gets' };
-  if (new Date(now).getUTCHours() === hour && Number.isFinite(people))
-    return { go:true, why:'quietest hour of the day (' + people + ' in voice)' };
-  return { go:false, why:'waiting for the quietest time, usually ' + String(hour).padStart(2, '0')
-    + ':00 UTC with about ' + quietest.toFixed(1) + ' in voice' };
-}
-function readHistory() {
-  try { return JSON.parse(read(historyFile)); } catch { return {}; }
-}
-// How many people are in voice on both sites (null when LiveKit can't be asked).
-function peopleInVoice() {
+// Tells the apps on [unit] (listening on [port]) that a server update is starting, just before its connections are
+// moved or it's stopped: the server answers every waiting request at once (the apps show "Updating Destinova…" until
+// they reach the server again) and closes its connections for a minute. Only a server that says on /api/health that
+// it handles SIGUSR2 gets it (to an older one it would be fatal). Never stops an update.
+function announceUpdate(unit, port) {
   try {
-    const out = run('/usr/sbin/runuser','-u','destinova','--','/usr/bin/node',
-      '--env-file=/etc/destinova/live.env','--input-type=module','-e',`
-        import {liveKit} from './livekit.mjs';
-        const lk = liveKit({url:'ws://127.0.0.1:7880', apiKey:process.env.LIVEKIT_API_KEY?.trim(),
-          apiSecret:process.env.LIVEKIT_API_SECRET?.trim()});
-        const v = lk.ready ? await lk.inVoice() : null;
-        if (v) console.log(v.people);
-      `);
-    return out === '' ? null : Number(out);
+    const headers = run('/usr/bin/curl', '-q', '--noproxy', '*', '-fsSI', '--max-time', '4',
+      'http://127.0.0.1:' + port + '/api/health');
+    if (!/^x-destinova-update-notice: 1\r?$/im.test(headers)) return false;
+    ctl('kill', '--kill-whom=main', '-s', 'SIGUSR2', unit);
+    log('told the apps a server update is starting');
+    return true;
+  } catch { return false; }
+}
+
+// After a backend release goes live it's watched for WATCH_MS. If /api/health fails HEALTH_FAILS checks in a row
+// (one a minute), or systemd restarts the API CRASH_RESTARTS times within CRASH_WINDOW_MS (a crash loop), the
+// previous good revision goes back live and the bad one is held (failed-<sha>) until a newer one arrives.
+export const WATCH_MS = 6 * 3600e3;
+export const HEALTH_FAILS = 5;
+export const CRASH_RESTARTS = 3;
+export const CRASH_WINDOW_MS = 15 * 60e3;
+const watchFile = journal + '/watch.json';
+export const startWatch = (good, release, now) => ({ good, release, since: now, fails: 0, restarts: [] });
+// One check of a watched release. [healthy]: /api/health answered ok (null: unknown, e.g. LiveKit itself is down, so
+// a failing answer says nothing about the release). [restarts]: systemd's NRestarts for the API (null: unknown).
+// Gives the watch to keep, and what to do: 'watch', 'done' (watched long enough) or 'rollback' (with why).
+export function watchStep(watch, { now, healthy, restarts }) {
+  if (!watch || !Number.isFinite(watch.since)) return { action: 'done', why: 'nothing watched' };
+  if (now - watch.since >= WATCH_MS) return { action: 'done', why: 'healthy for ' + WATCH_MS / 3600e3 + ' h' };
+  const fails = healthy === false ? (watch.fails ?? 0) + 1 : healthy === true ? 0 : (watch.fails ?? 0);
+  let samples = (Array.isArray(watch.restarts) ? watch.restarts : [])
+    .filter(v => Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[1]) && now - v[0] <= CRASH_WINDOW_MS);
+  if (Number.isFinite(restarts)) {
+    // The counter starts again from 0 when the service is started by hand.
+    if (samples.length && samples.at(-1)[1] > restarts) samples = [];
+    samples.push([now, restarts]);
+  }
+  const next = { ...watch, fails, restarts: samples };
+  const crashes = samples.length ? samples.at(-1)[1] - Math.min(...samples.map(v => v[1])) : 0;
+  if (crashes >= CRASH_RESTARTS)
+    return { watch: next, action: 'rollback', why: 'API restarted ' + crashes + ' times in '
+      + CRASH_WINDOW_MS / 60e3 + ' min (crash loop)' };
+  if (fails >= HEALTH_FAILS) return { watch: next, action: 'rollback', why: 'health check failed ' + fails + ' times in a row' };
+  return { watch: next, action: 'watch', why: fails ? 'health check failed ' + fails + '/' + HEALTH_FAILS : 'ok' };
+}
+function readWatch() {
+  try { return JSON.parse(read(watchFile)); } catch { return null; }
+}
+function note(line) {
+  mkdirSync(journal, { recursive:true, mode:0o755 });
+  writeFileSync(journal + '/releases.log', new Date().toISOString() + ' ' + line + '\n', { flag:'a', mode:0o644 });
+}
+// Whether the live API answers /api/health with ok. Only the API itself: email, voice and the picture check are
+// left out, and while LiveKit isn't running the answer counts as unknown.
+function apiHealthy() {
+  if (state('livekit') !== 'active') return null;
+  try {
+    const body = run('/usr/bin/curl', '-q', '--noproxy', '*', '-fsS', '--max-time', '10',
+      'http://127.0.0.1:8080/api/health');
+    return JSON.parse(body).ok === true;
+  } catch { return false; }
+}
+function restartCount() {
+  try {
+    const n = Number(ctl('show', '-p', 'NRestarts', '--value', service));
+    return Number.isFinite(n) ? n : null;
   } catch { return null; }
 }
-// Notes who's in voice now. Never stops an update: a failure here only leaves the history as it was.
-function recordVoice() {
-  try {
-    const people = peopleInVoice();
-    mkdirSync(journal, { recursive:true, mode:0o755 });
-    atomic(historyFile, JSON.stringify(noteVoice(readHistory(), people, Date.now())) + '\n');
-    return people;
-  } catch { return null; }
-}
-// When this release was first seen waiting. A newer release that replaces a waiting one keeps the older time, so a
-// stream of releases can't keep putting the update off; the older files go once a release is out.
-function firstSeen(to) {
-  const file = journal + '/waiting-' + to;
-  if (!existsSync(file)) {
-    mkdirSync(journal, { recursive:true, mode:0o755 });
-    const earlier = readdirSync(journal).filter(f => f.startsWith('waiting-'))
-      .map(f => Number(read(journal + '/' + f).trim())).filter(Number.isFinite);
-    atomic(file, String(Math.min(Date.now(), ...earlier)) + '\n');
+// Checks a release that went live in the last WATCH_MS; rolls it back when it's broken. True when it rolled back.
+async function checkWatch() {
+  const watch = readWatch();
+  if (!watch) return false;
+  const head = git('rev-parse', 'HEAD');
+  if (watch.release !== head) {
+    rmSync(watchFile, { force:true });
+    return false;
   }
-  return Number(read(file).trim());
+  const step = watchStep(watch, { now: Date.now(), healthy: apiHealthy(), restarts: restartCount() });
+  if (step.action === 'done') {
+    rmSync(watchFile, { force:true });
+    log('release ' + head.slice(0,12) + ' ' + step.why + ', no longer watched');
+    return false;
+  }
+  atomic(watchFile, JSON.stringify(step.watch) + '\n');
+  if (step.action === 'watch') {
+    if (step.watch.fails) log('watching ' + head.slice(0,12) + ': ' + step.why);
+    return false;
+  }
+  await rollBack(head, watch.good, step.why);
+  return true;
 }
+// Puts [good] back live in place of [bad] the way a failed handoff does (check out, restart the API, health gate),
+// without the standby: the API is already failing. [bad] is held until a newer release arrives.
+async function rollBack(bad, good, why) {
+  check(/^[0-9a-f]{40}$/.test(good ?? ''), 'no previous revision to roll back to');
+  check(state(bridge) === 'inactive' && !diverted(), 'a handoff is active, not rolling back');
+  git('cat-file', '-e', good + '^{commit}');
+  log('release ' + bad.slice(0,12) + ' is failing (' + why + '), rolling back to ' + good.slice(0,12));
+  atomic(journal + '/failed-' + bad, 'Rolled back ' + new Date().toISOString() + ': ' + why
+    + '. Held until a newer release; to try it again: rm ' + journal + '/failed-' + bad + '\n');
+  rmSync(watchFile, { force:true });
+  note('rolled back ' + bad + ' to ' + good + ': ' + why);
+  // A moment for the apps' waiting requests to get their answer before the API stops.
+  if (announceUpdate(service, 8080)) await sleep(2000);
+  git('update-ref', 'refs/destinova/rolled-back', bad);
+  git('checkout', '-q', '--detach', good);
+  ctl('restart', service);
+  await healthy(8080);
+  log('active ' + good.slice(0,12) + ' again, ' + bad.slice(0,12) + ' held');
+}
+
 async function rollout(from, to) {
   const id = to.slice(0,12);
   const before = pid(service);
@@ -310,9 +317,10 @@ async function rollout(from, to) {
       log('new proxy connections are reaching the standby');
     },
     drain: async () => {
+      announceUpdate(service, 8080);
       await drain(8080, checkBridge, 90, async () => {
-        log('checking voice before refreshing persistent proxy connections');
-        await refreshPool(voiceReady, checkBridge);
+        log('refreshing persistent proxy connections');
+        await refreshPool(checkBridge);
         log('proxy refreshed with unchanged settings');
       });
       check(pid(service) === before && !connections(8080), 'old API changed or acquired a connection');
@@ -388,8 +396,8 @@ async function install() {
 const original = '58196939b331f92a1a821231095de7a543327565';
 const tested = ['8c4c2e57d8cdc8412d1b93080e94cb7f67e0e45f','e907301d5531cdb8283e1598081b65de2e8c4f7c'];
 // A release that changes the schema goes out only once someone has reviewed it and run
-// `node rolling-live.mjs approve`, which records that exact revision. Then it goes like any backend update
-// (waiting for voice to be idle). A newer release needs its own approval.
+// `node rolling-live.mjs approve`, which records that exact revision. Then it goes like any backend update, on the
+// next check. A newer release needs its own approval.
 export const approvalFile = to => journal + '/reviewed-' + to;
 export function reviewCleared(type, to, exists = existsSync) {
   return type !== 'review' || (/^[0-9a-f]{40}$/.test(to) && exists(approvalFile(to)));
@@ -406,7 +414,7 @@ async function approve() {
   check(flagged.every(p => p === 'db.mjs'), 'dependency or model change, update by hand: ' + flagged.join(' '));
   mkdirSync(journal, { recursive:true, mode:0o755 });
   atomic(approvalFile(to), 'Reviewed ' + new Date().toISOString() + ': db.mjs\n');
-  log('approved ' + to.slice(0,12) + ' (db.mjs); it goes out on the next check once voice is idle');
+  log('approved ' + to.slice(0,12) + ' (db.mjs); it goes out on the next check');
 }
 export function retryAllowed(from, to) {
   return tested.includes(to) && (from === original || (tested.includes(from) && tested.indexOf(from) <= tested.indexOf(to)));
@@ -437,7 +445,7 @@ async function update(retry = false) {
     return;
   }
   check(!diverted(), 'unexpected handoff rule');
-  const people = retry ? null : recordVoice();
+  if (!retry && await checkWatch()) return;
   git('fetch','-q','--depth','1','origin','deploy');
   const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
   if (retry) await upgrade(from,to);
@@ -449,27 +457,30 @@ async function update(retry = false) {
   const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
   check(reviewCleared(type, to), 'schema, model or dependency update needs compatibility review, then: node '
     + installed + ' approve (release ' + to.slice(0,12) + ')');
-  check(retry || !existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
+  const held = journal + '/failed-' + to;
+  check(retry || !existsSync(held), 'release ' + to.slice(0,12) + ' held: ' + (existsSync(held) ? read(held).trim() : ''));
   await healthy(8080,'',true);
   if (type === 'static') {
     git('checkout','-q','--detach',to);
+    // A watched backend release stays watched, now with this site on top.
+    const watch = readWatch();
+    if (watch?.release === from) atomic(watchFile, JSON.stringify({ ...watch, release: to }) + '\n');
     log('active ' + to.slice(0,12) + ', static update');
+    note('released ' + to + ' (static) after ' + from);
   }
   else {
-    if (!voiceReady()) {
-      const decision = quietEnough({ firstSeen:firstSeen(to), now:Date.now(), people, history:readHistory() });
-      check(decision.go, 'voice busy, deferring backend update: ' + decision.why + ' (to go now: node ' + installed + ' now)');
-      log('voice busy, updating anyway: ' + decision.why + ' (calls carry on)');
-      skipVoiceWait = true;
-    }
     try { await rollout(from,to); }
     catch (error) {
-      atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
+      atomic(held, 'Rollout failed. Check the journal before retrying.\n');
       throw error;
     }
+    atomic(watchFile, JSON.stringify(startWatch(from, to, Date.now())) + '\n');
+    note('released ' + to + ' after ' + from + ', watched for ' + WATCH_MS / 3600e3 + ' h');
   }
-  if (retry) rmSync(journal+'/failed-'+to, {force:true});
-  if (existsSync(journal)) for (const f of readdirSync(journal)) if (f.startsWith('waiting-')) rmSync(journal + '/' + f, {force:true});
+  if (retry) rmSync(held, {force:true});
+  // Left by the updater from before, when backend releases waited for a quiet time in voice.
+  for (const f of existsSync(journal) ? readdirSync(journal) : [])
+    if (f.startsWith('waiting-') || f === 'voice-history.json') rmSync(journal + '/' + f, {force:true});
 }
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
@@ -477,7 +488,8 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     else if (process.argv[2] === 'update') await update();
     else if (process.argv[2] === 'retry') await update(true);
     else if (process.argv[2] === 'approve') await approve();
-    else if (process.argv[2] === 'now') { skipVoiceWait = true; await update(); }
+    // `now` is from when backend releases waited for a quiet time in voice; they don't any more.
+    else if (process.argv[2] === 'now') await update();
     else throw Error('expected install, retry, update, approve or now');
   } catch (e) {
     console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);

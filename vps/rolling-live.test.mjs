@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, voiceWaitOver, VOICE_WAIT_MS,
-  MAX_WAIT_MS, HISTORY_MS, noteVoice, quietProfile, quietEnough } from './rolling-live.mjs';
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, startWatch, watchStep,
+  WATCH_MS, HEALTH_FAILS, CRASH_RESTARTS, CRASH_WINDOW_MS } from './rolling-live.mjs';
 
 test('retry limited to the tested releases and original primary', () => {
   const old = '58196939b331f92a1a821231095de7a543327565';
@@ -12,7 +12,7 @@ test('retry limited to the tested releases and original primary', () => {
   assert.ok(!retryAllowed(ios,candidate));
   assert.ok(!retryAllowed(old,old) && !retryAllowed(old,'unknown') && !retryAllowed('unknown',ios));
 });
-for (const fault of ['none','voice','unknown','bridge','etag','conflict','changed','port']) {
+for (const fault of ['none','bridge','etag','conflict','changed','port']) {
   test('refresh proxy pool, condition ' + fault, async () => {
     let writes = 0, checks = 0;
     const body = JSON.stringify({servers:{proxy:{dial:fault === 'port' ? '127.0.0.1:8081' : '127.0.0.1:8080'}}});
@@ -29,10 +29,7 @@ for (const fault of ['none','voice','unknown','bridge','etag','conflict','change
       writes++;
       return new Response(null,{status:fault === 'conflict' ? 412 : 200});
     };
-    const result = refreshPool(() => {
-      if (fault === 'unknown') throw Error('unavailable');
-      return fault !== 'voice';
-    },() => { checks++; if (fault === 'bridge') throw Error('bridge down'); },request);
+    const result = refreshPool(() => { checks++; if (fault === 'bridge') throw Error('bridge down'); },request);
     if (fault === 'none') { await result; assert.equal(checks,2); }
     else await assert.rejects(result);
     assert.equal(writes,['none','conflict','changed'].includes(fault) ? 1 : 0);
@@ -54,47 +51,64 @@ test('a review release goes out only once that exact revision is approved', () =
   assert.ok(!reviewCleared('review', other, approved));
   assert.ok(!reviewCleared('review', '../x', () => true));
 });
-test('busy voice holds an update back for a limited time only', () => {
-  assert.ok(!voiceWaitOver(1000, 1000 + VOICE_WAIT_MS - 1));
-  assert.ok(voiceWaitOver(1000, 1000 + VOICE_WAIT_MS));
-  assert.ok(!voiceWaitOver(NaN, Date.now()));
-});
-// Three days of history: about 20 people in voice, except 2 at 04:00 UTC.
-const H = 3600e3, day0 = Date.UTC(2026, 11, 1);
-function busyDays(days = 3) {
-  let h = {};
-  for (let t = day0; t < day0 + days * 24 * H; t += 10 * 60e3)
-    h = noteVoice(h, new Date(t).getUTCHours() === 4 ? 2 : 20, t);
-  return h;
+const good = 'a'.repeat(40), bad = 'b'.repeat(40), M = 60e3;
+// Runs one check a minute from the release on, with [sample](minute) giving { healthy, restarts }.
+function watchFor(minutes, sample) {
+  let watch = startWatch(good, bad, 0), step;
+  for (let m = 1; m <= minutes; m++) {
+    step = watchStep(watch, { now: m * M, ...sample(m) });
+    if (step.action !== 'watch') return { ...step, minute: m };
+    watch = step.watch;
+  }
+  return { ...step, minute: minutes };
 }
-test('voice history keeps two weeks of hourly averages and skips unknown counts', () => {
-  let h = noteVoice({}, 3, day0);
-  h = noteVoice(h, 5, day0 + 60e3);
-  h = noteVoice(h, null, day0 + 120e3);
-  assert.deepEqual(h, { [day0]: [8, 2] });
-  h = noteVoice(h, 1, day0 + HISTORY_MS);
-  assert.deepEqual(Object.keys(h), [String(day0 + HISTORY_MS)]);
-  assert.deepEqual(noteVoice({ x: 'bad', [day0]: [1, NaN] }, null, day0), {});
-  assert.equal(quietProfile(busyDays(2)), null);
-  const profile = quietProfile(busyDays());
-  assert.equal(profile[4], 2);
-  assert.equal(profile[12], 20);
+test('a healthy release is watched for six hours, then left alone', () => {
+  const r = watchFor(WATCH_MS / M + 5, m => ({ healthy: true, restarts: 0 }));
+  assert.equal(r.action, 'done');
+  assert.equal(r.minute, WATCH_MS / M);
+  assert.equal(watchStep(null, { now: 0, healthy: false, restarts: 9 }).action, 'done');
 });
-test('a busy server updates at its quietest time, never waits for nobody', () => {
-  const history = busyDays(), start = day0 + 3 * 24 * H + 12 * H; // noon, busy
-  const at = (ms, people) => quietEnough({ firstSeen:start, now:start + ms, people, history });
-  assert.equal(at(0, 20).go, false);
-  assert.equal(at(2 * H, 20).go, false); // past the 30 minutes: with history it waits for the quiet hour
-  assert.equal(at(16 * H, 9).go, true); // 04:00 UTC the next day
-  assert.equal(at(16 * H, null).go, false); // voice unknown
-  assert.equal(at(3 * H, 2).go, true); // as quiet as the quietest hour, any time
-  assert.equal(at(MAX_WAIT_MS, 50).go, true);
-  assert.equal(at(MAX_WAIT_MS, null).go, true);
-  assert.equal(quietEnough({ firstSeen:NaN, now:start, people:0, history }).go, false);
+test('repeated health failures roll back, even hours after the release', () => {
+  const r = watchFor(400, m => ({ healthy: m < 200, restarts: 0 }));
+  assert.equal(r.action, 'rollback');
+  assert.equal(r.minute, 199 + HEALTH_FAILS);
+  assert.match(r.why, /health check failed/);
 });
-test('without enough history a busy server still updates within 30 minutes', () => {
-  const at = ms => quietEnough({ firstSeen:1000, now:1000 + ms, people:30, history:{} }).go;
-  assert.ok(!at(VOICE_WAIT_MS - 1) && at(VOICE_WAIT_MS));
+test('a single failed check, or failures that recover, do not roll back', () => {
+  const r = watchFor(120, m => ({ healthy: m % HEALTH_FAILS !== 0 && m % 7 !== 0, restarts: 0 }));
+  assert.equal(r.action, 'watch');
+  assert.equal(watchFor(30, m => ({ healthy: m % 10 < HEALTH_FAILS - 1 ? false : true, restarts: 0 })).action, 'watch');
+});
+test('unknown health (LiveKit down) neither counts nor clears failures', () => {
+  const r = watchFor(60, m => ({ healthy: m <= HEALTH_FAILS - 1 ? false : null, restarts: 0 }));
+  assert.equal(r.action, 'watch');
+  assert.equal(r.watch.fails, HEALTH_FAILS - 1);
+  const w = watchStep(r.watch, { now: 61 * M, healthy: false, restarts: 0 });
+  assert.equal(w.action, 'rollback');
+});
+test('a crash loop rolls back; occasional restarts do not', () => {
+  const loop = watchFor(400, m => ({ healthy: true, restarts: m < 300 ? 0 : (m - 300) * 2 }));
+  assert.equal(loop.action, 'rollback');
+  assert.match(loop.why, /crash loop/);
+  assert.ok(loop.minute <= 302);
+  // One restart an hour stays under CRASH_RESTARTS in any window.
+  assert.equal(watchFor(WATCH_MS / M - 1, m => ({ healthy: true, restarts: Math.floor(m / 60) })).action, 'watch');
+  // CRASH_RESTARTS - 1 restarts at once are not a loop.
+  assert.equal(watchFor(30, m => ({ healthy: true, restarts: m > 10 ? CRASH_RESTARTS - 1 : 0 })).action, 'watch');
+});
+test('restarts spread wider than the window, unknown counts and a reset counter are not a loop', () => {
+  const step = CRASH_WINDOW_MS / M + 1;
+  assert.equal(watchFor(120, m => ({ healthy: true, restarts: Math.floor(m / step) })).action, 'watch');
+  assert.equal(watchFor(60, () => ({ healthy: true, restarts: null })).action, 'watch');
+  // Started by hand: NRestarts goes back to 0 and counts again from there.
+  const r = watchFor(20, m => ({ healthy: true, restarts: m < 10 ? 2 : 0 }));
+  assert.equal(r.action, 'watch');
+  assert.deepEqual(r.watch.restarts.at(-1), [20 * M, 0]);
+});
+test('the watch keeps the previous good revision to go back to', () => {
+  const r = watchFor(10, () => ({ healthy: false, restarts: 0 }));
+  assert.equal(r.watch.good, good);
+  assert.equal(r.watch.release, bad);
 });
 test('standby binds only on loopback, refuses an unknown startup contract', () => {
   const source = readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8');

@@ -167,6 +167,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const codeMatches = (email, purpose, code, hash) => typeof code === 'string' && /^[0-9 ]{6,12}$/.test(code)
     && timingSafeEqual(Buffer.from(codeHash(email, purpose, code.replaceAll(' ', ''))), Buffer.from(hash));
   const app = express();
+  // When the live updater said a server update is starting (see serverUpdating below), and until when answers close
+  // their connection.
+  let updateNoticeAt = -Infinity, closeUntil = -Infinity;
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   // Apply these before body parsing and upload replay, including on early errors.
@@ -184,6 +187,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
     // Over https (always, on the real sites): browsers keep to https from then on.
     if (req.secure) res.set('strict-transport-security', 'max-age=31536000');
+    // An update is starting: the proxy opens a new connection for the next request, which reaches the new copy.
+    if (now() < closeUntil) res.set('connection', 'close');
     next();
   });
   // How much room tests get in the limits below (they ask far more than a person does, all from one address).
@@ -5530,6 +5535,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     };
     const { marks, entries } = look();
     if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    const started = now();
     await new Promise(resolve => {
       const done = () => {
         clearTimeout(timer);
@@ -5542,8 +5548,23 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       req.once('close', done);
     });
     if (res.destroyed) return;
-    return { marks: look().marks };
+    // Waiting when an update started: `updating` lets the app say so while it reconnects (older apps ignore it).
+    if (updateNoticeAt < started) return { marks: look().marks };
+    res.set('connection', 'close');
+    return { marks: look().marks, updating: true };
   }));
+
+  // A server update is starting (the live updater sends SIGUSR2 just before this copy stops, see server.mjs and
+  // vps/rolling-live.mjs): every waiting request answers now, so no app hangs on to a copy that's about to go, and
+  // for a minute answers close their connection, so the proxy's next request reaches the new copy.
+  app.locals.serverUpdating = () => {
+    updateNoticeAt = now();
+    closeUntil = updateNoticeAt + 60e3;
+    groupLives.wakeAll();
+    userLives.wakeAll();
+    chat.wakeAll();
+    roomSounds.wakeAll();
+  };
 
   // ---------- Text channels ----------
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s ?? 20, 10e3, req => req.user.id),
@@ -6150,6 +6171,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/health', async (_req, res) => {
     if (app.locals.backendId) res.set('X-Destinova-Backend', app.locals.backendId);
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
+    // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
+    res.set('X-Destinova-Update-Notice', '1');
     res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });

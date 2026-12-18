@@ -5,9 +5,10 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, app;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  app = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000 });
+  server = app.listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -18,7 +19,7 @@ async function api(method, path, { token, body } = {}) {
     method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) },
     ...(body && { body: JSON.stringify(body) }),
   });
-  return { status: response.status, body: await response.json() };
+  return { status: response.status, body: await response.json(), headers: response.headers };
 }
 async function person(username) {
   const { body } = await api('POST', '/api/signup', { body: { email: `${username}@example.com`, username, password: 'password123' } });
@@ -67,4 +68,24 @@ test('one request waits for calls, the server and the channel, and answers when 
   assert.equal(outsider.body.marks[`channel:${channel}`], null);
 
   assert.equal((await api('GET', '/api/live?w=nonsense', { token: ana.token })).status, 400);
+});
+
+test('a server update answers every waiting request at once and says so, only to those that were waiting', async () => {
+  const dee = await person('dee');
+  const health = await api('GET', '/api/health');
+  assert.equal(health.headers.get('x-destinova-update-notice'), '1');
+  const marks = (await live(dee.token, { calls: '' })).body.marks;
+  const t = Date.now();
+  const waiting = live(dee.token, marks);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  app.locals.serverUpdating();
+  const woke = await waiting;
+  assert.ok(Date.now() - t < 3000);
+  assert.equal(woke.status, 200);
+  assert.equal(woke.body.updating, true);
+  assert.deepEqual(woke.body.marks, marks);
+  // For a while answers close their connection, so the proxy moves to the new copy.
+  assert.equal(woke.headers.get('connection'), 'close');
+  // A request that wasn't waiting when the update started isn't told.
+  assert.equal((await live(dee.token, { calls: '' })).body.updating, undefined);
 });

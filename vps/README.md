@@ -32,17 +32,28 @@ the retired key again.
 
 ## Live API updates
 
-The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go
-straight through. Backend releases go when both sites have no open LiveKit rooms or active TCP relays, or else at the quietest time
-of day (see below).
+The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Every release goes out on the
+first check after it's published (within a minute), whoever is in voice: LiveKit is a separate service that updates
+never restart, so calls carry on, and apps only reconnect to the API for a moment.
 Changes to `db.mjs`, npm dependencies or picture models need compatibility review. Check other migrations
 and in-memory state before publishing since two API processes can overlap briefly against one SQLite database.
 
 The updater warms a loopback standby, verifies its health and redirects new Caddy connections to it.
-If the old upstream pool stays busy, it checks voice again before gracefully reloading Caddy with its
-unchanged HTTP configuration. A reload can close WebSockets. The updater waits for established connections
+It then sends the old API `SIGUSR2` (only if its `/api/health` has `X-Destinova-Update-Notice: 1`; an older
+server would die of it): the server answers every waiting request at once, tells the apps a server update is
+starting (they show "Updating Destinova…" until they reach the server again, at most 90 seconds) and closes its
+connections for a minute, so Caddy's next requests reach the standby.
+If the old upstream pool stays busy, it gracefully reloads Caddy with its unchanged HTTP configuration.
+A reload can close WebSockets. The updater waits for established connections
 to drain before restarting the primary. It checks the new primary before returning traffic. A failed
 activation attempts rollback behind the standby. A failed handoff holds that revision for investigation.
+
+After a backend release it keeps watching for 6 hours (`/var/lib/destinova-rollout/watch.json`), once a minute:
+if `/api/health` fails 5 checks in a row (not counted while LiveKit itself is down), or systemd restarts the API
+3 times within 15 minutes (`NRestarts`, a crash loop), it checks out the previous good revision, restarts the API
+(after the same update notice) and holds the bad one with `failed-<sha>`, so it isn't put out again; a newer
+release goes out as usual. Every release and rollback is noted in `/var/lib/destinova-rollout/releases.log`.
+To put a held revision out anyway, delete its `failed-<sha>` file; the next check deploys it.
 
 Check the current state without changing the route or printing environment settings.
 
@@ -50,26 +61,22 @@ Check the current state without changing the route or printing environment setti
 git -C /srv/destinova/live rev-parse --short=12 HEAD
 systemctl is-active destinova@live destinova-roll-bridge livekit caddy
 journalctl -u destinova-update.service -n 40 --no-pager -o cat
+tail /var/lib/destinova-rollout/releases.log
 ```
 
 A release that changes `db.mjs` stops with "needs compatibility review" until it's approved. Once the schema
 change is checked as safe while old and new copies overlap (e.g. only a new nullable column or table), approve that
-exact release; it then goes out like any backend update, once voice is idle:
+exact release; it then goes out like any backend update, on the next check:
 
 ```sh
 node /usr/local/lib/destinova/rolling-live.mjs approve
 ```
 
-When voice isn't empty, a backend update goes at the quietest time instead of waiting for nobody. Every minute the
-updater notes how many people are in voice (both sites) in `/var/lib/destinova-rollout/voice-history.json` (two
-weeks, by hour). With three days of that, a waiting update goes in the hour that's usually quietest, or at any
-moment that's as quiet as that hour, and never more than 24 hours after it was first seen (a newer release keeps the
-older one's time). With less history it goes after 30 minutes, as before. The log says why it waits or goes.
-To put a waiting backend update out at once (LiveKit keeps running, so calls carry
-on; apps may reconnect for a moment). Run it under the same lock as the timer:
+To run a check by hand at once, under the same lock as the timer (`now` does the same as `update`; it's kept from
+when backend releases waited for a quiet time in voice):
 
 ```sh
-flock /run/destinova-rollout.lock node /usr/local/lib/destinova/rolling-live.mjs now
+flock /run/destinova-rollout.lock node /usr/local/lib/destinova/rolling-live.mjs update
 ```
 
 The sites and LiveKit restart by themselves after a crash, without the default limit that makes systemd give up
