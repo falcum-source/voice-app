@@ -23,6 +23,14 @@ export function liveEntries(now, { idleMs = 10 * 60e3, busy = () => false, fresh
     // A new value for a counter that changed.
     next: () => ++seq,
     delete: id => map.delete(id),
+    // Answers every waiting request now (the server is about to stop for an update).
+    wakeAll() {
+      for (const entry of map.values()) {
+        const waiters = [...entry.waiters];
+        entry.waiters.clear();
+        for (const wake of waiters) wake();
+      }
+    },
     prune() {
       const t = now();
       let dropped = false;

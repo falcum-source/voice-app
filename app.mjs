@@ -32,7 +32,7 @@ import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
-import { createModeration } from './moderation.mjs';
+import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
@@ -44,7 +44,8 @@ import { createPush } from './push.mjs';
 import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
-import { createShop } from './shop.mjs';
+import { createShop, createShopLaunch } from './shop.mjs';
+import { createFeatures, FEATURES } from './features.mjs';
 import { createGrowth } from './growth.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
@@ -156,7 +157,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3 }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -167,6 +168,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const codeMatches = (email, purpose, code, hash) => typeof code === 'string' && /^[0-9 ]{6,12}$/.test(code)
     && timingSafeEqual(Buffer.from(codeHash(email, purpose, code.replaceAll(' ', ''))), Buffer.from(hash));
   const app = express();
+  // When the live updater said a server update is starting (see serverUpdating below), and until when answers close
+  // their connection.
+  let updateNoticeAt = -Infinity, closeUntil = -Infinity;
   if (trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   // Apply these before body parsing and upload replay, including on early errors.
@@ -184,6 +188,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
     // Over https (always, on the real sites): browsers keep to https from then on.
     if (req.secure) res.set('strict-transport-security', 'max-age=31536000');
+    // An update is starting: the proxy opens a new connection for the next request, which reaches the new copy.
+    if (now() < closeUntil) res.set('connection', 'close');
     next();
   });
   // How much room tests get in the limits below (they ask far more than a person does, all from one address).
@@ -240,7 +246,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, delete_at FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, app_tester, delete_at FROM users WHERE id = ?'),
     // Accounts their owner deleted: closed until delete_at, then deleted for good (see DELETE /api/me).
     closeAccount: db.prepare('UPDATE users SET delete_at = ? WHERE id = ?'),
     cancelDeletion: db.prepare('UPDATE users SET delete_at = NULL WHERE id = ? AND delete_at IS NOT NULL'),
@@ -1194,7 +1200,12 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
-  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
+  // Once the shop is launched for everyone (see createShopLaunch in shop.mjs), the testers are the accounts from before
+  // the launch (or before testersBefore, if that's earlier): they keep the styles they had.
+  const shopLaunch = createShopLaunch({ db, now: shopOptions.now ?? now,
+    envEveryone: shopOptions.everyone === true && shopOptions.enabled === true });
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
+    testersBefore: () => Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
 
   // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
@@ -1211,10 +1222,18 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
   }
 
-  // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
-  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
-    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
+  // The app review accounts (Apple, Google, Microsoft; see review-account.mjs).
+  const isReviewer = user => /@review\.invalid$/i.test(String(user?.email ?? ''));
+  // The shop (see shop.mjs): hidden from all but Destinova's admins until it's launched; never for the app review accounts.
+  const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner, isTester: moderation.isTester,
+    isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters });
   shop.routes(app, { auth, route, limiter });
+
+  // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
+  // them on for everyone. The app review accounts only get the ones on for everyone.
+  const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
+    isReviewer, userByName: input => userByName(db, fail, input), features: featureList });
+  features.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -2100,7 +2119,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
-    owner: moderation.isOwner(req.user),
+    owner: moderation.isOwner(req.user), features: features.on(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
   // Legacy clients replace all settings. New clients name only the sections they changed.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
@@ -5530,6 +5549,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     };
     const { marks, entries } = look();
     if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    const started = now();
     await new Promise(resolve => {
       const done = () => {
         clearTimeout(timer);
@@ -5542,8 +5562,23 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       req.once('close', done);
     });
     if (res.destroyed) return;
-    return { marks: look().marks };
+    // Waiting when an update started: `updating` lets the app say so while it reconnects (older apps ignore it).
+    if (updateNoticeAt < started) return { marks: look().marks };
+    res.set('connection', 'close');
+    return { marks: look().marks, updating: true };
   }));
+
+  // A server update is starting (the live updater sends SIGUSR2 just before this copy stops, see server.mjs and
+  // vps/rolling-live.mjs): every waiting request answers now, so no app hangs on to a copy that's about to go, and
+  // for a minute answers close their connection, so the proxy's next request reaches the new copy.
+  app.locals.serverUpdating = () => {
+    updateNoticeAt = now();
+    closeUntil = updateNoticeAt + 60e3;
+    groupLives.wakeAll();
+    userLives.wakeAll();
+    chat.wakeAll();
+    roomSounds.wakeAll();
+  };
 
   // ---------- Text channels ----------
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s ?? 20, 10e3, req => req.user.id),
@@ -6150,6 +6185,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/health', async (_req, res) => {
     if (app.locals.backendId) res.set('X-Destinova-Backend', app.locals.backendId);
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
+    // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
+    res.set('X-Destinova-Update-Notice', '1');
     res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
