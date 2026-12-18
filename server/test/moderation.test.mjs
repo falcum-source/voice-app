@@ -440,7 +440,9 @@ test('a picture the check removed from a server can be appealed: let through, or
   await api('POST', `/api/admin/reports/${second}/resolve`, { token: mod, body: { note: 'Not a painting' } });
   const handled = (await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports.find(r => r.id === second);
   assert.equal(handled.action, 'kept it removed');
-  assert.match((await api('GET', '/api/me/reports', { token: fay.token })).body.removed[0].outcome, /turned down.*Not a painting/);
+  // Both removals can have the same timestamp. Check the appeal we just resolved.
+  mine = (await api('GET', '/api/me/reports', { token: fay.token })).body.removed;
+  assert.match(mine.find(r => r.id === second)?.outcome, /turned down.*Not a painting/);
   assert.equal((await send(fay, 41)).status, 400);
 });
 
