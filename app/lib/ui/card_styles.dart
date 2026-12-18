@@ -13,6 +13,7 @@ import 'window_active.dart';
 part 'card_motifs.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
+part 'card_upcoming_gpt2.dart';
 part 'card_upcoming_claude1.dart';
 part 'card_upcoming_claude1_dark.dart';
 part 'card_upcoming_claude1_anime.dart';
@@ -153,6 +154,57 @@ enum CardDecor {
   gpt1CafePaws.private('Cafe paws'),
   gpt1StillPond.private('Still pond'),
   gpt1FineTime.private('Fine time'),
+
+  gpt2Bloodwood.private('Bloodwood'),
+  gpt2WidowGlass.private('Widow glass'),
+  gpt2PaleRider.private('Pale rider'),
+  gpt2BlackOrchard.private('Black orchard'),
+  gpt2GrimTide.private('Grim tide'),
+  gpt2BlueRupture.private('Blue rupture'),
+  gpt2SunEater.private('Sun eater'),
+  gpt2Crosswind.private('Crosswind'),
+  gpt2RoseStrike.private('Rose strike'),
+  gpt2IceVein.private('Ice vein'),
+  gpt2CraneLake.private('Crane lake'),
+  gpt2PaperFestival.private('Paper festival'),
+  gpt2BambooRain.private('Bamboo rain'),
+  gpt2FoxShrine.private('Fox shrine'),
+  gpt2FallingSilk.private('Falling silk'),
+  gpt2SunTemple.private('Sun temple'),
+  gpt2WorldTree.private('World tree'),
+  gpt2SkyForge.private('Sky forge'),
+  gpt2Hydra.private('Hydra'),
+  gpt2Firebird.private('Firebird'),
+  gpt2CloudCandy.private('Cloud candy'),
+  gpt2ButterflyBall.private('Butterfly ball'),
+  gpt2StarKeeper.private('Star keeper'),
+  gpt2PearlPalace.private('Pearl palace'),
+  gpt2TeaParty.private('Tea party'),
+  gpt2WhaleSong.private('Whale song'),
+  gpt2CoralGlow.private('Coral glow'),
+  gpt2LastLight.private('Last light'),
+  gpt2KoiPond.private('Koi pond'),
+  gpt2SeaMonster.private('Sea monster'),
+  gpt2GravityWell.private('Gravity well'),
+  gpt2DustLanding.private('Dust landing'),
+  gpt2IceGiant.private('Ice giant'),
+  gpt2StarChart.private('Star chart'),
+  gpt2MoonBase.private('Moon base'),
+  gpt2Afterburn.private('Afterburn'),
+  gpt2SkyRail.private('Sky rail'),
+  gpt2ArcadeRush.private('Arcade rush'),
+  gpt2Amplifier.private('Amplifier'),
+  gpt2Lockdown.private('Lockdown'),
+  gpt2FireflyHollow.private('Firefly hollow'),
+  gpt2NorthernPass.private('Northern pass'),
+  gpt2GoldenFall.private('Golden fall'),
+  gpt2Glasshouse.private('Glasshouse'),
+  gpt2NightCamp.private('Night camp'),
+  gpt2Thunderhead.private('Thunderhead'),
+  gpt2Magma.private('Magma'),
+  gpt2TidalForce.private('Tidal force'),
+  gpt2PrismBreak.private('Prism break'),
+  gpt2Sandstorm.private('Sandstorm'),
 
   // Batch claude-1, private in the same way (drawn in card_upcoming_claude1.dart and its group files).
   bloodmoon.private('Blood moon'),
@@ -1353,13 +1405,19 @@ typedef _Effect = (CardDecor, CardTint?);
 class _EffectArea {
   final key = GlobalKey();
   Picture? _picture;
-  (Size, _Effect, double, double)? _last;
+  (Size, _Effect, double, double, Rect?)? _last;
+
+  /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. A scene that fills the card
+  /// ([CardDecor.front], batch claude-1) leaves its backdrop out there, so the banner picture shows behind what
+  /// the scene has over it. No other effect looks at it.
+  Rect? banner;
 
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time);
+    final next = (size, decor, radius, time, decor.$1.front ? banner : null);
     if (_last != next) {
       final recorder = PictureRecorder();
-      _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time).paint(Canvas(recorder), size);
+      _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5)
+          .paint(Canvas(recorder), size);
       _picture?.dispose();
       _picture = recorder.endRecording();
       _last = next;
@@ -1558,6 +1616,7 @@ class _RenderEffectOver extends RenderBox {
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
     canvas.clipRect(at & size);
+    _area.banner = at & size;
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
@@ -1584,8 +1643,13 @@ class _Frame extends CustomPainter {
     this.face = 1,
     this.seed = 0,
     this.layer = _Layer.behind,
+    this.banner,
   });
   final List<Color>? colors;
+
+  /// Where the person's banner is on the card, if it has one and the effect leaves room for it (see
+  /// [_EffectArea.banner]).
+  final Rect? banner;
 
   /// For an effect with a layer in front of the card; the others have one layer and ignore it.
   final _Layer layer;
@@ -1698,7 +1762,7 @@ class _Frame extends CustomPainter {
         if (_claude1Effects.containsKey(decor)) {
           _claude1(canvas, size);
         } else {
-          _paintGpt1(canvas, size, decor, time);
+          _paintPrivate(canvas, size, decor, time);
         }
     }
     canvas.restore();
@@ -4180,7 +4244,7 @@ class _Frame extends CustomPainter {
       old.edge != edge ||
       old.glow != glow ||
       old.decor != decor ||
-      old.layer != layer;
+      old.layer != layer || old.banner != banner;
 }
 
 /// A small sample of a style, to pick it by.

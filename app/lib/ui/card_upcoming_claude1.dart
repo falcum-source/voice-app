@@ -45,7 +45,7 @@ extension _Claude1 on _Frame {
   void _claude1(Canvas canvas, Size size) {
     final effect = _claude1Effects[decor];
     if (effect == null || size.isEmpty) return;
-    final k = _C1(canvas, size, time);
+    final k = _C1(canvas, size, time, banner);
     if (layer != _Layer.front) effect.back(k);
     if (layer != _Layer.behind) effect.front?.call(k);
   }
@@ -55,9 +55,33 @@ extension _Claude1 on _Frame {
 /// and the hand-drawn shapes the effects share. No blurs and no layers: a soft edge is a gradient ([glow]) or a
 /// wider, fainter stroke, as in the other effects, so a list of moving cards stays cheap to draw.
 class _C1 {
-  _C1(this.canvas, this.size, this.t);
+  _C1(this.canvas, this.size, this.t, [this.banner]);
   final Canvas canvas;
   final Size size;
+
+  /// Where the person's banner (a picture or a colour) is on this card, or null when the card has none (a card in a
+  /// list, the picker's tile before it's laid out). The scene's backdrop (its sky, its wall, anything that fills
+  /// the area) must stay out of it so the banner shows: draw those inside [backdrop]. What the scene has over the
+  /// banner (its hero, creatures, glows, things that fly) is drawn as usual and must read on a light banner and on a
+  /// dark one.
+  final Rect? banner;
+
+  /// Draws the scene's backdrop: everything [draw] paints is left out where the person's banner is.
+  void backdrop(void Function() draw) {
+    final b = banner;
+    if (b == null) return draw();
+    canvas.save();
+    // Everything but the banner.
+    canvas.clipPath(
+      Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect((Offset.zero & size).inflate(1))
+        ..addRect(b),
+      doAntiAlias: false,
+    );
+    draw();
+    canvas.restore();
+  }
 
   /// Where the loop is: 0 to 1, then round again (every 6 seconds).
   final double t;

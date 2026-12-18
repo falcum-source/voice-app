@@ -85,9 +85,10 @@ void _c1PlayDisc(_C1 k, Offset c, double r, double spin, double axis, double thi
 }
 
 // ---- High roller ----
-// Green felt under a lamp with the fine gold lines of a table, a big chip in the upper right slowly turning on its
-// edge, chips flipped up the card's sides, and tall stacks of chips along the bottom. In front: two chips tumbling
-// past close to the eye and gold dust.
+// Chips in flight over a felt table: green felt under a lamp with the fine gold lines of a table, a big chip in the
+// upper right slowly turning on its edge, chips flipped up the card's sides, and along the bottom the table's
+// printed layout with a few chips lying on it, one rolling in and spinning down flat, and a gold dealer button. In
+// front: two chips tumbling past close to the eye and gold dust.
 
 const _c1PlayChipRed = [Color(0xFFD8263C), Color(0xFF7E0F22), Color(0xFFF4D48A), Color(0xFFFFF4DC), Color(0xFFC9972E)];
 const _c1PlayChipBlack = [Color(0xFF23252E), Color(0xFF0B0C10), Color(0xFFE8C06A), Color(0xFFE8C06A), Color(0xFF23252E)];
@@ -122,51 +123,40 @@ void _c1PlayChipFace(_C1 k, double r, List<Color> ink, double turn, {bool fine =
   k.disc(Offset.zero, r * .07, ink[3]);
 }
 
-/// A stack of [count] chips standing on [foot] (the middle of its bottom), [r] wide: striped rims, each chip a
-/// little off the one under it, the top one's face showing. [dim] sinks it into the dark (the far row).
-void _c1PlayChipStack(_C1 k, Offset foot, double r, int count, int seed, List<Color> ink, {double dim = 0}) {
-  final random = Random(seed);
-  const deep = Color(0xFF031A10);
-  final colors = [for (final c in ink) Color.lerp(c, deep, dim)!];
+/// A chip lying flat on the felt, the middle of its near edge at [foot], [r] wide: a striped rim, and its face seen
+/// from above at a low angle.
+void _c1PlayLyingChip(_C1 k, Offset foot, double r, List<Color> ink, double turn) {
   final ry = r * .34, th = r * .3;
-  final body = Path(), seams = Path(), stripes = Path(), shadow = Path();
-  var x = foot.dx, y = foot.dy;
-  for (var j = 0; j < count; j++) {
-    x = foot.dx + (random.nextDouble() - .5) * r * .18;
-    y = foot.dy - j * th;
-    final rim = Rect.fromCenter(center: Offset(x, y), width: r * 2, height: ry * 2);
-    body
-      ..addRect(Rect.fromLTRB(x - r, y - th, x + r, y))
-      ..addOval(rim);
-    seams.addArc(rim, 0, pi);
-    shadow.addRect(Rect.fromLTRB(x + r * .45, y - th, x + r, y));
-    final turn = random.nextDouble() * pi;
-    for (var s = 0; s < 6; s++) {
-      final a = (turn + s * pi / 3) % (2 * pi);
-      if (a > pi) continue;
-      final a1 = max(a - .17, 0.0), a2 = min(a + .17, pi);
-      stripes
-        ..moveTo(x + r * cos(a1), y + ry * sin(a1))
-        ..lineTo(x + r * cos(a2), y + ry * sin(a2))
-        ..lineTo(x + r * cos(a2), y + ry * sin(a2) - th)
-        ..lineTo(x + r * cos(a1), y + ry * sin(a1) - th)
-        ..close();
-    }
+  final rim = Rect.fromCenter(center: foot, width: r * 2, height: ry * 2);
+  k.canvas.drawOval(rim.shift(Offset(r * .14, ry * .4)), k._fill..color = const Color(0x73010A06));
+  k.fill(
+    Path()
+      ..addRect(Rect.fromLTRB(foot.dx - r, foot.dy - th, foot.dx + r, foot.dy))
+      ..addOval(rim),
+    ink[0],
+  );
+  final stripes = Path();
+  for (var s = 0; s < 6; s++) {
+    final a = (turn + s * pi / 3) % (2 * pi);
+    if (a > pi) continue;
+    final a1 = max(a - .17, 0.0), a2 = min(a + .17, pi);
+    stripes
+      ..moveTo(foot.dx + r * cos(a1), foot.dy + ry * sin(a1))
+      ..lineTo(foot.dx + r * cos(a2), foot.dy + ry * sin(a2))
+      ..lineTo(foot.dx + r * cos(a2), foot.dy + ry * sin(a2) - th)
+      ..lineTo(foot.dx + r * cos(a1), foot.dy + ry * sin(a1) - th)
+      ..close();
   }
-  k.fill(body, colors[0]);
-  k.fill(stripes, colors[2]);
-  k.fill(shadow, const Color(0x52000000));
-  k.stroke(seams, colors[1], r * .06);
-  if (dim == 0) k.line(Offset(foot.dx - r * .66, foot.dy - (count - .4) * th), Offset(foot.dx - r * .66, foot.dy + ry * .5), const Color(0x30FFFFFF), r * .13);
+  k.fill(stripes, ink[2]);
+  k.canvas.drawRect(Rect.fromLTRB(foot.dx + r * .45, foot.dy - th, foot.dx + r, foot.dy), k._fill..color = const Color(0x52000000));
   k.canvas.save();
-  k.canvas.translate(x, y - th);
+  k.canvas.translate(foot.dx, foot.dy - th);
   k.canvas.scale(1, .34);
-  _c1PlayChipFace(k, r, colors, seed * .7, fine: dim == 0);
-  if (dim == 0) k.canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: r * .9), pi * 1.05, pi * .45, false, k._pen..color = const Color(0x66FFFFFF)..strokeWidth = r * .07);
+  _c1PlayChipFace(k, r, ink, turn);
+  k.canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: r * .9), pi * 1.05, pi * .45, false, k._pen..color = const Color(0x66FFFFFF)..strokeWidth = r * .07);
   k.canvas.restore();
 }
 
-/// A chip in the air: [life] 0 to 1 along a toss from [x0] at the card's bottom up to [peak] and down again [dx] on.
 void _c1PlayTossedChip(_C1 k, double life, double x0, double dx, double peak, double r, List<Color> ink, double turns, {double alpha = 0}) {
   final u = k.u;
   final y0 = k.h + r * 1.3;
@@ -232,37 +222,59 @@ void _c1PlayHighroller(_C1 k) {
   final glint = pow(cos(spin).abs(), 14).toDouble();
   k.sparkle(hero + Offset(-r * .52, -r * .6), r * .5 * glint, const Color(0xFFFFFBEA), turn: pi / 4 * k.loop(1), halo: gold);
 
-  // The stacks: a far row in the dark, then the near one, tall at the card's edges and low under the words.
+  // The table's printed layout along the bottom: a double line, the boxes under it, a ring in each to set a chip
+  // in.
   final foot = k.h;
-  k.shade(const [Color(0x00000000), Color(0xB0010A06)], area: Rect.fromLTRB(0, foot - 34 * u, k.w, foot));
-  for (final (x, count, seed, ink) in const [
-    (12.0, 12, 3, _c1PlayChipBlue),
-    (25.0, 7, 5, _c1PlayChipRed),
-    (38.0, 4, 8, _c1PlayChipIvory),
-    (52.0, 3, 2, _c1PlayChipViolet),
-    (64.0, 5, 6, _c1PlayChipBlack),
-    (77.0, 9, 9, _c1PlayChipIvory),
-    (89.0, 13, 4, _c1PlayChipRed),
-  ]) {
-    _c1PlayChipStack(k, Offset(x * u, foot - 5.5 * u), 5.2 * u, count, seed, ink, dim: .5);
+  k.shade(const [Color(0x00000000), Color(0x99010A06)], area: Rect.fromLTRB(0, foot - 30 * u, k.w, foot));
+  final low = Offset(50 * u, foot + 64 * u);
+  final layout = Path(), spots = Path();
+  for (final r in const [70.6, 72.2]) {
+    layout.addArc(Rect.fromCircle(center: low, radius: r * u), -pi * .78, pi * .56);
   }
-  for (final (x, count, seed, ink) in const [
-    (5.0, 11, 11, _c1PlayChipRed),
-    (19.0, 8, 12, _c1PlayChipBlack),
-    (33.0, 4, 13, _c1PlayChipViolet),
-    (46.5, 2, 14, _c1PlayChipRed),
-    (59.0, 3, 15, _c1PlayChipBlue),
-    (72.0, 5, 16, _c1PlayChipIvory),
-    (84.5, 9, 17, _c1PlayChipViolet),
-    (97.0, 12, 18, _c1PlayChipBlack),
-  ]) {
-    _c1PlayChipStack(k, Offset(x * u, foot + .5 * u), 6.6 * u, count, seed, ink);
+  for (var i = -4; i <= 4; i++) {
+    final a = -pi / 2 + (i + .5) * .19;
+    final p = low + Offset.fromDirection(a, 70.6 * u), q = low + Offset.fromDirection(a, 62 * u);
+    layout
+      ..moveTo(p.dx, p.dy)
+      ..lineTo(q.dx, q.dy);
+    final spot = low + Offset.fromDirection(a - .095, 66.4 * u);
+    spots
+      ..addOval(Rect.fromCenter(center: spot, width: 6.4 * u, height: 3.4 * u))
+      ..addPath(_C1.sparklePath(spot, 1.1 * u, 0, .42), Offset.zero);
   }
-  // The lamp's light running over the stacks' tops.
+  k.stroke(layout, gold.withValues(alpha: .42), .32 * u);
+  k.stroke(spots, gold.withValues(alpha: .3), .26 * u);
+
+  // Chips lying on it where they came to rest, and the dealer's gold button.
+  _c1PlayLyingChip(k, Offset(12.5 * u, foot - 2.6 * u), 5.4 * u, _c1PlayChipRed, .4);
+  _c1PlayLyingChip(k, Offset(68 * u, foot - 4.2 * u), 4.6 * u, _c1PlayChipBlue, 1.3);
+  _c1PlayLyingChip(k, Offset(89 * u, foot - 1.6 * u), 5.8 * u, _c1PlayChipBlack, 2.2);
+  final button = Offset(52 * u, foot - 2.4 * u);
+  k.canvas.drawOval(Rect.fromCenter(center: button + Offset(.6 * u, .9 * u), width: 9.6 * u, height: 3.5 * u), k._fill..color = const Color(0x73010A06));
+  k.canvas.drawOval(Rect.fromCenter(center: button, width: 9.2 * u, height: 3.3 * u), k._fill..color = const Color(0xFF8A641A));
+  k.canvas.drawOval(Rect.fromCenter(center: button - Offset(0, .9 * u), width: 9.2 * u, height: 3.3 * u), k._fill..color = gold);
+  k.canvas.drawOval(Rect.fromCenter(center: button - Offset(0, .9 * u), width: 7 * u, height: 2.4 * u), k._pen..color = const Color(0xFF8A641A)..strokeWidth = .28 * u);
+  k.canvas.save();
+  k.canvas.translate(button.dx, button.dy - .9 * u);
+  k.canvas.scale(1, .36);
+  k.fill(_C1.starPath(Offset.zero, 2.2 * u, inner: .5), const Color(0xFFFFF4D0));
+  k.canvas.restore();
+  k.sparkle(button + Offset(-3 * u, -1.6 * u), 2 * u * k.pulse(2, .3), const Color(0xFFFFFBEA), turn: pi / 4, halo: gold);
+
+  // One chip rolling in along the line from the right: it slows, spins down flat like a coin, lies there a while,
+  // and is drawn off to the left.
+  final t = k.t, cr = 3.9 * u;
+  final roll = _c1PlayEase(t / .3), down = _c1PlaySmooth((t - .3) / .16), away = t < .84 ? 0.0 : pow((t - .84) / .16, 2).toDouble();
+  final at = Offset((108 - 74 * roll - 46 * away) * u, foot - 1.4 * u - cr * (1 - .56 * down));
+  k.canvas.drawOval(Rect.fromCenter(center: Offset(at.dx + .6 * u, foot - 1.1 * u), width: cr * (1.2 + .9 * down), height: cr * .3), k._fill..color = const Color(0x66010A06));
+  _c1PlayDisc(k, at, cr, .5 + .72 * down, 2.5 * pi * down, cr * .26, _c1PlayChipIvory[1], _c1PlayChipIvory[2], (r, heads) {
+    _c1PlayChipFace(k, r, _c1PlayChipIvory, -74 * roll * u / cr);
+  }, bands: 5);
+
+  // The lamp's light glancing off the table.
   k.each(7, 23, (i, dice, life) {
-    final x = k.w * dice.nextDouble();
-    final y = foot - (4 + 20 * dice.nextDouble() * (2 * (x / k.w - .5).abs())) * u;
-    k.sparkle(Offset(x, y), 2.2 * u * sin(pi * life), const Color(0xFFFFF6D8), turn: life * pi, halo: gold);
+    final at = Offset(k.w * dice.nextDouble(), foot - (1.5 + 6 * dice.nextDouble()) * u);
+    k.sparkle(at, 2 * u * sin(pi * life), const Color(0xFFFFF6D8), turn: life * pi, halo: gold);
   }, speed: 2);
 }
 
@@ -577,32 +589,11 @@ void _c1PlayVegasFront(_C1 k) {
 }
 
 // ---- Gold rush ----
-// A golden light bursting up from the bottom of the card with slowly turning rays, a heap of coins and gold bars
-// lying in it, and coins thrown up out of the heap that turn over as they rise and fall. In front: a few big coins
-// flipping past and glitter.
+// A gold vault: in the upper right a round vault door stands swung open, a thick steel door with a spoked wheel
+// that keeps turning, and warm light pours out of the vault with slowly turning rays; gold bars are stacked inside,
+// and a low bed of coins and bars lies along the bottom of the card. In front: glints and gold dust.
 
 const _c1PlayGold = Color(0xFFFFC83C), _c1PlayGoldLight = Color(0xFFFFEEA8), _c1PlayGoldDeep = Color(0xFFB86E08), _c1PlayGoldDark = Color(0xFF6E3C04);
-
-/// A coin's face on zero: a raised rim and a stamped mark (a lozenge on one side, a star on the other).
-void _c1PlayCoinFace(_C1 k, double r, bool heads) {
-  k.disc(Offset.zero, r, _c1PlayGold);
-  k.disc(Offset.zero, r * .78, const Color(0xFFF2AE1E));
-  k.ring(Offset.zero, r * .78, _c1PlayGoldDeep, r * .05);
-  final mark = heads
-      ? (Path()..addPolygon([Offset(0, -r * .52), Offset(r * .34, 0), Offset(0, r * .52), Offset(-r * .34, 0)], true))
-      : _C1.starPath(Offset.zero, r * .5, inner: .5);
-  // Stamped: a shadow under it, a light edge on it.
-  k.canvas.save();
-  k.canvas.translate(r * .05, r * .07);
-  k.fill(mark, _c1PlayGoldDeep);
-  k.canvas.restore();
-  k.fill(mark, _c1PlayGoldLight);
-  k.canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: r * .9), pi * 1.1, pi * .4, false, k._pen..color = const Color(0xB3FFFFFF)..strokeWidth = r * .07);
-}
-
-/// A coin turning in the air at [at].
-void _c1PlayCoin(_C1 k, Offset at, double r, double spin, double axis) =>
-    _c1PlayDisc(k, at, r, spin, axis, r * .2, _c1PlayGoldDeep, _c1PlayGoldDark, (r, heads) => _c1PlayCoinFace(k, r, heads), bands: 9);
 
 /// An oval round [c], leaning by [tilt], added to [path].
 void _c1PlayOval(Path path, Offset c, double rx, double ry, double tilt) {
@@ -633,62 +624,126 @@ void _c1PlayBar(_C1 k, Offset c, double length, double turn) {
 
 void _c1PlayGoldrush(_C1 k) {
   final u = k.u;
+  final c = k.canvas;
   final ground = k.h;
-  _c1PlayWash(k, const Color(0xF5281A06));
-  // The light: a glow from under the heap and two fans of rays turning against each other.
-  final source = Offset(50 * u, ground + 4 * u);
-  k.glow(source, 118 * u, const Color(0x70E08A10));
-  for (final (count, way, alpha, wide) in const [(14, 1, .085, .1), (9, -1, .06, .16)]) {
+  _c1PlayWash(k, const Color(0xF5241806));
+  // The light: it pours out of the open vault, two fans of rays turning against each other, and the gold along
+  // the bottom glows in it.
+  final vault = Offset(66 * u, 18.5 * u);
+  k.glow(Offset(50 * u, ground + 4 * u), 72 * u, const Color(0x66E08A10));
+  k.glow(vault, 84 * u, const Color(0x61E08A10));
+  for (final (count, way, alpha, wide) in const [(14, 1, .08, .1), (9, -1, .055, .16)]) {
     final rays = Path();
     final turn = way * 2 * pi * k.loop(1) / count;
     for (var i = 0; i < count; i++) {
       final a = turn + i * 2 * pi / count;
       rays
-        ..moveTo(source.dx, source.dy)
-        ..lineTo(source.dx + cos(a - wide) * k.h * 1.3, source.dy + sin(a - wide) * k.h * 1.3)
-        ..lineTo(source.dx + cos(a + wide) * k.h * 1.3, source.dy + sin(a + wide) * k.h * 1.3)
+        ..moveTo(vault.dx, vault.dy)
+        ..lineTo(vault.dx + cos(a - wide) * k.h * 1.3, vault.dy + sin(a - wide) * k.h * 1.3)
+        ..lineTo(vault.dx + cos(a + wide) * k.h * 1.3, vault.dy + sin(a + wide) * k.h * 1.3)
         ..close();
     }
     k.fill(rays, Color.fromRGBO(255, 214, 110, alpha));
   }
-  k.glow(source, 62 * u, const Color(0x99FFC040));
+  k.glow(vault, 34 * u, const Color(0x8CFFC040));
   k.vignette(const Color(0xFF080502), .62);
 
-  // Coins thrown up out of the heap: far ones small, turning over as they go.
-  for (final (dx, peak, phase, size, speed) in const [
-    (-36.0, 12.0, .0, 4.4, 1),
-    (33.0, 7.0, .16, 5.4, 1),
-    (-20.0, 26.0, .3, 3.2, 2),
-    (17.0, 19.0, .46, 3.8, 1),
-    (43.0, 44.0, .6, 2.8, 2),
-    (-45.0, 50.0, .74, 3.0, 2),
-    (7.0, 3.0, .86, 4.0, 1),
-    (-9.0, 34.0, .55, 2.6, 2),
-    (26.0, 58.0, .08, 2.4, 2),
-  ]) {
-    final life = k.loop(speed, phase);
-    final from = ground - 20 * u;
-    final at = Offset((50 + dx * life) * u, from + (peak * u - from) * 4 * life * (1 - life) + 30 * u * life * life * life);
-    _c1PlayCoin(k, at, size * u, 2 * pi * (life * 2.5 + phase), .4 + dx * .02 + sin(2 * pi * life));
+  // The vault's mouth: a round steel frame in the wall, and inside, in the light, gold bars stacked in a pyramid.
+  final rim = 12.6 * u, hole = 10.2 * u;
+  const steel = Color(0xFF596070), steelLight = Color(0xFF959EAE), steelDark = Color(0xFF23262E);
+  k.disc(vault + Offset(.9 * u, 1.1 * u), rim + .5 * u, const Color(0x8C000000));
+  k.disc(vault, rim, steel);
+  k.ring(vault, rim - .45 * u, steelLight, .45 * u);
+  final studs = Path();
+  for (var i = 0; i < 12; i++) {
+    studs.addOval(Rect.fromCircle(center: vault + Offset.fromDirection(i * pi / 6 + pi / 12, (rim + hole) / 2), radius: .5 * u));
   }
-
-  // The one coin that matters, tossed over the banner: it turns end over end and catches the light.
-  final hero = Offset(75 * u, 17 * u - 2.2 * u * k.wave(1)), hr = 10.5 * u;
-  final flip = 2 * pi * k.loop(1);
-  k.glow(hero, hr * 2.8, const Color(0x70FFC040));
-  k.speedLines(hero, hr * 1.25, hr * 2.5, 18, 3, const Color(0x38FFE9A0), spin: -flip);
-  _c1PlayCoin(k, hero, hr, flip, pi / 2 - .22);
-  k.sparkle(hero + Offset(-hr * .7, -hr * .75), hr * .55 * pow(cos(flip).abs(), 10), const Color(0xFFFFFDF0), turn: pi / 4, halo: _c1PlayGold);
-  for (var i = 0; i < 3; i++) {
-    final a = 2 * pi * (k.loop(1) + i / 3);
-    k.sparkle(hero + Offset(cos(a) * hr * 1.55, sin(a) * hr * 1.2), (1.2 + .9 * k.pulse(3, i / 3)) * u, _c1PlayGoldLight, turn: a);
+  k.fill(studs, steelDark);
+  c.save();
+  c.clipPath(Path()..addOval(Rect.fromCircle(center: vault, radius: hole)));
+  k.radial(vault + Offset(0, 2 * u), 14 * u, const [Color(0xFFFFF6CC), Color(0xFFFFC23C), Color(0xFF8A5208)], const [0, .5, 1]);
+  // Light standing in the vault's air.
+  final shafts = Path();
+  for (var i = 0; i < 7; i++) {
+    final a = -pi / 2 + (i - 3) * .42 + .1 * k.wave(1, i * .17);
+    shafts
+      ..moveTo(vault.dx, vault.dy + 2 * u)
+      ..lineTo(vault.dx + cos(a - .08) * 14 * u, vault.dy + 2 * u + sin(a - .08) * 14 * u)
+      ..lineTo(vault.dx + cos(a + .08) * 14 * u, vault.dy + 2 * u + sin(a + .08) * 14 * u)
+      ..close();
   }
+  k.fill(shafts, const Color(0x38FFFFFF));
+  c.drawRect(Rect.fromLTRB(vault.dx - hole, 27.4 * u, vault.dx + hole, vault.dy + hole), k._fill..color = _c1PlayGoldDark);
+  final fronts = Path(), tops = Path(), ends = Path();
+  for (var row = 0; row < 4; row++) {
+    for (var i = 0; i < 4 - row; i++) {
+      final a = Offset(vault.dx + ((i - (3 - row) / 2) * 6.5 - 3.5) * u, (27.6 - row * 1.45) * u), b = a + Offset(6.1 * u, 0);
+      final ta = a + Offset(.45 * u, -1.45 * u), tb = b + Offset(-.45 * u, -1.45 * u), back = Offset(.95 * u, -.8 * u);
+      ends.addPolygon([b, tb, tb + back, b + back], true);
+      tops.addPolygon([ta, tb, tb + back, ta + back], true);
+      fronts.addPolygon([a, b, tb, ta], true);
+    }
+  }
+  k.fill(ends, _c1PlayGoldDark);
+  k.fill(tops, const Color(0xFFFFE07A));
+  k.fill(fronts, const Color(0xFFE39A16));
+  k.stroke(fronts, _c1PlayGoldDark, .2 * u);
+  k.stroke(tops, const Color(0x99B86E08), .16 * u);
+  k.sparkle(vault + Offset(-4.2 * u, 4.4 * u), 2.6 * u * k.pulse(2), const Color(0xFFFFFDF0), turn: pi / 4, halo: _c1PlayGold);
+  k.sparkle(vault + Offset(4.6 * u, 6.4 * u), 2 * u * k.pulse(2, .5), const Color(0xFFFFFDF0), halo: _c1PlayGold);
+  c.restore();
+  k.ring(vault, hole + .3 * u, steelDark, .7 * u);
+  c.drawArc(Rect.fromCircle(center: vault, radius: rim - 1.3 * u), pi * 1.05, pi * .42, false, k._pen..color = const Color(0x8CFFFFFF)..strokeWidth = .4 * u);
 
-  // The heap: a mound of coins lying every way, row on row, with bars across it.
+  // The door, swung open on its hinges to the right and seen at an angle (it sways a little): thick steel, bolts
+  // round its edge, and the spoked wheel that keeps turning.
+  final wide = 8.3 * u * (1 + .05 * k.wave(1)), tall = 13.3 * u;
+  final door = Offset(78.6 * u + wide, 18.5 * u);
+  for (final dy in const [-7.2, 7.2]) {
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(79 * u, (18.5 + dy) * u), width: 4.2 * u, height: 2.4 * u), Radius.circular(.6 * u)), k._fill..color = steelDark);
+    k.line(Offset(79 * u, (18.5 + dy - 1.6) * u), Offset(79 * u, (18.5 + dy + 1.6) * u), steelLight, .7 * u);
+  }
+  c.drawOval(Rect.fromCenter(center: door - Offset(1.9 * u, 0), width: wide * 2, height: tall * 2), k._fill..color = const Color(0xFF30343D));
+  c.save();
+  c.translate(door.dx, door.dy);
+  c.scale(wide / tall, 1);
+  k.disc(Offset.zero, tall, steel);
+  k.ring(Offset.zero, tall * .955, steelLight, tall * .04);
+  k.disc(Offset.zero, tall * .72, const Color(0xFF474D5A));
+  k.ring(Offset.zero, tall * .72, steelDark, tall * .03);
+  final bolts = Path();
+  for (var i = 0; i < 10; i++) {
+    bolts.addOval(Rect.fromCircle(center: Offset.fromDirection(i * pi / 5 + .3, tall * .84), radius: tall * .055));
+  }
+  k.fill(bolts, const Color(0xFFB4BCCA));
+  // The vault's light on the door's near edge, daylight on its far one.
+  c.drawArc(Rect.fromCircle(center: Offset.zero, radius: tall * .9), pi * .72, pi * .56, false, k._pen..color = const Color(0xB3FFC860)..strokeWidth = tall * .05);
+  c.drawArc(Rect.fromCircle(center: Offset.zero, radius: tall * .9), -pi * .32, pi * .3, false, k._pen..color = const Color(0x59FFFFFF)..strokeWidth = tall * .035);
+  const brass = Color(0xFFE8B84A);
+  final turn = 2 * pi * k.loop(1);
+  final spokes = Path(), knobs = Path();
+  for (var i = 0; i < 5; i++) {
+    final dir = Offset.fromDirection(turn + i * 2 * pi / 5);
+    spokes
+      ..moveTo(0, 0)
+      ..lineTo(dir.dx * tall * .52, dir.dy * tall * .52);
+    knobs.addOval(Rect.fromCircle(center: dir * (tall * .54), radius: tall * .06));
+  }
+  k.stroke(spokes, const Color(0xFFB8860E), tall * .06);
+  k.ring(Offset.zero, tall * .4, brass, tall * .075);
+  k.fill(knobs, _c1PlayGoldLight);
+  k.disc(Offset.zero, tall * .13, brass);
+  k.disc(Offset.zero, tall * .055, steelDark);
+  c.restore();
+  k.sparkle(door + Offset(-wide * .3, -tall * .36), 2.4 * u * k.pulse(3, .3), const Color(0xFFFFFDF0), turn: pi / 4 * k.loop(1), halo: _c1PlayGold);
+
+  // The heap: coins lying every way, row on row, low under the words and piled up in the two corners, with bars
+  // half buried in it.
+  double top(double f) => 7.2 + 9 * f * f * f * f;
   final mound = Path()..moveTo(-2 * u, ground + u);
   for (var i = 0; i <= 20; i++) {
     final x = i / 20;
-    mound.lineTo(k.w * x, ground - (4 + 19 * exp(-pow((x - .5) / .3, 2))) * u);
+    mound.lineTo(k.w * x, ground - (top(2 * x - 1) - 1.4) * u);
   }
   mound
     ..lineTo(k.w + 2 * u, ground + u)
@@ -697,11 +752,11 @@ void _c1PlayGoldrush(_C1 k) {
   final dice = Random(19);
   for (var row = 0; row < 5; row++) {
     final edges = Path(), faces = Path(), rings = Path(), shines = Path();
-    final count = 5 + 2 * row, half = (15 + 10.5 * row) * u;
+    final count = 10 + row;
     for (var i = 0; i < count; i++) {
-      final f = (i + .2 + .6 * dice.nextDouble()) / count * 2 - 1;
-      final c = Offset(50 * u + f * half, ground - (22 - 5.2 * row) * u + f * f * (9 - 1.5 * row) * u + dice.nextDouble() * u);
-      final rx = (5 + 1.1 * dice.nextDouble()) * u, ry = rx * (.36 + .26 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .8;
+      final f = ((i + .2 + .6 * dice.nextDouble()) / count * 2 - 1) * 1.04;
+      final c = Offset((50 + f * 50) * u, ground - (top(f.clamp(-1.0, 1.0)) - 2.6) * (1 - row * .22) * u + dice.nextDouble() * .8 * u);
+      final rx = (5 + 1.1 * dice.nextDouble()) * u, ry = rx * (.34 + .2 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .6;
       _c1PlayOval(edges, c + Offset(0, 1.35 * u), rx, ry, tilt);
       _c1PlayOval(faces, c, rx, ry, tilt);
       _c1PlayOval(rings, c, rx * .7, ry * .7, tilt);
@@ -714,39 +769,31 @@ void _c1PlayGoldrush(_C1 k) {
     k.stroke(rings, const Color(0xCCA86208), .32 * u);
     k.fill(shines, const Color(0xB3FFF3C0));
     if (row == 1) {
-      _c1PlayBar(k, Offset(35 * u, ground - 12.5 * u), 25 * u, -.1);
-      _c1PlayBar(k, Offset(63 * u, ground - 12 * u), 25 * u, .08);
-      _c1PlayBar(k, Offset(49 * u, ground - 18.5 * u), 23 * u, -.03);
+      _c1PlayBar(k, Offset(3.5 * u, ground - 6 * u), 19 * u, .2);
+      _c1PlayBar(k, Offset(96.5 * u, ground - 6.5 * u), 20 * u, -.18);
     }
-    if (row == 3) {
-      _c1PlayBar(k, Offset(89 * u, ground - 2 * u), 22 * u, -.12);
-      _c1PlayBar(k, Offset(8 * u, ground - 1.5 * u), 20 * u, .16);
+    if (row == 2) {
+      _c1PlayBar(k, Offset(30 * u, ground - .8 * u), 18 * u, -.06);
+      _c1PlayBar(k, Offset(72 * u, ground - 1 * u), 18 * u, -.03);
+      _c1PlayBar(k, Offset(52 * u, ground - .4 * u), 19 * u, .04);
     }
   }
   // The heap glittering.
   k.each(9, 27, (i, dice, life) {
     final x = dice.nextDouble();
-    final at = Offset(k.w * x, ground - (1 + 22 * dice.nextDouble() * exp(-pow((x - .5) / .32, 2))) * u);
+    final at = Offset(k.w * x, ground - (1 + (top(2 * x - 1) - 1.5) * dice.nextDouble()) * u);
     k.sparkle(at, (1.6 + 1.8 * dice.nextDouble()) * u * sin(pi * life), const Color(0xFFFFFBE0), turn: life * pi / 2, halo: _c1PlayGold);
   }, speed: 2);
-  // Motes of gold carried up in the light.
+  // Gold dust carried out of the vault on the light.
   k.each(14, 8, (i, dice, life) {
-    final a = -pi / 2 + (dice.nextDouble() - .5) * 1.7;
-    final at = source + Offset.fromDirection(a, (26 + 110 * life) * u);
+    final a = pi * .72 + (dice.nextDouble() - .5) * 2.3;
+    final at = vault + Offset.fromDirection(a, (13 + 70 * life) * u);
     k.line(at, at + Offset.fromDirection(a, (1.2 + 2 * dice.nextDouble()) * u), Color.fromRGBO(255, 232, 160, .6 * sin(pi * life)), .28 * u);
   });
 }
 
 void _c1PlayGoldrushFront(_C1 k) {
   final u = k.u;
-  // Big coins dropping past the eye, down the card's edges.
-  for (final (x, phase, span, size) in const [(95.0, .05, .36, 8.5), (4.0, .5, .32, 7.5), (88.0, .72, .22, 5.5)]) {
-    final life = k.loop(1, phase);
-    if (life > span) continue;
-    final f = life / span;
-    final at = Offset((x + 4 * sin(2 * pi * f)) * u, -size * u + (k.h + 2 * size * u) * f * f);
-    _c1PlayCoin(k, at, size * u, 2 * pi * (f * 2.2 + phase), x * .1 + 2 * f);
-  }
   // Glitter coming down.
   k.each(14, 52, (i, dice, life) {
     final inset = 32 * u * dice.nextDouble() * dice.nextDouble();
@@ -765,7 +812,8 @@ void _c1PlayGoldrushFront(_C1 k) {
 
 // ---- Ace high ----
 // Black and gold art deco: a gold sunburst and fine line work, the four suits drifting by embossed in the dark, and
-// the four aces in the upper right that fan out, settle, and close again. In front: one card spinning past and gold
+// in the upper right a house of cards, three tiers high, that is built card by card once a loop, stands, and is
+// carried off again; loose cards lie in the bottom corners. In front: one card drifting down past the edge and gold
 // glints.
 
 /// A suit's shape [s] high, centred on [c]: 0 a spade, 1 a heart, 2 a club, 3 a diamond.
@@ -836,6 +884,34 @@ void _c1PlayAce(_C1 k, double wide, double tall, int suit) {
   }
 }
 
+/// A small card lying on zero, [wide] by [tall], drawn plainly (the tower's cards): [suit] 0 to 3 shows its face
+/// with that suit, -1 its wine red back. [alpha] fades it.
+void _c1PlayCard(_C1 k, double wide, double tall, int suit, [double alpha = 1]) {
+  final c = k.canvas;
+  const gold = Color(0xFFE8C06A);
+  final shape = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: wide, height: tall), Radius.circular(wide * .1));
+  if (suit < 0) {
+    c.drawRRect(shape, k._fill..color = const Color(0xFF7A1128).withValues(alpha: alpha));
+    c.drawRRect(shape.deflate(wide * .15), k._pen..color = gold.withValues(alpha: .75 * alpha)..strokeWidth = wide * .04);
+    k.fill(_c1PlaySuit(3, Offset.zero, wide * .46), gold.withValues(alpha: .85 * alpha));
+  } else {
+    c.drawRRect(shape, k._fill..color = const Color(0xFFFFFCF2).withValues(alpha: alpha));
+    k.fill(_c1PlaySuit(suit, Offset.zero, wide * .54), (suit.isEven ? const Color(0xFF17171C) : const Color(0xFFC8102E)).withValues(alpha: alpha));
+  }
+  c.drawRRect(shape, k._pen..color = gold.withValues(alpha: alpha)..strokeWidth = wide * .06);
+}
+
+/// A card seen from the side and a little from above: its length runs from [foot] to [tip], its width goes back
+/// into the picture along [depth].
+void _c1PlayStoodCard(_C1 k, Offset foot, Offset tip, Offset depth, int suit, double alpha) {
+  const wide = 10.0, tall = 14.0;
+  final along = tip - foot, mid = foot + along / 2 + depth / 2;
+  k.canvas.save();
+  k.canvas.transform(Matrix4(depth.dx / wide, depth.dy / wide, 0, 0, -along.dx / tall, -along.dy / tall, 0, 0, 0, 0, 1, 0, mid.dx, mid.dy, 0, 1).storage);
+  _c1PlayCard(k, wide, tall, suit, alpha);
+  k.canvas.restore();
+}
+
 void _c1PlayAcehigh(_C1 k) {
   final u = k.u;
   const gold = Color(0xFFE8C06A), pale = Color(0xFFFFF0C0);
@@ -860,7 +936,7 @@ void _c1PlayAcehigh(_C1 k) {
     c.restore();
   });
 
-  // The sunburst behind the aces: gold rays stepping out from where the fan is held, a shimmer running across them.
+  // The sunburst behind the house of cards: gold rays stepping out from under it, a shimmer running across them.
   k.glow(pivot + Offset(0, -14 * u), 46 * u, const Color(0x40E8C06A));
   for (var band = 0; band < 3; band++) {
     final rays = Path();
@@ -908,51 +984,98 @@ void _c1PlayAcehigh(_C1 k) {
   k.stroke(steps, gold.withValues(alpha: .3), .28 * u);
   k.shade(const [Color(0x00000000), Color(0x99050506)], area: Rect.fromLTRB(0, ground - 24 * u, k.w, ground));
 
-  // The aces: fanned out with a little overshoot, held, then squared up again.
-  final t = k.t;
-  double spread(double at) {
-    final x = at % 1;
-    if (x < .14) {
-      final f = x / .14 - 1;
-      return 1 + 2.7 * f * f * f + 1.7 * f * f;
-    }
-    if (x < .78) return 1 + .025 * sin(2 * pi * (x - .14) / .64 * 2);
-    if (x < .9) return 1 - _c1PlaySmooth((x - .78) / .12);
-    return 0;
-  }
-
-  final wide = 15.5 * u, tall = 22 * u;
-  final sway = -.06 + .035 * k.wave(1, .2);
-  for (var i = 0; i < 4; i++) {
-    final s = spread(t - i * .012);
+  // Loose cards lying in the bottom corners, one in each sliding a little over the other.
+  for (final (x, y, turn, suit, slide) in const [(88.5, 4.6, .35, -1, .0), (93.0, 8.6, -.5, 1, 2.6), (9.0, 2.0, -.3, -1, .0), (3.4, 4.2, .7, 0, -2.2)]) {
     c.save();
-    c.translate(pivot.dx + (i - 1.5) * .5 * u, pivot.dy);
-    c.rotate(sway + (i - 1.5) * .47 * s);
-    c.translate(0, -17 * u - .6 * u * s * (1.5 - (i - 1.5).abs()));
-    _c1PlayAce(k, wide, tall, const [2, 3, 1, 0][i]);
+    c.translate((x + slide * k.wave(1, x * .01)) * u, ground - y * u);
+    c.scale(1, .6);
+    c.rotate(turn + .05 * slide * k.wave(1, x * .01));
+    if (suit < 0) {
+      _c1PlayCard(k, 10.5 * u, 15 * u, -1);
+    } else {
+      _c1PlayAce(k, 10.5 * u, 15 * u, suit);
+    }
     c.restore();
   }
-  // Light catching the gold edges.
-  final open = spread(t);
-  k.sparkle(pivot + Offset(14.5 * u, -27 * u), 3.2 * u * open * k.pulse(2), pale, turn: pi / 4, halo: gold);
-  k.sparkle(pivot + Offset(-13 * u, -22 * u), 2.2 * u * open * k.pulse(2, .45), pale, halo: gold);
-  k.sparkle(pivot + Offset(1 * u, -30.5 * u), 1.8 * u * k.pulse(3, .7), pale, halo: gold);
+
+  // The house of cards on its table: three tiers of cards leaning in pairs, flat cards between the tiers. It is
+  // built card by card (each slides in and tips up into place), stands most of the loop, the top pair never quite
+  // still, and is carried off again from the top down.
+  final base = 33.2 * u, cx = 72 * u, t = k.t;
+  const lean = 1.12;
+  final long = 10.2 * u, half = long * cos(lean), rise = long * sin(lean) + .3 * u;
+  final depth = Offset(3.6 * u, -1.9 * u);
+  final table = Path()..addPolygon([Offset(53 * u, base), Offset(91 * u, base), Offset(96.5 * u, base - 2.9 * u), Offset(58.5 * u, base - 2.9 * u)], true);
+  k.fill(table, const Color(0xFF1B1B21));
+  k.stroke(table, gold.withValues(alpha: .5), .25 * u);
+  k.line(Offset(53 * u, base + .8 * u), Offset(91 * u, base + .8 * u), gold.withValues(alpha: .8), .5 * u);
+  var index = 0;
+  // [kind]: 0 a card leaning to the right from its foot at ([x], [y]), 1 one leaning to the left, 2 one lying flat
+  // with its middle there.
+  void card(double x, double y, int kind, int suit) {
+    final n = index++;
+    final arrive = .02 + n * .014 + (n >= 6 ? .01 : 0) + (n >= 8 ? .01 : 0) + (n >= 12 ? .01 : 0) + (n >= 13 ? .01 : 0);
+    final leave = .9 + (14 - n) * .004;
+    if (t < arrive || t >= leave + .04) return;
+    final come = (t - arrive) / .06, go = ((t - leave) / .04).clamp(0.0, 1.0);
+    final slide = _c1PlayEase(come / .65), tip = _c1PlaySmooth((come - .45) / .55);
+    final alpha = min(come * 5, 1.0) * (1 - go);
+    final off = Offset(13 * u, -3.5 * u) * (1 - slide) + Offset(12 * u, -18 * u) * (go * go);
+    if (kind == 2) {
+      final a = -1.3 * go;
+      final middle = Offset(x, y) + off, reach = Offset(cos(a), sin(a)) * (long * .51);
+      _c1PlayStoodCard(k, middle - reach, middle + reach, depth, suit, alpha);
+      return;
+    }
+    // The top pair rocks as it is set down, and keeps trembling.
+    final settled = t - arrive - .06;
+    final rock = n < 13 || settled < 0 ? 0.0 : .1 * sin(2 * pi * 16 * settled) * exp(-settled * 22) + .012 * sin(2 * pi * 5 * t);
+    final a = .15 + (lean - .15) * tip + (kind == 0 ? rock : -rock) + 1.5 * go;
+    final foot = Offset(x, y) + off;
+    _c1PlayStoodCard(k, foot, foot + Offset((kind == 0 ? 1 : -1) * cos(a), -sin(a)) * long, depth, suit, alpha);
+  }
+
+  for (var tier = 0; tier < 3; tier++) {
+    final y = base - tier * rise;
+    for (var p = 0; p < 3 - tier; p++) {
+      final x = cx + (p - (2 - tier) / 2) * 2 * half;
+      card(x - half, y, 0, const [0, 1, 3, 2, 1, 0][tier * 2 + p]);
+      card(x + half, y, 1, -1);
+    }
+    for (var p = 0; p < 2 - tier; p++) {
+      card(cx + (p - (1 - tier) / 2) * 2 * half, y - rise + .3 * u, 2, const [3, 2, 0][tier + p]);
+    }
+  }
+  // A breath of gold dust as the last pair goes on, and light catching the gold edges while it stands.
+  final top = Offset(cx + depth.dx / 2, base - 3 * rise);
+  final breath = (t - .3) / .3;
+  if (breath > 0 && breath < 1) {
+    final dust = Random(9);
+    for (var i = 0; i < 10; i++) {
+      final a = -pi / 2 + (dust.nextDouble() - .5) * 2.6, far = (3 + 12 * dust.nextDouble()) * _c1PlayEase(breath) * u;
+      k.sparkle(top + Offset(cos(a) * far * 1.3, 4 * u + sin(a) * far), (.7 + 1.3 * dust.nextDouble()) * u * sin(pi * breath), pale, turn: breath * pi, halo: gold);
+    }
+  }
+  final stands = _c1PlaySmooth((t - .3) / .05) * (1 - _c1PlaySmooth((t - .88) / .04));
+  k.sparkle(top + Offset(0, -1.5 * u), 3 * u * stands * k.pulse(2), pale, turn: pi / 4, halo: gold);
+  k.sparkle(Offset(cx - 2.6 * half, base - .8 * rise), 2.1 * u * stands * k.pulse(2, .45), pale, halo: gold);
+  k.sparkle(Offset(cx + 2.4 * half + depth.dx, base - 1.4 * rise), 1.8 * u * stands * k.pulse(3, .7), pale, halo: gold);
 }
 
 void _c1PlayAcehighFront(_C1 k) {
   final u = k.u;
   const gold = Color(0xFFE8C06A);
   final c = k.canvas;
-  // One card flicked across the lower right corner, turning over as it goes.
-  final life = k.loop(1, .32);
-  if (life < .36) {
-    final f = life / .36;
-    final at = Offset((112 - 74 * f) * u, k.h - (62 - 20 * f - 60 * f * f) * u);
+  // One card drifting down past the right edge, rocking like a leaf and turning over as it falls.
+  final life = k.loop(1, .45);
+  if (life < .62) {
+    final f = life / .62;
+    final at = Offset((97 + 4.5 * sin(2 * pi * f * 2)) * u, -14 * u + (k.h + 28 * u) * f);
     final flip = cos(2 * pi * (f * 1.5 + .1));
     c.save();
     c.translate(at.dx, at.dy);
-    c.rotate(-.5 - 2.2 * f);
-    c.scale(max(flip.abs(), .04), 1);
+    c.rotate(.2 + .5 * sin(2 * pi * f * 2 + 1.2));
+    c.scale(1, max(flip.abs(), .04));
     final wide = 13 * u, tall = 18.5 * u;
     if (flip > 0) {
       _c1PlayAce(k, wide, tall, 1);
@@ -988,9 +1111,10 @@ void _c1PlayAcehighFront(_C1 k) {
 
 // ---- Arcade ----
 // A living 8-bit world, everything on a grid of pixels: a banded night sky with twinkling stars and a moon, clouds
-// and two rows of hills scrolling by at their own speeds, coin blocks bobbing over the banner, and along the bottom
-// a small hooded hero who runs and jumps for the coins coming at him. A faint scanline rolls down the screen. In
-// front: pixel sparkles and the coins that pop out.
+// and two rows of hills scrolling by at their own speeds, two floating islands over the banner with gems turning
+// on one and a heart on the other, a strip of hearts and gem blocks in the top left corner, and along the bottom a
+// small hooded hero who runs and jumps for the gems coming at him. A faint scanline rolls down the screen. In
+// front: the gems bursting into sparkles, and pixel sparkles.
 
 /// Adds [wide] by [tall] pixels at ([x], [y]) to the path of their colour in [ink] ([px]: a pixel's side).
 void _c1PlayPx(Map<Color, Path> ink, double px, Color color, num x, num y, [num wide = 1, num tall = 1]) =>
@@ -1031,11 +1155,9 @@ const _c1PlayPxInk = <String, Color>{
   'B': Color(0xFFF2F2FF),
   'b': Color(0xFFB4B4E0),
   'L': Color(0xFF4A4AA0),
-  'Y': Color(0xFFFFC83C),
-  'y': Color(0xFFC8860E),
   'W': Color(0xFFFFF4B0),
-  'R': Color(0xFFD85A3C),
-  'r': Color(0xFFA03A2C),
+  'E': Color(0xFFFF4A72),
+  'e': Color(0xFFB02850),
   'G': Color(0xFF1E6A52),
   'g': Color(0xFF134438),
   'T': Color(0xFF3A2418),
@@ -1065,14 +1187,21 @@ const _c1PlayPxLegs = [
   ['.KLLKKLK..', '.KKK..KK..'],
 ];
 
-const _c1PlayPxCoin = [
-  ['.yyy.', 'yYYYy', 'yYWYy', 'yYWYy', 'yYYYy', '.yyy.'],
-  ['..y..', '.yYy.', '.yWy.', '.yWy.', '.yYy.', '..y..'],
-  ['..y..', '..Y..', '..W..', '..W..', '..Y..', '..y..'],
+/// A cut gem turning: face on, half turned, edge on.
+const _c1PlayPxGem = [
+  ['.AAA.', 'AWAAa', 'AAAaa', '.AAa.', '..a..'],
+  ['..A..', '.WAa.', '.AAa.', '..A..', '..a..'],
+  ['..A..', '..W..', '..A..', '..a..', '..a..'],
 ];
 
-const _c1PlayPxBlock = ['KKKKKKKK', 'KWYYYYYK', 'KYYWWYyK', 'KYWWWWyK', 'KYWWWWyK', 'KYYWWYyK', 'KYyyyyyK', 'KKKKKKKK'];
-const _c1PlayPxBrick = ['KKKKKKKK', 'KRRRKRRK', 'KRRRKRRK', 'KrrrKrrK', 'KKKKKKKK', 'KRKRRRRK', 'KrKrrrrK', 'KKKKKKKK'];
+/// The gems' two colours: cyan and pink.
+const _c1PlayPxGemInk = [
+  <String, Color>{'A': Color(0xFF4FE3FF), 'a': Color(0xFF1A86C4), 'W': Color(0xFFFFFFFF)},
+  <String, Color>{'A': Color(0xFFFF7AD0), 'a': Color(0xFFB03A92), 'W': Color(0xFFFFFFFF)},
+];
+
+const _c1PlayPxHeart = ['.EE.EE.', 'EWEEEEe', 'EEEEEEe', '.EEEEe.', '..EEe..', '...e...'];
+const _c1PlayPxHeartSmall = ['EE.EE', 'EWEEe', 'EEEEe', '.EEe.', '..e..'];
 const _c1PlayPxTree = ['..G..', '.GGG.', '.GgG.', 'GGGGG', 'GGgGg', '..T..', '..T..'];
 const _c1PlayPxCloud = ['....cccc......', '..ccCCCCcc.cc.', '.cCCCCCCCCcCCc', 'cCCCCCCCCCCCCC', '.DDDDDDDDDDDD.'];
 
@@ -1084,8 +1213,32 @@ const _c1PlayPxCloud = ['....cccc......', '..ccCCCCcc.cc.', '.cCCCCCCCCcCCc', 'c
   return (px, rows, k.h - rows * px);
 }
 
-/// How far along the hero's coin is (0 to 1, four coins a loop): it reaches him at [_c1PlayPxCatch].
+/// How far along the hero's gem is (0 to 1, four gems a loop): it reaches him at [_c1PlayPxCatch].
 const _c1PlayPxCatch = .775;
+
+/// How far the lower floating island has sunk this frame, in pixels (it rises and sinks twice a loop).
+int _c1PlayPxBob(_C1 k, [double phase = 0]) => sin(2 * pi * (k.t * 2 + phase)) > .3 ? 1 : 0;
+
+/// Adds a floating island to [ink], its top left corner at ([x], [y]): grass on a lump of stone that narrows
+/// downwards.
+void _c1PlayPxIsland(Map<Color, Path> ink, double px, int x, int y, int wide) {
+  const stone = [Color(0xFF9088C4), Color(0xFF625A9C), Color(0xFF625A9C), Color(0xFF403874), Color(0xFF403874)];
+  const inset = [1, 2, 3, 5, 7];
+  for (var r = 0; r < 5; r++) {
+    final across = wide - 2 * inset[r];
+    if (across <= 0) break;
+    _c1PlayPx(ink, px, stone[r], x + inset[r], y + 2 + r, across);
+  }
+  for (var i = 3; i < wide - 3; i += 5) {
+    _c1PlayPx(ink, px, stone[3], x + i, y + 2, 2);
+    _c1PlayPx(ink, px, const Color(0xFF7A72B4), x + i + 1, y + 3);
+  }
+  _c1PlayPx(ink, px, const Color(0xFF2E9A5A), x, y, wide, 2);
+  for (var i = 0; i < wide; i++) {
+    if (i % 4 == 1) _c1PlayPx(ink, px, const Color(0xFF5AE08A), x + i, y);
+    if (i % 5 == 2) _c1PlayPx(ink, px, const Color(0xFF1E6A3E), x + i, y + 1, 1, 2);
+  }
+}
 
 void _c1PlayArcade(_C1 k) {
   final (px, rows, lift) = _c1PlayPxGrid(k);
@@ -1182,23 +1335,39 @@ void _c1PlayArcade(_C1 k) {
   }
   flush();
 
-  // The blocks over the banner: the gold ones jump when a coin is knocked out of them.
-  final knock = k.loop(2);
+  // Two islands floating over the banner, each rising and sinking a pixel: gems turning on the lower one, a
+  // heart beating on the higher one.
+  final frame = (k.t * 48).floor();
+  final low = 22 + _c1PlayPxBob(k), high = 14 + _c1PlayPxBob(k, .4);
+  _c1PlayPxIsland(ink, px, 29, low, 21);
+  _c1PlayPxIsland(ink, px, 49, high, 11);
+  flush();
+  _c1PlayPxSprite(ink, px, 33, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][frame % 4]], _c1PlayPxGemInk[0]);
+  _c1PlayPxSprite(ink, px, 41, low - 7, _c1PlayPxGem[const [0, 1, 2, 1][(frame + 2) % 4]], _c1PlayPxGemInk[1]);
+  _c1PlayPxSprite(ink, px, 51, high - 7 - (frame % 12 < 2 ? 1 : 0), _c1PlayPxHeart, _c1PlayPxInk);
+  flush();
+
+  // The strip in the top left corner: three hearts, and a block for each gem taken so far this loop.
+  _c1PlayPx(ink, px, const Color(0x990C0A2A), 2, 2, 41, 9);
+  flush();
+  for (var i = 0; i < 3; i++) {
+    _c1PlayPxSprite(ink, px, 4 + 6 * i, 4, _c1PlayPxHeartSmall, _c1PlayPxInk);
+  }
+  _c1PlayPxSprite(ink, px, 23, 4, _c1PlayPxGem[0], _c1PlayPxGemInk[0]);
+  final run = k.loop(4);
+  final taken = (k.t * 4 + 1 - _c1PlayPxCatch).floor();
   for (var i = 0; i < 4; i++) {
-    final gold = i.isEven;
-    final hit = gold && (i == 0 ? knock : (knock + .5) % 1) < .1;
-    final bob = hit ? -2 : (sin(2 * pi * (k.t * 2 + i * .25)) > .6 ? -1 : 0);
-    _c1PlayPxSprite(ink, px, 30 + 8 * i, 16 + (gold ? bob : 0), gold ? _c1PlayPxBlock : _c1PlayPxBrick, _c1PlayPxInk);
+    final fresh = i == taken - 1 && (run - _c1PlayPxCatch) >= 0 && (run - _c1PlayPxCatch) < .1;
+    final color = i >= taken ? const Color(0xFF2A2068) : (fresh ? const Color(0xFFFFFFFF) : _c1PlayPxGemInk[i % 2]['A']!);
+    _c1PlayPx(ink, px, color, 30 + 3 * i, 5, 2, 3);
   }
   flush();
 
-  // The coin coming at the hero, turning; he jumps and takes it.
-  final run = k.loop(4);
-  final frame = (k.t * 48).floor();
+  // The gem coming at the hero, turning; he jumps and takes it.
   const heroX = 24;
   if (run < _c1PlayPxCatch) {
     final x = heroX + 3 + (80 * (_c1PlayPxCatch - run)).round();
-    _c1PlayPxSprite(ink, px, x, ground - 19, _c1PlayPxCoin[const [0, 1, 2, 1][frame % 4]], _c1PlayPxInk);
+    _c1PlayPxSprite(ink, px, x, ground - 19, _c1PlayPxGem[const [0, 1, 2, 1][frame % 4]], _c1PlayPxGemInk[(k.t * 4).floor() % 2]);
   }
   final jump = (run - _c1PlayPxCatch + .2) / .4;
   final up = jump > 0 && jump < 1 ? (12 * 4 * jump * (1 - jump)).round() : 0;
@@ -1238,29 +1407,36 @@ void _c1PlayArcadeFront(_C1 k) {
   k.canvas.save();
   k.canvas.translate(0, lift);
   final ground = rows - 6;
-  final frame = (k.t * 48).floor();
-  // The coins knocked out of the gold blocks: up, a turn, and gone in a sparkle.
-  final knock = k.loop(2);
+  // A glint on each of the islands' gems in turn: a cross that grows, then four dots flying apart.
+  final glint = k.loop(2);
   for (var i = 0; i < 2; i++) {
-    final life = ((i == 0 ? knock : (knock + .5) % 1)) / .34;
+    final life = ((glint + i * .5) % 1) / .2;
     if (life >= 1) continue;
-    final x = 31 + 16 * i, y = 9 - (9 * _c1PlayEase(life)).round();
-    if (life < .75) {
-      _c1PlayPxSprite(ink, px, x + 1, y, _c1PlayPxCoin[const [0, 1, 2, 1][frame % 4]], _c1PlayPxInk);
-    } else {
-      final reach = life < .88 ? 2 : 4;
-      for (final (dx, dy) in const [(1, 0), (-1, 0), (0, 1), (0, -1)]) {
-        _c1PlayPx(ink, px, const Color(0xFFFFF4B0), x + 3 + dx * reach, y + 3 + dy * reach);
+    final x = 35 + 8 * i, y = 17 + _c1PlayPxBob(k);
+    final step = (life * 4).floor();
+    final color = _c1PlayPxGemInk[i]['A']!;
+    if (step == 3) {
+      for (final (dx, dy) in const [(3, -3), (-3, -3), (3, 3), (-3, 3)]) {
+        _c1PlayPx(ink, px, color, x + dx, y + dy);
       }
+    } else {
+      _c1PlayPx(ink, px, const Color(0xFFFFFFFF), x - step - 1, y, step * 2 + 3);
+      _c1PlayPx(ink, px, const Color(0xFFFFFFFF), x, y - step - 1, 1, step * 2 + 3);
     }
   }
-  // The hero's coin, taken: a burst where it was.
+  // The hero's gem, taken: it bursts into sparkles of its own colour where it was.
   final run = k.loop(4);
-  if (run >= _c1PlayPxCatch && run < _c1PlayPxCatch + .14) {
-    final reach = 1 + ((run - _c1PlayPxCatch) / .14 * 4).floor();
+  if (run >= _c1PlayPxCatch && run < _c1PlayPxCatch + .18) {
+    final burst = (run - _c1PlayPxCatch) / .18;
+    final reach = 1 + (burst * 6).floor();
+    final gem = _c1PlayPxGemInk[(k.t * 4).floor() % 2];
     for (final (dx, dy) in const [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)]) {
       final far = dx != 0 && dy != 0 ? (reach * .7).round() : reach;
-      _c1PlayPx(ink, px, dx == 0 || dy == 0 ? const Color(0xFFFFF4B0) : const Color(0xFFFFC83C), 29 + dx * far, ground - 17 + dy * far);
+      _c1PlayPx(ink, px, dx == 0 || dy == 0 ? const Color(0xFFFFFFFF) : gem['A']!, 29 + dx * far, ground - 17 + dy * far, burst < .5 ? 2 : 1, burst < .5 ? 2 : 1);
+    }
+    if (burst < .34) {
+      _c1PlayPx(ink, px, gem['A']!, 28, ground - 17, 3);
+      _c1PlayPx(ink, px, gem['A']!, 29, ground - 18, 1, 3);
     }
   }
   // Sparkles in pixels: a dot, a cross, a bigger cross, four dots flying apart.
@@ -1286,17 +1462,11 @@ void _c1PlayArcadeFront(_C1 k) {
 }
 
 // ---- Turbo ----
-// Racing, in red, white and carbon black: a checkered ribbon waving along the top, a rev counter in the upper right
-// whose needle sweeps up to the red line and drops back on each shift, with shift lights over it, and at the bottom
-// a road rushing at the viewer under a red dusk, the tail lights of the cars ahead drawn out into streaks. In front:
-// speed streaks at the edges and sparks.
-
-/// How hard the engine is revving (0 to 1): up through a gear, a drop on the shift, three gears a loop.
-double _c1PlayRevs(_C1 k) {
-  final seg = k.loop(3);
-  final revs = seg < .82 ? .28 + .68 * pow(seg / .82, .8) : .96 - .68 * _c1PlaySmooth((seg - .82) / .18);
-  return revs + .012 * revs * k.wave(60);
-}
+// Racing, in red, white and carbon black: a checkered ribbon waving along the top, a start-light gantry in the
+// upper right whose five lamps come on red one by one, hold, and all go out at once with a flash of green, and at
+// the bottom a road rushing at the viewer under a red dusk, the tail lights of the cars ahead drawn out into
+// streaks that surge when the lights go out; tyre smoke and heat drift up off the road. In front: speed streaks at
+// the edges and sparks.
 
 void _c1PlayTurbo(_C1 k) {
   final u = k.u;
@@ -1306,9 +1476,27 @@ void _c1PlayTurbo(_C1 k) {
   // The road. Its far end is where everything rushes out of.
   final ground = k.h, horizon = ground - 33 * u, drop = ground - horizon;
   final far = Offset(50 * u, horizon);
+  // The start: the lamps come on from a tenth of the loop in, and all go out at [go]; the cars surge then.
+  final t = k.t;
+  const go = .56;
+  final surge = _c1PlaySmooth((t - go) / .04) * (1 - _c1PlaySmooth((t - go - .04) / .34));
   k.shade(const [Color(0x00E5202E), Color(0x47C81A2A), Color(0xB8FF5A3C)], area: Rect.fromLTRB(0, horizon - 30 * u, k.w, horizon), stops: const [0, .65, 1]);
   k.glow(far, 26 * u, const Color(0x99FFB48A));
   k.speedLines(far, 36 * u, k.h, 22, 4, const Color(0x0BFFFFFF), spin: (k.t * 24).floor() * .7);
+  // Tyre smoke drifting up off the road into the dusk, and the heat standing over it: both faint.
+  k.each(6, 31, (i, dice, life) {
+    final x = (16 + 68 * dice.nextDouble() + 12 * (dice.nextDouble() - .5) * life) * u + 3 * u * sin(2 * pi * (life + dice.nextDouble()));
+    k.glow(Offset(x, horizon - 2 * u - 40 * u * life), (7 + 13 * life) * u, Color.fromRGBO(226, 204, 208, .1 * sin(pi * life)));
+  });
+  final shimmer = Path();
+  for (var j = 0; j < 5; j++) {
+    final y = horizon - (3.5 + 4.6 * j) * u;
+    for (var x = -2.0; x <= 102; x += 4) {
+      final at = Offset(x * u, y + .4 * u * sin(2 * pi * (x / 17 + j * .3 + k.loop(2))));
+      x < 0 ? shimmer.moveTo(at.dx, at.dy) : shimmer.lineTo(at.dx, at.dy);
+    }
+  }
+  k.stroke(shimmer, const Color(0x14FFB48A), .3 * u);
   k.fill(k.ridgePath(horizon + .5 * u, 5 * u, 6, sharp: .2, shift: .3), const Color(0xFF1C0A0E));
   c.drawRect(Rect.fromLTRB(0, horizon, k.w, ground), k._fill..color = const Color(0xFF1C0A0E));
   double half(double y) => (1.2 + 78 * (y - horizon) / drop) * u;
@@ -1348,13 +1536,13 @@ void _c1PlayTurbo(_C1 k) {
   // The cars ahead: two pairs of tail lights, each drawn out into streaks down the road.
   for (final (lane, phase, depth) in const [(-.66, .0, 5.2), (.02, .5, 8.0), (.68, .27, 11.0)]) {
     final z = depth + 1.2 * k.wave(1, phase), weave = lane + .05 * k.wave(2, phase);
-    final yc = screen(z), yt = screen(z * .3);
+    final yc = screen(z), yt = screen(z * (.3 - .14 * surge));
     for (final lamp in const [-.085, .085]) {
       final a = Offset(far.dx + half(yc) * (weave + lamp), yc), b = Offset(far.dx + half(yt) * (weave + lamp), yt);
       final streak = Path()..addPolygon([a.translate(-.12 * u, 0), a.translate(.12 * u, 0), b.translate(half(yt) * .035, 0), b.translate(-half(yt) * .035, 0)], true);
-      k.fill(streak, const Color(0x73FF2A3A));
+      k.fill(streak, Color.fromRGBO(255, 42, 58, .45 + .3 * surge));
       k.line(a, Offset.lerp(a, b, .55)!, const Color(0xD9FF6A5A), .22 * u);
-      k.glow(a, half(yc) * .22 + u, const Color(0xCCFF2A3A));
+      k.glow(a, (half(yc) * .22 + u) * (1 + .5 * surge), const Color(0xCCFF2A3A));
       k.disc(a, half(yc) * .035 + .22 * u, const Color(0xFFFFD8D0));
     }
     // The car itself, a dark shape between its lights.
@@ -1388,63 +1576,41 @@ void _c1PlayTurbo(_C1 k) {
   k.stroke(top, red, .5 * u);
   k.stroke(bottom, red, .5 * u);
 
-  // The rev counter.
-  final dial = Offset(73.5 * u, 24.5 * u), r = 14.2 * u;
-  final revs = _c1PlayRevs(k);
-  final redline = ((revs - .8) / .16).clamp(0.0, 1.0);
-  k.glow(dial, r * 2.3, Color.fromRGBO(255, 50, 50, .22 + .4 * redline));
-  k.disc(dial + Offset(.6 * u, .9 * u), r * 1.02, const Color(0xA6000000));
-  k.disc(dial, r, const Color(0xFF30323A));
-  c.drawArc(Rect.fromCircle(center: dial, radius: r * .96), pi * 1.05, pi * .6, false, k._pen..color = const Color(0xB3C8CCD6)..strokeWidth = r * .05);
-  k.disc(dial, r * .89, carbon);
-  k.ring(dial, r * .89, const Color(0xFF07070A), r * .035);
-  // Its scale: from the lower left round over the top to the lower right, the last stretch in red.
-  double angle(double v) => pi * .75 + pi * 1.5 * v;
-  final minor = Path(), major = Path(), danger = Path();
-  for (var i = 0; i <= 32; i++) {
-    final a = angle(i / 32), big = i % 4 == 0;
-    final p = dial + Offset.fromDirection(a, r * .8), q = dial + Offset.fromDirection(a, r * (big ? .62 : .71));
-    (i >= 26 ? danger : (big ? major : minor))
-      ..moveTo(p.dx, p.dy)
-      ..lineTo(q.dx, q.dy);
+  // The start lights: a dark gantry hung from the top, five lamps in it.
+  final bar = Rect.fromLTRB(55 * u, 12.5 * u, 96 * u, 25.5 * u);
+  final lit = t >= go ? 0 : ((t - .1) / .08 + 1).floor().clamp(0, 5);
+  final green = t < go ? 0.0 : (1 - (t - go) / .14).clamp(0.0, 1.0);
+  k.glow(bar.center, 34 * u, Color.fromRGBO(255, 40, 40, .07 * lit));
+  if (green > 0) k.glow(bar.center, 40 * u, Color.fromRGBO(60, 232, 106, .42 * green));
+  for (final x in const [63.5, 87.5]) {
+    k.line(Offset(x * u, 0), Offset(x * u, 13 * u), const Color(0xFF1C1D22), 1.8 * u);
+    k.line(Offset((x - .5) * u, 0), Offset((x - .5) * u, 13 * u), const Color(0xFF4A4D57), .3 * u);
   }
-  k.stroke(minor, const Color(0xFF8A8E98), r * .022);
-  k.stroke(major, white, r * .05);
-  k.stroke(danger, red, r * .05);
-  c.drawArc(Rect.fromCircle(center: dial, radius: r * .82), angle(26 / 32), angle(1) - angle(26 / 32), false, k._pen..color = red..strokeWidth = r * .06);
-  c.drawArc(Rect.fromCircle(center: dial, radius: r * .82), angle(0), angle(26 / 32) - angle(0), false, k._pen..color = const Color(0xFF5A5E68)..strokeWidth = r * .025);
-  // The gear it is in: three pips, lit one more with each shift.
-  final gear = (k.t * 3).floor() % 3;
-  for (var i = 0; i < 3; i++) {
-    c.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromCenter(center: dial + Offset((i - 1) * r * .2, r * .52), width: r * .14, height: r * .2), Radius.circular(r * .03)),
-      k._fill..color = i <= gear ? hot : const Color(0xFF2A2C33),
-    );
-  }
-  // The needle, with the light it throws.
-  final a = angle(revs);
-  final tip = dial + Offset.fromDirection(a, r * .76), side = Offset.fromDirection(a + pi / 2, r * .045), tail = dial - Offset.fromDirection(a, r * .16);
-  k.line(dial, tip, const Color(0x40FF3A2A), r * .16);
-  k.fill(Path()..addPolygon([tail + side, tail - side, tip], true), red);
-  k.line(dial, Offset.lerp(dial, tip, .9)!, const Color(0xFFFFB0A0), r * .02);
-  k.disc(dial, r * .13, const Color(0xFF1C1D22));
-  k.ring(dial, r * .13, const Color(0xFF8A8E98), r * .025);
-  k.disc(dial, r * .05, red);
-  // Glass: a soft shine over the upper left.
-  c.drawArc(Rect.fromCircle(center: dial, radius: r * .7), pi * 1.1, pi * .38, false, k._pen..color = const Color(0x14FFFFFF)..strokeWidth = r * .22);
-
-  // The shift lights over it: green, amber, red as the revs climb, all flashing at the red line.
-  final flash = revs > .92 && (k.t * 72).floor().isEven;
-  for (var i = 0; i < 9; i++) {
-    final at = dial + Offset.fromDirection(pi * (1.22 + .56 * i / 8), r * 1.17);
-    final on = revs > .34 + i * .065;
-    final color = flash ? const Color(0xFFBFE4FF) : const [Color(0xFF3CE86A), Color(0xFFFFC83C), red][i ~/ 3];
-    k.disc(at, r * .075, const Color(0xFF07070A));
-    if (on || flash) {
-      k.disc(at, r * .13, color.withValues(alpha: .3));
-      k.disc(at, r * .058, color);
+  final shape = RRect.fromRectAndRadius(bar, Radius.circular(2.6 * u));
+  c.drawRRect(shape.shift(Offset(.6 * u, 1 * u)), k._fill..color = const Color(0xA6000000));
+  c.drawRRect(shape, k._fill..color = const Color(0xFF23252C));
+  c.drawRRect(shape.deflate(1.1 * u), k._fill..color = carbon);
+  c.drawRRect(shape, k._pen..color = const Color(0xFF4A4D57)..strokeWidth = .4 * u);
+  k.line(Offset(58 * u, 13 * u), Offset(93 * u, 13 * u), const Color(0x66C8CCD6), .3 * u);
+  for (var i = 0; i < 5; i++) {
+    final at = Offset((60.1 + 7.7 * i) * u, 19 * u);
+    final on = i < lit ? _c1PlayEase((t - .1 - .08 * i) / .012) : 0.0;
+    k.disc(at, 3.3 * u, const Color(0xFF07070A));
+    k.ring(at, 3.3 * u, const Color(0xFF3A3D46), .4 * u);
+    // Its hood, keeping the daylight off the glass.
+    c.drawArc(Rect.fromCircle(center: at, radius: 3.5 * u), pi * 1.12, pi * .76, false, k._pen..color = const Color(0xFF5A5E68)..strokeWidth = .7 * u);
+    k.disc(at, 2.6 * u, const Color(0xFF2A1014));
+    if (on > 0) {
+      k.disc(at, 5 * u, red.withValues(alpha: .3 * on));
+      k.disc(at, 2.6 * u, red.withValues(alpha: on));
+      k.disc(at, 1.6 * u, hot.withValues(alpha: on));
+      k.disc(at + Offset(-.8 * u, -.9 * u), .55 * u, const Color(0xFFFFE0D8).withValues(alpha: on));
+    } else if (green > 0) {
+      k.disc(at, 5 * u, const Color(0xFF3CE86A).withValues(alpha: .3 * green));
+      k.disc(at, 2.6 * u, const Color(0xFF3CE86A).withValues(alpha: green));
+      k.disc(at, 1.5 * u, const Color(0xFFD0FFDC).withValues(alpha: green));
     } else {
-      k.disc(at, r * .05, const Color(0xFF2A2C33));
+      c.drawArc(Rect.fromCircle(center: at, radius: 1.8 * u), pi * 1.1, pi * .4, false, k._pen..color = const Color(0x33FFFFFF)..strokeWidth = .35 * u);
     }
   }
 }
@@ -1474,9 +1640,10 @@ void _c1PlayTurboFront(_C1 k) {
 }
 
 // ---- Champion ----
-// The winner's stage: a golden cup in the upper right with a laurel wreath behind it and a shine that sweeps across
-// it, two spotlights swinging up from the bottom corners, and a crowd along the bottom holding up lights. In front:
-// confetti and paper streamers coming down, turning as they fall.
+// The winner's stage: a big gold star medal with a cut red stone at its heart, hanging in the upper right from a
+// wide red and white ribbon that comes down from the top edge; it swings gently and a shine sweeps across it. Two
+// spotlights swing up from the bottom corners, and a crowd along the bottom holds up lights. In front: confetti and
+// paper streamers coming down, turning as they fall.
 
 void _c1PlayChampion(_C1 k) {
   final u = k.u;
@@ -1484,7 +1651,9 @@ void _c1PlayChampion(_C1 k) {
   const gold = Color(0xFFFFC83C), pale = Color(0xFFFFEEA8), deep = Color(0xFFB87410), dark = Color(0xFF7A4A06);
   _c1PlayWash(k, const Color(0xF50E1230));
   final ground = k.h;
-  final cup = Offset(74 * u, 18.5 * u + .4 * u * k.wave(1));
+  // The medal hangs from above the top edge and swings a little.
+  final hang = Offset(74 * u, -4 * u), swing = .06 * k.wave(1);
+  final medal = hang + Offset(-sin(swing), cos(swing)) * (25.8 * u);
 
   // The spotlights: each a wide soft beam with a brighter one inside it.
   for (final (x, lean, phase, tint) in const [(4.0, .42, .0, Color(0xFFBFD4FF)), (96.0, -.42, .5, Color(0xFFFFE2A0))]) {
@@ -1497,85 +1666,93 @@ void _c1PlayChampion(_C1 k) {
       );
     }
   }
-  // The light on the cup, and rays turning behind it.
-  k.glow(cup, 40 * u, const Color(0x5CFFC040));
-  k.speedLines(cup, 16 * u, 36 * u, 20, 8, const Color(0x1CFFD060), spin: 2 * pi * k.loop(1), thick: 3);
+  // The light on the medal, and small rays turning behind it.
+  k.glow(medal, 36 * u, const Color(0x5CFFC040));
+  k.speedLines(medal, 13.5 * u, 26 * u, 20, 8, const Color(0x24FFD060), spin: 2 * pi * k.loop(1), thick: 3);
 
-  // The wreath: two branches of laurel curving up round the cup.
-  final wreath = cup + Offset(0, 1.2 * u);
-  final leavesDark = Path(), leavesLight = Path(), stems = Path();
-  for (final side in const [-1.0, 1.0]) {
-    for (var j = 0; j < 10; j++) {
-      final turn = pi / 2 - side * (.26 + j * .265);
-      final at = wreath + Offset(cos(turn), sin(turn)) * (15.2 * u);
-      final along = atan2(-cos(turn) * side, sin(turn) * side) + .05 * k.wave(2, j * .08 + (side > 0 ? .3 : 0));
-      final length = (5.6 - j * .2) * u;
-      leavesDark.addPath(_C1.petalPath(at, along + side * .62, length, 2.3 * u), Offset.zero);
-      leavesLight.addPath(_C1.petalPath(at, along - side * .5, length * .92, 2.1 * u), Offset.zero);
-    }
-    stems.addArc(Rect.fromCircle(center: wreath, radius: 15.2 * u), pi / 2 - side * .2, -side * 2.5);
-  }
-  k.stroke(stems, const Color(0xFF14503A), .6 * u);
-  k.fill(leavesDark, const Color(0xFF1C7A52));
-  k.fill(leavesLight, const Color(0xFF3CC47E));
-  k.stroke(leavesLight, const Color(0xFF14503A), .22 * u);
-
-  // The cup. Handles first, then the bowl, its stem and its foot on a dark plinth.
-  Offset p(double x, double y) => cup + Offset(x * u, y * u);
-  final handles = Path();
-  for (final side in const [-1.0, 1.0]) {
-    handles
-      ..moveTo(p(side * 6.9, -8.4).dx, p(0, -8.4).dy)
-      ..cubicTo(p(side * 12.6, -9.6).dx, p(0, -9.6).dy, p(side * 12.2, -1.8).dx, p(0, -1.8).dy, p(side * 4.8, -1.4).dx, p(0, -1.4).dy);
-  }
-  k.stroke(handles, dark, 2.1 * u);
-  k.stroke(handles, gold, 1.35 * u);
-  k.stroke(handles, pale, .35 * u);
-  k.fill(Path()..addPolygon([p(-6.6, 8.2), p(6.6, 8.2), p(7.4, 11.6), p(-7.4, 11.6)], true), const Color(0xFF0A0C1C));
-  c.drawRect(Rect.fromPoints(p(-7.4, 11), p(7.4, 11.6)), k._fill..color = const Color(0xFF242A4A));
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromPoints(p(-2.8, 9), p(2.8, 10.6)), Radius.circular(.3 * u)), k._fill..color = deep);
-  final body = Path()
-    ..moveTo(p(-7.2, -10.5).dx, p(0, -10.5).dy)
-    ..lineTo(p(7.2, 0).dx, p(0, -10.5).dy)
-    ..cubicTo(p(7.2, 0).dx, p(0, -3.5).dy, p(4.6, 0).dx, p(0, .3).dy, p(1.5, 0).dx, p(0, 1.5).dy)
-    ..lineTo(p(1.1, 0).dx, p(0, 4.2).dy)
-    ..cubicTo(p(1.1, 0).dx, p(0, 5.3).dy, p(3.8, 0).dx, p(0, 5.4).dy, p(4.4, 0).dx, p(0, 6.6).dy)
-    ..lineTo(p(5.4, 0).dx, p(0, 6.6).dy)
-    ..lineTo(p(5.4, 0).dx, p(0, 8.2).dy)
-    ..lineTo(p(-5.4, 0).dx, p(0, 8.2).dy)
-    ..lineTo(p(-5.4, 0).dx, p(0, 6.6).dy)
-    ..lineTo(p(-4.4, 0).dx, p(0, 6.6).dy)
-    ..cubicTo(p(-3.8, 0).dx, p(0, 5.4).dy, p(-1.1, 0).dx, p(0, 5.3).dy, p(-1.1, 0).dx, p(0, 4.2).dy)
-    ..lineTo(p(-1.5, 0).dx, p(0, 1.5).dy)
-    ..cubicTo(p(-4.6, 0).dx, p(0, .3).dy, p(-7.2, 0).dx, p(0, -3.5).dy, p(-7.2, 0).dx, p(0, -10.5).dy)
-    ..close();
-  k.fill(body, gold);
   c.save();
-  c.clipPath(body);
-  // Cel bands: a shadow down the right, a light strip on the left, then the shine that sweeps across.
-  c.drawRect(Rect.fromPoints(p(2.6, -12), p(9, 9)), k._fill..color = const Color(0xFFE39A16));
-  c.drawRect(Rect.fromPoints(p(5.2, -12), p(9, 9)), k._fill..color = deep);
-  c.drawRect(Rect.fromPoints(p(-5.6, -12), p(-4.2, 9)), k._fill..color = pale);
-  c.drawRect(Rect.fromPoints(p(-8, 6.6), p(8, 7.1)), k._fill..color = pale);
+  c.translate(hang.dx, hang.dy);
+  c.rotate(swing);
+  // The ribbon: two wide straps, red with a white middle, coming down to a gold clasp; the far one in shadow.
+  const red = Color(0xFFE0203C), white = Color(0xFFF6F2EA);
+  for (final side in const [1.0, -1.0]) {
+    final dim = side > 0 ? .3 : 0.0;
+    Path band(double from, double to) =>
+        Path()..addPolygon([Offset(side * (12.5 - 5 * from) * u, 0), Offset(side * (12.5 - 5 * to) * u, 0), Offset(side * (2.5 - 5 * to) * u, 12.4 * u), Offset(side * (2.5 - 5 * from) * u, 12.4 * u)], true);
+    k.fill(band(0, 1), Color.lerp(red, const Color(0xFF000000), dim)!);
+    k.fill(band(.3, .7), Color.lerp(white, const Color(0xFF000000), dim)!);
+    k.stroke(band(0, 1), const Color(0xFF6A0A1C), .26 * u);
+  }
+  c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(0, 12.6 * u), width: 9.4 * u, height: 2.3 * u), Radius.circular(.6 * u)), k._fill..color = gold);
+  c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(0, 12.6 * u), width: 9.4 * u, height: 2.3 * u), Radius.circular(.6 * u)), k._pen..color = dark..strokeWidth = .3 * u);
+  k.line(Offset(-3.8 * u, 12.1 * u), Offset(3.8 * u, 12.1 * u), pale, .4 * u);
+  k.ring(Offset(0, 15 * u), 1.5 * u, dark, 1.1 * u);
+  k.ring(Offset(0, 15 * u), 1.5 * u, gold, .6 * u);
+
+  // The medal: a round plate, a five-pointed star on it with every point cut in a lit and a shaded half, and the
+  // red stone in the middle.
+  final at = Offset(0, 27 * u);
+  c.translate(0, 25.8 * u);
+  c.scale(1.1);
+  c.translate(0, -27 * u);
+  k.disc(at, 8.5 * u, deep);
+  k.ring(at, 8.5 * u, dark, .34 * u);
+  k.ring(at, 7.4 * u, pale, .28 * u);
+  final beads = Path(), lit = Path(), shade = Path(), star = Path(), ridges = Path();
+  for (var i = 0; i < 20; i++) {
+    beads.addOval(Rect.fromCircle(center: at + Offset.fromDirection(i * pi / 10, 6.5 * u), radius: .42 * u));
+  }
+  k.fill(beads, gold);
+  for (var i = 0; i < 5; i++) {
+    final a = -pi / 2 + i * 2 * pi / 5;
+    final tip = at + Offset.fromDirection(a, 11 * u), before = at + Offset.fromDirection(a - pi / 5, 4.9 * u), after = at + Offset.fromDirection(a + pi / 5, 4.9 * u);
+    lit.addPolygon([at, before, tip], true);
+    shade.addPolygon([at, tip, after], true);
+    i == 0 ? star.moveTo(before.dx, before.dy) : star.lineTo(before.dx, before.dy);
+    star.lineTo(tip.dx, tip.dy);
+    ridges
+      ..moveTo(at.dx, at.dy)
+      ..lineTo(tip.dx, tip.dy);
+  }
+  star.close();
+  k.fill(lit, gold);
+  k.fill(shade, const Color(0xFFDE9414));
+  k.stroke(ridges, pale, .24 * u);
+  // The shine that sweeps across it.
   final sweep = k.loop(1, .15) / .4;
   if (sweep < 1) {
-    final x = -13 + 26 * _c1PlaySmooth(sweep);
-    k.fill(Path()..addPolygon([p(x, -12), p(x + 2.6, -12), p(x - 2.4, 9), p(x - 5, 9)], true), const Color(0xCCFFFFFF));
-    k.fill(Path()..addPolygon([p(x + 3.6, -12), p(x + 4.4, -12), p(x - .6, 9), p(x - 1.4, 9)], true), const Color(0x8CFFFFFF));
+    c.save();
+    c.clipPath(Path()
+      ..addPath(star, Offset.zero)
+      ..addOval(Rect.fromCircle(center: at, radius: 8.5 * u)));
+    final x = -16 + 32 * _c1PlaySmooth(sweep);
+    k.fill(Path()..addPolygon([at + Offset((x) * u, -12 * u), at + Offset((x + 2.6) * u, -12 * u), at + Offset((x - 3.4) * u, 12 * u), at + Offset((x - 6) * u, 12 * u)], true), const Color(0xB3FFFFFF));
+    k.fill(Path()..addPolygon([at + Offset((x + 3.8) * u, -12 * u), at + Offset((x + 4.6) * u, -12 * u), at + Offset((x - 1.4) * u, 12 * u), at + Offset((x - 2.2) * u, 12 * u)], true), const Color(0x80FFFFFF));
+    c.restore();
   }
+  k.stroke(star, dark, .34 * u);
+  k.disc(at, 4.4 * u, dark);
+  k.disc(at, 4 * u, pale);
+  final cuts = [Path(), Path(), Path()];
+  for (var i = 0; i < 8; i++) {
+    final a = i * pi / 4 + pi / 8;
+    cuts[const [0, 1, 2, 2, 2, 1, 0, 0][i]].addPolygon([at, at + Offset.fromDirection(a, 3.4 * u), at + Offset.fromDirection(a + pi / 4, 3.4 * u)], true);
+  }
+  k.fill(cuts[0], const Color(0xFFFF6A80));
+  k.fill(cuts[1], const Color(0xFFE0203C));
+  k.fill(cuts[2], const Color(0xFFA00F2A));
+  final table = Path();
+  for (var i = 0; i < 8; i++) {
+    final p = at + Offset.fromDirection(i * pi / 4 + pi / 8, 1.8 * u);
+    i == 0 ? table.moveTo(p.dx, p.dy) : table.lineTo(p.dx, p.dy);
+  }
+  table.close();
+  k.fill(table, const Color(0xFFF0405A));
+  k.stroke(table, const Color(0x99FFC0CC), .2 * u);
+  k.sparkle(at + Offset(-1 * u, -1.1 * u), 2.4 * u * (.3 + .7 * k.pulse(3, .2)), const Color(0xFFFFFFFF), turn: pi / 4, halo: const Color(0xFFFF8094));
+  k.sparkle(at + Offset(-6.4 * u, -8.8 * u), 2.8 * u * (.35 + .65 * k.pulse(2)), const Color(0xFFFFFFFF), turn: pi / 4, halo: gold);
+  k.sparkle(at + Offset(9.6 * u, 3 * u), 1.8 * u * k.pulse(2, .5), const Color(0xFFFFFFFF), halo: gold);
   c.restore();
-  k.stroke(body, dark, .34 * u);
-  c.drawOval(Rect.fromCenter(center: p(0, 2.7), width: 4 * u, height: 1.7 * u), k._fill..color = gold);
-  c.drawOval(Rect.fromCenter(center: p(0, 2.7), width: 4 * u, height: 1.7 * u), k._pen..color = dark..strokeWidth = .3 * u);
-  // Its rim, with the dark inside of the bowl.
-  c.drawOval(Rect.fromCenter(center: p(0, -10.5), width: 14.8 * u, height: 3 * u), k._fill..color = pale);
-  c.drawOval(Rect.fromCenter(center: p(0, -10.4), width: 12.6 * u, height: 1.9 * u), k._fill..color = dark);
-  c.drawOval(Rect.fromCenter(center: p(0, -10.5), width: 14.8 * u, height: 3 * u), k._pen..color = dark..strokeWidth = .3 * u);
-  // The mark on it: a star, stamped.
-  k.fill(_C1.starPath(p(.25, -4.5), 2.9 * u, inner: .48), deep);
-  k.fill(_C1.starPath(p(0, -4.8), 2.9 * u, inner: .48), pale);
-  k.sparkle(p(-5.4, -10.8), 3 * u * (.35 + .65 * k.pulse(2)), const Color(0xFFFFFFFF), turn: pi / 4, halo: gold);
-  k.sparkle(p(6.2, -2), 1.8 * u * k.pulse(2, .5), const Color(0xFFFFFFFF), halo: gold);
 
   // A few far-off bits of confetti round the stage.
   k.each(10, 37, (i, dice, life) {
@@ -1634,15 +1811,18 @@ void _c1PlayChampionFront(_C1 k) {
   const inks = [Color(0xFFFF4A7A), Color(0xFF3CCBFF), Color(0xFFFFC83C), Color(0xFFFFFFFF), Color(0xFF7CF29A), Color(0xFFB07CFF)];
   // Confetti: slips of paper tumbling down, one side lighter than the other, most of it down the card's sides.
   k.each(16, 19, (i, dice, life) {
-    final inset = 44 * u * dice.nextDouble() * dice.nextDouble();
-    final x = (i.isEven ? inset : k.w - inset) + 5 * u * sin(2 * pi * (life * 2 + dice.nextDouble()));
-    final at = Offset(x, k.h * (life * 1.12 - .06));
+    // One in four comes down the left, and only below the picture and the name; the rest keep to the right.
+    final left = i % 4 == 0;
+    final inset = (left ? 5 : 32) * u * dice.nextDouble() * dice.nextDouble();
+    final x = (left ? inset : k.w - inset) + (left ? 2 : 5) * u * sin(2 * pi * (life * 2 + dice.nextDouble()));
+    final at = Offset(x, left ? 62 * u + (k.h * 1.06 - 62 * u) * life : k.h * (life * 1.12 - .06));
     final flip = cos(2 * pi * (life * (3 + i % 3) + dice.nextDouble()));
     final wide = (1.8 + 1.6 * dice.nextDouble()) * u, tall = wide * (.5 + .3 * dice.nextDouble());
     final ink = inks[i % inks.length];
     c.save();
     c.translate(at.dx, at.dy);
     c.rotate(dice.nextDouble() * pi + 2 * pi * life * (i.isEven ? 1 : -1));
+    if (left) c.scale(min(life * 12, 1.0));
     c.scale(1, max(flip.abs(), .08));
     if (i % 5 == 4) {
       // A paper triangle now and then.
@@ -1654,7 +1834,7 @@ void _c1PlayChampionFront(_C1 k) {
     c.restore();
   });
   // Streamers: curls of ribbon winding down.
-  for (final (x0, phase, ink, sway) in const [(3.0, .0, 2, .3), (95.0, .35, 0, -1.0), (88.0, .7, 1, 1.0)]) {
+  for (final (x0, phase, ink, sway) in const [(1.0, .0, 2, .2), (95.0, .35, 0, -1.0), (88.0, .7, 1, 1.0)]) {
     final life = k.loop(1, phase);
     final top = k.h * (life * 1.5 - .4);
     final curl = Path(), lit = Path();
@@ -1677,68 +1857,10 @@ void _c1PlayChampionFront(_C1 k) {
 }
 
 // ---- Drop zone ----
-// Falling towards the map: far below, an island in the sea under a faint grid, with the storm's wall closing in on
-// it in electric violet; clouds between; supply crates under orange and white parachutes swinging as they drop away,
-// the nearest hanging in the upper right. In front: a wisp of cloud going by and one parachute passing close.
-
-/// A supply crate under its parachute. [top] is the middle of the canopy's rim, [s] the canopy's width, [swing] how
-/// far it has swung (radians).
-void _c1PlayChute(_C1 k, Offset top, double s, double swing, {double light = 1}) {
-  final c = k.canvas;
-  c.save();
-  c.translate(top.dx, top.dy - s * .5);
-  c.rotate(swing);
-  c.translate(0, s * .5);
-  const orange = Color(0xFFFF7A2A), cream = Color(0xFFFFF4E2);
-  final tall = s * .56;
-  Offset on(double m, double f) => Offset(m * s / 2 * sin(f * pi / 2), -tall * cos(f * pi / 2));
-  const ribs = [-1.0, -.62, -.22, .22, .62, 1.0];
-  // The canopy, gore by gore, its rim scalloped between the ribs.
-  for (var i = 0; i < 5; i++) {
-    final gore = Path()..moveTo(0, -tall);
-    for (var j = 1; j <= 6; j++) {
-      final p = on(ribs[i], j / 6);
-      gore.lineTo(p.dx, p.dy);
-    }
-    final mid = (ribs[i] + ribs[i + 1]) / 2 * s / 2, end = on(ribs[i + 1], 1);
-    gore.quadraticBezierTo(mid, -tall * .2, end.dx, end.dy);
-    for (var j = 5; j >= 1; j--) {
-      final p = on(ribs[i + 1], j / 6);
-      gore.lineTo(p.dx, p.dy);
-    }
-    gore.close();
-    final base = i.isEven ? orange : cream;
-    k.fill(gore, Color.lerp(base, const Color(0xFF3A2A4A), (i > 2 ? .16 * (i - 2) : 0) + (1 - light) * .5)!);
-  }
-  // A light along its crown, the lines down to the crate.
-  c.drawArc(Rect.fromCenter(center: Offset(0, -tall * .08), width: s * .7, height: tall * 1.6), pi * 1.2, pi * .3, false, k._pen..color = const Color(0x80FFFFFF)..strokeWidth = s * .03);
-  final lines = Path();
-  final box = Rect.fromCenter(center: Offset(0, s * .92), width: s * .44, height: s * .36);
-  for (var i = 0; i < 6; i++) {
-    final from = on(ribs[i], 1);
-    lines
-      ..moveTo(from.dx, from.dy)
-      ..lineTo(i < 3 ? box.left + s * .04 : box.right - s * .04, box.top);
-  }
-  k.stroke(lines, const Color(0xCC1A2030), s * .014 + .12 * k.u);
-  // The crate: planks, a frame with a brace across it, a lamp on its lid.
-  final wood = Color.lerp(const Color(0xFFD9A860), const Color(0xFF3A2A4A), (1 - light) * .5)!;
-  final frame = Color.lerp(const Color(0xFF7A4A22), const Color(0xFF2A1A30), (1 - light) * .5)!;
-  c.drawRect(box, k._fill..color = wood);
-  c.drawRect(Rect.fromLTRB(box.center.dx + box.width * .18, box.top, box.right, box.bottom), k._fill..color = const Color(0x40000000));
-  final brace = Path()
-    ..addRect(box.deflate(s * .02))
-    ..moveTo(box.left, box.top)
-    ..lineTo(box.right, box.bottom)
-    ..moveTo(box.right, box.top)
-    ..lineTo(box.left, box.bottom);
-  k.stroke(brace, frame, s * .04);
-  c.drawRect(Rect.fromLTRB(box.left - s * .02, box.top - s * .035, box.right + s * .02, box.top + s * .02), k._fill..color = frame);
-  final lamp = Offset(0, box.top - s * .06);
-  k.disc(lamp, s * .12 * k.pulse(6), const Color(0x6640E8FF));
-  k.disc(lamp, s * .035, const Color(0xFFBFF6FF));
-  c.restore();
-}
+// Looking down at the map: far below, an island in the sea under a faint grid, with the storm's wall closing in on
+// it in electric violet; a dotted flight path crosses the island and a small plane follows it once a loop, squad
+// markers dropping off it and gliding down to pulsing landing rings; thin pillars of light mark the loot; clouds
+// drift between and a bank of cloud lies along the bottom. In front: wisps of cloud going by and wind streaks.
 
 void _c1PlayDropzone(_C1 k) {
   final u = k.u;
@@ -1845,6 +1967,37 @@ void _c1PlayDropzone(_C1 k) {
     ring.addArc(Rect.fromCircle(center: eye, radius: 18.2 * u), i * 2 * pi / 28 + 2 * pi * k.loop(1) / 28, pi / 28);
   }
   k.stroke(ring, const Color(0xB3FFFFFF), .3 * u);
+  // The flight path: a dotted line across the island. The plane is [along] it (it comes from off the card and
+  // leaves it again); a squad leaves the plane at each of [leaves], bound for a ring at [lands].
+  final t = k.t;
+  final from = Offset(30 * u, 1 * u), to = Offset(104 * u, 44 * u);
+  final along = -.25 + 1.5 * t;
+  const leaves = [.3, .4, .5, .6];
+  const squad = [Color(0xFF4FE3FF), Color(0xFFFFD84A), Color(0xFFFF7AC8), Color(0xFF8CFF6A)];
+  final lands = [Offset(45 * u, 26 * u), Offset(57 * u, 34 * u), Offset(63 * u, 20 * u), Offset(73 * u, 32 * u)];
+  final drops = [for (final s in leaves) (s + .25) / 1.5];
+  final ahead = Path(), behind = Path();
+  for (var i = 0; i <= 30; i++) {
+    (i / 30 > along ? ahead : behind).addOval(Rect.fromCircle(center: from + (to - from) * (i / 30), radius: .42 * u));
+  }
+  k.fill(ahead, const Color(0xB3FFFFFF));
+  k.fill(behind, const Color(0x4DFFFFFF));
+  // The landing rings: each shows once its squad has left the plane, and pulses.
+  for (var i = 0; i < 4; i++) {
+    final shown = _c1PlaySmooth((t - drops[i]) / .03) * (1 - _c1PlaySmooth((t - .9) / .06));
+    if (shown <= 0) continue;
+    final ping = k.loop(4, i * .25);
+    k.ring(lands[i], (2.6 + .5 * k.wave(4, i * .25)) * u, squad[i].withValues(alpha: .9 * shown), .4 * u);
+    k.ring(lands[i], (2.6 + 4.4 * ping) * u, squad[i].withValues(alpha: .6 * (1 - ping) * shown), .3 * u);
+  }
+  // Loot: thin pillars of light standing on the map.
+  for (final (x, y, tall, ink, phase) in const [(49.0, 19.5, 8.0, Color(0xFFFFD84A), .0), (68.0, 26.0, 9.5, Color(0xFF7AF0FF), .3), (53.0, 37.0, 7.0, Color(0xFFC79CFF), .6), (75.0, 20.0, 7.5, Color(0xFFFFD84A), .8)]) {
+    final at = Offset(x * u, y * u), high = tall * (.82 + .18 * k.pulse(2, phase)) * u;
+    k.fill(Path()..addPolygon([at + Offset(-.7 * u, 0), at + Offset(.7 * u, 0), at + Offset(.15 * u, -high), at + Offset(-.15 * u, -high)], true), ink.withValues(alpha: .38));
+    k.line(at, at + Offset(0, -high * .72), const Color(0xCCFFFFFF), .22 * u);
+    k.disc(at, 1.5 * u, ink.withValues(alpha: .35));
+    k.disc(at, .6 * u, const Color(0xFFFFFFFF));
+  }
   k.shade(const [Color(0x00102C4A), Color(0xD9102C4A), Color(0x00102C4A)], area: Rect.fromLTRB(0, 36 * u, k.w, 80 * u), stops: const [0, .62, 1]);
   k.shade(const [Color(0x000F2A46), Color(0xFF0F2A46)], area: Rect.fromLTRB(0, 62 * u, k.w, 79 * u));
 
@@ -1859,17 +2012,43 @@ void _c1PlayDropzone(_C1 k) {
     k.fill(cloud, const Color(0x61DCEEFF));
   }
 
-  // Crates dropping away under their parachutes: they shrink towards the map as they fall.
-  for (final (x0, y0, x1, y1, phase) in const [(-12.0, 4.0, 44.0, 30.0, .0), (112.0, 60.0, 66.0, 34.0, .38), (30.0, -16.0, 50.0, 22.0, .7)]) {
-    final fall = k.loop(1, phase);
-    final at = Offset.lerp(Offset(x0 * u, y0 * u), Offset(x1 * u, y1 * u), _c1PlayEase(fall))!;
-    final size = (11 - 9.4 * _c1PlayEase(fall)) * u * (fall > .9 ? (1 - fall) / .1 : 1);
-    if (size > .3 * u) _c1PlayChute(k, at, size, .3 * sin(2 * pi * (fall * 3 + phase)), light: .8);
+  // The plane, high over the clouds, with its shadow on them and a thin trail behind; squad markers leave it one
+  // by one and glide down to their rings.
+  for (var i = 0; i < 4; i++) {
+    final glide = (t - drops[i]) / .2;
+    if (glide <= 0 || t > .97) continue;
+    final ink = squad[i], gone = 1 - _c1PlaySmooth((t - .9) / .06);
+    final left = from + (to - from) * leaves[i];
+    // A curve down to the ring.
+    Offset where(double g) => Offset.lerp(left, lands[i], _c1PlaySmooth(g))! + Offset(0, -5 * u * sin(pi * _c1PlaySmooth(g)));
+    final at = where(glide);
+    if (glide < 1) k.line(where(glide - .14), at, ink.withValues(alpha: .5), .35 * u);
+    final size = (2.1 - .9 * _c1PlaySmooth(glide)) * u;
+    final mark = Path()..addPolygon([at + Offset(0, -size), at + Offset(size * .8, 0), at + Offset(0, size), at + Offset(-size * .8, 0)], true);
+    k.fill(mark, ink.withValues(alpha: gone));
+    k.stroke(mark, const Color(0xFFFFFFFF).withValues(alpha: .9 * gone), .25 * u);
   }
-  // The nearest one, hanging in the upper right.
-  final hero = Offset(77 * u + 1.2 * u * k.wave(1, .1), 12.5 * u + 1 * u * k.wave(2));
-  c.drawOval(Rect.fromCenter(center: hero + Offset(-9 * u, 17 * u), width: 15 * u, height: 7 * u), k._fill..color = const Color(0x2604121E));
-  _c1PlayChute(k, hero, 21 * u, .13 * k.wave(1, .35));
+  final plane = from + (to - from) * along;
+  for (final shadow in const [true, false]) {
+    c.save();
+    c.translate(plane.dx + (shadow ? 3.2 * u : 0), plane.dy + (shadow ? 4.6 * u : 0));
+    c.rotate((to - from).direction);
+    final body = Path()
+      ..addPolygon([Offset(1.4 * u, 0), Offset(-.9 * u, -5.4 * u), Offset(-2.3 * u, -5.4 * u), Offset(-1 * u, 0), Offset(-2.3 * u, 5.4 * u), Offset(-.9 * u, 5.4 * u)], true)
+      ..addPolygon([Offset(-3.3 * u, 0), Offset(-4.5 * u, -2.1 * u), Offset(-5.3 * u, -2.1 * u), Offset(-4.6 * u, 0), Offset(-5.3 * u, 2.1 * u), Offset(-4.5 * u, 2.1 * u)], true)
+      ..addRRect(RRect.fromRectAndRadius(Rect.fromLTRB(-5 * u, -.8 * u, 4.6 * u, .8 * u), Radius.circular(.8 * u)));
+    if (shadow) {
+      k.fill(body, const Color(0x3804121E));
+    } else {
+      k.line(Offset(-5 * u, 0), Offset(-19 * u, 0), const Color(0x40FFFFFF), .5 * u);
+      k.fill(body, const Color(0xFFF2F6FA));
+      k.stroke(body, const Color(0xFF8FA2B4), .2 * u);
+      k.disc(Offset(3.2 * u, 0), .45 * u, const Color(0xFF2A4A6A));
+      k.disc(Offset(-1.6 * u, -5.4 * u), .5 * u * k.pulse(6), const Color(0xFFFF5A5A));
+      k.disc(Offset(-1.6 * u, 5.4 * u), .5 * u * k.pulse(6, .5), const Color(0xFF6AFF9A));
+    }
+    c.restore();
+  }
 
   // The air rushing up past us.
   k.each(10, 23, (i, dice, life) {
@@ -1880,8 +2059,8 @@ void _c1PlayDropzone(_C1 k) {
   // A bank of cloud under us, along the bottom: two rows sliding against each other.
   final ground = k.h;
   for (final (lift, wide, speed, body, rim, seed) in const [
-    (9.0, 44.0, 1, Color(0xFF2C5F8C), Color(0xFF5C96C4), 2),
-    (1.0, 54.0, -1, Color(0xFF3E78A6), Color(0xFF9CCBEC), 6),
+    (4.0, 44.0, 1, Color(0xFF2C5F8C), Color(0xFF4F88B6), 2),
+    (-3.0, 54.0, -1, Color(0xFF3E78A6), Color(0xFF9CCBEC), 6),
   ]) {
     final span = wide * 3 * u;
     for (var i = 0; i < 4; i++) {
@@ -1897,16 +2076,11 @@ void _c1PlayDropzone(_C1 k) {
 
 void _c1PlayDropzoneFront(_C1 k) {
   final u = k.u;
-  // A wisp of cloud blown across the bottom of the card.
+  // Wisps of cloud blown past: one across the bottom of the card, a thinner one higher up.
   final x = -50 * u + 200 * u * k.loop(1, .3);
-  final wisp = _C1.cloudPath(Offset(x, k.h - 3 * u + 2 * u * k.wave(1)), 46 * u, 17, lumps: 7, puff: .8);
-  k.fill(wisp, const Color(0x33EAF4FF));
-  // One parachute passing close: we fall faster than it does, so it goes up past us.
-  final life = k.loop(1, .55);
-  if (life < .34) {
-    final f = life / .34;
-    _c1PlayChute(k, Offset(93 * u - 5 * u * f, k.h + 30 * u - (k.h + 80 * u) * f), 30 * u, .12 * sin(2 * pi * f * 1.5));
-  }
+  k.fill(_C1.cloudPath(Offset(x, k.h - 3 * u + 2 * u * k.wave(1)), 46 * u, 17, lumps: 7, puff: .8), const Color(0x33EAF4FF));
+  final x2 = 150 * u - 190 * u * k.loop(1, .75);
+  k.fill(_C1.cloudPath(Offset(x2, k.h * .62 + 2 * u * k.wave(1, .4)), 34 * u, 29, lumps: 6, puff: .7), const Color(0x1FEAF4FF));
   // Wind streaks near the edges.
   k.each(7, 91, (i, dice, life) {
     final inset = 14 * u * dice.nextDouble();
@@ -1958,12 +2132,14 @@ void _c1PlayTowers(_C1 k, int seed, int count, double middle, double sides, Path
       body.addPolygon([Offset(x, top), Offset(x + wide, top - 5 * u), Offset(x + wide, top)], true);
     }
     final cell = 2.3 * u * pane;
+    final quiet = k.h > 100 * u;
     for (var wy = top + 1.6 * u; wy < k.h - 2 * u; wy += cell) {
       // Whole floors in the dark, the rest lit here and there.
       if (dice.nextDouble() < .35) continue;
       for (var wx = x + 1.2 * u * pane; wx < x + wide - 1.6 * u * pane; wx += cell) {
         final lit = dice.nextDouble();
-        if (lit < .68) continue;
+        // Fewer behind the name and the words under it.
+        if (lit < (quiet && wy > 42 * u && wy < 80 * u ? .87 : .68)) continue;
         (lit > .9 ? warm : cool).addRect(Rect.fromLTWH(wx, wy, cell * .5, cell * .34));
       }
     }
@@ -2116,18 +2292,44 @@ void _c1PlayNeoncity(_C1 k) {
     k.sparkle(Offset(x * u, ground - y * u), 1.6 * u * (.3 + .7 * k.pulse(3, phase)), const Color(0xFFFF6A6A), halo: const Color(0xFFFF2A2A));
   }
 
-  // The wet street: every light above it drawn out downwards and broken up by the ripples.
+  // The wet street: every sign and lamp above it drawn out downwards into long soft smears of its colour, swaying
+  // a little, with a few thin dark ripples running across.
   c.drawRect(Rect.fromLTRB(0, street, k.w, ground), k._fill..color = const Color(0xFF0A0624));
+  final deep = ground - street;
+  final smears = {cyan: Path(), pink: Path(), amber: Path()};
+  final wet = Random(77);
   for (final (x, wide, ink) in const [(7.0, 7.0, cyan), (24.0, 4.0, pink), (46.0, 18.0, amber), (70.0, 12.0, pink), (88.0, 7.0, pink), (96.5, 5.0, cyan)]) {
-    final smear = Path();
-    for (var j = 0; j < 7; j++) {
-      final y = street + (ground - street) * (j + .25) / 7;
-      final reach = wide * (1 - j * .1) * (.86 + .14 * sin(2 * pi * (k.t * 2 + j * .23 + x * .07))) * u;
-      final lean = .9 * u * sin(2 * pi * (k.t * 2 + j * .31 + x * .03));
-      smear.addRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x * u + lean, y), width: reach, height: .62 * u), Radius.circular(.3 * u)));
+    final count = max(1, (wide / 3).round());
+    for (var s = 0; s < count; s++) {
+      final sx = (x + (s - (count - 1) / 2) * wide / count) * u, half = wide / count * (.3 + .1 * wet.nextDouble()) * u;
+      final reach = deep * (.78 + .5 * wet.nextDouble()), phase = wet.nextDouble();
+      // One smear: down its left side and back up its right, narrowing, the sway growing with the depth.
+      double sway(double f) => .45 * u * f * sin(2 * pi * (k.loop(1) + phase + f * .6));
+      final path = smears[ink]!..moveTo(sx - half, street);
+      for (var j = 1; j <= 5; j++) {
+        final f = j / 5;
+        path.lineTo(sx - half * (1 - .75 * f) + sway(f), street + reach * f);
+      }
+      for (var j = 5; j >= 0; j--) {
+        final f = j / 5;
+        path.lineTo(sx + half * (1 - .75 * f) + sway(f), street + reach * f);
+      }
+      path.close();
     }
-    k.fill(smear, ink.withValues(alpha: .5));
   }
+  final below = Rect.fromLTRB(0, street, k.w, ground + deep * .3);
+  for (final entry in smears.entries) {
+    c.drawPath(entry.value, Paint()..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [entry.key.withValues(alpha: .62), entry.key.withValues(alpha: .2), entry.key.withValues(alpha: 0)], stops: const [0, .55, 1]).createShader(below));
+  }
+  final ripples = Path();
+  for (final (f, phase) in const [(.3, .0), (.56, .37), (.8, .71)]) {
+    final y = street + deep * f;
+    ripples.moveTo(-2 * u, y);
+    for (var x = 0.0; x <= 104; x += 4) {
+      ripples.lineTo(x * u, y + .22 * u * sin(2 * pi * (x / 26 + phase + k.loop(1))));
+    }
+  }
+  k.stroke(ripples, const Color(0x990A0624), .3 * u);
   k.line(Offset(0, street), Offset(k.w, street), const Color(0x66FF8AD0), .25 * u);
   // Rings where the rain lands.
   k.each(8, 55, (i, dice, life) {
@@ -2159,9 +2361,10 @@ void _c1PlayNeoncityFront(_C1 k) {
 }
 
 // ---- Club night ----
-// A turntable in the upper right, its record going round under the tone arm; a mirror ball turning beside it and
-// throwing spots of light across the card; lasers fanning down from the ceiling through the haze; and in the bottom
-// left corner a speaker whose cone kicks on every beat. In front: spots of light crossing and haze.
+// A big mirror ball hanging in the upper right on its chain, its tilted rows of little mirrors catching the light
+// one after another as it turns, and throwing beams and spots of light across the card; lasers fanning down from
+// the ceiling through the haze; and in the bottom right corner a speaker whose cone kicks on every beat. In front:
+// spots of light crossing and haze.
 
 /// How hard the beat is hitting (1 on the beat, dying away to 0 before the next): twelve beats a loop.
 double _c1PlayKick(_C1 k) => exp(-k.loop(12) * 5);
@@ -2191,7 +2394,7 @@ void _c1PlayClubnight(_C1 k) {
   k.glow(rig, 7 * u, const Color(0x99FFFFFF));
 
   // Spots of light from the mirror ball, sliding round the room.
-  final ball = Offset(43 * u, 10 * u), br = 6.3 * u;
+  final ball = Offset(75 * u, 19.6 * u), br = 13.8 * u;
   final spots = Path();
   for (var row = 0; row < 6; row++) {
     // Rows of them, as the ball's rows of mirrors throw them, each row sliding at its own pace.
@@ -2204,103 +2407,60 @@ void _c1PlayClubnight(_C1 k) {
   }
   k.fill(spots, const Color(0x2EE2D4FF));
 
-  // The turntable: its deck, the platter with strobe dots on its rim, the record, the arm.
-  final deck = RRect.fromRectAndRadius(Rect.fromLTRB(56 * u, 3.5 * u, 97 * u, 32 * u), Radius.circular(2.2 * u));
-  c.drawRRect(deck.shift(Offset(.8 * u, 1.2 * u)), k._fill..color = const Color(0x99000000));
-  c.drawRRect(deck, k._fill..color = const Color(0xFF1E1A2E));
-  c.drawRRect(deck.deflate(.5 * u), k._pen..color = const Color(0xFF3C3658)..strokeWidth = .3 * u);
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(56 * u, 3.5 * u, 97 * u, 5.2 * u), Radius.circular(2.2 * u)), k._fill..color = const Color(0x383C3658));
-  final hub = Offset(72.5 * u, 17.8 * u), r = 11.4 * u;
-  final turn = 2 * pi * k.loop(3);
-  k.disc(hub, r * 1.07, const Color(0xFF4A4668));
-  final strobe = Path();
-  for (var i = 0; i < 36; i++) {
-    strobe.addOval(Rect.fromCircle(center: hub + Offset.fromDirection(turn / 3 + i * pi / 18, r * 1.035), radius: r * .016));
-  }
-  k.fill(strobe, const Color(0xFFD8D4F0));
-  k.disc(hub, r, const Color(0xFF09080E));
-  // Grooves: fine rings, the record a hair off centre so that they shimmer as it turns.
-  final off = Offset.fromDirection(turn, r * .012);
-  for (final (at, alpha) in const [(.95, .26), (.87, .18), (.8, .3), (.72, .16), (.64, .24), (.55, .16), (.47, .26)]) {
-    k.ring(hub + off, r * at, Color.fromRGBO(190, 180, 230, alpha), r * .014);
-  }
-  // The light lying across the vinyl: two wedges that stay put while it turns.
-  for (final a in const [-pi * .28, pi * .72]) {
-    final shine = Path()
-      ..moveTo(hub.dx + cos(a - .2) * r * .42, hub.dy + sin(a - .2) * r * .42)
-      ..lineTo(hub.dx + cos(a - .2) * r * .98, hub.dy + sin(a - .2) * r * .98)
-      ..lineTo(hub.dx + cos(a + .2) * r * .98, hub.dy + sin(a + .2) * r * .98)
-      ..lineTo(hub.dx + cos(a + .2) * r * .42, hub.dy + sin(a + .2) * r * .42)
-      ..close();
-    k.fill(shine, const Color(0x1FFFFFFF));
-    k.line(hub + Offset.fromDirection(a, r * .44), hub + Offset.fromDirection(a, r * .97), const Color(0x2EFFFFFF), r * .05);
-  }
-  // The label, going round: two colours, a ring, a mark.
-  c.save();
-  c.translate(hub.dx, hub.dy);
-  c.rotate(turn);
-  k.disc(Offset.zero, r * .37, pink);
-  c.drawArc(Rect.fromCircle(center: Offset.zero, radius: r * .37), 0, pi, true, k._fill..color = const Color(0xFF7A1ED8));
-  k.ring(Offset.zero, r * .27, const Color(0xFFFFE0F2), r * .025);
-  k.fill(_C1.sparklePath(Offset(r * .18, -r * .1), r * .1, 0, .3), const Color(0xFFFFE0F2));
-  c.drawRect(Rect.fromLTWH(-r * .26, r * .1, r * .3, r * .035), k._fill..color = const Color(0xFFFFE0F2));
-  c.drawRect(Rect.fromLTWH(-r * .26, r * .17, r * .2, r * .035), k._fill..color = const Color(0xFFFFE0F2));
-  c.restore();
-  k.disc(hub, r * .045, const Color(0xFFD8D4F0));
-  c.drawArc(Rect.fromCircle(center: hub, radius: r * .99), pi * 1.1, pi * .3, false, k._pen..color = const Color(0x66FFFFFF)..strokeWidth = r * .02);
-  // The arm: a pivot with its weight, the tube, the head on the record, riding the grooves.
-  final pivot = Offset(91 * u, 8.5 * u);
-  final reach = pi * .5 + .47 + .012 * sin(turn);
-  final head = pivot + Offset.fromDirection(reach, 14.5 * u), weight = pivot - Offset.fromDirection(reach, 4 * u);
-  k.disc(pivot + Offset(.4 * u, .6 * u), 3 * u, const Color(0x80000000));
-  k.disc(pivot, 2.9 * u, const Color(0xFF34304C));
-  k.ring(pivot, 2.9 * u, const Color(0xFF5A5478), .3 * u);
-  k.line(pivot + Offset(.5 * u, .7 * u), head + Offset(.5 * u, .7 * u), const Color(0x73000000), 1 * u);
-  k.line(weight, pivot, const Color(0xFF8C88A8), 2.2 * u);
-  k.line(pivot, head, const Color(0xFFD8D4F0), .9 * u);
-  k.line(pivot, head, const Color(0xFFFFFFFF), .25 * u);
-  final shell = head + Offset.fromDirection(reach + .45, 2.6 * u);
-  k.line(head, shell, const Color(0xFF14121E), 1.9 * u);
-  k.line(head, shell, pink, .4 * u);
-  k.disc(pivot, 1.1 * u, const Color(0xFFD8D4F0));
-  // A start button and a pitch slider on the deck.
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(58.2 * u, 26.2 * u, 4.4 * u, 3.6 * u), Radius.circular(.7 * u)), k._fill..color = const Color(0xFF0D0B16));
-  k.disc(Offset(60.4 * u, 28 * u), .9 * u, lime.withValues(alpha: .55 + .45 * kick));
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(92.2 * u, 16 * u, 1.3 * u, 13 * u), Radius.circular(.6 * u)), k._fill..color = const Color(0xFF0D0B16));
-  c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(92.85 * u, (22.5 + 2 * k.wave(1, .6)) * u), width: 3 * u, height: 1.5 * u), Radius.circular(.4 * u)), k._fill..color = const Color(0xFFD8D4F0));
-
-  // The mirror ball on its chain: rows of little mirrors going round, some of them catching the light.
-  k.line(Offset(ball.dx, 0), ball - Offset(0, br), const Color(0xFF8C88A8), .35 * u);
-  k.glow(ball, br * 2.6, const Color(0x40D8C8FF));
-  k.disc(ball, br, const Color(0xFF4A4670));
-  final dim = Path(), mid = Path(), bright = Path();
+  // The mirror ball on its chain. Faint beams turn with it; its rows of little mirrors lean a little, and each
+  // mirror flashes as it comes round to face one of the lamps (white from the upper left, pink from below).
   final spin = k.loop(1);
-  for (var row = 0; row < 8; row++) {
-    final lat0 = -pi / 2 + pi * (row + .08) / 8, lat1 = -pi / 2 + pi * (row + .92) / 8;
-    final count = max(4, (14 * cos((lat0 + lat1) / 2)).round());
+  final beams = Path();
+  for (var i = 0; i < 9; i++) {
+    final a = (i + spin) * 2 * pi / 9;
+    beams.addPolygon([ball, ball + Offset.fromDirection(a - .035, k.h), ball + Offset.fromDirection(a + .035, k.h)], true);
+  }
+  k.fill(beams, const Color(0x0DE2D4FF));
+  final links = Path();
+  for (var y = 0.0; y < ball.dy - br - .4 * u; y += 1.5 * u) {
+    links.addOval(Rect.fromCenter(center: Offset(ball.dx, y + .7 * u), width: .9 * u, height: 1.7 * u));
+  }
+  k.stroke(links, const Color(0xFFA09CC0), .3 * u);
+  k.glow(ball, br * 2.3, const Color(0x4DD8C8FF));
+  k.disc(ball + Offset(0, -br), 1.3 * u, const Color(0xFF8C88A8));
+  k.disc(ball, br, const Color(0xFF3E3A62));
+  final dim = Path(), mid = Path(), bright = Path(), rosy = Path(), cool = Path();
+  c.save();
+  c.translate(ball.dx, ball.dy);
+  c.rotate(-.24);
+  for (var row = 0; row < 11; row++) {
+    final lat0 = -pi / 2 + pi * (row + .07) / 11, lat1 = -pi / 2 + pi * (row + .93) / 11, lat = (lat0 + lat1) / 2;
+    final count = max(5, (22 * cos(lat)).round());
     // Once round a loop.
     final shift = spin * count;
     for (var col = 0; col < count; col++) {
-      final lon0 = ((col + shift) % count) / count * 2 * pi - pi, lon1 = lon0 + 2 * pi / count * .86;
+      final lon0 = ((col + shift) % count) / count * 2 * pi - pi, lon1 = lon0 + 2 * pi / count * .88, lon = (lon0 + lon1) / 2;
       if (lon0 < -pi / 2 || lon1 > pi / 2) continue;
-      Offset on(double lat, double lon) => ball + Offset(br * cos(lat) * sin(lon), br * sin(lat));
+      Offset on(double lat, double lon) => Offset(br * cos(lat) * sin(lon), br * sin(lat));
       final tone = (row * 7 + col * 13) % 9;
-      (tone < 2 ? bright : (tone < 6 ? mid : dim)).addPolygon([on(lat0, lon0), on(lat0, lon1), on(lat1, lon1), on(lat1, lon0)], true);
+      final lamp = (lon + .7).abs() < .2 && (lat + .45).abs() < .55, glow = (lon - .55).abs() < .17 && (lat - .5).abs() < .45;
+      (lamp ? bright : (glow ? rosy : (tone < 1 ? bright : (tone == 4 ? cool : (tone < 6 ? mid : dim))))).addPolygon([on(lat0, lon0), on(lat0, lon1), on(lat1, lon1), on(lat1, lon0)], true);
     }
   }
-  k.fill(dim, const Color(0xFF6E69A0));
-  k.fill(mid, const Color(0xFFA9A4D6));
-  k.fill(bright, const Color(0xFFF4F0FF));
-  c.drawArc(Rect.fromCircle(center: ball, radius: br), -pi * .1, pi * .7, false, k._pen..color = const Color(0x8C1A1430)..strokeWidth = br * .2);
-  k.ring(ball, br, const Color(0xFF1A1430), .3 * u);
-  k.sparkle(ball + Offset(-br * .4, -br * .45), 2.6 * u * (.4 + .6 * k.pulse(4)), const Color(0xFFFFFFFF), turn: pi / 4, halo: violet);
-  k.sparkle(ball + Offset(br * .5, br * .2), 1.8 * u * k.pulse(4, .5), const Color(0xFFFFFFFF), halo: cyan);
+  k.fill(dim, const Color(0xFF6A6498));
+  k.fill(mid, const Color(0xFFA29CD0));
+  k.fill(cool, const Color(0xFF8CDCF0));
+  k.fill(rosy, const Color(0xFFFF8AC8));
+  k.fill(bright, const Color(0xFFF7F4FF));
+  c.restore();
+  // Its dark side, and the lamps' light standing on it.
+  c.drawArc(Rect.fromCircle(center: ball, radius: br * .93), -pi * .12, pi * .62, false, k._pen..color = const Color(0x731A1430)..strokeWidth = br * .14);
+  k.ring(ball, br, const Color(0xFF1A1430), .35 * u);
+  k.sparkle(ball + Offset(-br * .5, -br * .5), 4.2 * u * (.4 + .6 * k.pulse(4)), const Color(0xFFFFFFFF), turn: pi / 4, halo: violet);
+  k.sparkle(ball + Offset(br * .42, br * .5), 3 * u * k.pulse(4, .5), const Color(0xFFFFFFFF), halo: pink);
+  k.sparkle(ball + Offset(-br * .05, -br * .82), 2.2 * u * k.pulse(3, .3), const Color(0xFFFFFFFF), halo: cyan);
+  k.sparkle(ball + Offset(br * .78, -br * .2), 2 * u * k.pulse(5, .7), const Color(0xFFFFFFFF), turn: pi / 4, halo: cyan);
 
-  // The speaker in the bottom left corner. Its cone jumps on the beat and pushes rings of air out.
-  final box = RRect.fromRectAndRadius(Rect.fromLTRB(-3 * u, ground - 33 * u, 27 * u, ground + 3 * u), Radius.circular(2.4 * u));
+  // The speaker in the bottom right corner. Its cone jumps on the beat and pushes rings of air out.
+  final box = RRect.fromRectAndRadius(Rect.fromLTRB(80 * u, ground - 30 * u, 104 * u, ground + 3 * u), Radius.circular(2.4 * u));
   c.drawRRect(box, k._fill..color = const Color(0xFF0C0816));
   c.drawRRect(box.deflate(.6 * u), k._pen..color = const Color(0xFF34284E)..strokeWidth = .35 * u);
-  final cone = Offset(11.5 * u, ground - 12.5 * u), cr = 9.6 * u;
+  final cone = Offset(91.5 * u, ground - 11 * u), cr = 8.6 * u;
   final beat = k.loop(12);
   for (final ring in const [0.0, .5]) {
     final life = (beat + ring) % 1;
@@ -2319,7 +2479,7 @@ void _c1PlayClubnight(_C1 k) {
   k.disc(cone + Offset(-cr * .07, -cr * .08) * push, cr * .15 * push, const Color(0xFF6A5CA0));
   c.drawArc(Rect.fromCircle(center: cone, radius: cr * .72 * push), pi * 1.1, pi * .35, false, k._pen..color = Color.fromRGBO(255, 255, 255, .12 + .2 * kick)..strokeWidth = cr * .07);
   // Its tweeter, and four screws.
-  final tweeter = Offset(11.5 * u, ground - 27 * u);
+  final tweeter = Offset(91.5 * u, ground - 24.6 * u);
   k.disc(tweeter, 3.2 * u, const Color(0xFF05040A));
   k.ring(tweeter, 3 * u, const Color(0xFF4A3E6E), .4 * u);
   k.disc(tweeter, 1.5 * u * (1 + .1 * kick), const Color(0xFF6A5CA0));
@@ -2329,7 +2489,7 @@ void _c1PlayClubnight(_C1 k) {
   }
   k.fill(screws, const Color(0xFF6A5CA0));
   // The floor's glow along the bottom.
-  k.shade([const Color(0x00FF2E9A), pink.withValues(alpha: .16 + .12 * kick)], area: Rect.fromLTRB(27 * u, ground - 16 * u, k.w, ground));
+  k.shade([const Color(0x00FF2E9A), pink.withValues(alpha: .16 + .12 * kick)], area: Rect.fromLTRB(0, ground - 16 * u, 80 * u, ground));
 }
 
 void _c1PlayClubnightFront(_C1 k) {

@@ -25,11 +25,17 @@ void main() {
     expect({for (final s in styles) s.decor}.length, styles.length);
     // Every private effect belongs to a private style of one of the batches.
     expect(
-      {for (final s in styles) s.decor, for (final s in upcomingGpt1CardStyles) s.decor},
+      {
+        for (final s in styles) s.decor,
+        for (final s in upcomingGpt1CardStyles) s.decor,
+        for (final s in upcomingGpt2CardStyles) s.decor,
+      },
       CardDecor.values.where((d) => d.isPrivate).toSet(),
     );
-    // No two private styles of the two batches share a name.
-    final others = {for (final s in upcomingGpt1CardStyles) s.name.toLowerCase()};
+    // No private style of this batch shares a name with one of the other batches.
+    final others = {
+      for (final s in [...upcomingGpt1CardStyles, ...upcomingGpt2CardStyles]) s.name.toLowerCase(),
+    };
     for (final s in styles) {
       expect(others, isNot(contains(s.name.toLowerCase())), reason: s.id);
     }
