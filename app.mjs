@@ -1237,7 +1237,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
   const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
-    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode', 'view_dashboard'];
+    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
@@ -1253,7 +1253,6 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     move: 'You aren’t allowed to move people between voice rooms here.',
     manage_nicknames: 'You aren’t allowed to change other people’s nicknames here.',
     mention_everyone: 'You aren’t allowed to use @everyone, @here or mention every role here.',
-    view_dashboard: 'You aren’t allowed to see this server’s dashboard.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   // Only for a single synchronous list. An await can change membership.
@@ -2252,8 +2251,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     catch (error) { console.error('Story cleanup failed:', error.message); }
   }, 60000).unref();
 
+  const storyBody = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
+  const readStory = (req, res, next) => storyBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: '5mb' }), route(async req => {
+    readStory, route(async req => {
       const type = Buffer.isBuffer(req.body) && imageType(req.body);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
@@ -2266,6 +2268,17 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
       .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
   });
+  app.get('/api/stories/:id/viewers', auth, route((req, res) => {
+    const id = req.params.id;
+    const owner = req.user.id;
+    if (!db.prepare('SELECT 1 FROM stories WHERE id = ? AND author = ? AND expires > ?').get(id, owner, now())) {
+      fail(404, 'Story unavailable.');
+    }
+    res.set('cache-control', 'private, no-store');
+    const viewers = db.prepare(`SELECT u.username FROM story_views v JOIN users u ON u.id = v.viewer
+      WHERE v.story = ? AND v.viewer <> ? ORDER BY u.username COLLATE NOCASE`).all(id, owner);
+    return { viewers: viewers.map(v => v.username) };
+  }));
   app.post('/api/stories/:id/view', auth, route(req => {
     const id = req.params.id;
     if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
@@ -3120,11 +3133,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   }));
 
   // ---------- The server's dashboard (Server settings → Dashboard; see dashboard.mjs) ----------
-  // For the owner, admins, and roles with View dashboard or Manage server.
+  // Only the server owner and admins can view the overview and member log.
   function dashboardGroup(req) {
     const group = memberGroup(req);
     const mine = powers(group, req.user.id);
-    if (!mine.perms.has('view_dashboard') && !mine.perms.has('manage_server')) fail(403, NOT_ALLOWED.view_dashboard);
+    if (!mine.owner && !mine.perms.has('admin')) fail(403, 'Only the server owner and admins can see the dashboard.');
     return group;
   }
   // The viewer's time zone, as minutes ahead of UTC (days and hours are theirs).
@@ -3157,6 +3170,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         inVoice = people.size;
       }
     } catch { /* LiveKit didn't answer: not shown */ }
+    dashboardGroup(req); // Roles may have changed while waiting for LiveKit.
     const live = { online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length, inVoice, roomsInUse };
     const data = dashboard.overview(group.id, range, { offsetMs, live });
     if (dashboardCache.size > 500) dashboardCache.clear();
