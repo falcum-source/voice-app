@@ -63,6 +63,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
   Map<String, dynamic>? data;
   Object? error;
   String filter = 'all';
+  String search = '';
 
   /// The App Store products found (on the iPhone); null when not asked.
   Set<String>? appleFound;
@@ -194,7 +195,15 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
         ('missing', 'Not in this app', (s) => !_inApp(s['id'] as String)),
     ];
     final pick = filters.where((f) => f.$1 == filter).firstOrNull ?? filters.first;
-    final shown = styles.where(pick.$3).toList();
+    final words = search.trim().toLowerCase();
+    bool found(Map<String, dynamic> s) =>
+        words.isEmpty || _name(s['id'] as String).toLowerCase().contains(words) || (s['id'] as String).contains(words);
+    final shown = styles.where((s) => pick.$3(s) && found(s)).toList();
+    // In sections: the cards that are out, then each new batch, so a batch is easy to find.
+    final groups = <(String, List<Map<String, dynamic>>)>[
+      ('Out now', [for (final s in shown) if (s['batch'] == null) s]),
+      for (final b in batches) ('New batch: $b', [for (final s in shown) if (s['batch'] == b) s]),
+    ].where((g) => g.$2.isNotEmpty).toList();
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
@@ -214,6 +223,15 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 style: TextStyle(color: Color(0xFFFFB14A), fontSize: 13),
               ),
             ),
+          const SizedBox(height: 12),
+          TextField(
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded),
+              hintText: 'Find a card by name',
+              isDense: true,
+            ),
+            onChanged: (value) => setState(() => search = value),
+          ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -235,7 +253,17 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 child: Text('No cards here.', style: TextStyle(color: mutedText)),
               ),
             ),
-          Wrap(spacing: 10, runSpacing: 14, children: [for (final s in shown) _tile(s)]),
+          for (final (title, cards) in groups) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 10),
+              child: Text(
+                '${title.toUpperCase()} (${cards.length})',
+                style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: .6),
+              ),
+            ),
+            Wrap(spacing: 10, runSpacing: 14, children: [for (final s in cards) _tile(s)]),
+            const SizedBox(height: 18),
+          ],
         ],
       ),
     );
@@ -369,6 +397,16 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     return (v * 100).round();
   }
 
+  /// Puts the card on your own profile, to try it (hidden ones too, for the owners and admins).
+  Future<void> _useOnProfile(String id) async {
+    try {
+      await _api.setCardStyle(id);
+      if (mounted) showMessage(context, '${_name(id)} is on your profile now. Open your profile to see it.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _editStyle(Map<String, dynamic> s) async {
     final id = s['id'] as String;
     var status = s['status'] as String? ?? 'free';
@@ -487,6 +525,13 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
             ),
           ),
           actions: [
+            // The owners and admins can wear any card, hidden ones too: to see it on a real profile.
+            if (_inApp(id))
+              TextButton.icon(
+                onPressed: () => _useOnProfile(id),
+                icon: const Icon(Icons.person_rounded, size: 18),
+                label: const Text('Use on my profile'),
+              ),
             TextButton(onPressed: () => Navigator.pop(context, false), child: Text(_canManage ? 'Cancel' : 'Close')),
             if (_canManage) FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
           ],

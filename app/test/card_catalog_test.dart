@@ -26,6 +26,13 @@ class _Api extends Fake implements Api {
   @override
   Future<Map<String, dynamic>> cardCatalog() async => catalog;
 
+  final worn = <String?>[];
+  @override
+  Future<ProfileLook> setCardStyle(String? style) async {
+    worn.add(style);
+    return ProfileLook(cardStyle: style);
+  }
+
   @override
   Future<Map<String, dynamic>> setCard(String id, Map<String, dynamic> change) async {
     changes.add((id, change));
@@ -162,6 +169,8 @@ void main() {
     await tester.pump();
     expect(api.registered, isEmpty);
     expect(find.textContaining('Only the owner can change the cards'), findsOneWidget);
+    await tester.ensureVisible(find.text('Eclipse'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Eclipse'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Save'), findsNothing);
@@ -169,6 +178,10 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, 'Paid'), warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('style_eclipse'), findsNothing);
+    // Admins can still wear a hidden card, to try it on their own profile.
+    await tester.tap(find.text('Use on my profile'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.worn, ['eclipse']);
     await tester.tap(find.text('Close'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(api.changes, isEmpty);

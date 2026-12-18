@@ -161,12 +161,11 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   /// The shop as it stands for you; null when it doesn't show for you (nothing is locked).
   ShopInfo? get _shop => AppScope.of(context).shop;
 
-  /// Styles of batches that aren't out yet that you may pick: the ones the owner made available (every one, for the
-  /// owners and admins). Each is picked whole (its colours, frame and effect).
-  List<CardStyle> get _newStyles => [
-    for (final batch in upcomingCardBatches.values)
-      for (final s in batch)
-        if (cardStyleShown(s.id)) s,
+  /// Styles of batches that aren't out yet that you may pick, per batch: the ones the owner made available (every one,
+  /// for the owners and admins). Each is picked whole (its colours, frame and effect).
+  List<(String, List<CardStyle>)> get _newStyles => [
+    for (final MapEntry(:key, :value) in upcomingCardBatches.entries)
+      if ([for (final s in value) if (cardStyleShown(s.id)) s] case final shown when shown.isNotEmpty) (key, shown),
   ];
 
   /// A choice as a small card: [style] is the card with it picked; [locked]: only in the shop for you.
@@ -195,7 +194,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   static const _heading = TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: .4);
 
   /// The step's choices, a headed grid for each of its sections; [under] goes below the first one.
-  Widget _sections(List<(String, List<Widget>)> sections, {Widget? under}) => Column(
+  Widget _sections(List<(String, List<Widget>)> sections, {Widget? under, int underAt = 0}) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       for (final (i, (title, options)) in sections.indexed) ...[
@@ -203,7 +202,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
         Text(title.toUpperCase(), style: _heading),
         const SizedBox(height: 8),
         Wrap(spacing: 8, runSpacing: 10, children: options),
-        if (i == 0 && under != null) under,
+        if (i == underAt && under != null) under,
       ],
     ],
   );
@@ -295,6 +294,23 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     void gradient(int top, int bottom) => setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
     return _sections(
       [
+        // New cards first, one section per batch: the owners and admins test hidden ones here.
+        for (final (batch, styles) in _newStyles)
+          (
+            CardAccess.now.value.all && styles.any((s) => !CardAccess.now.value.added.contains(s.id))
+                ? 'New: $batch (hidden from others)'
+                : 'New',
+            [
+              for (final s in styles)
+                _option(
+                  s.name,
+                  s,
+                  !parts.custom && parts.id == s.id,
+                  () => setState(() => parts = CardParts.of(s.id)),
+                  locked: !(_shop?.usable(s.id) ?? true),
+                ),
+            ],
+          ),
         for (final (title, picks) in CardParts.colourGroups)
           (
             title,
@@ -312,25 +328,9 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   ),
             ],
           ),
-        if (_newStyles case final styles when styles.isNotEmpty)
-          (
-            'New',
-            [
-              for (final s in styles)
-                _option(
-                  // The owners and admins see a batch before anyone else: marked until it's made available.
-                  CardAccess.now.value.all && !CardAccess.now.value.added.contains(s.id)
-                      ? '${s.name} (hidden)'
-                      : s.name,
-                  s,
-                  !parts.custom && parts.id == s.id,
-                  () => setState(() => parts = CardParts.of(s.id)),
-                  locked: !(_shop?.usable(s.id) ?? true),
-                ),
-            ],
-          ),
       ],
-      // Your own gradient's colours, right under the section its sample is in.
+      // Your own gradient's colours, right under the section its sample is in (after the new cards' sections).
+      underAt: _newStyles.length,
       under: !parts.custom
           ? null
           : Column(
