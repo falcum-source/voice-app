@@ -515,6 +515,7 @@ class _StoryEditorState extends State<StoryEditor> {
                 IconButton(
                   tooltip: labels ? 'Hide tool names' : 'Show tool names',
                   onPressed: () => setState(() => labels = !labels),
+                  style: IconButton.styleFrom(shape: const CircleBorder()),
                   icon: Icon(
                     labels ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
                     color: Colors.white,
@@ -663,6 +664,7 @@ class _StoryEditorState extends State<StoryEditor> {
               backgroundColor: accent,
               foregroundColor: accentInk,
               fixedSize: const Size.square(46),
+              shape: const CircleBorder(),
             ),
             icon: const Icon(Icons.arrow_forward),
           ),
