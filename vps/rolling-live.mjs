@@ -82,6 +82,7 @@ function voiceIdle() {
     return result === 'idle' && !connections(5349) && !connections(7881);
   } catch { return false; }
 }
+class VoiceBusy extends Error {}
 export async function refreshPool(idle, verify, request = fetch) {
   const origin = 'http://127.0.0.1:2019';
   const endpoint = origin + '/config/apps/http';
@@ -94,7 +95,7 @@ export async function refreshPool(idle, verify, request = fetch) {
   };
   const {body,tag} = await readConfig();
   verify();
-  check(idle(), 'voice active or idle status unknown, leaving proxy alone');
+  if (!idle()) throw new VoiceBusy('voice active or idle status unknown, leaving proxy alone');
   const response = await request(endpoint, {method:'PATCH', redirect:'error', body,
     headers:{Origin:origin,'Content-Type':'application/json','If-Match':tag,'Cache-Control':'must-revalidate'},
     signal:AbortSignal.timeout(90000)});
@@ -200,17 +201,9 @@ export async function switchBackend(ops) {
 
 // `now`: the owner chose not to wait for voice to be empty. LiveKit itself isn't restarted, so calls carry on;
 // apps may reconnect to the API and voice signalling for a moment when the proxy is refreshed.
-// Without it, a release waits for empty voice at most VOICE_WAIT_MS from when this updater first saw it, then goes
-// anyway, so a busy server can still be updated.
+// Automatic updates never override a busy or unavailable voice check.
 let skipVoiceWait = false;
 const voiceReady = () => skipVoiceWait || voiceIdle();
-export const VOICE_WAIT_MS = 30 * 60e3;
-export const voiceWaitOver = (firstSeen, now) => Number.isFinite(firstSeen) && now - firstSeen >= VOICE_WAIT_MS;
-function waitedLongEnough(to) {
-  const file = journal + '/waiting-' + to;
-  if (!existsSync(file)) { mkdirSync(journal, { recursive:true, mode:0o755 }); atomic(file, String(Date.now()) + '\n'); }
-  return voiceWaitOver(Number(read(file).trim()), Date.now());
-}
 async function rollout(from, to) {
   const id = to.slice(0,12);
   const before = pid(service);
@@ -310,9 +303,34 @@ async function install() {
 
 const original = '58196939b331f92a1a821231095de7a543327565';
 const tested = ['8c4c2e57d8cdc8412d1b93080e94cb7f67e0e45f','e907301d5531cdb8283e1598081b65de2e8c4f7c'];
-// A release that changes the schema goes out only once someone has reviewed it and run
-// `node rolling-live.mjs approve`, which records that exact revision. Then it goes like any backend update
-// (waiting for voice to be idle). A newer release needs its own approval.
+// The reviewed 0.1.38 -> 0.1.40 transition also changes backup scheduling.
+// Match both db.mjs blobs so this exception cannot cover unrelated edits.
+const oldDb = '0d0d931de98d1d1cf2d94234010d27f3d008a7cc';
+const reviewedDb = 'cb62c88322c8455c47acffd8f13a2a5edf786e04';
+
+// Only accept the existing one-line, idempotent nullable-column idiom,
+// immediately after another such migration. Everything else needs review.
+const nullable = /^  if \(!db\.prepare\('PRAGMA table_info\(users\)'\)\.all\(\)\.some\(c => c\.name === '([a-z_]\w*)'\)\) db\.exec\('ALTER TABLE users ADD COLUMN \1 (?:INTEGER|TEXT|REAL|BLOB)'\);$/;
+export function additiveMigration(before, after) {
+  const lines = before.split('\n');
+  let i = 0, added = false;
+  for (const line of after.split('\n')) {
+    if (line === lines[i]) { i++; continue; }
+    if (!nullable.test(lines[i-1]) || !nullable.test(line)) return false;
+    added = true;
+  }
+  return added && i === lines.length;
+}
+export function releaseType(names, from, to, runGit = git) {
+  const type = classify(names);
+  if (!names.includes('db.mjs') || classify(names.filter(n => n !== 'db.mjs')) === 'review') return type;
+  const blob = rev => runGit('rev-parse', rev + ':db.mjs');
+  if (blob(from) === oldDb && blob(to) === reviewedDb) return 'backend';
+  const source = rev => runGit('show', rev + ':db.mjs');
+  return additiveMigration(source(from), source(to)) ? 'backend' : 'review';
+}
+
+// Other schema changes require approval of this exact revision.
 export const approvalFile = to => journal + '/reviewed-' + to;
 export function reviewCleared(type, to, exists = existsSync) {
   return type !== 'review' || (/^[0-9a-f]{40}$/.test(to) && exists(approvalFile(to)));
@@ -348,6 +366,18 @@ async function upgrade(from,to) {
   if (current !== source) atomic(installed,source);
   log('guarded updater installed, primary ' + from.slice(0,12));
 }
+// Run the new file once under the timer lock on the existing rolling host.
+function upgradePolicy() {
+  validateHost();
+  check(!diverted() && !existsSync(journal + '/transition') && state(bridge) === 'inactive', 'handoff in progress');
+  const current = read(installed), source = read(fileURLToPath(import.meta.url));
+  if (current === source) return;
+  check(createHash('sha256').update(current).digest('hex') ===
+    'f8da281b0545dae89b23064798411fcbb2bb54b5ddfd2478e28bd5c84ed329bd', 'unexpected installed updater, review before replacing');
+  atomic(installed + '.previous', current);
+  atomic(installed, source);
+  log('updated rollout policy, timer will check the release');
+}
 async function update(retry = false) {
   if (existsSync(journal + '/transition')) {
     // A previous invocation was interrupted. Only return to a healthy primary.
@@ -368,7 +398,7 @@ async function update(retry = false) {
     return;
   }
   validateHost();
-  const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
+  const type = releaseType(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean), from, to);
   check(reviewCleared(type, to), 'schema, model or dependency update needs compatibility review, then: node '
     + installed + ' approve (release ' + to.slice(0,12) + ')');
   check(retry || !existsSync(journal+'/failed-'+to), 'release held after a failed handoff');
@@ -379,28 +409,28 @@ async function update(retry = false) {
   }
   else {
     if (!voiceReady()) {
-      check(waitedLongEnough(to), 'voice active or idle status unknown, deferring backend update (goes anyway '
-        + VOICE_WAIT_MS / 60e3 + ' min after it was first seen; to go now: node ' + installed + ' now)');
-      log('voice still busy after ' + VOICE_WAIT_MS / 60e3 + ' min, updating anyway (calls carry on)');
-      skipVoiceWait = true;
+      log('voice active or idle status unknown, retrying on the next timer tick');
+      return;
     }
     try { await rollout(from,to); }
     catch (error) {
+      // A call began while draining. switchBackend has restored the old route.
+      if (error instanceof VoiceBusy) { log(error.message); return; }
       atomic(journal+'/failed-'+to, 'Rollout failed. Check the journal before retrying.\n');
       throw error;
     }
   }
   if (retry) rmSync(journal+'/failed-'+to, {force:true});
-  rmSync(journal+'/waiting-'+to, {force:true});
 }
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     if (process.argv[2] === 'install') await install();
+    else if (process.argv[2] === 'upgrade-policy') upgradePolicy();
     else if (process.argv[2] === 'update') await update();
     else if (process.argv[2] === 'retry') await update(true);
     else if (process.argv[2] === 'approve') await approve();
     else if (process.argv[2] === 'now') { skipVoiceWait = true; await update(); }
-    else throw Error('expected install, retry, update, approve or now');
+    else throw Error('expected install, upgrade-policy, retry, update, approve or now');
   } catch (e) {
     console.error('Destinova rollout stopped:', String(e.message).split('\n')[0]);
     process.exitCode = 1;

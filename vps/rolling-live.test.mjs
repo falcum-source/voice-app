@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, voiceWaitOver, VOICE_WAIT_MS } from './rolling-live.mjs';
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, releaseType, additiveMigration } from './rolling-live.mjs';
 
 test('retry limited to the tested releases and original primary', () => {
   const old = '58196939b331f92a1a821231095de7a543327565';
@@ -53,10 +53,33 @@ test('a review release goes out only once that exact revision is approved', () =
   assert.ok(!reviewCleared('review', other, approved));
   assert.ok(!reviewCleared('review', '../x', () => true));
 });
-test('busy voice holds an update back for a limited time only', () => {
-  assert.ok(!voiceWaitOver(1000, 1000 + VOICE_WAIT_MS - 1));
-  assert.ok(voiceWaitOver(1000, 1000 + VOICE_WAIT_MS));
-  assert.ok(!voiceWaitOver(NaN, Date.now()));
+test('reviewed database pair only clears the database check', () => {
+  const old = '0d0d931de98d1d1cf2d94234010d27f3d008a7cc';
+  const next = 'cb62c88322c8455c47acffd8f13a2a5edf786e04';
+  const git = (cmd, ref) => ref.split(':')[0];
+  const files = ['db.mjs','app.mjs'];
+  assert.equal(releaseType(files, old, next, git), 'backend');
+  for (const extra of ['package-lock.json','node_modules/lib','picture-check/model']) {
+    assert.equal(releaseType([...files, extra], old, next, git), 'review');
+  }
+  assert.equal(releaseType(files, next, old, git), 'review');
+  assert.equal(releaseType(files, old, 'other', git), 'review');
+});
+test('only guarded nullable additions alongside existing migrations pass automatically', () => {
+  const first = "  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'kind')) db.exec('ALTER TABLE users ADD COLUMN kind TEXT');";
+  const extra = first.replaceAll('kind','nickname');
+  const before = first + '\nreturn db;';
+  const after = first + '\n' + extra + '\nreturn db;';
+  assert.ok(additiveMigration(before, after));
+  assert.ok(!additiveMigration(before.replaceAll('users','rooms'),after.replaceAll('users','rooms')));
+  const git = (cmd, ref) => ref.startsWith('a:') ? before : after;
+  assert.equal(releaseType(['db.mjs'], 'a', 'b', git), 'backend');
+  for (const change of [extra.replace('TEXT','TEXT NOT NULL'), extra.replace('nickname','wrong'),
+    extra.replace('TABLE users','TABLE rooms'),extra + ' db.exec("DROP TABLE users");']) {
+    assert.ok(!additiveMigration(before,after.replace(extra,change)));
+  }
+  assert.ok(!additiveMigration(after,before));
+  assert.ok(!additiveMigration(before,after.replace('return db;','')));
 });
 test('standby binds only on loopback, refuses an unknown startup contract', () => {
   const source = readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8');
