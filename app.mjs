@@ -2712,12 +2712,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // ---------- Bio and banner ----------
   // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
   // changed (base 36, for GET /api/banners/:userId; absent without one).
-  function profileShape(userId) {
+  // [viewer]: who looks (themselves by default); a style the owner keeps hidden shows as plain to others.
+  function profileShape(userId, viewer = null) {
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
     // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
-    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style) ? row.card_style : null;
+    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style)
+      && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(badges.length && { badges }) };
@@ -3559,7 +3561,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     return {
       user: { id: other.id, username: other.username, joinedAt: other.created_at,
         ...(hidesFrom(other.id, me) ? { status: 'offline' } : { status: statusOf(other.id, other.status),
-          ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id),
+          ...withCustomStatus(other.id), ...withActivity(other.id, other.status, me) }), ...profileShape(other.id, req.user),
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),

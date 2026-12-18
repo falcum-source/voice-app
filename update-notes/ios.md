@@ -1,10 +1,18 @@
-<!-- id: 0.1.40-ios-story-editor-notifications -->
+<!-- id: 0.1.41-ios-stories-camera -->
 ## Added
-- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.
-- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.
-- Undo account deletion by signing back in within seven days.
-- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.
+- Stories got a new look
+  One bubble for your own story, with a + to add more
+  Stories you've watched stay in the row, greyed out, so you can watch them again
+  Pull a story down to close it
+  The editor looks like Instagram's, and pictures show whole with a blurred background
+- Take a photo for your story straight from the +
+- Asks which microphone to use with a Bluetooth headset that isn't AirPods or Beats
+  The headset's mic makes everything sound worse and turns your game down, so the phone's mic is the suggested choice
+- "Updating Destinova…" shows for a few seconds when the server updates
 ## Fixed
-- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis.
-- Fixed a black screen when starting a screen share during a call.
-- Improved push notification recovery and fixed alternate app icons.
+- Swiping right from a server to your DMs opens your last DM again
+- Removing all the text while editing a message now deletes it (it asks first)
+## To test
+- Posting, watching and rewatching stories
+- Taking a photo for your story
+- Joining voice with a Bluetooth headset (not AirPods)
