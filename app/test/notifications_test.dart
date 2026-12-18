@@ -109,8 +109,10 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     alerts.groupsLoaded([GroupSummary('team', 'Team', false)]);
     alerts.groupsLoaded([GroupSummary('team', 'Team', false, mentions: 1, tags: 1,
-      latestChannelId: 'private', latestMessageId: 'm1')]);
+      latestFrom: 'sam', latestFromName: 'Sam', latestText: 'x' * 121, latestChannelId: 'private', latestMessageId: 'm1')]);
     await tester.pump();
+    expect(shown.single['title'], 'Sam tagged you in Team');
+    expect(shown.single['body'], '${'x' * 120}…');
     expect(shown.single['payload'], 'group:team:private:m1');
     alerts.clear();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -134,7 +136,7 @@ void main() {
         throwsA(isA<ApiException>()));
     alerts.dmsLoaded([_dm(1, unreadableText)]);
     await tester.pump();
-    expect(shown.single['title'], 'DM · Sam');
+    expect(shown.single['title'], 'Sam');
     expect(shown.single['body'], 'New message');
     expect(shown.single['payload'], 'dm:chat');
     alerts.dmsLoaded([_dm(1, 'Now decrypted')]);
@@ -152,6 +154,38 @@ void main() {
 
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     final isAndroid = platform == TargetPlatform.android;
+    testWidgets('background DM and mention previews on $platform', (tester) async {
+      if (isAndroid) {
+        AndroidFlutterLocalNotificationsPlugin.registerWith();
+      } else {
+        IOSFlutterLocalNotificationsPlugin.registerWith();
+      }
+      final shown = <Map>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_local, (call) async {
+        if (call.method == 'show') shown.add(call.arguments as Map);
+        return call.method == 'initialize' ? true : null;
+      });
+      SharedPreferences.setMockInitialValues({});
+      final alerts = Alerts(await SharedPreferences.getInstance())
+        ..setChoice(AlertKind.dm, sound:false)
+        ..setChoice(AlertKind.mention, sound:false);
+      await alerts.start();
+      alerts.dmsLoaded([_dm(0)]);
+      alerts.groupsLoaded([GroupSummary('team', 'Gaming', false)]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      alerts.dmsLoaded([_dm(1, '🌙' * 121)]);
+      await tester.pump();
+      expect(shown.single['title'], 'Sam');
+      expect(shown.single['body'], '${'🌙' * 120}…');
+      alerts.groupsLoaded([GroupSummary('team','Gaming',false,mentions:1,tags:1,
+        latestFrom:'alex',latestFromName:'Alex',latestText:'Meet at eight')]);
+      await tester.pump();
+      expect(shown.last['title'], 'Alex tagged you in Gaming');
+      expect(shown.last['body'], 'Meet at eight');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      alerts.clear();
+    },variant:TargetPlatformVariant.only(platform));
+
     testWidgets('a cold launch keeps only unread local alerts and reserves their tap IDs', (tester) async {
       if (isAndroid) {
         AndroidFlutterLocalNotificationsPlugin.registerWith();

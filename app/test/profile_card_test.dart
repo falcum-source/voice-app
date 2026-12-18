@@ -24,7 +24,7 @@ class _Api extends Api {
   }
 
   @override
-  Future<Uint8List?> storyImage(String id) async => null;
+  Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) async => null;
 
   final views = <String>[];
   @override

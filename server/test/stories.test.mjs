@@ -104,3 +104,22 @@ test('story uploads accept exactly 10 MB and reject one byte more', async () => 
   assert.equal((await rejected.json()).error, 'Stories can be up to 10 MB.');
   assert.equal(db.prepare('SELECT count(*) AS n FROM stories WHERE author = ?').get(author.id).n, 1);
 });
+
+test('only friends see validated story layers and expiration removes the sidecar', async () => {
+  const a = await person('linkauthor'), b = await person('linkfriend'), c = await person('stranger');
+  await befriend(a,b);
+  const layer = {kind:'link',text:'https://example.org/a',x:.4,y:.3,scale:1.2,angle:-.5,style:0,color:0};
+  const encode = layers => Buffer.from(JSON.stringify(layers)).toString('base64url');
+  const post = layers => fetch(base+'/api/stories',{method:'POST',headers:{authorization:'Bearer '+a.token,
+    'content-type':'image/gif','x-story-layers':encode(layers)},body:Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')});
+  for (const bad of [{text:'javascript:alert(1)'},{text:'https://user@host/'},{scale:8},{kind:'other'},{x:-1}])
+    assert.equal((await post([{...layer,...bad}])).status,400);
+  const {id} = await (await post([layer])).json();
+  const read = u => fetch(base+'/api/stories/'+id,{headers:{authorization:'Bearer '+u.token}});
+  assert.equal((await read(c)).headers.get('x-story-layers'),null);
+  assert.equal((await read(b)).headers.get('x-story-layers'),encode([layer]));
+  db.prepare('UPDATE stories SET expires=0 WHERE id=?').run(id);
+  const store = storyStore(db,mediaDir+'-stories');
+  store.sweep();
+  assert.equal(store.layers(id),null);
+});

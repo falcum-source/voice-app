@@ -152,6 +152,6 @@ class NotificationService: UNNotificationServiceExtension {
     s = s.replacingOccurrences(of: "(\\*\\*|__|~~|\\|\\||`)", with: "", options: .regularExpression)
     s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return s.count > 300 ? String(s.prefix(300)) : s
+    return s.count > 120 ? String(s.prefix(120)) + "…" : s
   }
 }

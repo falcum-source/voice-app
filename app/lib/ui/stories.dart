@@ -9,6 +9,7 @@ import '../pictures.dart';
 import '../state.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
+import 'story_editor.dart';
 
 Widget _storyImage(Uint8List bytes, {VoidCallback? onDisplayed}) => AspectRatio(
   aspectRatio: 9 / 16,
@@ -49,23 +50,9 @@ class _StoryRowState extends State<StoryRow> {
       final picture = await preparePicture(await file.readAsBytes());
       if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
       if (!mounted || session != state.api.token) return;
-      final share = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Share with friends for 24 hours?'),
-          content: SizedBox(
-            width: 270,
-            height: (MediaQuery.sizeOf(context).height * 0.5).clamp(0.0, 480.0).toDouble(),
-            child: Center(child: _storyImage(picture.bytes)),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Share story')),
-          ],
-        ),
-      );
-      if (share != true || session != state.api.token) return;
-      await state.api.postStory(picture);
+      final layers = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => StoryEditor(picture.bytes)));
+      if (layers == null || !mounted || session != state.api.token) return;
+      await state.api.postStory(picture, layers: layers.isEmpty ? null : layers);
       if (mounted) showMessage(context, 'Story shared with friends');
       await state.loadDms().catchError((Object _) {});
     } catch (error) {
@@ -190,6 +177,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   List<Story> get stories => widget.authors[author];
   Story get current => stories[index];
   late Future<Uint8List?> image;
+  List<StoryLayer> layers = [];
   late final progress = AnimationController(vsync: this, duration: const Duration(seconds: 6));
   Timer? expiry;
   bool shown = false;
@@ -211,7 +199,11 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
     progress.reset();
     expiry?.cancel();
     expiry = Timer(current.expires.difference(DateTime.now()), () => _move(1));
-    image = widget.state.api.storyImage(current.id);
+    layers = [];
+    final story = current;
+    image = widget.state.api.storyImage(story.id, readLayers: (raw) {
+      if (mounted && current == story) layers = StoryLayer.decode(raw);
+    });
   }
 
   bool get own => current.author == widget.state.user?.id;
@@ -389,7 +381,18 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
                       if (result.connectionState != ConnectionState.done) return const CircularProgressIndicator();
                       final bytes = result.data;
                       if (bytes == null) return const Text('Story unavailable', style: TextStyle(color: Colors.white));
-                      return _storyImage(bytes, onDisplayed: () => _displayed(current));
+                      return StoryCanvas(
+                        image: _storyImage(bytes, onDisplayed: () => _displayed(current)),
+                        layers: layers,
+                        onLink: (url) async {
+                          paused = sheetOpen = true;
+                          progress.stop();
+                          await openStoryLink(context, url);
+                          if (!mounted) return;
+                          sheetOpen = false;
+                          _resume();
+                        },
+                      );
                     },
                   ),
                 ),

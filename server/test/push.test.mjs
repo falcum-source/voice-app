@@ -63,7 +63,7 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.equal(sent.length, 1);
   assert.equal(sent[0].token, tokenFor(1));
   assert.equal(sent[0].sandbox, false);
-  assert.deepEqual(sent[0].payload.aps.alert, { title: 'DM · pushana', body: 'hey there' });
+  assert.deepEqual(sent[0].payload.aps.alert, { title: 'pushana', body: 'hey there' });
   assert.equal(sent[0].payload.aps.sound, 'default');
   assert.equal(sent[0].payload.target, `dm:${dm.id}`);
   // Who sent it, for the iPhone's picture-and-logo look (no picture yet: none to show).
@@ -123,8 +123,9 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.equal(sent[0].payload.target, `group:${group.id}`);
   assert.equal(sent[0].payload.channelId, channelId);
   assert.equal(sent[0].payload.messageId, mention.id);
-  assert.equal(sent[0].payload.aps.alert.title, 'Server · pushana');
-  assert.equal(sent[0].payload.aps.alert.subtitle, 'Pushers · #general');
+  assert.equal(sent[0].payload.aps.alert.title, 'pushana tagged you in Pushers');
+  assert.equal(sent[0].payload.aps.alert.subtitle, undefined);
+  assert.equal(sent[0].payload.aps.alert.body, 'hi @pushben');
   sent.length = 0;
   const cyWrote = (await say(cy, channelId, 'my words')).body.message;
   await say(ana, channelId, 'answer', { replyTo: cyWrote.id });
@@ -477,4 +478,11 @@ test('Android background delivery follows session, mute, read and opt-out withou
   await api('POST', '/api/logout', { token });
   await say(a, dm.channelId, 'logged out');
   assert.deepEqual(deliveries, []);
+});
+
+test('previews keep whole graphemes and only add an ellipsis when cut',async()=>{
+  const {notificationPreview}=await import('../notification-preview.mjs');
+  const limit='👩🏽‍💻'.repeat(120);
+  assert.equal(notificationPreview(limit),limit);
+  assert.equal(notificationPreview(limit+'!'),limit+'…');
 });

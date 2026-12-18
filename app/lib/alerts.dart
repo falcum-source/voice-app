@@ -739,8 +739,8 @@ class Alerts extends ChangeNotifier {
           ping: true,
           sound: sound,
           notify: notify,
-          title: hasPreview ? '$who ${tagged > 0 ? 'tagged you' : 'replied to you'}' : place,
-          conversation: hasPreview ? place : null,
+          title: hasPreview ? (tagged > 0 ? '$who tagged you in ${g.name}' : '$who replied to you') : place,
+          conversation: hasPreview && tagged == 0 ? place : null,
           body: hasPreview ? words : summary,
           target: ['group', g.id, ?g.latestChannelId, if (g.latestChannelId != null) ?g.latestMessageId].join(':'),
           about: 'mention:${g.id}',
@@ -929,7 +929,7 @@ class Alerts extends ChangeNotifier {
       await _banner(
         title: title,
         // Custom emojis kept as written: the card shows their pictures.
-        text: plainMarkdown(body, keepEmojis: true),
+        text: notificationPreview(plainMarkdown(body, keepEmojis: true)),
         target: target,
         about: key,
         from: from,
@@ -940,13 +940,12 @@ class Alerts extends ChangeNotifier {
     }
     await _start();
     if (!_ready || !_current(key, ids)) return;
-    final text = plainMarkdown(body);
+    final text = notificationPreview(plainMarkdown(body));
     // On phones: the sender's profile picture (Android shows it as a conversation, the iPhone beside the words).
     final phone =
         !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
     // Android’s MessagingStyle can display the sender instead of the notification title.
-    final source = dmId == null ? 'Server' : conversation == null ? 'DM' : 'Group chat';
-    final phoneTitle = phone ? '$source · $title' : title;
+    final phoneTitle = phone && dmId != null && conversation != null ? 'Group chat · $title' : title;
     Uint8List? picture;
     if (phone && from != null) {
       try {
@@ -1116,6 +1115,11 @@ class _Lifecycle extends WidgetsBindingObserver {
       alerts._cameBack();
     }
   }
+}
+
+String notificationPreview(String text) {
+  final chars = text.characters;
+  return chars.length > 120 ? '${chars.take(120)}…' : text;
 }
 
 /// A message's words for its notification: one that's only a picture, video, GIF, file or voice message (its preview,

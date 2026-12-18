@@ -2760,6 +2760,8 @@ class Api {
   Future<Uint8List?> _bytes(
     String method,
     String path, {
+    String? storyLayers,
+    void Function(String?)? readLayers,
     Uint8List? body,
     String? type,
     (String, String?)? session,
@@ -2769,7 +2771,7 @@ class Api {
       throw ApiException(0, 'Your sign-in changed. Try again.');
     }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1'};
+    final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1', 'x-story-layers': ?storyLayers};
     late http.Response response;
     try {
       response = await _fetch(method, uri, headers, body, timeout);
@@ -2789,6 +2791,7 @@ class Api {
       } catch (_) {}
       throw ApiException(response.statusCode, message, appeal: appeal);
     }
+    readLayers?.call(response.headers['x-story-layers']);
     return response.bodyBytes;
   }
 
@@ -2816,9 +2819,10 @@ class Api {
     return (response.bodyBytes, response.headers['etag']);
   }
 
-  Future<void> postStory(OutgoingPicture picture) =>
-      _bytes('POST', '/api/stories', body: picture.bytes, type: picture.type);
-  Future<Uint8List?> storyImage(String id) => _bytes('GET', '/api/stories/$id');
+  Future<void> postStory(OutgoingPicture picture, {String? layers}) =>
+      _bytes('POST', '/api/stories', body: picture.bytes, type: picture.type, storyLayers: layers);
+  Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
+      _bytes('GET', '/api/stories/$id', readLayers: readLayers);
   Future<List<String>> storyViewers(String id) async =>
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
