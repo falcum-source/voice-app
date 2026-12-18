@@ -369,29 +369,6 @@ class _C1 {
     return path;
   }
 
-  /// A blade's sweep: an arc round [c] from [start] over [sweep] (radians), a sharp point where it began, widest
-  /// ([thick]) near its leading end. Draw it twice (a coloured one, then a thinner white one) for a cel-shaded slash.
-  static Path slashPath(Offset c, double r, double start, double sweep, double thick, {int steps = 28, double squash = 1}) {
-    final outer = <Offset>[], inner = <Offset>[];
-    for (var i = 0; i <= steps; i++) {
-      final f = i / steps;
-      // Thin tail, a thick belly three quarters along, a pointed lead.
-      final body = pow(f, 1.6) * pow(1 - f, .55) * 2.1;
-      final a = start + sweep * f;
-      final d = Offset(cos(a), sin(a) * squash);
-      outer.add(c + d * (r + thick * body * .35));
-      inner.add(c + d * (r - thick * body * .65));
-    }
-    final path = Path()..moveTo(outer.first.dx, outer.first.dy);
-    for (final p in outer.skip(1)) {
-      path.lineTo(p.dx, p.dy);
-    }
-    for (final p in inner.reversed) {
-      path.lineTo(p.dx, p.dy);
-    }
-    return path..close();
-  }
-
   /// Speed lines: [count] thin wedges pointing at [c], from [inner] out to [outer], uneven like a manga panel's.
   /// [spin] turns them (give it a looping value to make them flicker round).
   void speedLines(Offset c, double inner, double outer, int count, int seed, Color color, {double spin = 0, double thick = 1}) {
