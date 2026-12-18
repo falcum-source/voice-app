@@ -2,7 +2,7 @@
 // server. A temporary second copy accepts ONLY new Caddy loopback connections.
 // The original port is changed only after earlier requests have drained.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, symlinkSync, rmSync, statfsSync } from 'node:fs';
+import { existsSync, readdirSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, symlinkSync, rmSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -200,16 +200,93 @@ export async function switchBackend(ops) {
 
 // `now`: the owner chose not to wait for voice to be empty. LiveKit itself isn't restarted, so calls carry on;
 // apps may reconnect to the API and voice signalling for a moment when the proxy is refreshed.
-// Without it, a release waits for empty voice at most VOICE_WAIT_MS from when this updater first saw it, then goes
-// anyway, so a busy server can still be updated.
+// Without it, a backend release goes when voice is empty, or else at the quietest time of day: every minute this
+// updater notes how many people are in voice (both sites), and once it has a few days of that it waits for the
+// hour that's usually quietest, or for a moment as quiet as that hour. It never waits longer than MAX_WAIT_MS.
+// Until it has enough days, it waits VOICE_WAIT_MS at most, as before.
 let skipVoiceWait = false;
 const voiceReady = () => skipVoiceWait || voiceIdle();
 export const VOICE_WAIT_MS = 30 * 60e3;
+export const MAX_WAIT_MS = 24 * 3600e3;
+export const HISTORY_MS = 14 * 24 * 3600e3;
+export const MIN_HISTORY_HOURS = 72;
+const HOUR = 3600e3;
+const historyFile = journal + '/voice-history.json';
 export const voiceWaitOver = (firstSeen, now) => Number.isFinite(firstSeen) && now - firstSeen >= VOICE_WAIT_MS;
-function waitedLongEnough(to) {
+// Adds one count of people in voice to [history] ({ "<hour start ms>": [sum, samples] }), dropping old hours.
+export function noteVoice(history, people, now) {
+  const out = {};
+  for (const [hour, v] of Object.entries(history ?? {}))
+    if (now - Number(hour) < HISTORY_MS && Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) out[hour] = v;
+  if (Number.isFinite(people) && people >= 0) {
+    const hour = String(Math.floor(now / HOUR) * HOUR);
+    const [sum, n] = out[hour] ?? [0, 0];
+    out[hour] = [sum + people, n + 1];
+  }
+  return out;
+}
+// The usual number of people in voice for each hour of the day (UTC), or null without enough history.
+export function quietProfile(history) {
+  const hours = Object.entries(history ?? {}).filter(([, v]) => v[1] > 0);
+  if (hours.length < MIN_HISTORY_HOURS) return null;
+  const by = Array.from({length:24}, () => []);
+  for (const [hour, [sum, n]] of hours) by[new Date(Number(hour)).getUTCHours()].push(sum / n);
+  return by.map(v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
+}
+// Whether a waiting backend release should go now. [people]: in voice now (null when unknown).
+export function quietEnough({ firstSeen, now, people, history }) {
+  if (!Number.isFinite(firstSeen)) return { go:false, why:'just seen' };
+  if (now - firstSeen >= MAX_WAIT_MS) return { go:true, why:'waited ' + MAX_WAIT_MS / HOUR + ' h' };
+  const profile = quietProfile(history);
+  if (!profile) return voiceWaitOver(firstSeen, now)
+    ? { go:true, why:'not enough voice history yet, waited ' + VOICE_WAIT_MS / 60e3 + ' min' }
+    : { go:false, why:'not enough voice history yet, goes ' + VOICE_WAIT_MS / 60e3 + ' min after it was first seen' };
+  const known = profile.filter(v => v !== null);
+  const quietest = Math.min(...known), hour = profile.indexOf(quietest);
+  if (Number.isFinite(people) && people <= Math.ceil(quietest))
+    return { go:true, why:people + ' in voice, as quiet as it usually gets' };
+  if (new Date(now).getUTCHours() === hour && Number.isFinite(people))
+    return { go:true, why:'quietest hour of the day (' + people + ' in voice)' };
+  return { go:false, why:'waiting for the quietest time, usually ' + String(hour).padStart(2, '0')
+    + ':00 UTC with about ' + quietest.toFixed(1) + ' in voice' };
+}
+function readHistory() {
+  try { return JSON.parse(read(historyFile)); } catch { return {}; }
+}
+// How many people are in voice on both sites (null when LiveKit can't be asked).
+function peopleInVoice() {
+  try {
+    const out = run('/usr/sbin/runuser','-u','destinova','--','/usr/bin/node',
+      '--env-file=/etc/destinova/live.env','--input-type=module','-e',`
+        import {liveKit} from './livekit.mjs';
+        const lk = liveKit({url:'ws://127.0.0.1:7880', apiKey:process.env.LIVEKIT_API_KEY?.trim(),
+          apiSecret:process.env.LIVEKIT_API_SECRET?.trim()});
+        const v = lk.ready ? await lk.inVoice() : null;
+        if (v) console.log(v.people);
+      `);
+    return out === '' ? null : Number(out);
+  } catch { return null; }
+}
+// Notes who's in voice now. Never stops an update: a failure here only leaves the history as it was.
+function recordVoice() {
+  try {
+    const people = peopleInVoice();
+    mkdirSync(journal, { recursive:true, mode:0o755 });
+    atomic(historyFile, JSON.stringify(noteVoice(readHistory(), people, Date.now())) + '\n');
+    return people;
+  } catch { return null; }
+}
+// When this release was first seen waiting. A newer release that replaces a waiting one keeps the older time, so a
+// stream of releases can't keep putting the update off; the older files go once a release is out.
+function firstSeen(to) {
   const file = journal + '/waiting-' + to;
-  if (!existsSync(file)) { mkdirSync(journal, { recursive:true, mode:0o755 }); atomic(file, String(Date.now()) + '\n'); }
-  return voiceWaitOver(Number(read(file).trim()), Date.now());
+  if (!existsSync(file)) {
+    mkdirSync(journal, { recursive:true, mode:0o755 });
+    const earlier = readdirSync(journal).filter(f => f.startsWith('waiting-'))
+      .map(f => Number(read(journal + '/' + f).trim())).filter(Number.isFinite);
+    atomic(file, String(Math.min(Date.now(), ...earlier)) + '\n');
+  }
+  return Number(read(file).trim());
 }
 async function rollout(from, to) {
   const id = to.slice(0,12);
@@ -360,6 +437,7 @@ async function update(retry = false) {
     return;
   }
   check(!diverted(), 'unexpected handoff rule');
+  const people = retry ? null : recordVoice();
   git('fetch','-q','--depth','1','origin','deploy');
   const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
   if (retry) await upgrade(from,to);
@@ -379,9 +457,9 @@ async function update(retry = false) {
   }
   else {
     if (!voiceReady()) {
-      check(waitedLongEnough(to), 'voice active or idle status unknown, deferring backend update (goes anyway '
-        + VOICE_WAIT_MS / 60e3 + ' min after it was first seen; to go now: node ' + installed + ' now)');
-      log('voice still busy after ' + VOICE_WAIT_MS / 60e3 + ' min, updating anyway (calls carry on)');
+      const decision = quietEnough({ firstSeen:firstSeen(to), now:Date.now(), people, history:readHistory() });
+      check(decision.go, 'voice busy, deferring backend update: ' + decision.why + ' (to go now: node ' + installed + ' now)');
+      log('voice busy, updating anyway: ' + decision.why + ' (calls carry on)');
       skipVoiceWait = true;
     }
     try { await rollout(from,to); }
@@ -391,7 +469,7 @@ async function update(retry = false) {
     }
   }
   if (retry) rmSync(journal+'/failed-'+to, {force:true});
-  rmSync(journal+'/waiting-'+to, {force:true});
+  if (existsSync(journal)) for (const f of readdirSync(journal)) if (f.startsWith('waiting-')) rmSync(journal + '/' + f, {force:true});
 }
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
   try {

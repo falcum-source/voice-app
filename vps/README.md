@@ -33,7 +33,8 @@ the retired key again.
 ## Live API updates
 
 The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go
-straight through. Backend releases wait for both sites to have no open LiveKit rooms or active TCP relays, for at most 30 minutes.
+straight through. Backend releases go when both sites have no open LiveKit rooms or active TCP relays, or else at the quietest time
+of day (see below).
 Changes to `db.mjs`, npm dependencies or picture models need compatibility review. Check other migrations
 and in-memory state before publishing since two API processes can overlap briefly against one SQLite database.
 
@@ -59,12 +60,25 @@ exact release; it then goes out like any backend update, once voice is idle:
 node /usr/local/lib/destinova/rolling-live.mjs approve
 ```
 
-A backend update waits for empty voice at most 30 minutes from when the updater first saw it, then goes anyway.
+When voice isn't empty, a backend update goes at the quietest time instead of waiting for nobody. Every minute the
+updater notes how many people are in voice (both sites) in `/var/lib/destinova-rollout/voice-history.json` (two
+weeks, by hour). With three days of that, a waiting update goes in the hour that's usually quietest, or at any
+moment that's as quiet as that hour, and never more than 24 hours after it was first seen (a newer release keeps the
+older one's time). With less history it goes after 30 minutes, as before. The log says why it waits or goes.
 To put a waiting backend update out at once (LiveKit keeps running, so calls carry
 on; apps may reconnect for a moment). Run it under the same lock as the timer:
 
 ```sh
 flock /run/destinova-rollout.lock node /usr/local/lib/destinova/rolling-live.mjs now
+```
+
+The sites and LiveKit restart by themselves after a crash, without the default limit that makes systemd give up
+after a few quick failures (`StartLimitIntervalSec=0`, in setup.sh). On a server set up before that, once:
+
+```sh
+for u in livekit destinova@; do mkdir -p /etc/systemd/system/$u.service.d
+  printf '[Unit]\nStartLimitIntervalSec=0\n' > /etc/systemd/system/$u.service.d/90-keep-restarting.conf; done
+systemctl daemon-reload
 ```
 
 Dependency (`package.json`) and model changes can't be approved this way: the rollout runs no `npm install`.

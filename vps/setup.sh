@@ -166,6 +166,8 @@ cat > /etc/systemd/system/livekit.service <<EOF
 Description=LiveKit voice server (Destinova)
 After=network-online.target
 Wants=network-online.target
+# Never give up restarting (systemd stops after 5 quick failures by default, which could leave it down overnight).
+StartLimitIntervalSec=0
 
 [Service]
 User=livekit
@@ -285,6 +287,7 @@ cat > /etc/systemd/system/destinova@.service <<'EOF'
 Description=Destinova %i site
 After=network-online.target livekit.service
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=destinova
