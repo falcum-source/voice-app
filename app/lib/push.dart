@@ -75,8 +75,9 @@ class Push {
     // Avoid repeated saves on rapid app switches (30 requests per 10 minutes).
     if (!_android && _sentFor != null) {
       final last = _lastIosSave;
-      if (_sentFor == api.token && last != null &&
-          _now().difference(last).abs() < const Duration(minutes: 1)) return;
+      if (_sentFor == api.token && last != null && _now().difference(last).abs() < const Duration(minutes: 1)) {
+        return;
+      }
       _sentFor = null;
     }
     if (_android && _token != null) {

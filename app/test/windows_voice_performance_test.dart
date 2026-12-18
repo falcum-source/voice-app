@@ -104,7 +104,8 @@ void main() {
   testWidgets('Windows applies saved settings at capture and lets go on a long mute or leave', (tester) async {
     final calls = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('destinova/mic'), (call) async {
-      calls.add(call.method);
+      // Leaving also sends the independent voice activity flag.
+      if (call.method == 'set' || call.method == 'releaseCleanup') calls.add(call.method);
       return null;
     });
     SharedPreferences.setMockInitialValues({});
