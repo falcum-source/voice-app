@@ -67,7 +67,10 @@ test('the shop is hidden from everyone but admins, and nothing changes for anyon
   // Turned off (the live site): not even admins see it.
   const off = await start({});
   const offBoss = await off.signUp('boss@example.com', 'boss');
-  assert.deepEqual((await off.call('GET', '/api/shop', offBoss.token)).body, { shown: false, noWatermark: false, cards: { all: true, manage: true, hidden: [], added: [] } });
+  // (The owner also gets the beta testers' free cards to try: the 'beta-claims' switch starts on for the owners.)
+  const { beta, ...offShop } = (await off.call('GET', '/api/shop', offBoss.token)).body;
+  assert.deepEqual(offShop, { shown: false, noWatermark: false, cards: { all: true, manage: true, hidden: [], added: [] } });
+  assert.equal(beta.left, 10);
 });
 
 test('an admin looking as a new account: trial, then basic, claims, test purchases and a membership', async () => {

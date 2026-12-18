@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart' show ShopInfo;
 import '../card_access.dart';
 import '../main.dart' show AppScope;
+import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_styles.dart';
 import 'role_name.dart' show rolePresets;
 import 'server_settings.dart' show GradientEnd, GradientSwatch;
@@ -67,6 +68,8 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 ),
               ),
             ),
+            // Beta testers: their free cards (closes the menu and opens the page; nothing for anyone else).
+            BetaCardsBanner(onOpen: () => Navigator.pop(context), padding: const EdgeInsets.only(top: 12)),
             const SizedBox(height: 14),
             SegmentedButton<int>(
               showSelectedIcon: false,

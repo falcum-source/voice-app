@@ -23,6 +23,7 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
+import 'beta_claims.dart';
 import 'card_access.dart';
 import 'features.dart';
 import 'device_secrets.dart';
@@ -605,10 +606,7 @@ class AppState extends ChangeNotifier {
     try {
       final json = await api.shopJson();
       if (session != api.token) return;
-      shop = ShopInfo.maybe(json);
-      noWatermark = json['noWatermark'] == true;
-      CardAccess.take(json['cards']);
-      notifyListeners();
+      _takeShop(json);
     } catch (_) {
       return;
     }
@@ -620,6 +618,22 @@ class AppState extends ChangeNotifier {
     }
     // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
     if (shop != null) AppleStore.start(send: (proofs) async => setShop(await api.applePurchases(proofs)));
+  }
+
+  /// Puts in GET /api/shop's answer (or one like it).
+  void _takeShop(Map<String, dynamic> json) {
+    shop = ShopInfo.maybe(json);
+    noWatermark = json['noWatermark'] == true;
+    CardAccess.take(json['cards']);
+    BetaClaims.take(json['beta']);
+    notifyListeners();
+  }
+
+  /// Beta testers: claims a card for good (see beta_claims.dart): free for a beta-only one, else one of your free cards.
+  Future<void> betaClaim(String style) async {
+    final session = api.token;
+    final json = await api.betaClaim(style);
+    if (session == api.token) _takeShop(json);
   }
 
   /// Puts in what the shop says now (after a claim, a purchase...).
@@ -1452,6 +1466,7 @@ class AppState extends ChangeNotifier {
     api.owner = false;
     Features.clear();
     CardAccess.clear();
+    BetaClaims.clear();
     _cardsSent = null;
     voice.setScreenAdmin(admin);
     shop = null;

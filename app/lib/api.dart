@@ -2917,6 +2917,9 @@ class Api {
   /// GET /api/shop as it comes: also says, when the shop doesn't show, whether you're a member ('noWatermark').
   Future<Map<String, dynamic>> shopJson() => _send('GET', '/api/shop');
 
+  /// Beta testers: claims a card for good (server/shop.mjs); gives what GET /api/shop gives.
+  Future<Map<String, dynamic>> betaClaim(String style) => _send('POST', '/api/cards/beta-claim', {'style': style});
+
   /// Claims a seasonal card while its season lasts (free).
   Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
 

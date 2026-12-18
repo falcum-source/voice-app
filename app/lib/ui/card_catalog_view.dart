@@ -1,7 +1,8 @@
 // Settings → Admin → Cards: every card style in the app, and how each is offered. Only the owners change anything;
 // Destinova's admins see it read-only (as with Feature switches). Hidden (only the owners and admins see and use it;
 // new batches start so), free, paid (price, shop window), seasonal (free to claim
-// until a date) or not for sale; and the bundles. Changes apply at once for everyone, with no build or release
+// until a date), not for sale or for beta testers only (free for the app's testers, nobody else ever gets it; with the
+// 'beta-claims' feature switch); and the bundles. Changes apply at once for everyone, with no build or release
 // (server/card-catalog.mjs). What someone already got stays theirs whatever is changed here.
 import 'dart:async';
 
@@ -29,6 +30,7 @@ const _statusNames = {
   'paid': 'Paid',
   'seasonal': 'Seasonal',
   'off': 'Not for sale',
+  'beta': 'Beta testers only',
 };
 
 const _statusDetails = {
@@ -37,6 +39,8 @@ const _statusDetails = {
   'paid': 'For sale in the shop, while its shop window lasts.',
   'seasonal': 'Free to claim until a date, kept for good once claimed.',
   'off': 'Not for sale. Whoever has it keeps it.',
+  'beta': 'A thank-you for testers: free for them to claim (with the "Beta tester free cards" switch on for them), '
+      'never sold or shown to anyone else. Others see it on a tester\'s card. Whoever claimed it keeps it.',
 };
 
 const _statusColors = {
@@ -45,6 +49,7 @@ const _statusColors = {
   'paid': Color(0xFFFFC857),
   'seasonal': Color(0xFF5AA8FF),
   'off': Color(0xFFFF6F6F),
+  'beta': Color(0xFFC08BFF),
 };
 
 const _banner = Color(0xFF3A4A7A);
@@ -80,6 +85,12 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     for (final b in (data?['bundles'] as List?) ?? const []) b as Map<String, dynamic>,
   ];
   DateTime get _now => _at(data?['now']) ?? DateTime.now();
+
+  /// The statuses the server takes (every one but 'beta' when it doesn't say).
+  Set<String> get _knownStatuses => {
+    for (final st in (data?['statuses'] as List?) ?? const ['hidden', 'free', 'paid', 'seasonal', 'off'])
+      if (st is String) st,
+  };
 
   @override
   void initState() {
@@ -459,7 +470,8 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final st in _statusNames.keys)
+                        // Only the statuses this server knows ('beta' is newer than some).
+                        for (final st in _statusNames.keys.where((st) => _knownStatuses.contains(st) || status == st))
                           ChoiceChip(
                             label: Text(_statusNames[st]!),
                             selected: status == st,

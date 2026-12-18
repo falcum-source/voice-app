@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../apple_store.dart';
 import '../main.dart' show AppScope;
+import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_styles.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
 import 'theme.dart';
@@ -161,6 +162,8 @@ class _ShopScreenState extends State<ShopScreen> {
         final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
         final paid = shop.styles.where((s) => s.price != null).toList();
         return [
+          // Beta testers: their free cards (nothing for anyone else).
+          const BetaCardsBanner(padding: EdgeInsets.only(bottom: 20)),
           _status(shop),
           if (shop.admin) _adminTools(shop),
           SettingsSection('Membership', [

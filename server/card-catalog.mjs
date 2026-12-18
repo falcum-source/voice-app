@@ -12,6 +12,9 @@
 //   'paid'     for sale at its own price (euro cents), while its shop window lasts (from / until, both optional)
 //   'seasonal' free to claim while its window lasts (until is required), kept for good once claimed
 //   'off'      not for sale: whoever owns it keeps it, nobody else gets it
+//   'beta'     beta testers only: a thank-you the app's testers claim for free (shop.mjs, the 'beta-claims' feature
+//              switch); never sold, never shown to anyone else in the pickers or the shop. Others see it on a tester's
+//              card; whoever claimed it keeps it whatever the owner changes later
 // Bundles: a name, the exact styles in it (nothing random), a price and a shop window. A bundle's styles are kept per
 // version: someone who bought it keeps what was in it when they bought it, whatever the owner changes later. A removed
 // bundle is only taken out of the shop (its id is never reused: App Store products are named after it).
@@ -51,7 +54,7 @@ export const SEASONS = [
   },
 ];
 
-export const STATUSES = ['hidden', 'free', 'paid', 'seasonal', 'off'];
+export const STATUSES = ['hidden', 'free', 'paid', 'seasonal', 'off', 'beta'];
 
 /** Effects that have no style of their own, with the effect whose styles unlock them. */
 export const UNLOCKED_BY = { inksmoke: 'smoke' };
@@ -110,6 +113,8 @@ export function catalogView(data) {
     known: id => entry(id) !== undefined,
     free: id => status(id) === 'free',
     hidden: id => status(id) === 'hidden',
+    /** Beta testers only (see STATUSES). */
+    beta: id => status(id) === 'beta',
     decorOf: id => entry(id)?.decor ?? null,
     /** The styles that bring an effect: those anyone may see, and the hidden ones. */
     carriers: effect => {
@@ -278,7 +283,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
     const was = catalog.view().entry(id);
     if (!was) fail(404, 'No such card.');
     const status = body.status ?? was.status;
-    if (!STATUSES.includes(status)) fail(400, 'The status is hidden, free, paid, seasonal or off.');
+    if (!STATUSES.includes(status)) fail(400, 'The status is hidden, free, paid, seasonal, off or beta.');
     const { from, until } = window(body, was);
     const next = { status, ...(was.decor && { decor: was.decor }), ...(was.batch && { batch: was.batch }) };
     if (status === 'paid' || status === 'off') {
@@ -306,6 +311,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
     for (const id of ids) {
       if (!v.known(id)) fail(400, `No such card: ${id}.`);
       if (v.free(id)) fail(400, 'Free cards can\'t be in a bundle.');
+      if (v.beta(id)) fail(400, 'Beta testers\' cards can\'t be in a bundle.');
     }
     return ids;
   };

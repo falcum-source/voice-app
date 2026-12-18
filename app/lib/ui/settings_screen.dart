@@ -29,6 +29,7 @@ import '../phone_link.dart' show PhoneLink;
 import '../stream_out.dart';
 import '../updater.dart';
 import '../webrtc_library.dart';
+import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_customiser.dart';
 import 'cursors.dart';
 import 'shop_view.dart';
@@ -2306,6 +2307,8 @@ class _ProfileState extends State<_Profile> {
                   ),
                 ],
               ),
+              // Beta testers: their free cards (nothing for anyone else).
+              const BetaCardsBanner(padding: EdgeInsets.only(top: 10)),
               const SizedBox(height: 24),
               const Text('ABOUT ME', style: _label),
               const SizedBox(height: 8),
