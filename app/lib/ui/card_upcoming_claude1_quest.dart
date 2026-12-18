@@ -18,7 +18,7 @@ const _c1QuestStyles = <CardStyle>[
   CardStyle('claude1-dragon-hoard', 'Dragon hoard', colors: [Color(0xFF3A1A0A), Color(0xFF1E0E08), Color(0xFF0A0504)], decor: CardDecor.hoard),
   CardStyle('claude1-ronin', 'Ronin', colors: [Color(0xFF2A1012), Color(0xFF170A0C), Color(0xFF0A0506)], decor: CardDecor.ronin),
   CardStyle('claude1-corsair', 'Corsair', colors: [Color(0xFF12304A), Color(0xFF0A1C2E), Color(0xFF040B14)], decor: CardDecor.corsair),
-  CardStyle('claude1-phoenix', 'Phoenix', colors: [Color(0xFF3A1206), Color(0xFF1E0A06), Color(0xFF0A0403)], decor: CardDecor.phoenix),
+  CardStyle('claude1-phoenix', 'Phoenix', colors: [Color(0xFF101C52), Color(0xFF090F30), Color(0xFF030512)], decor: CardDecor.phoenix),
 ];
 
 const _c1QuestEffects = <CardDecor, _C1Effect>{
@@ -420,21 +420,21 @@ void _c1QuestNat20Front(_C1 k) {
       k.disc(at, size * .55, gold.withValues(alpha: .9 * sin(pi * life)));
     }
   });
-  // One amber die tumbling past, close to the eye.
+  // One amber die thrown in from the side, tumbling down the card's right edge, clear of the words.
   final life = k.loop(1, .45);
   if (life < .5) {
     final f = life / .5;
-    final at = Offset(k.w * (1.12 - 1.24 * f), k.h * .72 - 30 * u * sin(pi * f) + 14 * u * f);
-    _c1QuestDie(k, _c1QuestD8, at, 6.5 * u, 2 * pi * f * 2, 2 * pi * f * 3, f * 5, const [Color(0xFF7A3A08), Color(0xFFB8620C), Color(0xFFE89A1C), Color(0xFFFFD25A)], pale, u * .35);
+    final at = Offset(k.w + 9 * u - 14 * u * _c1QuestEase(f * 2.6) + 1.6 * u * sin(2 * pi * f * 2), 44 * u + (k.h - 34 * u) * f * f);
+    _c1QuestDie(k, _c1QuestD8, at, 6 * u, 2 * pi * f * 2, 2 * pi * f * 3, f * 5, const [Color(0xFF7A3A08), Color(0xFFB8620C), Color(0xFFE89A1C), Color(0xFFFFD25A)], pale, u * .35);
     k.sparkle(at + Offset(-2.5 * u, -3 * u), 1.6 * u * sin(pi * f), const Color(0xFFFFFFFF));
   }
 }
 
 // ---- Dungeon crawl ----
-// A torchlit wall of stone blocks over the banner with an arched doorway leading off into the dark, where eyes
-// blink; a torch each side with cel flames whose light moves over the stones; chains and cobwebs in the corners; and
-// in the bottom corner a parchment map on which a dotted path is being drawn. In front: embers and dust from the
-// torches, and a moth circling one of them.
+// A stone doorway standing over the banner, its arch leading off into the dark, where eyes blink; a torch each side
+// with cel flames; chains and cobwebs in the corners. Under the banner the torchlit wall of stone blocks it is set
+// in, sinking into the dark where the words are; along the bottom the flagstones, a grate with a sickly light coming
+// up through it, and a rat that runs by. In front: embers and dust from the torches, and a moth circling one of them.
 
 /// A wall torch at [at] (where its flame stands), leaning by [lean]: an iron bracket, a wooden shaft, a cup.
 void _c1QuestTorch(_C1 k, Offset at, double lean, int n) {
@@ -535,38 +535,41 @@ Path _c1QuestArch(double x, double half, double spring, double foot) => Path()
 void _c1QuestDungeon(_C1 k) {
   final u = k.u;
   const mortar = Color(0xFF16120F);
-  final wallEnd = min(66 * u, k.h);
-  // The wall: courses of stone blocks in three tones, a lighter line along the top of each.
-  k.canvas.drawRect(Rect.fromLTRB(0, 0, k.w, wallEnd), k._fill..color = mortar);
-  final random = Random(8);
-  final stones = [Path(), Path(), Path()], lips = Path(), cracks = Path();
-  const course = 6.3;
-  for (var row = 0; row * course * u < wallEnd; row++) {
-    var x = -(random.nextDouble() * 8 + 2) * u;
-    final y = row * course * u;
-    while (x < k.w) {
-      final wide = (9 + 6 * random.nextDouble()) * u;
-      final block = Rect.fromLTRB(x + .35 * u, y + .35 * u, x + wide - .35 * u, y + course * u - .35 * u);
-      stones[random.nextInt(3)].addRRect(RRect.fromRectAndRadius(block, Radius.circular(.7 * u)));
-      lips
-        ..moveTo(block.left + u, block.top + .5 * u)
-        ..lineTo(block.right - u, block.top + .5 * u);
-      if (random.nextInt(5) == 0) {
-        final from = Offset(block.left + wide * (.3 + .4 * random.nextDouble()), block.top);
-        cracks
-          ..moveTo(from.dx, from.dy)
-          ..lineTo(from.dx + u, from.dy + 2 * u)
-          ..lineTo(from.dx - .4 * u, from.dy + 3.4 * u)
-          ..lineTo(from.dx + .8 * u, from.dy + 5.2 * u);
+  final wallEnd = min(72 * u, k.h);
+  // The wall: courses of stone blocks in three tones, a lighter line along the top of each. It's the scene's
+  // backdrop: the person's banner stays clear of it.
+  k.backdrop(() {
+    k.canvas.drawRect(Rect.fromLTRB(0, 0, k.w, wallEnd), k._fill..color = mortar);
+    final random = Random(8);
+    final stones = [Path(), Path(), Path()], lips = Path(), cracks = Path();
+    const course = 6.3;
+    for (var row = 0; row * course * u < wallEnd; row++) {
+      var x = -(random.nextDouble() * 8 + 2) * u;
+      final y = row * course * u;
+      while (x < k.w) {
+        final wide = (9 + 6 * random.nextDouble()) * u;
+        final block = Rect.fromLTRB(x + .35 * u, y + .35 * u, x + wide - .35 * u, y + course * u - .35 * u);
+        stones[random.nextInt(3)].addRRect(RRect.fromRectAndRadius(block, Radius.circular(.7 * u)));
+        lips
+          ..moveTo(block.left + u, block.top + .5 * u)
+          ..lineTo(block.right - u, block.top + .5 * u);
+        if (random.nextInt(5) == 0) {
+          final from = Offset(block.left + wide * (.3 + .4 * random.nextDouble()), block.top);
+          cracks
+            ..moveTo(from.dx, from.dy)
+            ..lineTo(from.dx + u, from.dy + 2 * u)
+            ..lineTo(from.dx - .4 * u, from.dy + 3.4 * u)
+            ..lineTo(from.dx + .8 * u, from.dy + 5.2 * u);
+        }
+        x += wide;
       }
-      x += wide;
     }
-  }
-  k.fill(stones[0], const Color(0xFF4A3F36));
-  k.fill(stones[1], const Color(0xFF3D332C));
-  k.fill(stones[2], const Color(0xFF322A25));
-  k.stroke(lips, const Color(0x2EFFE2B8), .35 * u);
-  k.stroke(cracks, const Color(0xB0120E0C), .35 * u);
+    k.fill(stones[0], const Color(0xFF4A3F36));
+    k.fill(stones[1], const Color(0xFF3D332C));
+    k.fill(stones[2], const Color(0xFF322A25));
+    k.stroke(lips, const Color(0x2EFFE2B8), .35 * u);
+    k.stroke(cracks, const Color(0xB0120E0C), .35 * u);
+  });
 
   // The torches' light on the stones: it moves as the flames do.
   final left = Offset(41 * u, 15 * u), right = Offset(87 * u, 15 * u);
@@ -575,10 +578,14 @@ void _c1QuestDungeon(_C1 k) {
     final from = at + Offset(1.2 * u * k.wave(5, n * .23), -3 * u);
     k.glow(from, (30 + 3 * flick) * u, Color.fromRGBO(255, 138, 48, .34 + .07 * flick), add: true);
     k.glow(from, (13 + 2 * flick) * u, Color.fromRGBO(255, 190, 90, .4 + .08 * flick), add: true);
+    // A warm haze of its own round each flame, so the light shows on a pale banner too.
+    k.glow(from, (15 + 2 * flick) * u, Color.fromRGBO(255, 120, 30, .3 + .06 * flick));
   }
-  // Cobwebs in the top corners.
-  k.stroke(_c1QuestWeb(Offset(k.w, 0), 15 * u, pi / 2), const Color(0x5CEDE6D8), .28 * u);
-  k.stroke(_c1QuestWeb(Offset.zero, 11 * u, 0), const Color(0x4CEDE6D8), .28 * u);
+  // Cobwebs in the top corners: pale threads on a darker line, to show on any banner.
+  for (final web in [_c1QuestWeb(Offset(k.w, 0), 15 * u, pi / 2), _c1QuestWeb(Offset.zero, 11 * u, 0)]) {
+    k.stroke(web, const Color(0x70241C16), .6 * u);
+    k.stroke(web, const Color(0x8CEDE6D8), .26 * u);
+  }
 
   // The doorway: the passage beyond it getting smaller and darker.
   final door = 63.5 * u, half = 12.5 * u, spring = 19.5 * u, foot = wallEnd;
@@ -657,7 +664,7 @@ void _c1QuestDungeon(_C1 k) {
   k.stroke(_c1QuestArch(door, half + 4.6 * u, spring, foot + u), const Color(0xC0100D0B), .5 * u);
 
   // The wall sinks into the dark under the banner, where the words are.
-  k.shade(const [Color(0x00120F0C), Color(0xD8120F0C), Color(0xFF120F0C), Color(0xFF120F0C)], area: Rect.fromLTRB(0, 33 * u, k.w, wallEnd + .5), stops: const [0, .5, .86, 1]);
+  k.shade(const [Color(0x00120F0C), Color(0xC4120F0C), Color(0xFF120F0C), Color(0xFF120F0C)], area: Rect.fromLTRB(0, 36 * u, k.w, wallEnd + .5), stops: const [0, .5, .86, 1]);
   k.shade(const [Color(0xFF120F0C), Color(0x00120F0C)], area: Rect.fromLTRB(0, wallEnd, k.w, wallEnd + 30 * u));
   k.glow(Offset(door, 50 * u), 26 * u, const Color(0x24FF8A30));
 
@@ -685,90 +692,75 @@ void _c1QuestDungeon(_C1 k) {
   k.stroke(flags, const Color(0xFF120E0B), .6 * u);
   k.line(Offset(0, floor + .5 * u), Offset(k.w, floor + .5 * u), const Color(0x30FFC890), .3 * u);
 
-  // The map: a torn sheet of parchment with the way in drawn on it.
-  _c1QuestAt(k, Offset(80 * u, k.h - 9.5 * u), -.1, () {
-    k.canvas.scale(.84);
-    final sheet = Path()
-      ..moveTo(-21 * u, -11 * u)
-      ..lineTo(-12 * u, -12.2 * u)
-      ..lineTo(-3 * u, -11.2 * u)
-      ..lineTo(8 * u, -12.4 * u)
-      ..lineTo(19 * u, -11.4 * u)
-      ..lineTo(24 * u, -12 * u)
-      ..lineTo(25 * u, -2 * u)
-      ..lineTo(24 * u, 16 * u)
-      ..lineTo(-22 * u, 16 * u)
-      ..lineTo(-22.6 * u, 3 * u)
-      ..close();
-    k.fill(sheet.shift(Offset(-.8 * u, .9 * u)), const Color(0xB0060504));
-    k.fill(sheet, const Color(0xFF94794E));
-    k.stroke(sheet, const Color(0xFF6E5632), .7 * u);
-    // A fold, and stains.
-    k.line(Offset(2 * u, -11.6 * u), Offset(2.6 * u, 16 * u), const Color(0x50604A2A), .5 * u);
-    k.disc(Offset(-13 * u, 6 * u), 3.4 * u, const Color(0x30705022));
-    const ink = Color(0xFF3E2812);
-    // Hills, a tower and a lake in ink.
-    final marks = Path();
-    for (final (x, y, s) in const [(-16.0, -4.0, 1.0), (-12.6, -4.6, 1.3), (-9.0, -3.8, .9)]) {
-      marks
-        ..moveTo((x - 1.8 * s) * u, y * u)
-        ..lineTo(x * u, (y - 2.6 * s) * u)
-        ..lineTo((x + 1.8 * s) * u, y * u);
-    }
-    marks
-      ..moveTo(15.4 * u, 3 * u)
-      ..lineTo(15.4 * u, -1.4 * u)
-      ..lineTo(18.6 * u, -1.4 * u)
-      ..lineTo(18.6 * u, 3 * u)
-      ..moveTo(14.6 * u, -1.4 * u)
-      ..lineTo(14.6 * u, -2.8 * u)
-      ..lineTo(15.8 * u, -2.8 * u)
-      ..lineTo(15.8 * u, -2 * u)
-      ..lineTo(16.6 * u, -2 * u)
-      ..lineTo(16.6 * u, -2.8 * u)
-      ..lineTo(17.4 * u, -2.8 * u)
-      ..lineTo(17.4 * u, -2 * u)
-      ..lineTo(18.2 * u, -2 * u)
-      ..lineTo(18.2 * u, -2.8 * u)
-      ..lineTo(19.4 * u, -2.8 * u)
-      ..lineTo(19.4 * u, -1.4 * u);
-    marks.addOval(Rect.fromCenter(center: Offset(-2 * u, 5.6 * u), width: 7 * u, height: 3 * u));
-    k.stroke(marks, ink, .5 * u);
-    // The compass mark.
-    final rose = Offset(-15.6 * u, 4.6 * u);
-    k.ring(rose, 3 * u, ink, .35 * u);
-    k.fill(_C1.sparklePath(rose, 3.8 * u, .1 * k.wave(2), .2), ink);
-    k.fill(_C1.sparklePath(rose, 2 * u, pi / 4, .3), const Color(0xFF8A2A1A));
-    // The way in: drawn dash by dash, then begun again.
-    const way = [(-18.0, -7.4), (-10.0, -8.6), (-4.4, -4.2), (-6.0, 1.0), (4.6, 2.4), (9.6, -4.6), (15.0, -6.6), (17.0, 5.6)];
-    final life = k.loop(1), drawn = (life / .72).clamp(0.0, 1.0) * (way.length - 1), fade = life < .9 ? 1.0 : (1 - life) / .1;
-    final dashes = Path();
-    var head = Offset(way[0].$1 * u, way[0].$2 * u);
-    for (var i = 0; i < way.length - 1; i++) {
-      final a = Offset(way[i].$1 * u, way[i].$2 * u), b = Offset(way[i + 1].$1 * u, way[i + 1].$2 * u);
-      const parts = 4;
-      for (var d = 0; d < parts; d++) {
-        final from = i + d / parts, to = i + (d + .55) / parts;
-        if (from >= drawn) break;
-        final end = Offset.lerp(a, b, (min(to, drawn) - i).clamp(0.0, 1.0))!;
-        final start = Offset.lerp(a, b, d / parts)!;
-        dashes
-          ..moveTo(start.dx, start.dy)
-          ..lineTo(end.dx, end.dy);
-        head = end;
-      }
-    }
-    const red = Color(0xFF9A2616);
-    k.stroke(dashes, red.withValues(alpha: fade), .75 * u);
-    k.disc(head, .9 * u, red.withValues(alpha: fade));
-    // Where it leads: a cross, marked once the way is drawn.
-    final cross = ((life - .72) / .06).clamp(0.0, 1.0) * fade;
-    if (cross > 0) {
-      final x = Offset(17 * u, 8.6 * u), arm = 1.7 * u * cross;
-      k.line(x + Offset(-arm, -arm), x + Offset(arm, arm), red.withValues(alpha: fade), .9 * u);
-      k.line(x + Offset(arm, -arm), x + Offset(-arm, arm), red.withValues(alpha: fade), .9 * u);
-    }
+  // A grate in the floor, and the sickly light that comes up through it.
+  final grate = Rect.fromLTRB(66 * u, floor + 1.3 * u, 90 * u, floor + 6.4 * u), breath = k.pulse(1, .2);
+  k.glow(grate.center, (22 + 5 * breath) * u, Color.fromRGBO(120, 255, 110, .16 + .1 * breath));
+  final hole = Path()
+    ..moveTo(grate.left + 2.4 * u, grate.top)
+    ..lineTo(grate.right - 2.4 * u, grate.top)
+    ..lineTo(grate.right, grate.bottom)
+    ..lineTo(grate.left, grate.bottom)
+    ..close();
+  k.fill(hole, const Color(0xFF050604));
+  _c1QuestShadeFill(k, hole, grate.bottomCenter, grate.topCenter, [Color.fromRGBO(120, 255, 110, .25 + .3 * breath), const Color(0x0078FF6E)]);
+  final bars = Path();
+  for (var i = 1; i < 8; i++) {
+    final f = i / 8;
+    bars
+      ..moveTo(grate.left + 2.4 * u + (grate.width - 4.8 * u) * f, grate.top)
+      ..lineTo(grate.left + grate.width * f, grate.bottom);
+  }
+  k.stroke(bars, const Color(0xFF14110E), 1.1 * u);
+  k.stroke(bars.shift(Offset(-.25 * u, 0)), const Color(0xFF6A7A5A), .3 * u);
+  k.stroke(hole, const Color(0xFF3E362E), .8 * u);
+  // Wisps of it rising.
+  k.each(5, 91, (i, dice, life) {
+    final at = Offset(grate.left + grate.width * (.12 + .76 * dice.nextDouble()) + 2.4 * u * sin(2 * pi * (life + dice.nextDouble())), grate.center.dy - 26 * u * life);
+    k.glow(at, (2.5 + 4 * life) * u, Color.fromRGBO(140, 255, 120, .22 * sin(pi * life)));
   });
+
+  // A rat running along the foot of the wall, once a loop.
+  final run = k.loop(1, .55);
+  if (run < .34) {
+    final f = run / .34, step = sin(2 * pi * f * 9);
+    _c1QuestAt(k, Offset(k.w * (1.1 - 1.24 * f), k.h - 2.4 * u - .35 * u * step.abs()), 0, () {
+      const fur = Color(0xFF0C0908), lit = Color(0xFF6A5444);
+      // Its tail, whipping behind it.
+      k.stroke(
+        Path()
+          ..moveTo(3 * u, -.6 * u)
+          ..cubicTo(6 * u, -.4 * u - 1.4 * u * step, 8 * u, -2 * u + 1.4 * u * step, 10.6 * u, -1.2 * u - .8 * u * step),
+        fur,
+        .5 * u,
+      );
+      final body = Path()
+        ..addOval(Rect.fromLTRB(-3 * u, -3 * u, 3.6 * u, .2 * u))
+        ..moveTo(-2 * u, -2.6 * u)
+        ..lineTo(-5.6 * u, -.9 * u)
+        ..lineTo(-2.2 * u, -.1 * u)
+        ..close()
+        ..addOval(Rect.fromCircle(center: Offset(-2.2 * u, -2.9 * u), radius: .9 * u));
+      for (final (x, phase) in const [(-1.8, 0.0), (-.6, .5), (1.6, .25), (2.8, .75)]) {
+        final kick = sin(2 * pi * (f * 9 + phase));
+        body
+          ..moveTo(x * u, -.4 * u)
+          ..lineTo((x - .5 + kick) * u, .8 * u)
+          ..lineTo((x + .5) * u, -.4 * u)
+          ..close();
+      }
+      k.fill(body, fur);
+      k.canvas.drawArc(
+        Rect.fromLTRB(-3 * u, -3 * u, 3.6 * u, .2 * u),
+        pi * 1.1,
+        pi * .7,
+        false,
+        k._pen
+          ..color = lit
+          ..strokeWidth = .35 * u,
+      );
+      k.disc(Offset(-3.6 * u, -1.7 * u), .3 * u, const Color(0xFFFF5A3A));
+    });
+  }
   k.vignette(const Color(0xFF050403), .5);
 }
 
@@ -879,6 +871,8 @@ void _c1QuestSpellbook(_C1 k) {
   const cyan = Color(0xFF5CE6FF), gold = Color(0xFFFFCF5A), ink = Color(0xFF2B2F72);
   k.shade(const [Color(0xF00C1038), Color(0xCC0C1038), Color(0x000C1038)], area: Rect.fromLTRB(0, 0, k.w, 54 * u), stops: const [0, .6, 1]);
   final book = Offset(70 * u, 22.5 * u + 1.1 * u * k.wave(1)), tilt = -.09 + .025 * k.wave(1, .3);
+  // A dark of its own behind the lines of light, so they show over a white banner too.
+  k.glow(book + Offset(0, -6 * u), 34 * u, const Color(0xB00C1038));
   k.glow(book, 46 * u, const Color(0x662A6CFF));
   // A great circle faintly behind it all, turning.
   final far = Path()
@@ -887,7 +881,8 @@ void _c1QuestSpellbook(_C1 k) {
   for (var i = 0; i < 16; i++) {
     _c1QuestRune(far, book + Offset.fromDirection(2 * pi * (i / 16 + k.loop(1) / 4), 25.25 * u), 2.4 * u, i % 4 + 60);
   }
-  k.stroke(far, const Color(0x385CE6FF), .32 * u);
+  k.stroke(far, const Color(0x40141C5C), .8 * u);
+  k.stroke(far, const Color(0x4C5CE6FF), .32 * u);
 
   // The spiral of signs climbing from the candles to the book: the far side of it dimmer.
   final near = Path(), back = Path();
@@ -1026,6 +1021,7 @@ void _c1QuestSpellbook(_C1 k) {
   for (var i = 0; i < 12; i++) {
     _c1QuestRune(seal, Offset.fromDirection(-spin * 2 + 2 * pi * i / 12, 11.05 * u), 2.1 * u, i % 4 + 40);
   }
+  k.stroke(seal, const Color(0x70101850), 2.2 * u);
   k.stroke(seal, const Color(0x405CE6FF), 1.6 * u);
   k.stroke(seal, cyan, .5 * u);
   k.stroke(Path()..addOval(Rect.fromCircle(center: Offset.zero, radius: 12.5 * u)), const Color(0xFFE6FBFF), .3 * u);
@@ -1548,10 +1544,12 @@ void _c1QuestLoot(_C1 k) {
 
   // The pillar of light, widening as it climbs: an outer shaft, an inner one and a white core.
   final lean = 1.6 * u * k.wave(1, .2);
-  for (final (foot, head, color) in [
-    (15.0, 27.0, Color.fromRGBO(255, 138, 30, .2 * power)),
-    (12.0, 18.0, Color.fromRGBO(255, 176, 50, .24 * power)),
-    (6.0, 7.5, Color.fromRGBO(255, 236, 170, .3 * power)),
+  // (The first is laid on rather than added, so the pillar also shows over a white banner.)
+  for (final (foot, head, color, add) in [
+    (13.0, 20.0, Color.fromRGBO(214, 104, 12, .3 * power), false),
+    (15.0, 27.0, Color.fromRGBO(255, 138, 30, .2 * power), true),
+    (12.0, 18.0, Color.fromRGBO(255, 176, 50, .24 * power), true),
+    (6.0, 7.5, Color.fromRGBO(255, 236, 170, .3 * power), true),
   ]) {
     _c1QuestShadeFill(
       k,
@@ -1565,7 +1563,7 @@ void _c1QuestLoot(_C1 k) {
       Offset(x, 0),
       [color, color.withValues(alpha: color.a * .32), color.withValues(alpha: color.a * .34), color.withValues(alpha: color.a * .85)],
       const [0, .3, .68, 1],
-      true,
+      add,
     );
   }
   k.glow(Offset(x, 16 * u), 40 * u, Color.fromRGBO(255, 150, 40, .34 * power));
@@ -1611,25 +1609,73 @@ void _c1QuestLoot(_C1 k) {
 
   // ---- The chest ----
   final half = 17 * u;
-  // The inside of the lid, thrown back.
-  final lid = (5 + 12.5 * open) * u;
-  final lidPath = Path()
-    ..moveTo(x - half, mouth)
-    ..lineTo(x - half - .6 * u, mouth - lid * .55)
-    ..cubicTo(x - half * .8, mouth - lid * 1.18, x + half * .8, mouth - lid * 1.18, x + half + .6 * u, mouth - lid * .55)
-    ..lineTo(x + half, mouth)
+  // The lid, thrown back on its hinges: we look into it from the front, so it stands behind the chest as a panel
+  // leaning away (narrower at its far edge), with its rim, its planks, the gold bands running on from the body's,
+  // and the hasp hanging from the edge that was its front.
+  final lid = (6 + 10.5 * open) * u, far = half * (1 - .1 * open), top = mouth - lid, round = 2.2 * u;
+  Path panel(double inset) => Path()
+    ..moveTo(x - half + inset, mouth)
+    ..lineTo(x - far + inset, top + round + inset)
+    ..quadraticBezierTo(x - far + inset, top + inset, x - far + inset + round, top + inset)
+    ..lineTo(x + far - inset - round, top + inset)
+    ..quadraticBezierTo(x + far - inset, top + inset, x + far - inset, top + round + inset)
+    ..lineTo(x + half - inset, mouth)
     ..close();
-  k.fill(lidPath, const Color(0xFF3A160C));
-  _c1QuestShadeFill(k, lidPath, Offset(x, mouth), Offset(x, mouth - lid * 1.1), [Color.fromRGBO(255, 170, 60, .85 * power), const Color(0x00FF8A1E)]);
-  k.stroke(lidPath, deep, 1.5 * u);
-  k.stroke(lidPath, gold, .7 * u);
-  final ribs = Path();
-  for (final at in const [-.5, 0.0, .5]) {
-    ribs
-      ..moveTo(x + at * half * 2 * .98, mouth)
-      ..lineTo(x + at * half * 2 * 1.02, mouth - lid * (at == 0 ? 1.02 : .86));
+  k.fill(panel(0).shift(Offset(0, -.9 * u)), const Color(0xFF8A5206));
+  k.fill(panel(0), const Color(0xFF7A4418));
+  final hollow = panel(1.7 * u);
+  k.fill(hollow, const Color(0xFF2A1208));
+  k.canvas.save();
+  k.canvas.clipPath(hollow);
+  // Inside it: planks across, the bands, and the light from below.
+  final boards = Path();
+  for (final part in const [.36, .68]) {
+    boards
+      ..moveTo(x - half, mouth - lid * part)
+      ..lineTo(x + half, mouth - lid * part);
   }
-  k.stroke(ribs, gold, .9 * u);
+  k.stroke(boards, const Color(0xFF160904), .5 * u);
+  final straps = Path();
+  for (final at in const [-1.0, 1.0]) {
+    final low = x + at * (half - 3.4 * u), high = x + at * (far - 3.4 * u) * .97;
+    straps
+      ..moveTo(low - 1.5 * u, mouth)
+      ..lineTo(high - 1.3 * u, top)
+      ..lineTo(high + 1.3 * u, top)
+      ..lineTo(low + 1.5 * u, mouth)
+      ..close();
+  }
+  k.fill(straps, const Color(0xFF9A6A12));
+  _c1QuestShadeFill(k, hollow, Offset(x, mouth), Offset(x, top), [Color.fromRGBO(255, 176, 60, .9 * power), Color.fromRGBO(255, 138, 30, .25 * power), const Color(0x00FF8A1E)], const [0, .55, 1], true);
+  k.canvas.restore();
+  k.stroke(hollow, const Color(0xFF160904), .4 * u);
+  // Its gold edge, catching the light, and the hinges it turned on.
+  k.stroke(
+    Path()
+      ..moveTo(x - far, top + round)
+      ..quadraticBezierTo(x - far, top, x - far + round, top)
+      ..lineTo(x + far - round, top)
+      ..quadraticBezierTo(x + far, top, x + far, top + round),
+    gold,
+    .9 * u,
+  );
+  final hinges = Path();
+  for (final at in const [-1.0, 1.0]) {
+    hinges.addRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x + at * (half - 3.4 * u), mouth - 1.3 * u), width: 4.4 * u, height: 2.6 * u), Radius.circular(.6 * u)));
+  }
+  k.fill(hinges, const Color(0xFFE2A21C));
+  // The hasp, swinging from the top edge.
+  _c1QuestAt(k, Offset(x, top + .3 * u), .16 * k.wave(2, .1) * open, () {
+    final hasp = Path()
+      ..moveTo(-2.1 * u, -.8 * u)
+      ..lineTo(2.1 * u, -.8 * u)
+      ..lineTo(2.1 * u, 3 * u)
+      ..quadraticBezierTo(0, 5.4 * u, -2.1 * u, 3 * u)
+      ..close();
+    k.fill(hasp.shift(Offset(0, .5 * u)), const Color(0xFF8A5206));
+    k.fill(hasp, gold);
+    k.canvas.drawRRect(RRect.fromLTRBR(-.8 * u, 1 * u, .8 * u, 3 * u, Radius.circular(.5 * u)), k._fill..color = const Color(0xFF2E1608));
+  });
   // The light in its mouth.
   k.canvas.drawOval(Rect.fromCenter(center: Offset(x, mouth), width: half * 1.9, height: 5.4 * u), k._fill..color = const Color(0xFFFFB02A));
   k.canvas.drawOval(Rect.fromCenter(center: Offset(x, mouth - .2 * u), width: half * 1.6, height: 3.4 * u), k._fill..color = const Color(0xFFFFF6D0));
@@ -1724,6 +1770,7 @@ void _c1QuestLoot(_C1 k) {
       k.ring(Offset((i - 1) * 1.9 * u, 6 * u - 5 * u * rise), (.4 + .3 * i) * u, Color.fromRGBO(240, 200, 255, .9 * (1 - rise)), .25 * u);
     }
     k.canvas.restore();
+    k.stroke(glass, const Color(0xB0401868), 1.3 * u);
     k.stroke(glass, const Color(0xFFF2E8FF), .5 * u);
     k.canvas.drawArc(Rect.fromCircle(center: Offset(0, 1.6 * u), radius: r - 1.3 * u), pi * 1.05, pi * .35, false, k._pen..color = const Color(0xE6FFFFFF)..strokeWidth = .7 * u);
     // The cork and the string round its neck.
@@ -1817,9 +1864,11 @@ void _c1QuestRonin(_C1 k) {
   const paper = Color(0xFFEFE2C6), ink = Color(0xFF0D0808), red = Color(0xFFD4232B);
   // The paper sky.
   k.shade(const [Color(0xFFE2D2B4), paper, Color(0xFFEBD0B2)], area: Rect.fromLTRB(0, 0, k.w, 44 * u), stops: const [0, .45, 1]);
-  for (final (x, y, phase) in const [(22.0, 8.0, .0), (52.0, 26.0, .5)]) {
-    k.glow(Offset((x + 4 * k.wave(1, phase)) * u, y * u), 26 * u, const Color(0x1C8A6A50));
-  }
+  k.backdrop(() {
+    for (final (x, y, phase) in const [(22.0, 8.0, .0), (52.0, 26.0, .5)]) {
+      k.glow(Offset((x + 4 * k.wave(1, phase)) * u, y * u), 26 * u, const Color(0x1C8A6A50));
+    }
+  });
   // The sun, with bands of mist drifting over it.
   final sun = Offset(69 * u, 18 * u), r = 17 * u;
   k.glow(sun, r * 1.7, Color.fromRGBO(212, 35, 43, .2 + .06 * k.pulse(1)));
@@ -1829,12 +1878,12 @@ void _c1QuestRonin(_C1 k) {
   k.disc(sun + Offset(r * .5, r * .62), r * 1.05, const Color(0xFFB8161F));
   k.disc(sun + Offset(-r * .3, -r * .34), r * .56, const Color(0x30FF7A5A));
   k.canvas.restore();
-  final mist = Path();
+  // They belong to the sun: each shows as it nears it and thins away again past it.
   for (final (y, wide, tall, speed, phase) in const [(.38, 30.0, 1.5, 1, .0), (.62, 40.0, 2.0, 1, .45), (.14, 20.0, 1.0, 1, .7)]) {
-    final x = -30 * u + (k.w + 60 * u) * k.loop(speed, phase);
-    mist.addRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x, sun.dy + y * r), width: wide * u, height: tall * u), Radius.circular(tall * u)));
+    final x = -30 * u + (k.w + 60 * u) * k.loop(speed, phase), near = (1.5 - (x - sun.dx).abs() / (r * 1.1)).clamp(0.0, 1.0);
+    if (near <= 0) continue;
+    k.canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x, sun.dy + y * r), width: wide * u, height: tall * u), Radius.circular(tall * u)), k._fill..color = paper.withValues(alpha: near));
   }
-  k.fill(mist, paper);
   // Birds far off.
   final birds = Path();
   for (var i = 0; i < 3; i++) {
@@ -1844,16 +1893,21 @@ void _c1QuestRonin(_C1 k) {
       ..quadraticBezierTo(at.dx - .8 * u, at.dy - .9 * u, at.dx, at.dy)
       ..quadraticBezierTo(at.dx + .8 * u, at.dy - .9 * u, at.dx + 1.9 * u, at.dy - flap * u);
   }
+  k.stroke(birds, const Color(0x709A8880), .9 * u);
   k.stroke(birds, const Color(0xD0201818), .42 * u);
 
   // The mountains: each a wash of ink, darkest at its crest and thinning into mist.
+  // They run the whole width, so they stay under the person's banner.
   final dusk = min(48 * u, k.h);
-  k.canvas.save();
-  k.canvas.clipRect(Rect.fromLTRB(0, 0, k.w, dusk));
-  final far = k.ridgePath(33 * u, 15 * u, 17, sharp: .75, shift: .08);
-  _c1QuestShadeFill(k, far, Offset(0, 18 * u), Offset(0, 38 * u), const [Color(0xC0766864), Color(0x30766864)]);
-  final middle = k.ridgePath(38 * u, 12 * u, 5, sharp: .6, shift: .37);
-  _c1QuestShadeFill(k, middle, Offset(0, 26 * u), Offset(0, 44 * u), const [Color(0xFF3A2E2E), Color(0xB0443838)]);
+  k.backdrop(() {
+    k.canvas.save();
+    k.canvas.clipRect(Rect.fromLTRB(0, 0, k.w, dusk));
+    final far = k.ridgePath(33 * u, 15 * u, 17, sharp: .75, shift: .08);
+    _c1QuestShadeFill(k, far, Offset(0, 18 * u), Offset(0, 38 * u), const [Color(0xC0766864), Color(0x30766864)]);
+    final middle = k.ridgePath(38 * u, 12 * u, 5, sharp: .6, shift: .37);
+    _c1QuestShadeFill(k, middle, Offset(0, 26 * u), Offset(0, 44 * u), const [Color(0xFF3A2E2E), Color(0xB0443838)]);
+    k.canvas.restore();
+  });
   // The pagoda on the middle ridge.
   final tower = Path();
   final foot = Offset(45.5 * u, 34.5 * u);
@@ -1869,8 +1923,8 @@ void _c1QuestRonin(_C1 k) {
       ..close();
   }
   tower.addRect(Rect.fromLTRB(foot.dx - .25 * u, foot.dy - 14.6 * u, foot.dx + .25 * u, foot.dy - 10.6 * u));
+  k.stroke(tower, const Color(0xA09A8880), .7 * u);
   k.fill(tower, const Color(0xFF241A1A));
-  k.canvas.restore();
 
   // The black hill the sword stands on.
   final hill = Path()
@@ -1880,6 +1934,15 @@ void _c1QuestRonin(_C1 k) {
     ..lineTo(101 * u, 50 * u)
     ..close();
   k.fill(hill, ink);
+  // A pale line of light along its crest, as ink leaves at a wash's edge: it shows the hill on a dark banner.
+  k.stroke(
+    Path()
+      ..moveTo(48 * u, 42.4 * u)
+      ..cubicTo(56 * u, 36.6 * u, 62 * u, 32.4 * u, 72 * u, 31 * u)
+      ..cubicTo(84 * u, 29.6 * u, 94 * u, 27 * u, 101 * u, 25 * u),
+    const Color(0xD0A08C84),
+    .45 * u,
+  );
   final tufts = Path();
   final random = Random(7);
   for (var i = 0; i < 16; i++) {
@@ -2073,321 +2136,608 @@ void _c1QuestRoninFront(_C1 k) {
 }
 
 // ---- Corsair ----
-// A stormy sea at night: cel waves rolling in layers from the horizon to the card's bottom, a ship in silhouette
-// rocking on the horizon with a lantern at her stern, lightning in the far clouds, and over the banner a brass
-// compass rose whose needle swings with the swell. In front: spray, a rope across the corner and a gull flying by.
+// A treasure map pinned to the card by a gold-hilted cutlass through its corner, the blade crossing the banner: an
+// aged parchment with curling corners, inked islands, a palm, mountains and a whirlpool, and a dotted red route that
+// draws itself across the sea to an X once a loop; a wax seal with its ribbons. Along the bottom a spill of
+// doubloons, a string of pearls, an open brass spyglass and a lantern whose light flickers over it all. In front: a
+// parrot's feather drifting down the edge and a few glints of gold.
 
-/// One layer of sea across the card: its crests at [y], [tall] high and [long] apart, rolled along by [roll] (0 to 1).
-Path _c1QuestSwell(_C1 k, double y, double tall, double long, double roll, double phase) {
-  final path = Path()..moveTo(-1, k.h + 1);
-  const steps = 44;
-  for (var i = 0; i <= steps; i++) {
-    final x = k.w * i / steps, a = 2 * pi * (x / long + phase);
-    // Broad troughs and sharper crests, with a smaller chop on top (rolling twice as fast).
-    final crest = pow(.5 + .5 * sin(a + 2 * pi * roll), 1.9) + .22 * sin(a * 2.3 + phase * 9 + 4 * pi * roll);
-    path.lineTo(x, y - tall * crest);
-  }
-  return path
-    ..lineTo(k.w + 1, k.h + 1)
-    ..close();
+/// The way to the treasure on the map (in the map's own measure, see [_c1QuestChart]).
+const _c1QuestRoute = [
+  Offset(5.5, 38.2),
+  Offset(10, 36.4),
+  Offset(14.2, 34.6),
+  Offset(18.6, 33.4),
+  Offset(22.6, 31.8),
+  Offset(26.8, 31.4),
+  Offset(30.6, 29.6),
+  Offset(32.6, 26.2),
+  Offset(31.2, 23),
+  Offset(31.6, 20.2),
+  Offset(33.4, 18),
+  Offset(35.6, 16.4),
+];
+
+/// A point on the smooth line through [points]: [at] counts along them (0 the first, 1 the second, and between).
+Offset _c1QuestThrough(List<Offset> points, double at) {
+  final i = at.floor().clamp(0, points.length - 2), f = at - i;
+  final a = points[max(i - 1, 0)], b = points[i], c = points[i + 1], d = points[min(i + 2, points.length - 1)];
+  return (b * 2 + (c - a) * f + (a * 2 - b * 5 + c * 4 - d) * (f * f) + (b * 3 - a - c * 3 + d) * (f * f * f)) / 2;
 }
 
-/// A seagull seen from the side at the origin, [span] wide, its wings at [flap] (-1 down to 1 up).
-Path _c1QuestGull(double span, double flap) {
-  final lift = flap * span * .2;
-  return Path()
-    ..moveTo(-span / 2, -lift)
-    ..quadraticBezierTo(-span * .3, -span * .16 - lift * .7, -span * .06, -span * .02)
-    ..quadraticBezierTo(0, -span * .07, span * .06, -span * .02)
-    ..quadraticBezierTo(span * .3, -span * .16 - lift * .7, span / 2, -lift)
-    ..quadraticBezierTo(span * .28, -span * .05 - lift * .5, span * .07, span * .05)
-    ..lineTo(span * .1, span * .09)
-    ..lineTo(0, span * .06)
-    ..lineTo(-span * .07, span * .05)
-    ..quadraticBezierTo(-span * .28, -span * .05 - lift * .5, -span / 2, -lift)
+/// The treasure map, drawn from its top left corner with the canvas already there and measured in hundredths of the
+/// card's width: 46 wide, 44 tall. [light]: how bright the lantern burns just now (0 to 1).
+void _c1QuestChart(_C1 k, double light) {
+  const ink = Color(0xFF4A2F1A), red = Color(0xFFC4222A);
+  // Two of its corners have curled up: how far, breathing a little.
+  final curl = 5.6 + .8 * k.wave(1, .2), lift = 3.3 + .6 * k.wave(1, .65);
+  const low = 44.2;
+  final sheet = Path()
+    ..moveTo(lift, .3)
+    ..quadraticBezierTo(12, -.5, 23, .4)
+    ..quadraticBezierTo(35, 1.1, 46, 0)
+    ..quadraticBezierTo(46.6, 9, 45.6, 17)
+    ..lineTo(46.3, 18.4)
+    ..lineTo(45.3, 19.6)
+    ..quadraticBezierTo(46.5, 32, 45.8, 44)
+    ..quadraticBezierTo(34, 44.9, 24, 43.8)
+    ..quadraticBezierTo(15, 43.1, curl, low)
+    ..lineTo(0, low - curl)
+    ..quadraticBezierTo(-.7, 30, .3, 22.4)
+    ..lineTo(1.5, 21.2)
+    ..lineTo(.2, 20)
+    ..quadraticBezierTo(-.5, 10, 0, lift)
     ..close();
+  // Its shadow on the wood, then the parchment: paler toward the lantern.
+  k.fill(sheet.shift(const Offset(1.1, 1.6)), const Color(0x70020610));
+  _c1QuestShadeFill(k, sheet, Offset.zero, const Offset(46, 30), [const Color(0xFFC9A974), Color.lerp(const Color(0xFFE2C590), const Color(0xFFF6DEAC), light)!]);
+  k.canvas.save();
+  k.canvas.clipPath(sheet);
+  // Its age: browned toward the edges, a few stains, the creases where it was folded.
+  k.stroke(sheet, const Color(0x55A26E36), 4.4);
+  k.stroke(sheet, const Color(0x667A4A1E), 1.5);
+  for (final (x, y, wide, tall) in const [(8.0, 29.0, 9.0, 6.0), (37.0, 27.0, 7.0, 9.0), (20.0, 6.0, 6.0, 3.6)]) {
+    k.canvas.drawOval(Rect.fromCenter(center: Offset(x, y), width: wide, height: tall), k._fill..color = const Color(0x1C7A4A1E));
+  }
+  final creases = Path()
+    ..moveTo(23, 0)
+    ..lineTo(23.5, 45)
+    ..moveTo(0, 22.2)
+    ..lineTo(46, 21.6);
+  k.stroke(creases, const Color(0x2E5A3414), .3);
+  k.stroke(creases.shift(const Offset(.35, .3)), const Color(0x38FFF0CC), .25);
+  k.glow(const Offset(53, 50), 46, Color.fromRGBO(255, 160, 60, .3 * light));
+
+  // ---- What is drawn on it ----
+  // The neat line round the chart, with its scale.
+  final frame = Path()
+    ..addRect(const Rect.fromLTRB(2.6, 2.6, 43.4, 41.4))
+    ..addRect(const Rect.fromLTRB(3.5, 3.5, 42.5, 40.5));
+  for (var x = 6.0; x < 42; x += 2.5) {
+    frame
+      ..moveTo(x, 2.6)
+      ..lineTo(x, 3.5)
+      ..moveTo(x, 40.5)
+      ..lineTo(x, 41.4);
+  }
+  for (var y = 6.0; y < 40; y += 2.5) {
+    frame
+      ..moveTo(2.6, y)
+      ..lineTo(3.5, y)
+      ..moveTo(42.5, y)
+      ..lineTo(43.4, y);
+  }
+  k.stroke(frame, const Color(0x804A2F1A), .2);
+  // The sea: little waves in ink.
+  final sea = Path();
+  for (final (x, y) in const [(7.0, 22.6), (14.0, 25.6), (20.0, 20.4), (8.6, 31.6), (21.4, 37.4), (29.6, 36.4), (40.0, 24.0), (18.0, 8.6), (12.6, 18.2), (27.4, 25.4)]) {
+    final sway = .25 * k.wave(2, x * .07);
+    sea
+      ..moveTo(x - 1.2, y)
+      ..quadraticBezierTo(x - .6, y - .7 - sway, x, y)
+      ..quadraticBezierTo(x + .6, y + .7 + sway, x + 1.2, y);
+  }
+  k.stroke(sea, const Color(0x734A2F1A), .22);
+  // The islands: the big one with its bay and mountains, the one with the palm, two on the way, some rocks.
+  final land = Path()
+    ..moveTo(22.5, 14)
+    ..cubicTo(22, 9.5, 27, 7.5, 31, 8.2)
+    ..cubicTo(34.5, 6.6, 40, 8.5, 40.6, 12.5)
+    ..cubicTo(42.4, 15.5, 40, 20, 36.5, 20.4)
+    ..cubicTo(34.5, 22.8, 31.6, 20.2, 30.6, 21.6)
+    ..cubicTo(28.6, 22.4, 23, 18.5, 22.5, 14)
+    ..close()
+    ..addOval(const Rect.fromLTRB(5.6, 12, 13.4, 15.4))
+    ..addOval(const Rect.fromLTRB(13.4, 29.6, 17.6, 31.8))
+    ..addOval(const Rect.fromLTRB(23.6, 27.4, 28.4, 29.6));
+  k.stroke(land, const Color(0x408A6A3A), 1.3);
+  k.fill(land, const Color(0x59B08A50));
+  k.stroke(land, ink, .3);
+  final marks = Path();
+  // Mountains, each with its shaded side.
+  for (final (x, y, s) in const [(27.4, 13.4, 1.0), (30.6, 11.6, 1.25), (34.0, 13.0, 1.0)]) {
+    marks
+      ..moveTo(x - 1.7 * s, y + 1.6 * s)
+      ..lineTo(x, y - 1.5 * s)
+      ..lineTo(x + 1.7 * s, y + 1.6 * s)
+      ..moveTo(x, y - 1.5 * s)
+      ..lineTo(x + .5 * s, y + 1.2 * s)
+      ..moveTo(x + .5 * s, y - .5 * s)
+      ..lineTo(x + 1 * s, y + 1.3 * s);
+  }
+  // The palm: a bent trunk, its fronds stirring.
+  final crown = Offset(11.2 + .15 * k.wave(2), 7.6);
+  marks
+    ..moveTo(9.4, 12.8)
+    ..quadraticBezierTo(9.4, 10, crown.dx, crown.dy);
+  for (final (dx, dy) in const [(-3.0, .2), (-2.2, -1.6), (.2, -2.2), (2.4, -1.4), (3.0, .6)]) {
+    final stir = .3 * k.wave(2, dx * .1);
+    marks
+      ..moveTo(crown.dx, crown.dy)
+      ..quadraticBezierTo(crown.dx + dx * .6, crown.dy + dy - 1 + stir, crown.dx + dx, crown.dy + dy + 1 + stir);
+  }
+  // Rocks, and a tuft on one of the small islands.
+  for (final (x, y) in const [(38.6, 29.0), (40.4, 30.2), (37.6, 30.6)]) {
+    marks
+      ..moveTo(x - .8, y + .6)
+      ..lineTo(x, y - .7)
+      ..lineTo(x + .8, y + .6)
+      ..close();
+  }
+  marks
+    ..moveTo(26, 27.6)
+    ..lineTo(26, 26.2)
+    ..moveTo(26, 26.2)
+    ..lineTo(25, 25.6)
+    ..moveTo(26, 26.2)
+    ..lineTo(27, 25.6);
+  // Where the way starts.
+  marks.addOval(Rect.fromCircle(center: _c1QuestRoute.first, radius: .8));
+  k.stroke(marks, ink, .3);
+  // The whirlpool to keep clear of, turning.
+  final pool = Path();
+  for (var j = 0; j <= 44; j++) {
+    final a = 2 * pi * (j / 44 * 2.3 + k.loop(1)), r = 2.9 * (1 - j / 44 * .86);
+    final p = Offset(36.6 + r * cos(a), 34 + r * .8 * sin(a));
+    if (j == 0) {
+      pool.moveTo(p.dx, p.dy);
+    } else {
+      pool.lineTo(p.dx, p.dy);
+    }
+  }
+  k.stroke(pool, const Color(0xA04A2F1A), .26);
+
+  // The route: red dashes drawing themselves from the landing to the X, held a while, then fading for the next time.
+  final life = k.loop(1), drawn = (life / .6).clamp(0.0, 1.0), fade = life < .9 ? 1.0 : (1 - life) / .1;
+  final dashes = Path();
+  const pieces = 88;
+  final reach = drawn * pieces;
+  var pen = _c1QuestRoute.first;
+  for (var j = 0; j < pieces; j += 2) {
+    if (j >= reach) break;
+    final from = _c1QuestThrough(_c1QuestRoute, j / pieces * 11), to = _c1QuestThrough(_c1QuestRoute, min(j + 1.15, reach) / pieces * 11);
+    dashes
+      ..moveTo(from.dx, from.dy)
+      ..lineTo(to.dx, to.dy);
+    pen = to;
+  }
+  k.stroke(dashes, red.withValues(alpha: fade), .56);
+  if (life < .6) {
+    k.disc(pen, .75, red);
+    k.disc(pen, .3, const Color(0xFFFFB0A0));
+  } else {
+    // The X, struck on with a thump, and the gleam of what lies there.
+    final spot = _c1QuestRoute.last, landed = ((life - .6) / .07).clamp(0.0, 1.0), size = 1.9 * (1 + 1.1 * (1 - _c1QuestEase(landed)));
+    k.glow(spot, 6.5, Color.fromRGBO(255, 190, 60, .5 * fade * landed * (.65 + .35 * k.pulse(4))));
+    final cross = Path()
+      ..moveTo(spot.dx - size, spot.dy - size)
+      ..lineTo(spot.dx + size, spot.dy + size)
+      ..moveTo(spot.dx + size, spot.dy - size)
+      ..lineTo(spot.dx - size, spot.dy + size);
+    k.stroke(cross.shift(const Offset(.2, .25)), Color.fromRGBO(90, 14, 20, fade), .95);
+    k.stroke(cross, red.withValues(alpha: fade), .95);
+    if (landed < 1) k.ring(spot, 1.5 + 5 * landed, red.withValues(alpha: .7 * (1 - landed)), .4);
+  }
+  k.canvas.restore();
+
+  // The corners that curled over: the paper's paler back, and the shade under each.
+  final fold = Path()
+    ..moveTo(0, low - curl)
+    ..quadraticBezierTo(curl * .45, low - curl * .92, curl * .95, low - curl * .95)
+    ..quadraticBezierTo(curl * 1.03, low - curl * .4, curl, low)
+    ..close();
+  final peel = Path()
+    ..moveTo(lift, .3)
+    ..quadraticBezierTo(lift * 1.03, lift * .55, lift * .95, lift * .95)
+    ..quadraticBezierTo(lift * .5, lift * 1.02, 0, lift)
+    ..close();
+  k.fill(fold.shift(const Offset(.7, -.6)), const Color(0x4A2A1606));
+  k.fill(peel.shift(const Offset(.6, .6)), const Color(0x4A2A1606));
+  k.fill(fold, const Color(0xFFB08C5C));
+  k.fill(peel, const Color(0xFFB08C5C));
+  k.stroke(
+    Path()
+      ..moveTo(0, low - curl)
+      ..lineTo(curl, low)
+      ..moveTo(lift, .3)
+      ..lineTo(0, lift),
+    const Color(0xFFF4E2B8),
+    .28,
+  );
+
+  // The wax seal over its ribbons, which hang off the map's edge and stir.
+  const seal = Offset(39.6, 37.4);
+  for (final (lean, long, color) in const [(-.9, 9.4, Color(0xFF7A1218)), (1.3, 8.6, Color(0xFF9A1A22))]) {
+    final stir = .5 * k.wave(1, lean * .2), end = Offset(seal.dx + lean * 2.2 + stir, seal.dy + long);
+    k.fill(
+      Path()
+        ..moveTo(seal.dx + lean - 1.1, seal.dy)
+        ..lineTo(seal.dx + lean + 1.1, seal.dy)
+        ..lineTo(end.dx + 1.2, end.dy)
+        ..lineTo(end.dx, end.dy - 1.1)
+        ..lineTo(end.dx - 1.2, end.dy + .3)
+        ..close(),
+      color,
+    );
+  }
+  final wax = Path();
+  for (var j = 0; j <= 40; j++) {
+    final a = 2 * pi * j / 40, r = 3.1 * (1 + .07 * cos(a * 9 + 1));
+    final p = seal + Offset(r * cos(a), r * sin(a));
+    if (j == 0) {
+      wax.moveTo(p.dx, p.dy);
+    } else {
+      wax.lineTo(p.dx, p.dy);
+    }
+  }
+  k.fill(wax.shift(const Offset(.3, .4)), const Color(0xFF5E0C12));
+  k.fill(wax, const Color(0xFFB8202A));
+  k.ring(seal, 2.05, const Color(0xFF7E1218), .3);
+  k.fill(_C1.starPath(seal, 1.5), const Color(0xFF7E1218));
+  k.canvas.drawArc(
+    Rect.fromCircle(center: seal, radius: 2.6),
+    pi * 1.1,
+    pi * .4,
+    false,
+    k._pen
+      ..color = const Color(0xFFF07070)
+      ..strokeWidth = .35,
+  );
+}
+
+/// The cutlass, lying from its guard at the origin along the canvas to where its point is driven in, [long] away
+/// (measured in hundredths of the card's width, like the map).
+void _c1QuestCutlass(_C1 k, double long) {
+  const gold = Color(0xFFFFC94A), deep = Color(0xFFB8791A), pale = Color(0xFFFFF1C2), dark = Color(0xFF14202C);
+  // The blade's two edges: curved, broadest two thirds along, then clipped down to the point.
+  const steps = 24;
+  final back = <Offset>[], edge = <Offset>[], middle = <Offset>[];
+  for (var i = 0; i <= steps; i++) {
+    final s = i / steps, y = -2.5 * sin(pi * s) + .9 * s;
+    final half = (1.75 + 1.15 * sin(pi * pow(s, 1.6))) * (s < .8 ? 1 : 1 - .72 * pow((s - .8) / .2, 1.5));
+    back.add(Offset(long * s, y - half));
+    edge.add(Offset(long * s, y + half));
+    middle.add(Offset(long * s, y + half * .3));
+  }
+  Path between(List<Offset> a, List<Offset> b) {
+    final path = Path()..moveTo(a.first.dx, a.first.dy);
+    for (final p in a.skip(1)) {
+      path.lineTo(p.dx, p.dy);
+    }
+    for (final p in b.reversed) {
+      path.lineTo(p.dx, p.dy);
+    }
+    return path..close();
+  }
+
+  final blade = between(back, edge);
+  // Its shadow on what it's stuck in.
+  k.fill(blade.shift(const Offset(.6, 1.7)), const Color(0x4A020610));
+  k.line(const Offset(-9.4, 1.9), const Offset(-.5, 1.9), const Color(0x4A020610), 2.6);
+  k.fill(blade, const Color(0xFFAEBECC));
+  // The ground edge, brighter, warmed by the lantern; and the groove along the back.
+  k.fill(between(middle, edge), const Color(0xFFE6EEF4));
+  final groove = Path()..moveTo(back[1].dx, back[1].dy + 1.1);
+  for (var i = 2; i <= 17; i++) {
+    groove.lineTo(back[i].dx, back[i].dy + 1.1);
+  }
+  k.stroke(groove, const Color(0xFF6E8294), .4);
+  final warm = Path()..moveTo(edge[3].dx, edge[3].dy - .35);
+  for (var i = 4; i <= 21; i++) {
+    warm.lineTo(edge[i].dx, edge[i].dy - .35);
+  }
+  k.stroke(warm, const Color(0xFFFFD9A0), .35);
+  // A gleam running down the blade now and then.
+  final gleam = k.loop(1, .3);
+  if (gleam < .3) {
+    final f = gleam / .3, x = long * (-.15 + 1.3 * f);
+    k.canvas.save();
+    k.canvas.clipPath(blade);
+    k.fill(
+      Path()
+        ..moveTo(x, -8)
+        ..lineTo(x + 3.2, -8)
+        ..lineTo(x + .4, 8)
+        ..lineTo(x - 2.8, 8)
+        ..close(),
+      Color.fromRGBO(255, 255, 255, .85 * sin(pi * f)),
+    );
+    k.canvas.restore();
+  }
+  k.stroke(blade, dark, .34);
+  // Where it went in: the slit, and the paper puckered round it.
+  final point = Offset(long, .9);
+  k.stroke(
+    Path()
+      ..moveTo(point.dx + .2, point.dy - 1.5)
+      ..lineTo(point.dx + .5, point.dy + 1.5)
+      ..moveTo(point.dx + 1, point.dy - .6)
+      ..lineTo(point.dx + 2.6, point.dy - 1.6)
+      ..moveTo(point.dx + 1.1, point.dy + .8)
+      ..lineTo(point.dx + 2.4, point.dy + 2),
+    const Color(0xC02A1606),
+    .4,
+  );
+
+  // The hilt: a shell guard, a bound grip, the pommel, and the knuckle bow from one to the other.
+  final bow = Path()
+    ..moveTo(.2, 3.6)
+    ..quadraticBezierTo(-4.6, 8.2, -9.6, 3.4)
+    ..quadraticBezierTo(-10.6, 2.2, -10.2, .6);
+  k.stroke(bow.shift(const Offset(.2, .5)), dark, 1.9);
+  k.stroke(bow, deep, 1.5);
+  k.stroke(bow, gold, .9);
+  k.stroke(bow.shift(const Offset(0, -.25)), pale, .25);
+  final grip = RRect.fromLTRBR(-9.4, -1.25, -.4, 1.25, const Radius.circular(.7));
+  k.canvas.drawRRect(grip.inflate(.3), k._fill..color = dark);
+  k.canvas.drawRRect(grip, k._fill..color = const Color(0xFF6A2420));
+  final wire = Path();
+  for (var x = -8.6; x < -1; x += 1.3) {
+    wire
+      ..moveTo(x, -1.2)
+      ..lineTo(x + .7, 1.2);
+  }
+  k.stroke(wire, gold, .28);
+  k.disc(const Offset(-10, .1), 1.95, dark);
+  k.disc(const Offset(-10, .1), 1.65, gold);
+  k.disc(const Offset(-10.4, -.4), .6, pale);
+  final guard = Rect.fromCenter(center: const Offset(-.1, .3), width: 2.3, height: 9);
+  k.canvas.drawOval(guard.inflate(.32), k._fill..color = dark);
+  k.canvas.drawOval(guard, k._fill..color = deep);
+  k.canvas.drawOval(guard.shift(const Offset(-.3, -.2)).deflate(.3), k._fill..color = gold);
+  k.canvas.drawArc(
+    guard.deflate(.7),
+    pi * .9,
+    pi * .5,
+    false,
+    k._pen
+      ..color = pale
+      ..strokeWidth = .3,
+  );
 }
 
 void _c1QuestCorsair(_C1 k) {
   final u = k.u;
-  const night = Color(0xFF050B14), brass = Color(0xFFE2B354), bright = Color(0xFFFFEBB0), dull = Color(0xFF8C6522), foam = Color(0xFFCDEFF8);
-  final horizon = min(34 * u, k.h * .52);
-  // The storm sky.
-  k.shade(const [Color(0xFF060E1A), Color(0xFF0C2436), Color(0xFF1A4A60)], area: Rect.fromLTRB(0, 0, k.w, horizon + u), stops: const [0, .55, 1]);
-  // Lightning in the far clouds: two strikes a loop, each a flash that dies away.
-  final life = k.loop(1);
-  double strike(double at) {
-    final since = (life - at) % 1;
-    return since > .16 ? 0 : (since < .02 ? since / .02 : pow(1 - (since - .02) / .14, 2).toDouble()) * (.75 + .25 * sin(since * 190));
-  }
+  const gold = Color(0xFFFFC94A), deep = Color(0xFFA86A14), pale = Color(0xFFFFF1C2);
+  // The lantern: how bright it burns just now.
+  final light = .78 + .12 * k.wave(5) + .07 * k.wave(7, .3) + .03 * k.wave(11, .6);
+  final lamp = Offset(90 * u, k.h - 10 * u);
 
-  final flashes = [strike(.12), strike(.63)];
-  final struck = [Offset(39 * u, 9 * u), Offset(13 * u, 7 * u)];
-  for (var i = 0; i < 2; i++) {
-    if (flashes[i] <= 0) continue;
-    k.glow(struck[i], 40 * u, Color.fromRGBO(170, 220, 255, .5 * flashes[i]));
-    final ground = Offset(struck[i].dx + (i == 0 ? 5 : -3) * u, horizon);
-    k.fill(_C1.boltPath(struck[i], ground, 31 + i, width: 1.6 * u, jag: .1, forks: 2), Color.fromRGBO(140, 200, 255, .5 * flashes[i]));
-    k.fill(_C1.boltPath(struck[i], ground, 31 + i, width: .7 * u, jag: .1, forks: 2), Color.fromRGBO(240, 250, 255, flashes[i]));
-  }
-  final flash = max(flashes[0], flashes[1]);
-  // The clouds, drifting: dark, their undersides lit when it strikes.
-  for (final (y, wide, phase, seed) in const [(7.0, 46.0, .0, 3), (12.5, 38.0, .42, 8), (4.5, 30.0, .7, 5), (16.0, 34.0, .2, 11)]) {
-    final at = Offset(-30 * u + (k.w + 60 * u) * k.loop(1, phase), y * u);
-    k.fill(_C1.cloudPath(at.translate(0, .9 * u), wide * u, seed, lumps: 6), Color.lerp(const Color(0xFF1C465E), const Color(0xFFB8E2F8), flash)!);
-    k.fill(_C1.cloudPath(at, wide * u, seed, lumps: 6), Color.lerp(const Color(0xFF081522), const Color(0xFF28506A), flash * .7)!);
-  }
-  // Rain slanting down, far off.
-  final rain = Path();
-  k.each(16, 9, (i, dice, life) {
-    final x = k.w * (dice.nextDouble() * 1.2 - .1) - 8 * u * life, y = horizon * (life * 1.3 - .2);
-    rain
-      ..moveTo(x, y)
-      ..lineTo(x - 1.4 * u, y + 4.4 * u);
-  }, speed: 3);
-  k.canvas.save();
-  k.canvas.clipRect(Rect.fromLTRB(0, 0, k.w, horizon));
-  k.stroke(rain, const Color(0x2CBFE3F2), .28 * u);
-  // The chart's lines running out from the compass.
-  final rose = Offset(77 * u, 16.5 * u), r = 12.6 * u;
-  final rhumbs = Path();
-  for (var i = 0; i < 16; i++) {
-    final to = rose + Offset.fromDirection(2 * pi * i / 16 + pi / 16, 90 * u);
-    rhumbs
-      ..moveTo(rose.dx, rose.dy)
-      ..lineTo(to.dx, to.dy);
-  }
-  k.stroke(rhumbs, const Color(0x1CE2B354), .25 * u);
-  k.canvas.restore();
-
-  // ---- The sea, the far swells first ----
-  final depth = k.h - horizon;
-  const layers = 7;
-  for (var i = 0; i < layers; i++) {
-    final f = i / (layers - 1), near = f * f;
-    final y = horizon + depth * (.02 + .98 * pow(f, 1.25)) + (1 + 2 * near) * u * k.wave(1, i * .23);
-    final tall = (1.6 + 7.5 * near) * u, long = (24 + 44 * f) * u;
-    final roll = (i.isEven ? 1 : -1) * k.loop(1 + (i % 2)) + 0.0;
-    if (i == 1) _c1QuestShip(k, Offset(47.5 * u, horizon + .6 * u), flash);
-    final swell = _c1QuestSwell(k, y, tall, long, roll, i * .37);
-    // Its foam along the crest, then the water under it.
-    final lit = Color.lerp(const Color(0xFF3E88A8), foam, near)!;
-    k.fill(swell, lit.withValues(alpha: .32 + .68 * near + .3 * flash * (1 - near)));
-    k.fill(swell.shift(Offset(0, (.3 + 1.9 * near) * u)), Color.lerp(const Color(0xFF0A2236), const Color(0xFF1C6284), (near * .8 + (i.isEven ? .14 : 0)).clamp(0, 1))!);
-    if (i >= layers - 2) {
-      k.fill(swell.shift(Offset(0, (3.6 + 2.4 * near) * u)), Color.lerp(const Color(0xFF0C2C44), const Color(0xFF124A68), near)!);
-    }
-  }
-  // The deep under the words, darker.
-  k.shade(const [Color(0x00040A12), Color(0x8C040A12), Color(0x8C040A12), Color(0x10040A12)], area: Rect.fromLTRB(0, horizon, k.w, k.h), stops: const [0, .35, .7, 1]);
-  k.vignette(night, .55);
-
-  // ---- The compass rose ----
-  k.glow(rose, r * 2.3, const Color(0x40E2B354));
-  k.disc(rose, r * 1.06, const Color(0xE0081420));
-  // Its rings and their marks.
-  final marks = Path();
-  for (var i = 0; i < 32; i++) {
-    final a = 2 * pi * i / 32, from = rose + Offset.fromDirection(a, r * (i % 4 == 0 ? .86 : .93)), to = rose + Offset.fromDirection(a, r);
-    marks
-      ..moveTo(from.dx, from.dy)
-      ..lineTo(to.dx, to.dy);
-  }
-  k.ring(rose, r * 1.04, dull, .9 * u);
-  k.ring(rose, r * 1.04, brass, .5 * u);
-  k.ring(rose, r * .8, brass, .3 * u);
-  k.stroke(marks, brass, .35 * u);
-  // The star: eight points, each half light and half dark.
-  final light = Path(), dark = Path();
-  for (var i = 0; i < 8; i++) {
-    final main = i.isEven, a = -pi / 2 + i * pi / 4 + (main ? 0 : 0);
-    final long = r * (main ? (i == 0 ? 1.34 : 1.12) : .68), waist = r * (main ? .17 : .12);
-    final tip = rose + Offset.fromDirection(a, long);
-    final left = rose + Offset.fromDirection(a - pi / 4, waist * 1.41), right = rose + Offset.fromDirection(a + pi / 4, waist * 1.41);
-    (main ? light : dark)
-      ..moveTo(rose.dx, rose.dy)
-      ..lineTo(left.dx, left.dy)
-      ..lineTo(tip.dx, tip.dy)
-      ..close();
-    (main ? dark : light)
-      ..moveTo(rose.dx, rose.dy)
-      ..lineTo(right.dx, right.dy)
-      ..lineTo(tip.dx, tip.dy)
-      ..close();
-  }
-  // The smaller points under the bigger.
-  k.fill(dark, dull);
-  k.fill(light, brass);
-  final north = rose + Offset(0, -r * 1.34);
-  k.stroke(
-    Path()
-      ..moveTo(rose.dx - r * .17, rose.dy - r * .17)
-      ..lineTo(north.dx, north.dy)
-      ..lineTo(rose.dx + r * .17, rose.dy - r * .17),
-    bright,
-    .3 * u,
-  );
-  // The needle, swinging as she rolls.
-  _c1QuestAt(k, rose, -.3 + .46 * k.wave(1, .1) + .14 * k.wave(3, .2) + .04 * k.wave(7), () {
-    k.fill(
-      Path()
-        ..moveTo(0, -r * .78)
-        ..lineTo(r * .1, 0)
-        ..lineTo(-r * .1, 0)
-        ..close(),
-      const Color(0xFFE2412E),
-    );
-    k.fill(
-      Path()
-        ..moveTo(0, -r * .78)
-        ..lineTo(0, 0)
-        ..lineTo(-r * .1, 0)
-        ..close(),
-      const Color(0xFFFF8A6A),
-    );
-    k.fill(
-      Path()
-        ..moveTo(0, r * .78)
-        ..lineTo(r * .1, 0)
-        ..lineTo(-r * .1, 0)
-        ..close(),
-      const Color(0xFFD8ECF4),
-    );
-  });
-  k.disc(rose, r * .1, dull);
-  k.disc(rose, r * .055, bright);
-  k.sparkle(rose + Offset(-r * .72, -r * .74), 2.2 * u * k.pulse(2, .3), const Color(0xFFFFFFFF), halo: brass);
-}
-
-/// The ship on the horizon at [at] (her waterline), rocking; [flash] lights her sails when lightning strikes.
-void _c1QuestShip(_C1 k, Offset at, double flash) {
-  final u = k.u;
-  const hull = Color(0xFF04080E);
-  final lantern = at + Offset(8.4 * u, -5.4 * u + .9 * u * k.wave(1, .05));
-  // Her lantern's light on the water.
-  final glints = Path();
-  for (var i = 0; i < 4; i++) {
-    final wide = (3.4 - i * .6 + .8 * k.wave(3, i * .3)) * u;
-    glints.addRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(lantern.dx + .8 * u * k.wave(2, i * .4), at.dy + (2.2 + i * 1.7) * u), width: wide, height: .5 * u), Radius.circular(.3 * u)));
-  }
-  k.fill(glints, const Color(0xA0FFA640));
-  _c1QuestAt(k, at + Offset(0, .7 * u * k.wave(1, .05)), .055 * k.wave(1, .3), () {
-    final sails = Path(), lit = Path(), spars = Path();
-    // Three masts, two sails each, bellied by the wind.
-    for (final (x, tall, wide) in const [(-4.8, 10.5, 5.2), (.2, 13.5, 6.4), (5.0, 9.5, 4.6)]) {
-      spars
-        ..moveTo(x * u, -1.5 * u)
-        ..lineTo(x * u, -tall * u);
-      for (final (from, to, part) in [(.2, .58, 1.0), (.62, .93, .74)]) {
-        final top = -tall * to * u - 1.2 * u, bottom = -tall * from * u - 1.2 * u, half = wide * part * u / 2, belly = 1.1 * u;
-        final sail = Path()
-          ..moveTo(x * u - half, top)
-          ..lineTo(x * u + half, top)
-          ..quadraticBezierTo(x * u + half - belly, (top + bottom) / 2, x * u + half * 1.06, bottom)
-          ..quadraticBezierTo(x * u - belly * .6, bottom - belly * .5, x * u - half * 1.06, bottom)
-          ..quadraticBezierTo(x * u - half - belly, (top + bottom) / 2, x * u - half, top)
-          ..close();
-        sails.addPath(sail, Offset.zero);
-        lit.addRect(Rect.fromLTRB(x * u - half, top, x * u - half * .3, bottom));
+  // The table it all lies on: dark planks, blue with night, never over the person's banner.
+  k.backdrop(() {
+    final seams = Path(), grain = Path(), dice = Random(23);
+    for (var y = 11.0; y * u < k.h; y += 19) {
+      seams
+        ..moveTo(0, y * u)
+        ..lineTo(k.w, y * u);
+      // Where two boards meet end to end, and the grain along them.
+      final joint = (12 + 76 * dice.nextDouble()) * u;
+      seams
+        ..moveTo(joint, y * u)
+        ..lineTo(joint, (y + 19) * u);
+      for (var j = 0; j < 4; j++) {
+        final x = k.w * dice.nextDouble(), gy = (y + 3 + 13 * dice.nextDouble()) * u, run = (9 + 16 * dice.nextDouble()) * u;
+        grain
+          ..moveTo(x, gy)
+          ..quadraticBezierTo(x + run / 2, gy + (dice.nextDouble() - .5) * 2 * u, x + run, gy);
       }
     }
-    // The jib to her bowsprit.
-    sails
-      ..moveTo(-13.6 * u, -4.2 * u)
-      ..lineTo(-5.2 * u, -10 * u)
-      ..lineTo(-5.6 * u, -3.4 * u)
-      ..close();
-    k.stroke(spars, hull, .5 * u);
-    k.fill(sails, Color.lerp(const Color(0xFF142E42), const Color(0xFFCFEAF6), flash * .85)!);
-    k.canvas.save();
-    k.canvas.clipPath(sails);
-    k.fill(lit, Color.lerp(const Color(0xFF1E425A), const Color(0xFFFFFFFF), flash)!);
-    k.canvas.restore();
-    // The hull: a raised bow and a stern castle.
-    k.fill(
-      Path()
-        ..moveTo(-14 * u, -4.4 * u)
-        ..lineTo(-9.4 * u, -2.6 * u)
-        ..lineTo(5.4 * u, -2.2 * u)
-        ..lineTo(5.8 * u, -4.4 * u)
-        ..lineTo(10.4 * u, -4.8 * u)
-        ..lineTo(9.4 * u, .9 * u)
-        ..lineTo(-7.6 * u, .9 * u)
-        ..quadraticBezierTo(-9.6 * u, -.6 * u, -10.2 * u, -2.4 * u)
-        ..close(),
-      hull,
-    );
-    k.line(Offset(-9.2 * u, -2.4 * u), Offset(10 * u, -2 * u), Color.lerp(const Color(0xFF1E4258), const Color(0xFFCFEAF6), flash)!, .3 * u);
-    // Her windows and her flag.
-    k.canvas.drawRect(Rect.fromLTRB(6.6 * u, -3.5 * u, 7.5 * u, -2.7 * u), k._fill..color = const Color(0xFFFFB04A));
-    k.canvas.drawRect(Rect.fromLTRB(8.2 * u, -3.6 * u, 9.1 * u, -2.8 * u), k._fill..color = const Color(0xFFFFB04A));
-    final wave = k.wave(4);
-    k.fill(
-      Path()
-        ..moveTo(.2 * u, -13.6 * u)
-        ..quadraticBezierTo(2 * u, (-14.6 + .5 * wave) * u, 4.6 * u, (-13.4 - .5 * wave) * u)
-        ..lineTo(3.4 * u, (-12.7 - .3 * wave) * u)
-        ..lineTo(4.4 * u, (-11.9 - .4 * wave) * u)
-        ..quadraticBezierTo(2 * u, (-12.8 + .5 * wave) * u, .2 * u, -11.9 * u)
-        ..close(),
-      const Color(0xFFB8202A),
-    );
+    k.stroke(seams, const Color(0x6602060C), .8 * u);
+    k.stroke(seams.shift(Offset(0, .7 * u)), const Color(0x1A4E86A8), .3 * u);
+    k.stroke(grain, const Color(0x163E7090), .3 * u);
   });
-  k.glow(lantern, 6.5 * u, Color.fromRGBO(255, 160, 60, .65 + .12 * k.wave(5)));
-  k.disc(lantern, .7 * u, const Color(0xFFFFE9B0));
+  // The lantern's light: warm from the lower right, flickering.
+  k.glow(lamp, 70 * u, Color.fromRGBO(255, 140, 40, .2 * light));
+  k.glow(lamp, 30 * u, Color.fromRGBO(255, 176, 70, .34 * light));
+
+  // ---- The map, hanging from the corner the cutlass went through ----
+  final pin = Offset(91 * u, 17 * u), hang = -.07 + .012 * k.wave(1, .1);
+  k.canvas.save();
+  k.canvas.translate(pin.dx, pin.dy);
+  k.canvas.rotate(hang);
+  k.canvas.scale(u);
+  k.canvas.translate(-46, 0);
+  _c1QuestChart(k, light);
+  k.canvas.restore();
+  // The cutlass: from its hilt, up in the banner, to the point driven through the map's corner.
+  final point = pin + Offset(-1.7 * cos(hang) - 1.9 * sin(hang), -1.7 * sin(hang) + 1.9 * cos(hang)) * u;
+  final hilt = Offset(55 * u, 5.2 * u), along = point - hilt;
+  k.canvas.save();
+  k.canvas.translate(hilt.dx, hilt.dy);
+  k.canvas.rotate(atan2(along.dy, along.dx));
+  k.canvas.scale(u);
+  _c1QuestCutlass(k, along.distance / u - .9);
+  k.canvas.restore();
+  k.sparkle(hilt + Offset(-9.6 * u, -.6 * u), 2.6 * u * k.pulse(2, .3), const Color(0xFFFFFFFF), halo: gold);
+
+  // ---- What was tipped out along the bottom ----
+  // The spyglass, drawn out: three brass tubes, the widest bound in leather, light sliding over its glass.
+  _c1QuestAt(k, Offset(3 * u, k.h - 4.4 * u), -.17, () {
+    k.canvas.scale(u * 1.22);
+    const brass = Color(0xFFD9A441), shade = Color(0xFF7E5416), shine = Color(0xFFFFE9A8);
+    k.fill(
+      Path()
+        ..moveTo(0, 2.4)
+        ..lineTo(36, 4)
+        ..lineTo(36, 5.6)
+        ..lineTo(0, 3.6)
+        ..close(),
+      const Color(0x5A020610),
+    );
+    for (final (from, to, half, body) in const [(0.0, 10.0, 1.5, brass), (9.4, 21.0, 2.15, brass), (20.4, 34.0, 2.85, Color(0xFF8A4A26))]) {
+      k.canvas.drawRect(Rect.fromLTRB(from, -half, to, half), k._fill..color = body);
+      k.canvas.drawRect(Rect.fromLTRB(from, half * .35, to, half), k._fill..color = body == brass ? shade : const Color(0xFF55280F));
+      k.canvas.drawRect(Rect.fromLTRB(from, -half * .72, to, -half * .38), k._fill..color = body == brass ? shine : const Color(0xFFC98A5A));
+    }
+    // The rims where one tube slides into the next, and the big one at the front.
+    for (final (x, half) in const [(0.0, 1.9), (9.4, 2.5), (20.4, 3.2), (33.4, 3.3)]) {
+      final rim = Rect.fromLTRB(x - .2, -half, x + 1.5, half);
+      k.canvas.drawRect(rim, k._fill..color = brass);
+      k.canvas.drawRect(Rect.fromLTRB(rim.left, half * .4, rim.right, half), k._fill..color = shade);
+      k.canvas.drawRect(Rect.fromLTRB(rim.left, -half * .7, rim.right, -half * .36), k._fill..color = shine);
+    }
+    final glass = Rect.fromCenter(center: const Offset(35.3, 0), width: 2.4, height: 6.8);
+    k.canvas.drawOval(glass.inflate(.3), k._fill..color = shade);
+    k.canvas.drawOval(glass, k._fill..color = const Color(0xFF2E7E9A));
+    k.canvas.drawOval(glass.shift(Offset(.2, -1.2 + 1.6 * k.wave(1, .4))).deflate(.75), k._fill..color = const Color(0xFFBDF2FF));
+  });
+
+  // The doubloons: lying where they rolled, a few in a heap.
+  const coins = [
+    (37.0, 3.4, 2.6),
+    (42.6, 6.6, 2.4),
+    (47.0, 2.8, 2.8),
+    (52.6, 5.4, 2.5),
+    (56.4, 2.2, 2.6),
+    (60.6, 6.4, 2.7),
+    (61.2, 5.2, 2.7),
+    (61.0, 4.0, 2.7),
+    (66.0, 2.6, 2.5),
+    (70.4, 5.6, 2.6),
+    (74.6, 2.4, 2.8),
+    (79.0, 5.0, 2.4),
+    (83.2, 2.0, 2.5),
+    (31.4, 1.6, 2.3),
+    (50.2, 8.2, 2.2),
+    (69.0, 8.6, 2.2),
+  ];
+  final under = Path(), faces = Path(), stamps = Path(), shines = Path();
+  for (final (x, up, r) in coins) {
+    final face = Rect.fromCenter(center: Offset(x * u, k.h - up * u), width: r * 2 * u, height: r * .86 * u);
+    under.addOval(face.shift(Offset(0, .55 * u)));
+    faces.addOval(face);
+    stamps.addOval(face.deflate(r * .3 * u));
+    shines.addArc(face.deflate(.25 * u), pi * 1.08, pi * .5);
+  }
+  k.fill(under, deep);
+  k.fill(faces, Color.lerp(const Color(0xFFE2A82E), gold, light)!);
+  k.stroke(stamps, deep, .28 * u);
+  k.stroke(shines, pale, .32 * u);
+
+  // The string of pearls, trailing through them.
+  final thread = Path(), pearls = Path(), dim = Path(), lights = Path();
+  for (var i = 0; i < 18; i++) {
+    final s = i / 17, at = Offset((41 + 38 * s) * u, k.h - (8.6 - 5.4 * s) * u + 1.5 * u * sin(2 * pi * 1.5 * s));
+    if (i == 0) {
+      thread.moveTo(at.dx, at.dy);
+    } else {
+      thread.lineTo(at.dx, at.dy);
+    }
+    pearls.addOval(Rect.fromCircle(center: at, radius: 1.02 * u));
+    dim.addOval(Rect.fromCircle(center: at + Offset(.22 * u, .28 * u), radius: .7 * u));
+    lights.addOval(Rect.fromCircle(center: at + Offset(-.3 * u, -.34 * u), radius: .32 * u));
+  }
+  k.stroke(thread, const Color(0xFF8A7460), .3 * u);
+  k.fill(pearls.shift(Offset(.2 * u, .4 * u)), const Color(0x80020610));
+  k.fill(pearls, const Color(0xFFF4ECE2));
+  k.fill(dim, const Color(0xFFD2BFB8));
+  k.fill(lights, const Color(0xFFFFFFFF));
+
+  // The lantern itself: a brass base and cap, a ring to carry it by, the flame behind its glass and bars.
+  _c1QuestAt(k, Offset(lamp.dx, k.h - 1.4 * u), 0, () {
+    k.canvas.scale(u * 1.2);
+    const brass = Color(0xFFC8923A), shade = Color(0xFF6E4A14);
+    k.ring(const Offset(0, -15.6), 1.7, shade, .5);
+    final glass = RRect.fromLTRBR(-3.6, -12.4, 3.6, -2.4, const Radius.circular(1.2));
+    k.canvas.drawRRect(glass, k._fill..color = Color.fromRGBO(255, 190, 80, .62 + .25 * light));
+    final flick = .82 + .18 * k.wave(6, .2);
+    k.fill(_c1QuestFlame(const Offset(0, -3.2), 6.4 * flick, 1.9, .35 * k.wave(4)), const Color(0xFFFF8A1E));
+    k.fill(_c1QuestFlame(const Offset(0, -3.2), 3.9 * flick, 1.1, .3 * k.wave(4, .1)), const Color(0xFFFFE9A8));
+    final bars = Path();
+    for (final x in const [-3.6, -1.2, 1.2, 3.6]) {
+      bars
+        ..moveTo(x, -12.4)
+        ..lineTo(x, -2.4);
+    }
+    k.stroke(bars, shade, .45);
+    for (final (top, bottom, half) in const [(-14.2, -12.2, 3.0), (-2.6, 0.0, 4.4)]) {
+      final part = Path()
+        ..moveTo(-half * .8, top)
+        ..lineTo(half * .8, top)
+        ..lineTo(half, bottom)
+        ..lineTo(-half, bottom)
+        ..close();
+      k.fill(part, brass);
+      k.line(Offset(-half * .8, bottom - .4), Offset(half * .8, bottom - .4), shade, .5);
+      k.line(Offset(-half * .6, top + .5), Offset(half * .2, top + .5), const Color(0xFFFFE2A0), .3);
+    }
+  });
+  k.glow(lamp, 11 * u, Color.fromRGBO(255, 200, 110, .5 * light));
+  // Glints on the gold, and dust drifting through the light.
+  for (final (x, up, phase) in const [(47.0, 3.4, .0), (61.0, 7.0, .35), (74.6, 3.0, .6), (83.2, 2.6, .85)]) {
+    k.sparkle(Offset(x * u, k.h - up * u), 2.4 * u * pow(k.pulse(2, phase), 3), pale, halo: gold);
+  }
+  k.each(10, 61, (i, dice, life) {
+    final at = Offset(k.w - (4 + 44 * dice.nextDouble()) * u + 3 * u * sin(2 * pi * (life + dice.nextDouble())), k.h - (6 + 50 * dice.nextDouble()) * u - 9 * u * life);
+    k.disc(at, (.22 + .3 * dice.nextDouble()) * u, Color.fromRGBO(255, 214, 150, .5 * sin(pi * life)));
+  });
+  // The card darkens toward its edges, away from the light.
+  k.vignette(const Color(0xFF02060C), .5);
 }
 
 void _c1QuestCorsairFront(_C1 k) {
   final u = k.u;
-  const foam = Color(0xFFCDEFF8);
-  // Spray thrown up from the nearest waves, in the bottom corners.
-  k.each(16, 53, (i, dice, life) {
-    final left = i.isEven, from = Offset(left ? (2 + 22 * dice.nextDouble()) * u : k.w - (2 + 22 * dice.nextDouble()) * u, k.h + u);
-    final throwX = (left ? 1 : -1) * (2 + 8 * dice.nextDouble()) * u, up = (12 + 16 * dice.nextDouble()) * u;
-    final at = from + Offset(throwX * life, -up * 4 * life * (1 - life));
-    final size = (.35 + .7 * dice.nextDouble()) * u * (1 - life * .5);
-    k.disc(at, size, foam.withValues(alpha: .85 * (1 - life)));
-    if (i % 4 == 0) k.line(at, at + Offset(-throwX * .12, up * .1 * (1 - 2 * life)), foam.withValues(alpha: .4 * (1 - life)), size);
-  }, speed: 2);
-  // A rope hanging across the top corner, swinging.
-  final a = Offset(-2 * u, 17 * u), b = Offset(30 * u, -2 * u), sag = Offset(8 * u + 2 * u * k.wave(1), 2.5 * u + 1.6 * u * k.wave(1, .2));
-  final mid = Offset.lerp(a, b, .5)! + sag;
-  final rope = Path()
-    ..moveTo(a.dx, a.dy)
-    ..quadraticBezierTo(mid.dx, mid.dy, b.dx, b.dy);
-  k.stroke(rope, const Color(0xFF3A2A16), 2.3 * u);
-  k.stroke(rope, const Color(0xFFB8935A), 1.6 * u);
-  // Its twist.
-  final twist = Path();
-  for (var i = 1; i < 16; i++) {
-    final f = i / 16, p = Offset.lerp(Offset.lerp(a, mid, f)!, Offset.lerp(mid, b, f)!, f)!;
-    twist
-      ..moveTo(p.dx - .6 * u, p.dy - .5 * u)
-      ..lineTo(p.dx + .5 * u, p.dy + .6 * u);
-  }
-  k.stroke(twist, const Color(0xFF6A4E28), .4 * u);
-  // A gull flying across, once a loop.
-  final life = k.loop(1, .3);
-  if (life < .5) {
-    final f = life / .5;
-    final at = Offset(k.w * (-.12 + 1.24 * f), 44 * u - 22 * u * f + 5 * u * sin(2 * pi * f));
-    final flap = sin(2 * pi * f * 4);
-    _c1QuestAt(k, at, -.22, () {
-      k.fill(_c1QuestGull(13 * u, flap).shift(Offset(.4 * u, .6 * u)), const Color(0xB0061018));
-      k.fill(_c1QuestGull(13 * u, flap), const Color(0xFFEAF4F8));
-      // Dark tips to its wings, and a beak.
-      for (final side in const [-1.0, 1.0]) {
-        k.line(Offset(side * 6.5 * u, -flap * 2.6 * u), Offset(side * 5 * u, -flap * 2.2 * u - .5 * u), const Color(0xFF2A3440), .7 * u);
+  // A parrot's feather drifting down the right edge, rocking as it falls: red at the quill, a yellow band, green.
+  final life = k.loop(1, .15);
+  if (life < .8) {
+    final f = life / .8, swing = 2 * pi * f * 2.5;
+    final at = Offset(k.w - 8.5 * u + 4.5 * u * sin(swing), -12 * u + (k.h + 26 * u) * f);
+    _c1QuestAt(k, at, .35 + .75 * cos(swing), () {
+      final long = 16 * u, wide = 4.4 * u;
+      final vane = _C1.petalPath(Offset.zero, -pi / 2, long, wide);
+      k.fill(vane.shift(Offset(.4 * u, .6 * u)), const Color(0x66020610));
+      k.fill(vane, const Color(0xFF1FA85E));
+      k.canvas.save();
+      k.canvas.clipPath(vane);
+      k.canvas.drawRect(Rect.fromLTRB(-wide, -long * .5, wide, u), k._fill..color = const Color(0xFFFFD23E));
+      k.canvas.drawRect(Rect.fromLTRB(-wide, -long * .4, wide, u), k._fill..color = const Color(0xFFE0282E));
+      // The lit half, and the barbs parting.
+      k.canvas.drawRect(Rect.fromLTRB(-wide, -long, 0, u), k._fill..color = const Color(0x30FFFFFF));
+      final barbs = Path();
+      for (final part in const [.24, .46, .68, .84]) {
+        barbs
+          ..moveTo(0, -long * part)
+          ..lineTo(wide * .6, -long * (part + .1))
+          ..moveTo(0, -long * (part + .06))
+          ..lineTo(-wide * .6, -long * (part + .16));
       }
-      k.line(Offset(.9 * u, .5 * u), Offset(2 * u, .9 * u), const Color(0xFFFFB040), .5 * u);
+      k.stroke(barbs, const Color(0x70081C10), .22 * u);
+      k.canvas.restore();
+      k.line(Offset(0, 2.2 * u), Offset(0, -long * .94), const Color(0xFFFFF4D6), .32 * u);
     });
   }
+  // A few glints of gold, coming and going.
+  k.each(5, 19, (i, dice, life) {
+    final at = Offset((30 + 58 * dice.nextDouble()) * u, k.h - (1.5 + 9 * dice.nextDouble()) * u);
+    k.sparkle(at, (1.6 + 1.6 * dice.nextDouble()) * u * sin(pi * life), const Color(0xFFFFF1C2), turn: life, halo: const Color(0xFFFFC94A));
+  }, speed: 2);
 }
 
 // ---- Phoenix ----
-// A phoenix rising over the banner, its spread wings made of flame feathers in bands (crimson, orange, gold, a white
-// heart) and beating slowly; a crested head with a bright eye; and a long tail of fire sweeping down the card's right
-// side to curl at its end. Embers glow along the bottom. In front: burning feathers drifting down, embers rising.
+// A phoenix of cold fire rising over the banner, its spread wings made of flame feathers in bands (a violet rim, deep
+// blue, azure, cyan, a white heart) and beating slowly; a crested head with a bright eye; and a long tail of blue fire
+// sweeping down the card's right side to curl at its end. Blue embers glow along the bottom. In front: burning
+// feathers drifting down, embers rising.
 
 /// The feathers of one wing ([side] 1 the right, -1 the left) from the shoulder [from], added to [paths] by band
 /// (outer to inner). [beat]: -1 the wing down, 1 up.
@@ -2471,33 +2821,37 @@ Path _c1QuestFireTail(_C1 k, Offset a, Offset b, Offset c, Offset d, double wide
 
 void _c1QuestPhoenix(_C1 k) {
   final u = k.u;
-  const crimson = Color(0xFFB8161C), scarlet = Color(0xFFE8361C), orange = Color(0xFFFF8A1E), gold = Color(0xFFFFD24A), white = Color(0xFFFFF8DC);
-  k.shade(const [Color(0xF0160604), Color(0xCC1A0705), Color(0x001A0705)], area: Rect.fromLTRB(0, 0, k.w, 56 * u), stops: const [0, .6, 1]);
+  // Cold fire: the names say where each colour sits in the flame, from its rim to its heart.
+  const rim = Color(0xFF6A2EE6), deep = Color(0xFF1634C0), azure = Color(0xFF1C6EFF), cyan = Color(0xFF2CC0FF), pale = Color(0xFF9CF0FF), white = Color(0xFFF2FDFF);
+  k.shade(const [Color(0xF0040616), Color(0xCC05081C), Color(0x0005081C)], area: Rect.fromLTRB(0, 0, k.w, 56 * u), stops: const [0, .6, 1]);
   final beat = k.wave(2), lag = k.wave(2, -.14);
   final body = Offset(71 * u, 21.5 * u - 1.3 * u * beat);
   // The light it throws.
-  k.glow(body, 52 * u, Color.fromRGBO(255, 90, 20, .38 + .06 * k.pulse(2)));
-  k.glow(body + Offset(0, -2 * u), 24 * u, Color.fromRGBO(255, 170, 50, .5 + .08 * k.pulse(4)));
-  k.speedLines(body, 20 * u, 46 * u, 22, 4, const Color(0x1CFFC870), spin: .16 * k.wave(1), thick: 1.5);
+  k.glow(body, 52 * u, Color.fromRGBO(40, 90, 255, .4 + .06 * k.pulse(2)));
+  k.glow(body + Offset(0, -2 * u), 24 * u, Color.fromRGBO(60, 190, 255, .46 + .08 * k.pulse(4)));
+  k.speedLines(body, 20 * u, 46 * u, 22, 4, const Color(0x1C8CDCFF), spin: .16 * k.wave(1), thick: 1.5);
 
   // The tail: three ribbons of fire down the right side, the longest curling at its end.
   final root = body + Offset(.5 * u, 4.5 * u);
   final low = min(k.h - 16 * u, 124 * u), reach = low - root.dy;
-  for (final (band, color) in const [(1.0, crimson), (.7, scarlet), (.42, orange), (.18, gold)]) {
-    k.fill(_c1QuestFireTail(k, root, root + Offset(9 * u, reach * .22), Offset(101 * u, root.dy + reach * .5), Offset(92 * u, low - reach * .2), 8.5 * u, band, .5), band == 1 ? const Color(0xFF8A1018) : color);
+  for (final (band, color) in const [(1.2, rim), (1.0, deep), (.7, azure), (.42, cyan), (.18, pale)]) {
+    k.fill(_c1QuestFireTail(k, root, root + Offset(9 * u, reach * .22), Offset(101 * u, root.dy + reach * .5), Offset(92 * u, low - reach * .2), 8.5 * u, band, .5), band == 1 ? const Color(0xFF2A26A8) : color);
     k.fill(_c1QuestFireTail(k, root, root + Offset(4 * u, reach * .3), Offset(104 * u, root.dy + reach * .62), Offset(88 * u, low), 12.5 * u, band, .0, 1), color);
-    k.fill(_c1QuestFireTail(k, root, root + Offset(-2 * u, reach * .2), Offset(86 * u, root.dy + reach * .26), Offset(95 * u, root.dy + reach * .5), 7 * u, band, .25, -1), band == 1 ? scarlet : color);
+    k.fill(_c1QuestFireTail(k, root, root + Offset(-2 * u, reach * .2), Offset(86 * u, root.dy + reach * .26), Offset(95 * u, root.dy + reach * .5), 7 * u, band, .25, -1), band == 1 ? const Color(0xFF2448E0) : color);
   }
+
+  // Lower down, where the words are, the fire burns dimmer.
+  k.shade(const [Color(0x0005081C), Color(0x7005081C), Color(0x7005081C)], area: Rect.fromLTRB(0, 50 * u, k.w, k.h), stops: const [0, .16, 1]);
 
   // The wings.
   final bands = [Path(), Path(), Path(), Path()];
   for (final side in const [-1.0, 1.0]) {
     _c1QuestWing(k, bands, body + Offset(side * 2.2 * u, -2.6 * u), side, beat, lag);
   }
-  k.fill(bands[0].shift(Offset(0, .8 * u)), const Color(0xFF5A0A10));
-  k.fill(bands[0], crimson);
-  k.fill(bands[1], orange);
-  k.fill(bands[2], gold);
+  k.fill(bands[0].shift(Offset(0, 1.1 * u)), rim);
+  k.fill(bands[0], deep);
+  k.fill(bands[1], azure);
+  k.fill(bands[2], cyan);
   k.fill(bands[3], white);
 
   // Flames coming off the wings' leading edges.
@@ -2505,16 +2859,16 @@ void _c1QuestPhoenix(_C1 k) {
     final side = i.isEven ? -1.0 : 1.0, out = (5 + 20 * dice.nextDouble()) * u;
     final from = body + Offset(side * out, -(5 + out * .42) * u / u - 3 * u * beat * out / (25 * u));
     final size = (2.2 + 2 * dice.nextDouble()) * u * (1 - life);
-    k.fill(_c1QuestFlame(from + Offset(side * 2 * u * life, -9 * u * life), size * 2.2, size * .7, side * .6 + sin(2 * pi * life)), i % 3 == 0 ? gold : orange);
+    k.fill(_c1QuestFlame(from + Offset(side * 2 * u * life, -9 * u * life), size * 2.2, size * .7, side * .6 + sin(2 * pi * life)), i % 3 == 0 ? pale : cyan);
   }, speed: 3);
 
-  // The body: a white-hot heart in gold and orange, the neck curving up to the head.
+  // The body: a white-hot heart in cyan and azure, the neck curving up to the head.
   final chest = Path()
     ..moveTo(body.dx, body.dy - 7 * u)
     ..cubicTo(body.dx + 5.4 * u, body.dy - 4 * u, body.dx + 4.4 * u, body.dy + 4 * u, body.dx + .6 * u, body.dy + 8.6 * u)
     ..cubicTo(body.dx - 4.4 * u, body.dy + 4 * u, body.dx - 5.4 * u, body.dy - 4 * u, body.dx, body.dy - 7 * u);
-  k.fill(chest, orange);
-  _c1QuestAt(k, body + Offset(0, .6 * u), 0, () => k.fill(chest.shift(-body), gold), sx: .72, sy: .8);
+  k.fill(chest, azure);
+  _c1QuestAt(k, body + Offset(0, .6 * u), 0, () => k.fill(chest.shift(-body), cyan), sx: .72, sy: .8);
   _c1QuestAt(k, body + Offset(0, .2 * u), 0, () => k.fill(chest.shift(-body), white), sx: .4, sy: .56);
   final head = body + Offset(-2.6 * u, -11.6 * u + .5 * u * lag);
   final neck = Path()
@@ -2523,41 +2877,41 @@ void _c1QuestPhoenix(_C1 k) {
     ..lineTo(head.dx + 2 * u, head.dy + .6 * u)
     ..quadraticBezierTo(body.dx + 3 * u, body.dy - 8 * u, body.dx + 2.6 * u, body.dy - 4.6 * u)
     ..close();
-  k.fill(neck, orange);
+  k.fill(neck, azure);
   // The crest: plumes streaming back from the head.
   final crest = Path(), crestHot = Path();
   for (var i = 0; i < 3; i++) {
     final a = -.5 - i * .42 + .12 * k.wave(2, .2 + i * .1), long = (9.5 - i * 1.6) * u;
     crest.addPath(_C1.petalPath(head + Offset(.6 * u, -.8 * u), a, long, 2.6 * u), Offset.zero);
     crestHot.addPath(_C1.petalPath(head + Offset(.6 * u, -.8 * u), a, long * .6, 1.4 * u), Offset.zero);
-    k.disc(head + Offset(.6 * u, -.8 * u) + Offset.fromDirection(a, long), .9 * u, gold);
+    k.disc(head + Offset(.6 * u, -.8 * u) + Offset.fromDirection(a, long), .9 * u, pale);
   }
-  k.fill(crest, scarlet);
-  k.fill(crestHot, gold);
+  k.fill(crest, rim);
+  k.fill(crestHot, pale);
   // The head, the hooked beak and the eye.
-  k.disc(head, 2.7 * u, orange);
-  k.disc(head + Offset(-.3 * u, .2 * u), 1.9 * u, gold);
+  k.disc(head, 2.7 * u, azure);
+  k.disc(head + Offset(-.3 * u, .2 * u), 1.9 * u, cyan);
   k.fill(
     Path()
       ..moveTo(head.dx - 2 * u, head.dy - 1.3 * u)
       ..quadraticBezierTo(head.dx - 5.4 * u, head.dy - .6 * u, head.dx - 5.8 * u, head.dy + 2.2 * u)
       ..quadraticBezierTo(head.dx - 4 * u, head.dy + .8 * u, head.dx - 2 * u, head.dy + 1.2 * u)
       ..close(),
-    const Color(0xFFFFF0B0),
+    const Color(0xFFE6FAFF),
   );
-  k.line(head + Offset(-5.2 * u, .5 * u), head + Offset(-2.2 * u, .1 * u), const Color(0xFFB8620C), .3 * u);
-  k.disc(head + Offset(-.5 * u, -.5 * u), .95 * u, const Color(0xFF3A0A06));
+  k.line(head + Offset(-5.2 * u, .5 * u), head + Offset(-2.2 * u, .1 * u), const Color(0xFF1E50B4), .3 * u);
+  k.disc(head + Offset(-.5 * u, -.5 * u), .95 * u, const Color(0xFF05083A));
   k.fill(_C1.sparklePath(head + Offset(-.5 * u, -.5 * u), 1.7 * u * (.75 + .25 * k.pulse(3))), const Color(0xFFFFFFFF));
 
   // Embers glowing along the bottom, in the ash.
-  k.shade(const [Color(0x00FF4A14), Color(0x50FF4A14)], area: Rect.fromLTRB(0, k.h - 30 * u, k.w, k.h));
-  k.fill(k.ridgePath(k.h - 2 * u, 7 * u, 12), const Color(0xFF1A0705));
+  k.shade(const [Color(0x00143CFF), Color(0x50143CFF)], area: Rect.fromLTRB(0, k.h - 30 * u, k.w, k.h));
+  k.fill(k.ridgePath(k.h - 2 * u, 7 * u, 12), const Color(0xFF05081C));
   final coals = Random(5);
   for (var i = 0; i < 12; i++) {
     final at = Offset(k.w * (i + coals.nextDouble()) / 12, k.h - (1 + 4.5 * coals.nextDouble()) * u), glow = k.pulse(2, coals.nextDouble());
-    k.canvas.drawOval(Rect.fromCenter(center: at, width: (2.4 + 2 * coals.nextDouble()) * u, height: 1.1 * u), k._fill..color = Color.lerp(const Color(0xFF8A1A0C), const Color(0xFFFFA030), glow)!);
+    k.canvas.drawOval(Rect.fromCenter(center: at, width: (2.4 + 2 * coals.nextDouble()) * u, height: 1.1 * u), k._fill..color = Color.lerp(const Color(0xFF14289A), const Color(0xFF58D4FF), glow)!);
   }
-  k.vignette(const Color(0xFF080201), .4);
+  k.vignette(const Color(0xFF010208), .4);
 }
 
 void _c1QuestPhoenixFront(_C1 k) {
@@ -2568,13 +2922,13 @@ void _c1QuestPhoenixFront(_C1 k) {
     final at = Offset(x, k.h * (life * 1.2 - .1));
     final long = (7 + 3 * dice.nextDouble()) * u, rock = .9 * sin(2 * pi * (life * 2 + dice.nextDouble())) + (i.isEven ? .5 : -.5);
     _c1QuestAt(k, at, rock, () {
-      k.glow(Offset(0, -long * .5), long * .9, const Color(0x50FF6A1E));
-      k.fill(_C1.petalPath(Offset.zero, -pi / 2, long, long * .34), const Color(0xFFE8361C));
-      k.fill(_C1.petalPath(Offset(0, -long * .12), -pi / 2, long * .7, long * .2), const Color(0xFFFF9A2A));
-      k.line(Offset(0, long * .16), Offset(0, -long * .82), const Color(0xFFFFE9A8), .3 * u);
+      k.glow(Offset(0, -long * .5), long * .9, const Color(0x502A78FF));
+      k.fill(_C1.petalPath(Offset.zero, -pi / 2, long, long * .34), const Color(0xFF1C54E6));
+      k.fill(_C1.petalPath(Offset(0, -long * .12), -pi / 2, long * .7, long * .2), const Color(0xFF2CC0FF));
+      k.line(Offset(0, long * .16), Offset(0, -long * .82), const Color(0xFFDCF8FF), .3 * u);
       // It's still alight at its tip.
       final flick = .8 + .2 * sin(2 * pi * (life * 9 + i));
-      k.fill(_c1QuestFlame(Offset(0, -long * .86), long * .42 * flick, long * .13, -rock), const Color(0xFFFFD24A));
+      k.fill(_c1QuestFlame(Offset(0, -long * .86), long * .42 * flick, long * .13, -rock), const Color(0xFF9CF0FF));
     });
   });
   // Embers rising up the edges.
@@ -2582,7 +2936,7 @@ void _c1QuestPhoenixFront(_C1 k) {
     final inset = (2 + 16 * dice.nextDouble() * dice.nextDouble()) * u;
     final at = Offset((i.isEven ? inset : k.w - inset) + 3 * u * sin(2 * pi * (life * 2 + i * .3)), k.h * (1.03 - 1.1 * life));
     final fade = sin(pi * life), size = (.35 + .55 * dice.nextDouble()) * u;
-    k.glow(at, size * 5, Color.fromRGBO(255, 110, 30, .5 * fade));
-    k.disc(at, size, Color.fromRGBO(255, 226, 150, fade));
+    k.glow(at, size * 5, Color.fromRGBO(40, 130, 255, .55 * fade));
+    k.disc(at, size, Color.fromRGBO(190, 240, 255, fade));
   });
 }
