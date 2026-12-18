@@ -7,6 +7,7 @@ import 'package:destinova/ui/phone_audio_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _ios = MethodChannel('destinova/mic');
 const _android = MethodChannel('destinova/audioRoutes');
@@ -650,4 +651,90 @@ void _routeChecks() {
     expect(picks, hasLength(2));
     expect(inputs.last, '9');
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  group('Bluetooth headset microphone question', () {
+    const phone = PhoneAudioDevice(id: 'phone', name: 'Phone microphone', kind: PhoneAudioKind.builtin);
+    PhoneAudioChoices playingOn(String name) => PhoneAudioChoices(
+      now: PhoneAudioDevice(id: 'now:a', name: name, kind: PhoneAudioKind.bluetooth),
+      inputs: [
+        phone,
+        PhoneAudioDevice(id: 'bt-mic:$name', name: name, kind: PhoneAudioKind.bluetooth),
+      ],
+    );
+
+    test('asks about other Bluetooth headsets, never AirPods or Beats', () {
+      expect(PhoneAudio.headsetMicToAsk(playingOn('Jabra Elite 4'))?.id, 'bt-mic:Jabra Elite 4');
+      expect(PhoneAudio.headsetMicToAsk(playingOn('Rafa’s AirPods Pro')), isNull);
+      expect(PhoneAudio.headsetMicToAsk(playingOn('Beats Studio')), isNull);
+      // No headset microphone to choose (Android game audio mode): nothing to ask.
+      expect(
+        PhoneAudio.headsetMicToAsk(
+          const PhoneAudioChoices(
+            now: PhoneAudioDevice(id: 'x', name: 'Jabra', kind: PhoneAudioKind.bluetooth),
+            inputs: [phone],
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        PhoneAudio.headsetMicToAsk(
+          const PhoneAudioChoices(
+            now: PhoneAudioDevice(id: 'speaker', name: 'Phone speaker', kind: PhoneAudioKind.speaker),
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    testWidgets('asked once on joining, and the answer is kept for that headset', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final selected = <Object?>[];
+      // The headset lists its microphone once it's on its call profile.
+      var callProfile = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_ios, (call) async {
+        if (call.method == 'routes') {
+          return {
+            'headset': true,
+            'outputs': [
+              {'type': 'BluetoothA2DPOutput', 'uid': 'audio', 'name': 'Jabra Elite 4'},
+            ],
+            'inputs': [
+              {'type': 'MicrophoneBuiltIn', 'uid': 'phone'},
+              if (callProfile) {'type': 'BluetoothHFP', 'uid': 'bluetooth', 'name': 'Jabra Elite 4'},
+            ],
+          };
+        }
+        if (call.method == 'setInput') selected.add(call.arguments);
+        return true;
+      });
+      // Switching a headset to its call profile waits a moment: let the test's clock run.
+      Future<void> settle(Future<void> work) async {
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await work;
+      }
+
+      final asked = <PhoneAudioDevice>[];
+      final audio = PhoneAudio.forTesting()..onBluetoothMicQuestion = asked.add;
+      addTearDown(audio.left);
+      await audio.joined();
+      expect(asked.map((m) => m.name), ['Jabra Elite 4']);
+      await audio.joined();
+      expect(asked, hasLength(1), reason: 'asked once while the app runs');
+      callProfile = true;
+      await settle(audio.answerBluetoothMic(asked.single, headset: true));
+      expect(audio.input?.kind, PhoneAudioKind.bluetooth);
+      expect((await SharedPreferences.getInstance()).getString('bluetoothMic:Jabra Elite 4'), 'headset');
+
+      // Next time (the app started again): the headset's microphone is chosen without asking.
+      audio.left();
+      final again = PhoneAudio.forTesting()..onBluetoothMicQuestion = asked.add;
+      addTearDown(again.left);
+      await settle(again.joined());
+      expect(asked, hasLength(1));
+      expect(again.input?.kind, PhoneAudioKind.bluetooth);
+      expect(selected, isNotEmpty);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  });
 }

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'android_update.dart';
 import 'audio_mode.dart';
+import 'phone_audio.dart';
 import 'background_warning.dart';
 import 'crash_reports.dart';
 import 'device_heat.dart';
@@ -41,6 +42,7 @@ import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
 import 'memory_trim.dart';
+import 'ui/phone_audio_sheet.dart' as phone_sheet;
 import 'ui/theme.dart';
 import 'ui/update_check.dart';
 import 'ui/voice_view.dart' show openCurrentCall;
@@ -196,6 +198,8 @@ Future<void> launch(AppState state) async {
   state.voice
     ..onAloneWarning = app.askStillThere
     ..onLeftAlone = app.tellLeftAlone;
+  // Phones: a Bluetooth headset (not AirPods) in voice asks whether to use its microphone or the phone's.
+  if (isPhone) PhoneAudio.instance.onBluetoothMicQuestion = app.askBluetoothMic;
   // Android: says so when voice stopped in the background because Android limits the app there.
   watchBackgroundLimits(state, app.showBackgroundLimitWarning);
   // Windows: a freeze is written down with where it was stuck (freeze_watch.dart), sent like a crash.
@@ -466,6 +470,11 @@ class DestinovaApp extends StatelessWidget {
   void askStillThere() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(showStillThere(context, state.voice));
+  });
+
+  void askBluetoothMic(PhoneAudioDevice mic) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = _navigator.currentState?.overlay?.context;
+    if (context != null) unawaited(phone_sheet.askBluetoothMic(context, mic));
   });
 
   void tellLeftAlone() => WidgetsBinding.instance.addPostFrameCallback((_) {

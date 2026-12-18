@@ -22,6 +22,9 @@ class _GrowthSectionState extends State<GrowthSection> {
   static const ranges = [('24h', '24 h'), ('7d', '7 days'), ('30d', '30 days'), ('90d', '90 days'), ('365d', 'Year')];
   String range = '7d';
   Map<String, dynamic>? data;
+
+  /// The range [data] is for (it stays shown while another range loads).
+  String shownRange = '7d';
   Object? error;
   bool loading = false;
   late final VisibleTimer timer;
@@ -49,6 +52,7 @@ class _GrowthSectionState extends State<GrowthSection> {
       if (mounted && asked == range) {
         setState(() {
           data = fresh;
+          shownRange = asked;
           error = null;
         });
       }
@@ -65,14 +69,15 @@ class _GrowthSectionState extends State<GrowthSection> {
     final points = [for (final p in (d?['points'] as List? ?? const [])) p as Map<String, dynamic>];
     final now = d?['summary']?['now'] as Map<String, dynamic>?;
     final before = d?['summary']?['before'] as Map<String, dynamic>?;
-    final byDay = range != '24h' && range != '7d';
-    final label = switch (range) {
+    final shown = shownRange;
+    final byDay = shown != '24h' && shown != '7d';
+    final label = switch (shown) {
       '24h' => _hour,
       '7d' => _sixHours,
       '365d' => _week,
       _ => _day,
     };
-    final per = switch (range) {
+    final per = switch (shown) {
       '24h' => 'per hour',
       '7d' => 'per 6 hours',
       '365d' => 'per week',
@@ -105,9 +110,9 @@ class _GrowthSectionState extends State<GrowthSection> {
                 selected: range == value,
                 onSelected: (selected) {
                   if (!selected) return;
+                  // The charts shown stay until the new range has loaded, instead of the page emptying.
                   setState(() {
                     range = value;
-                    data = null;
                     error = null;
                   });
                   _load();
@@ -143,6 +148,7 @@ class _GrowthSectionState extends State<GrowthSection> {
             points,
             'onlinePeak',
             label,
+            line: true,
             extra: (p) => p['onlineAvg'] == null ? null : 'average ${_num(p['onlineAvg'])}',
           ),
           _Chart(
@@ -150,6 +156,7 @@ class _GrowthSectionState extends State<GrowthSection> {
             points,
             'voicePeak',
             label,
+            line: true,
             extra: (p) => p['voiceAvg'] == null
                 ? null
                 : 'average ${_num(p['voiceAvg'])}, up to ${p['roomsPeak']} room${p['roomsPeak'] == 1 ? '' : 's'}',
@@ -157,16 +164,17 @@ class _GrowthSectionState extends State<GrowthSection> {
           _Chart('Voice hours ($per)', points, 'voiceHours', label),
           if (byDay)
             _Chart(
-              range == '365d' ? 'Active people a day (average per week)' : 'Active people per day',
+              shown == '365d' ? 'Active people a day (average per week)' : 'Active people per day',
               points,
               'active',
               label,
+              line: true,
               extra: (p) => p['activeWeek'] == null
                   ? null
                   : '${_num(p['voiceUsers'])} in voice; ${p['activeWeek']} in the week, ${p['activeMonth']} in the month',
             ),
           _Chart('Sign-ups ($per)', points, 'signups', label),
-          _Chart('Accounts', points, 'accounts', label),
+          _Chart('Accounts', points, 'accounts', label, line: true, fromLowest: true),
           _Chart('Messages ($per)', points, 'messages', label),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 20),
@@ -181,7 +189,8 @@ class _GrowthSectionState extends State<GrowthSection> {
                   'Active people are counted from $since. '
                 else
                   'Active people are counted from today. ',
-                'Sign-ups, accounts and messages go back to the start. Faint bars: not recorded then. Times in Belgian days.',
+                'Sign-ups, accounts and messages go back to the start. Faint bars or gaps in a line: not recorded then. '
+                    'Times in Belgian days.',
               ].join(),
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
@@ -290,21 +299,34 @@ class _Compare extends StatelessWidget {
   }
 }
 
-/// A bar per stretch of time; hover or hold a bar for its time and number. Stretches with nothing recorded show as a
-/// faint stub.
+/// A bar per stretch of time, or with [line] a line through them (for levels such as accounts or people online, where
+/// the line shows when it speeds up or drops); hover or hold a stretch for its time and number. Stretches with nothing
+/// recorded show as a faint stub, or a gap in the line. [fromLowest]: the scale starts at the lowest number instead of
+/// 0, for a running total whose changes would be too small to see against it.
 class _Chart extends StatelessWidget {
-  const _Chart(this.title, this.points, this.field, this.label, {this.extra});
+  const _Chart(
+    this.title,
+    this.points,
+    this.field,
+    this.label, {
+    this.extra,
+    this.line = false,
+    this.fromLowest = false,
+  });
   final String title;
   final List<Map<String, dynamic>> points;
   final String field;
   final String Function(Map<String, dynamic>) label;
   final String? Function(Map<String, dynamic>)? extra;
+  final bool line;
+  final bool fromLowest;
 
   @override
   Widget build(BuildContext context) {
     final values = [for (final p in points) p[field] as num?];
     final most = values.fold<num>(0, (a, v) => v != null && v > a ? v : a);
     final known = values.whereType<num>().toList();
+    final least = line && fromLowest && known.isNotEmpty ? known.reduce(math.min) : 0;
     const height = 120.0;
     return SettingsSection(title, [
       Padding(
@@ -324,7 +346,7 @@ class _Chart extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(_num(most), style: const TextStyle(color: mutedText, fontSize: 11)),
-                        const Text('0', style: TextStyle(color: mutedText, fontSize: 11)),
+                        Text(_num(least), style: const TextStyle(color: mutedText, fontSize: 11)),
                       ],
                     ),
                   ),
@@ -337,37 +359,46 @@ class _Chart extends StatelessWidget {
                           top: BorderSide(color: lineColor),
                         ),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
+                      child: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          for (var i = 0; i < points.length; i++)
-                            Expanded(
-                              child: Tooltip(
-                                message: [
-                                  '${label(points[i])}: ${values[i] == null ? 'not recorded' : _num(values[i])}',
-                                  if (values[i] == null ? null : extra?.call(points[i]) case final String more) more,
-                                ].join('\n'),
-                                child: Container(
-                                  // The whole column answers the hover, not just the bar.
-                                  color: Colors.transparent,
-                                  alignment: Alignment.bottomCenter,
-                                  padding: EdgeInsets.symmetric(horizontal: points.length > 40 ? 0.5 : 1.5),
-                                  child: Container(
-                                    height: values[i] == null || most == 0
-                                        ? 2
-                                        : math.max(2, (height - 2) * values[i]! / most),
-                                    decoration: BoxDecoration(
-                                      color: values[i] == null
-                                          ? mutedText.withValues(alpha: .15)
-                                          : values[i] == 0
-                                          ? mutedText.withValues(alpha: .3)
-                                          : accent,
-                                      borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                          if (line) CustomPaint(painter: _LinePainter(values, least, most)),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              for (var i = 0; i < points.length; i++)
+                                Expanded(
+                                  child: Tooltip(
+                                    message: [
+                                      '${label(points[i])}: ${values[i] == null ? 'not recorded' : _num(values[i])}',
+                                      if (values[i] == null ? null : extra?.call(points[i]) case final String more)
+                                        more,
+                                    ].join('\n'),
+                                    child: Container(
+                                      // The whole column answers the hover, not just the bar.
+                                      color: Colors.transparent,
+                                      alignment: Alignment.bottomCenter,
+                                      padding: EdgeInsets.symmetric(horizontal: points.length > 40 ? 0.5 : 1.5),
+                                      child: line
+                                          ? null
+                                          : Container(
+                                              height: values[i] == null || most == 0
+                                                  ? 2
+                                                  : math.max(2, (height - 2) * values[i]! / most),
+                                              decoration: BoxDecoration(
+                                                color: values[i] == null
+                                                    ? mutedText.withValues(alpha: .15)
+                                                    : values[i] == 0
+                                                    ? mutedText.withValues(alpha: .3)
+                                                    : accent,
+                                                borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                                              ),
+                                            ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -401,4 +432,59 @@ class _Chart extends StatelessWidget {
       ),
     ]);
   }
+}
+
+/// The line of a [_Chart]: one point in the middle of each stretch, from [least] at the bottom to [most] at the top,
+/// broken where nothing was recorded, with a faint fill under it.
+class _LinePainter extends CustomPainter {
+  _LinePainter(this.values, this.least, this.most);
+  final List<num?> values;
+  final num least, most;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+    final span = most - least;
+    final step = size.width / values.length;
+    Offset at(int i) => Offset(
+      step * (i + .5),
+      span <= 0 ? size.height - 1 : (size.height - 2) * (1 - (values[i]! - least) / span) + 1,
+    );
+    final stroke = Paint()
+      ..color = accent
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    final fill = Paint()..color = accent.withValues(alpha: .15);
+    final dot = Paint()..color = accent;
+    var i = 0;
+    while (i < values.length) {
+      if (values[i] == null) {
+        i++;
+        continue;
+      }
+      // One unbroken run of recorded stretches.
+      final start = i;
+      final path = Path()..moveTo(at(i).dx, at(i).dy);
+      while (i + 1 < values.length && values[i + 1] != null) {
+        i++;
+        path.lineTo(at(i).dx, at(i).dy);
+      }
+      if (i == start) {
+        canvas.drawCircle(at(i), 2.5, dot);
+      } else {
+        final area = Path.from(path)
+          ..lineTo(at(i).dx, size.height)
+          ..lineTo(at(start).dx, size.height)
+          ..close();
+        canvas.drawPath(area, fill);
+        canvas.drawPath(path, stroke);
+      }
+      i++;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LinePainter old) => old.values != values || old.least != least || old.most != most;
 }

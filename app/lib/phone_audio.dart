@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show Helper;
 import 'package:livekit_client/livekit_client.dart' show AudioManager;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_mode.dart';
 
@@ -120,6 +121,59 @@ class PhoneAudio extends ChangeNotifier {
   PhoneAudioKind? nowKind;
 
   bool _inVoice = false;
+
+  /// Asks which microphone to use with a Bluetooth headset that isn't AirPods or Beats (main.dart shows the question,
+  /// see [askBluetoothMic] in ui/phone_audio_sheet.dart). Its own microphone puts the headset in call quality, so the
+  /// app asks once per headset and remembers the answer, instead of quietly switching to it.
+  void Function(PhoneAudioDevice headsetMic)? onBluetoothMicQuestion;
+  final _bluetoothAsked = <String>{};
+  static const _bluetoothAnswer = 'bluetoothMic:';
+
+  /// AirPods and Beats keep their good sound with Apple's own handling, so they're never asked about (only their name
+  /// tells them apart).
+  static bool appleHeadset(String name) => RegExp('airpods|beats', caseSensitive: false).hasMatch(name);
+
+  /// The microphone of the Bluetooth headset sound plays on now, when it can be chosen and it's one to ask about.
+  @visibleForTesting
+  static PhoneAudioDevice? headsetMicToAsk(PhoneAudioChoices choices) {
+    final now = choices.now;
+    if (now == null || now.kind != PhoneAudioKind.bluetooth || appleHeadset(now.name)) return null;
+    final mics = choices.inputs.where((d) => d.kind == PhoneAudioKind.bluetooth);
+    return (now.address == null ? null : mics.where((d) => d.address == now.address).firstOrNull) ??
+        mics.where((d) => d.name == now.name).firstOrNull ??
+        mics.singleOrNull;
+  }
+
+  /// In voice with the microphone on Automatic: a Bluetooth headset gets the answer given for it before, or the question.
+  Future<void> _bluetoothMic(PhoneAudioChoices choices) async {
+    final ask = onBluetoothMicQuestion;
+    if (ask == null || !_inVoice || input != null) return;
+    final mic = headsetMicToAsk(choices);
+    if (mic == null) return;
+    final answer = (await SharedPreferences.getInstance()).getString(_bluetoothAnswer + mic.name);
+    if (!_inVoice || input != null) return;
+    if (answer == 'headset') return setInput(mic);
+    if (answer == 'phone') return _usePhoneMic(choices);
+    if (_bluetoothAsked.add(mic.name)) ask(mic);
+  }
+
+  /// The answer to [onBluetoothMicQuestion], kept for that headset.
+  Future<void> answerBluetoothMic(PhoneAudioDevice mic, {required bool headset}) async {
+    await (await SharedPreferences.getInstance()).setString(_bluetoothAnswer + mic.name, headset ? 'headset' : 'phone');
+    if (!_inVoice || input != null) return;
+    if (headset) return setInput(mic);
+    return _usePhoneMic(await load());
+  }
+
+  /// Automatic records with the phone's microphone in game audio mode already; in call mode (game audio mode off) the
+  /// phone would take the headset's, so the phone's is chosen.
+  Future<void> _usePhoneMic(PhoneAudioChoices choices) async {
+    final onHeadset = isIOS ? choices.inputNow?.kind == PhoneAudioKind.bluetooth : !gameAudioAtStart;
+    if (!onHeadset) return;
+    final phone = choices.inputs.where((d) => d.kind == PhoneAudioKind.builtin).firstOrNull;
+    if (phone != null) await setInput(phone);
+  }
+
   int _session = 0;
   int _refresh = 0;
   Timer? _changedTimer;
@@ -187,6 +241,7 @@ class PhoneAudio extends ChangeNotifier {
             choices.inputs.any((d) => d.id.startsWith(_bluetoothMicId) && d.name == selected.name);
         await setIphoneBluetoothMic(available);
       }
+      if (_refresh == refresh && selected == input && selected == null) await _bluetoothMic(choices);
     } catch (_) {}
   }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../audio_mode.dart';
 import '../phone_audio.dart';
 import 'theme.dart';
 
@@ -223,4 +224,26 @@ class PhoneAudioTiles extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A Bluetooth headset (not AirPods or Beats) is connected in voice: use its microphone, or the phone's? Its own puts
+/// it in call quality. The answer is kept for that headset ([PhoneAudio.answerBluetoothMic]); closing it without one
+/// keeps the phone's microphone, and asks again next time the app starts.
+Future<void> askBluetoothMic(BuildContext context, PhoneAudioDevice mic) async {
+  final headset = await showAppDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Which microphone?'),
+      content: Text(
+        '${mic.name} is connected. Using its microphone switches it to call quality: you sound muffled and quieter, '
+        'and everything you hear sounds worse too${isIOS ? ', and your game is turned down' : ''}.\n\n'
+        'The phone’s microphone keeps full sound on your headset. You can change this later with the microphone button.',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Headset microphone')),
+        FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('Phone microphone')),
+      ],
+    ),
+  );
+  if (headset != null) await PhoneAudio.instance.answerBluetoothMic(mic, headset: headset);
 }
