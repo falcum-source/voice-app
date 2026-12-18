@@ -242,7 +242,7 @@ enum CardDecor {
   houseofcards.private('House of cards'),
   pixelquest.private('Pixel quest'),
   turbo.private('Turbo'),
-  eventhorizon.private('Event horizon'),
+  comet.private('Comet'),
   outbreak.private('Outbreak'),
   champion.private('Champion'),
   dropzone.private('Drop zone'),
