@@ -17,9 +17,9 @@
     "build": 2120
   },
   "ios": {
-    "id": "0.1.40-ios-push-icons",
+    "id": "0.1.40-ios-story-editor-notifications",
     "version": "0.1.40",
-    "text": "## Fixed\n- Fixed push notifications sometimes stopping unexpectedly.\n- Fixed alternative app icons in Appearance settings.",
-    "build": 2118
+    "text": "## Added\n- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.\n- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.\n- Undo account deletion by signing back in within seven days.\n- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.\n## Fixed\n- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis.\n- Fixed a black screen when starting a screen share during a call.\n- Improved push notification recovery and fixed alternate app icons.",
+    "build": 2120
   }
 }
