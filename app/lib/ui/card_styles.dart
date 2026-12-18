@@ -231,7 +231,7 @@ enum CardDecor {
   carbon.private('Carbon'),
   tactical.private('Tactical'),
   mechcore.private('Mech core'),
-  neonskull.private('Neon skull'),
+  neondagger.private('Neon dagger'),
   tracers.private('Tracer fire'),
   marksman.private('Marksman'),
   camo.private('Night camo'),
