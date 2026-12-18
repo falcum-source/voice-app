@@ -120,9 +120,9 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
     // An account's newest ten devices get its notifications (each one is a request to Apple for every notification).
     trim: db.prepare(`DELETE FROM push_devices WHERE user_id = ? AND token NOT IN
       (SELECT token FROM push_devices WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10)`),
-    forget: db.prepare('DELETE FROM push_devices WHERE token = ?'),
+    forget: db.prepare('DELETE FROM push_devices WHERE token = ? AND session = ? AND created_at = ? AND sandbox = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
-    devices: db.prepare(`SELECT d.token, d.sandbox, d.session, u.username, u.status, u.settings FROM push_devices d
+    devices: db.prepare(`SELECT d.token, d.sandbox, d.session, d.created_at, u.username, u.status, u.settings FROM push_devices d
       JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
     show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
@@ -259,7 +259,8 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
     note({ ...entry, user: d.username, token: d.token.slice(-6), sandbox: d.sandbox === 1, status, reason: reason ?? null });
     // The app was deleted, or the token is no longer good: no more sends to it.
     if (status === 410 || (status === 400 && ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(reason))) {
-      q.forget.run(d.token);
+      // A late rejection must not erase a registration refreshed while the request was in flight.
+      q.forget.run(d.token, d.session, d.created_at, d.sandbox);
     } else if (status !== 200) {
       console.error(`Push to an iPhone failed: ${status} ${reason ?? ''}`);
     }
