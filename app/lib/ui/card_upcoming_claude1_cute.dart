@@ -86,8 +86,9 @@ Paint _c1CuteCalm(_C1 k, Color color, {double mid = .3, double low = .8}) {
     ).createShader(k.rect);
 }
 
-/// Little four-pointed stars that twinkle where they are, all in one path: [count] of them over [area].
-void _c1CuteTwinkles(_C1 k, int count, int seed, Color color, {double size = 1, Rect? area, int speed = 2}) {
+/// Little four-pointed stars that twinkle where they are, all in one path: [count] of them over [area]. With a
+/// [rim] they show on a light banner too.
+void _c1CuteTwinkles(_C1 k, int count, int seed, Color color, {double size = 1, Rect? area, int speed = 2, Color? rim}) {
   final random = Random(seed);
   final r = area ?? k.rect;
   final path = Path();
@@ -97,6 +98,7 @@ void _c1CuteTwinkles(_C1 k, int count, int seed, Color color, {double size = 1, 
     final s = big * pow(k.pulse(speed + i % 2, random.nextDouble()), 3);
     if (s > .12 * k.u) path.addPath(_C1.sparklePath(at, s), Offset.zero);
   }
+  if (rim != null) k.stroke(path, rim, k.u * .55);
   k.fill(path, color);
 }
 
@@ -117,173 +119,158 @@ void _c1CuteSky(_C1 k, List<Color> colors, {double reach = 46}) {
 }
 
 // ---- Magical girl ----
-// A winged heart gem in a gold setting over the banner, a ring of stars turning round it (behind it at the top, in
-// front below), ribbons of light streaming from it down the card, sparkle bursts. In front: twinkles and a star
-// that trails a ribbon over a bottom corner once a loop.
-
-/// A feathered wing from [root] on the [side] (-1 left, 1 right): [span] long, its feathers fanned out by [open].
-Path _c1CuteWing(Offset root, double side, double span, double open, {int feathers = 6}) {
-  final path = Path();
-  for (var i = 0; i < feathers; i++) {
-    final f = i / (feathers - 1);
-    // From the long top feather round to the short ones underneath.
-    final angle = -.62 + .1 * open + f * (1.3 + .3 * open);
-    final length = span * (1 - .52 * f);
-    path.addPath(_C1.petalPath(root, side > 0 ? angle : pi - angle, length, length * .34), Offset.zero);
-  }
-  return path..addOval(Rect.fromCircle(center: root, radius: span * .16));
-}
+// A star-and-crescent wand held at a slant over the banner: a jewelled star cradled in a gold crescent on a striped
+// rod, a bow at its neck with two long ribbons spiralling down the card, a ring of little stars turning round the
+// head, and a burst of sparkles from it once a loop. In front: ribbon ends and glitter drifting past the right edge.
 
 void _c1CuteMagicalgirl(_C1 k) {
-  final u = k.u;
-  const pink = Color(0xFFFF6FB5), lilac = Color(0xFFC79BFF), gold = Color(0xFFFFD877), white = Color(0xFFFFF2FA);
-  final c = Offset(69 * u, (17.5 + .8 * k.wave(1)) * u);
+  final u = k.u, h = k.h;
+  const pink = Color(0xFFFF6FB5), lilac = Color(0xFFC79BFF), gold = Color(0xFFFFD877), deep = Color(0xFFB8782C), white = Color(0xFFFFF2FA), plum = Color(0xFF8A1458);
+  // The middle of the wand's crescent, and how the wand is turned: its rod points down and to the right.
+  final c = Offset(60.5 * u, (14.5 + .7 * k.wave(1)) * u), turn = -.68 + .035 * k.wave(1, .3);
+  // A point on the wand, [along] its rod from there.
+  Offset on(double along) => c + Offset(-sin(turn), cos(turn)) * (along * u);
+  final star = on(-5.4);
   _c1CuteSky(k, const [Color(0xB05A2A8C), Color(0x90A03C96)]);
-  k.glow(c, 46 * u, const Color(0x80FF5FB0));
-  k.glow(c, 22 * u, const Color(0x70FFC8E8));
-  k.speedLines(c, 15 * u, 34 * u, 18, 3, const Color(0x12FFE0F4), spin: 2 * pi * k.loop(1), thick: 2);
+  k.glow(star, 38 * u, const Color(0x70FF5FB0));
+  k.glow(star, 19 * u, const Color(0x70FFC8E8));
 
-  // Ribbons of light streaming from the emblem down the card: bright over the banner and along the bottom, faint
+  // The two ribbons from the bow, spiralling down the card: satin over the banner and along the bottom, faint
   // behind the words.
-  final h = k.h;
+  final bow = on(14.2);
   for (final (b, cc, d, wide, color, phase) in [
-    (Offset(20 * u, 26 * u), Offset(-12 * u, h * .62), Offset(30 * u, h + 6 * u), 7.0, pink, .0),
-    (Offset(104 * u, 44 * u), Offset(84 * u, h * .7), Offset(108 * u, h - 4 * u), 6.0, lilac, .35),
-    (Offset(36 * u, 40 * u), Offset(8 * u, h * .55), Offset(-6 * u, h - 10 * u), 3.0, const Color(0xFFFFE9B8), .6),
+    (Offset(26 * u, 30 * u), Offset(-14 * u, h * .6), Offset(34 * u, h + 6 * u), 7.0, pink, .0),
+    (Offset(112 * u, 50 * u), Offset(74 * u, h * .72), Offset(106 * u, h - 2 * u), 6.0, lilac, .4),
   ]) {
-    final ribbon = _c1CuteRibbon(k, c, b, cc, d, wide * u, phase: phase, amp: 2.2);
-    k.canvas.drawPath(ribbon, _c1CuteCalm(k, color.withValues(alpha: .34), mid: .5, low: 1));
-    k.canvas.drawPath(_c1CuteRibbon(k, c, b, cc, d, wide * u * .42, phase: phase, amp: 2.2), _c1CuteCalm(k, Color.lerp(color, white, .6)!.withValues(alpha: .8), mid: .28));
-  }
-
-  // Clouds along the bottom for it all to float over.
-  for (final (y, width, seed, phase, color, top) in const [
-    (5.0, 46.0, 5, .0, Color(0xFF6E3490), Color(0xFF9A58B8)),
-    (1.0, 56.0, 9, .4, Color(0xFF8E3E96), Color(0xFFD27CC4)),
-  ]) {
-    for (var i = 0; i < 3; i++) {
-      final at = Offset(k.w * (i * .5 - .02) + (4 * k.wave(1, phase + i * .13) + (seed == 5 ? 20 : 0)) * u, h - y * u + 6 * u);
-      k.fill(_C1.cloudPath(at.translate(0, -1.1 * u), width * u, seed + i, lumps: 6), top);
-      k.fill(_C1.cloudPath(at, width * u, seed + i, lumps: 6), color);
-    }
+    k.canvas.drawPath(_c1CuteRibbon(k, bow, b, cc, d, wide * u, phase: phase, amp: 2.4, twists: 3), _c1CuteCalm(k, Color.lerp(color, plum, .25)!.withValues(alpha: .95), mid: .2, low: .8));
+    k.canvas.drawPath(_c1CuteRibbon(k, bow, b, cc, d, wide * u * .5, phase: phase, amp: 2.4, twists: 3), _c1CuteCalm(k, Color.lerp(color, white, .45)!.withValues(alpha: .95), mid: .24, low: .9));
   }
   _c1CuteHaze(k, Offset(k.w / 2, h + 4 * u), 70 * u, 20 * u, const Color(0x66FF5FB0));
 
-  // The emblem is drawn a little larger than it is measured out below.
+  // The wand, drawn standing with its head at the top.
   k.canvas.save();
   k.canvas.translate(c.dx, c.dy);
-  k.canvas.scale(1.2);
-  k.canvas.translate(-c.dx, -c.dy);
-  // The ring of stars: its far half first.
-  const rx = 23.0, ry = 7.5, tilt = -.2;
+  k.canvas.rotate(turn);
+  final head = Offset(0, -5.4 * u);
+  // The ring of little stars round its head: the far half first.
+  const rx = 15, ry = 4.4, tilt = .42;
   void orbit(bool front) {
     k.canvas.save();
-    k.canvas.translate(c.dx, c.dy + 1.5 * u);
+    k.canvas.translate(head.dx, head.dy + 1.5 * u);
     k.canvas.rotate(tilt);
     final box = Rect.fromCenter(center: Offset.zero, width: rx * 2 * u, height: ry * 2 * u);
-    k.canvas.drawArc(box, front ? 0 : pi, pi, false, k._pen..color = gold.withValues(alpha: front ? .8 : .4)..strokeWidth = u * (front ? .45 : .3));
+    k.canvas.drawArc(box, front ? 0 : pi, pi, false, k._pen..color = gold.withValues(alpha: front ? .85 : .45)..strokeWidth = u * (front ? .4 : .28));
     final stars = Path();
-    for (var i = 0; i < 10; i++) {
-      final a = 2 * pi * (i + k.loop(1)) / 10;
+    for (var i = 0; i < 9; i++) {
+      final a = 2 * pi * (i + k.loop(1)) / 9;
       if ((sin(a) > 0) != front) continue;
       final near = .5 + .5 * sin(a);
-      stars.addPath(_C1.starPath(Offset(rx * u * cos(a), ry * u * sin(a)), (1.5 + 1.3 * near) * u, inner: .5, turn: -pi / 2 - tilt), Offset.zero);
+      stars.addPath(_C1.starPath(Offset(rx * u * cos(a), ry * u * sin(a)), (1.3 + 1.1 * near) * u, inner: .5, turn: -pi / 2 - tilt - turn), Offset.zero);
     }
-    k.fill(stars, front ? gold : const Color(0xFFD9A860));
+    k.stroke(stars, deep, u * .5);
+    k.fill(stars, front ? gold : const Color(0xFFE9BC6C));
     k.canvas.restore();
   }
 
   orbit(false);
 
-  // The wings: three rows of feathers, beating slowly.
-  final open = k.wave(1, .2);
-  for (final side in const [-1.0, 1.0]) {
-    final root = c + Offset(side * 4.6 * u, -1.2 * u);
-    k.fill(_c1CuteWing(root + Offset(0, 1.1 * u), side, 17 * u, open), const Color(0xFFB88CEB));
-    k.fill(_c1CuteWing(root, side, 17 * u, open), white);
-    k.fill(_c1CuteWing(root + Offset(0, .5 * u), side, 10.5 * u, open, feathers: 5), const Color(0xFFFFCDE8));
-    k.fill(_c1CuteWing(root + Offset(0, .8 * u), side, 6 * u, open, feathers: 4), const Color(0xFFFF9FD0));
-  }
-
-  // The heart gem in its gold setting.
-  final gem = _C1.heartPath(c, 12.4 * u);
-  k.fill(_C1.heartPath(c + Offset(0, .5 * u), 16.2 * u), const Color(0xFFB8782C));
-  k.fill(_C1.heartPath(c, 15.6 * u), gold);
-  k.fill(_C1.heartPath(c, 13.4 * u), const Color(0xFF8A1458));
-  k.fill(gem, const Color(0xFFF2408F));
+  // The rod: candy stripes climbing it, a gold ball on its end.
+  final rod = RRect.fromLTRBR(-1.15 * u, 9 * u, 1.15 * u, 31.5 * u, Radius.circular(1.15 * u));
+  k.canvas.drawRRect(rod.inflate(.45 * u), k._fill..color = plum);
+  k.canvas.drawRRect(rod, k._fill..color = white);
   k.canvas.save();
-  k.canvas.clipPath(gem);
-  // Facets: a dark keel below, a bright table in the middle, light crown facets on the upper left.
-  final keel = Path()
-    ..moveTo(c.dx - 8 * u, c.dy + .5 * u)
-    ..lineTo(c.dx, c.dy + 2.6 * u)
-    ..lineTo(c.dx + 8 * u, c.dy + .5 * u)
-    ..lineTo(c.dx + 4 * u, c.dy + 8 * u)
-    ..lineTo(c.dx - 4 * u, c.dy + 8 * u)
-    ..close();
-  k.fill(keel, const Color(0xFFC21E78));
-  k.fill(
-    Path()
-      ..moveTo(c.dx, c.dy + 2.6 * u)
-      ..lineTo(c.dx + 8 * u, c.dy + .5 * u)
-      ..lineTo(c.dx + 2 * u, c.dy + 8 * u)
-      ..close(),
-    const Color(0xFF9C1466),
-  );
-  k.fill(_C1.heartPath(c + Offset(0, -.9 * u), 6.6 * u), const Color(0xFFFF7CB8));
-  k.fill(
-    Path()
-      ..moveTo(c.dx - 7 * u, c.dy - 2 * u)
-      ..lineTo(c.dx - 3.2 * u, c.dy - 6.5 * u)
-      ..lineTo(c.dx - 2.6 * u, c.dy - 2.6 * u)
-      ..lineTo(c.dx - 5.5 * u, c.dy + 1.2 * u)
-      ..close(),
-    const Color(0xFFFFB4D8),
-  );
+  k.canvas.clipRRect(rod);
+  final stripes = Path();
+  for (var y = 6 * u + 3.4 * u * k.loop(1); y < 35 * u; y += 3.4 * u) {
+    stripes.addPolygon([Offset(-1.3 * u, y), Offset(1.3 * u, y - 1.7 * u), Offset(1.3 * u, y - .1 * u), Offset(-1.3 * u, y + 1.6 * u)], true);
+  }
+  k.fill(stripes, pink);
+  k.canvas.drawRect(Rect.fromLTRB(.4 * u, 9 * u, 1.2 * u, 32 * u), k._fill..color = const Color(0x40A02878));
+  k.canvas.restore();
+  k.disc(Offset(0, 32.2 * u), 2.5 * u, deep);
+  k.disc(Offset(0, 32 * u), 2.05 * u, gold);
+  k.disc(Offset(-.65 * u, 31.4 * u), .6 * u, white);
+  // The crescent that cradles the star, its horns up, set with three small stones.
+  final crescent = _C1.crescentPath(Offset.zero, 10.4 * u, -pi / 2, bite: .77, shift: .5);
+  k.stroke(crescent, deep, u * 1.1);
+  k.fill(crescent, gold);
+  k.canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: 9.2 * u), pi * .56, pi * .4, false, k._pen..color = const Color(0xFFFFF4C8)..strokeWidth = u * .8);
+  for (final (a, color) in const [(pi / 2 - .7, Color(0xFF8CE8FF)), (pi / 2, Color(0xFFFF6FB5)), (pi / 2 + .7, Color(0xFFC79BFF))]) {
+    final at = Offset.fromDirection(a, 6.9 * u);
+    k.disc(at, 1.3 * u, deep);
+    k.disc(at, .98 * u, color);
+    k.disc(at + Offset(-.3 * u, -.3 * u), .3 * u, white);
+  }
+  // Its collar, and the bow tied under it.
+  k.canvas.drawRRect(RRect.fromLTRBR(-2.2 * u, 9.9 * u, 2.2 * u, 12.4 * u, Radius.circular(.8 * u)), k._fill..color = deep);
+  k.canvas.drawRRect(RRect.fromLTRBR(-1.8 * u, 10.2 * u, 1.8 * u, 11.9 * u, Radius.circular(.6 * u)), k._fill..color = gold);
+  final knot = Offset(0, 14.2 * u), flap = .1 * k.wave(2, .2);
+  final loops = Path(), folds = Path();
+  for (final side in const [-1.0, 1.0]) {
+    final a = side > 0 ? -.2 + flap : pi + .2 - flap;
+    loops.addPath(_C1.petalPath(knot, a, 6.4 * u, 5.2 * u), Offset.zero);
+    folds.addPath(_C1.petalPath(knot + Offset.fromDirection(a, 1.2 * u), a, 3.8 * u, 2.4 * u), Offset.zero);
+  }
+  k.stroke(loops, plum, u * .9);
+  k.fill(loops, pink);
+  k.fill(folds, const Color(0xFFD63C8E));
+  k.disc(knot, 1.75 * u, plum);
+  k.disc(knot, 1.35 * u, const Color(0xFFFFA4D0));
+
+  // The star: a pink stone cut in facets, in a gold setting.
+  final setting = _C1.starPath(head, 7.4 * u, inner: .52);
+  k.stroke(setting, deep, u * 2.4);
+  k.stroke(setting, gold, u * 1.4);
+  k.fill(setting, gold);
+  final stone = _C1.starPath(head, 6 * u, inner: .52);
+  k.stroke(stone, plum, u * .8);
+  k.fill(stone, const Color(0xFFF2408F));
+  final light = Path(), dark = Path();
+  for (var i = 0; i < 5; i++) {
+    final a = -pi / 2 + i * 2 * pi / 5;
+    final tip = head + Offset.fromDirection(a, 6 * u);
+    light.addPolygon([head, tip, head + Offset.fromDirection(a - pi / 5, 3.12 * u)], true);
+    dark.addPolygon([head, tip, head + Offset.fromDirection(a + pi / 5, 3.12 * u)], true);
+  }
+  k.fill(light, const Color(0xFFFF8CC4));
+  k.fill(dark, const Color(0xFFC21E78));
+  k.fill(_C1.starPath(head, 2.7 * u, inner: .52), const Color(0xFFFFC6E2));
   // A gleam sliding across it.
-  final gleam = c.dx - 14 * u + 28 * u * k.loop(1);
+  k.canvas.save();
+  k.canvas.clipPath(stone);
+  final gleam = head.dx - 13 * u + 26 * u * k.loop(1);
   k.fill(
     Path()
-      ..moveTo(gleam, c.dy - 8 * u)
-      ..lineTo(gleam + 2.6 * u, c.dy - 8 * u)
-      ..lineTo(gleam - 2.4 * u, c.dy + 8 * u)
-      ..lineTo(gleam - 5 * u, c.dy + 8 * u)
+      ..moveTo(gleam, head.dy - 8 * u)
+      ..lineTo(gleam + 2.4 * u, head.dy - 8 * u)
+      ..lineTo(gleam - 2.4 * u, head.dy + 8 * u)
+      ..lineTo(gleam - 4.8 * u, head.dy + 8 * u)
       ..close(),
-    const Color(0x66FFFFFF),
+    const Color(0x70FFFFFF),
   );
   k.canvas.restore();
-  k.canvas.drawArc(Rect.fromCircle(center: c + Offset(-2.9 * u, -2.6 * u), radius: 2.5 * u), pi * 1.05, pi * .5, false, k._pen..color = white..strokeWidth = u * .8);
-  k.sparkle(c + Offset(3.6 * u, -3.4 * u), (1.6 + .9 * k.pulse(3)) * u, Colors.white, halo: pink);
-  // A little crown on it and a star hanging under it.
-  final top = c + Offset(0, -5.4 * u);
-  k.fill(
-    Path()
-      ..moveTo(top.dx - 3.2 * u, top.dy)
-      ..lineTo(top.dx - 3.8 * u, top.dy - 3.6 * u)
-      ..lineTo(top.dx - 1.7 * u, top.dy - 1.9 * u)
-      ..lineTo(top.dx, top.dy - 4.8 * u)
-      ..lineTo(top.dx + 1.7 * u, top.dy - 1.9 * u)
-      ..lineTo(top.dx + 3.8 * u, top.dy - 3.6 * u)
-      ..lineTo(top.dx + 3.2 * u, top.dy)
-      ..close(),
-    gold,
-  );
-  k.disc(top + Offset(0, -5 * u), .8 * u, white);
-  k.disc(top + Offset(-3.9 * u, -3.8 * u), .6 * u, white);
-  k.disc(top + Offset(3.9 * u, -3.8 * u), .6 * u, white);
-  k.line(top + Offset(-2.6 * u, -.5 * u), top + Offset(2.6 * u, -.5 * u), const Color(0xFFB8782C), u * .5);
-  final drop = c + Offset(1.2 * u * k.wave(2, .1), 10.6 * u);
-  k.line(c + Offset(0, 7.4 * u), drop, gold, u * .4);
-  k.fill(_C1.starPath(drop + Offset(0, 1.6 * u), 2.3 * u, inner: .5), gold);
-  k.disc(drop + Offset(0, 1.6 * u), .7 * u, white);
-
+  k.sparkle(head + Offset(-1.6 * u, -2.4 * u), (1.5 + .9 * k.pulse(3)) * u, Colors.white, halo: pink);
   orbit(true);
   k.canvas.restore();
 
-  // Sparkle bursts: a star that opens with four specks flying off it.
-  k.each(7, 17, (i, dice, life) {
-    final side = i.isEven;
-    final at = Offset((side ? 4 + 14 * dice.nextDouble() : 82 + 14 * dice.nextDouble()) * u, i < 2 ? (4 + 10 * dice.nextDouble()) * u : h * (.3 + .68 * dice.nextDouble()));
+  // Once a loop the star bursts: a ring of light and sparkles flying out of it.
+  final life = k.loop(1, .12);
+  if (life < .55) {
+    final f = life / .55, out = 1 - pow(1 - f, 3).toDouble(), size = sin(pi * f);
+    k.ring(star, (7 + 17 * out) * u, Color.fromRGBO(255, 216, 119, .85 * (1 - f) * min(1, f * 8)), u * 1.1 * (1 - f));
+    final sparks = [Path(), Path(), Path()];
+    for (var i = 0; i < 14; i++) {
+      final at = star + Offset.fromDirection(i * 2 * pi / 14 + .2, (7 + (12 + 5 * (i % 3)) * out) * u);
+      sparks[i % 3].addPath(_C1.sparklePath(at, (1.5 + .9 * (i % 2)) * u * size, f * 1.5), Offset.zero);
+    }
+    k.fill(sparks[0], gold);
+    k.fill(sparks[1], pink);
+    k.fill(sparks[2], white);
+  }
+
+  // Sparkles opening here and there down the card's sides, each with four specks flying off it.
+  k.each(6, 17, (i, dice, life) {
+    final at = Offset((i.isEven ? 4 + 14 * dice.nextDouble() : 82 + 14 * dice.nextDouble()) * u, h * (.34 + .64 * dice.nextDouble()));
     final grow = sin(pi * life);
     final color = const [pink, gold, lilac][i % 3];
     k.sparkle(at, (2.2 + 1.6 * dice.nextDouble()) * u * grow, Color.lerp(color, Colors.white, .55)!, turn: life * 1.2, halo: color);
@@ -306,23 +293,26 @@ void _c1CuteMagicalgirl(_C1 k) {
 
 void _c1CuteMagicalgirlFront(_C1 k) {
   final u = k.u, h = k.h;
-  _c1CuteTwinkles(k, 5, 41, const Color(0xE6FFFFFF), size: 1.5, area: Rect.fromLTRB(0, 0, 12 * u, h));
-  _c1CuteTwinkles(k, 5, 42, const Color(0xE6FFE9B0), size: 1.5, area: Rect.fromLTRB(k.w - 12 * u, 30 * u, k.w, h));
-  // A star flies over the bottom right corner trailing a ribbon.
-  final life = k.loop(1, .3);
-  if (life < .7) {
-    final f = life / .7, head = 1 - pow(1 - f, 2).toDouble();
-    final a = Offset(40 * u, h + 8 * u), b = Offset(78 * u, h - 2 * u), c = Offset(84 * u, h - 30 * u), d = Offset(112 * u, h - 40 * u);
-    final from = max(0.0, head * 1.5 - .6), to = min(1.0, head * 1.5);
-    if (to - from > .02) {
-      k.fill(_c1CuteRibbon(k, a, b, c, d, 4.2 * u, from: from, to: to, amp: 1.2, twists: 4, steps: 24), const Color(0xE6FF6FB5));
-      k.fill(_c1CuteRibbon(k, a, b, c, d, 1.8 * u, from: from, to: to, amp: 1.2, twists: 4, steps: 24), const Color(0xF2FFE0F0));
-      final at = _c1CuteCurve(a, b, c, d, to);
-      k.glow(at, 7 * u, const Color(0x90FFD877));
-      k.fill(_C1.starPath(at, 3.4 * u, inner: .5, turn: f * 6), const Color(0xFFFFD877));
-      k.fill(_C1.starPath(at, 1.6 * u, inner: .5, turn: f * 6), Colors.white);
-    }
+  _c1CuteTwinkles(k, 5, 41, const Color(0xE6FFFFFF), size: 1.5, area: Rect.fromLTRB(0, 36 * u, 12 * u, h));
+  // Two ribbon ends reaching in past the right edge, rippling.
+  for (final (y, reach, wide, color, light, phase) in const [
+    (.4, 17.0, 4.6, Color(0xF2FF6FB5), Color(0xF2FFD0E8), .0),
+    (.7, 13.0, 3.8, Color(0xF2B98CFF), Color(0xF2ECDCFF), .45),
+  ]) {
+    final a = Offset(108 * u, h * y), d = Offset((101 - reach) * u, h * y + (9 + 2 * k.wave(1, phase)) * u);
+    final b = a + Offset(-reach * .35 * u, -5 * u), c = d + Offset(reach * .4 * u, -7 * u);
+    k.fill(_c1CuteRibbon(k, a, b, c, d, wide * u, phase: phase, amp: 1.3, twists: 2, steps: 20), color);
+    k.fill(_c1CuteRibbon(k, a, b, c, d, wide * u * .42, phase: phase, amp: 1.3, twists: 2, steps: 20), light);
   }
+  // Glitter drifting down past that edge.
+  final glitter = [Path(), Path()];
+  k.each(14, 42, (i, dice, life) {
+    final at = Offset((84 + 16 * dice.nextDouble()) * u - 8 * u * life + 1.5 * u * sin(2 * pi * (life * 2 + dice.nextDouble())), h * (.3 + .7 * dice.nextDouble()) + 14 * u * life);
+    final s = (.6 + .9 * dice.nextDouble()) * u * sin(pi * life) * (.6 + .4 * sin(2 * pi * (life * 5 + dice.nextDouble())).abs());
+    glitter[i % 2].addPath(_C1.sparklePath(at, s, life * 2), Offset.zero);
+  });
+  k.fill(glitter[0], const Color(0xF2FFE9B0));
+  k.fill(glitter[1], const Color(0xF2FFFFFF));
 }
 
 // ---- Sakura breeze ----
@@ -631,13 +621,16 @@ void _c1CuteCloudRow(_C1 k, double y, double width, double gap, int seed, double
   }
 }
 
-/// A star on a string from the top edge at [x], hanging [drop] down and swinging.
+/// A star on a string from the top edge at [x], hanging [drop] down and swinging (rimmed, so it shows on a light
+/// banner too).
 void _c1CuteHungStar(_C1 k, double x, double drop, double r, double phase, Color color, {double top = 0}) {
   final swing = .16 * k.wave(1, phase) + .05 * k.wave(2, phase * 3);
   final at = Offset(x, top) + Offset.fromDirection(pi / 2 + swing, drop);
-  k.line(Offset(x, top), at, const Color(0x99FFFFFF), k.u * .22);
+  k.line(Offset(x, top), at, const Color(0xCCC0AEE6), k.u * .24);
   k.glow(at, r * 2.6, color.withValues(alpha: .4 + .25 * k.pulse(2, phase)));
-  k.fill(_C1.starPath(at, r, inner: .52, turn: -pi / 2 + swing * 1.6), color);
+  final star = _C1.starPath(at, r, inner: .52, turn: -pi / 2 + swing * 1.6);
+  k.stroke(star, const Color(0xFFDC9C4C), r * .34);
+  k.fill(star, color);
   k.fill(_C1.starPath(at + Offset(-r * .08, -r * .1), r * .5, inner: .52, turn: -pi / 2 + swing * 1.6), const Color(0xFFFFFFFF));
 }
 
@@ -647,7 +640,7 @@ void _c1CuteCottonsky(_C1 k) {
   // The sky: periwinkle down to pink and peach where the sun has just gone.
   _c1CuteSky(k, const [Color(0xF05A6CD0), Color(0xF09A78D8), Color(0xE6F08CC0), Color(0xD0FFAE9E), Color(0x90C06AA0)], reach: 62);
   _c1CuteHaze(k, Offset(70 * u, 40 * u), 70 * u, 16 * u, const Color(0x70FFD0A0));
-  _c1CuteTwinkles(k, 9, 2, const Color(0xD9FFFFFF), size: .9, area: Rect.fromLTRB(0, 0, k.w, 22 * u));
+  _c1CuteTwinkles(k, 9, 2, const Color(0xF2FFFFFF), size: 1, area: Rect.fromLTRB(0, 0, k.w, 22 * u), rim: const Color(0xFFB79AE8));
 
   // Far clouds behind the words: dark, slow, low contrast.
   for (final (y, width, gap, seed, phase, left) in [(h * .5 + 8 * u, 30.0, 100 / 3, 3, .0, true), (h * .72, 38.0, 50.0, 7, .4, false)]) {
@@ -1185,136 +1178,215 @@ void _c1CuteSweetheartFront(_C1 k) {
 }
 
 // ---- Moon bunny ----
-// A white bunny sitting in the curve of a big crescent moon over the banner, fishing for a star with a rod (ears
-// that twitch, eyes that blink, a blush), more stars on strings from the top edge, banks of cloud below, a pastel
-// night. In front: sparkles, and a shooting star once a loop.
+// A big soft full moon over the banner and two white bunnies: one in mid-leap across it, ears streaming back, the
+// other sitting on a lilac cloud below and looking up at it (ears that twitch, eyes that blink, a blush). Little
+// clouds like stepping stones down the right side, stars that twinkle. In front: dandelion fluff drifting slowly
+// and a few tiny stars.
 
-/// A sitting bunny, its head [e] in radius, sat on [seat] and looking out at us. [twitch] turns one ear, [blink]
-/// (0 to 1) closes its eyes.
-void _c1CuteBunny(_C1 k, Offset seat, double e, {double twitch = 0, double blink = 0, double breathe = 0}) {
-  const fur = Color(0xFFFFFFFF), shade = Color(0xFFD6CCF2), pink = Color(0xFFFFA6C6), ink = Color(0xFF3A2A52);
+const _c1CuteFur = Color(0xFFFFFFFF), _c1CuteFurShade = Color(0xFFD6CCF2), _c1CuteFurRim = Color(0xFFA894E0), _c1CuteFurPink = Color(0xFFFFA6C6), _c1CuteFurInk = Color(0xFF3A2A52);
+
+/// Draws an animal built of [parts] (each a shape and its colour, back to front) with a soft line of [rim] round
+/// the whole of it, so that white fur reads on a light banner as well as on a dark one.
+void _c1CuteFurry(_C1 k, List<(Path, Color)> parts, Color rim, double width) {
+  final all = Path();
+  for (final (shape, _) in parts) {
+    all.addPath(shape, Offset.zero);
+  }
+  k.stroke(all, rim, width);
+  for (final (shape, color) in parts) {
+    k.fill(shape, color);
+  }
+}
+
+Path _c1CuteOval(Offset c, double rx, double ry) => Path()..addOval(Rect.fromCenter(center: c, width: rx * 2, height: ry * 2));
+
+/// A sitting bunny, its head [e] in radius, sat on [seat]. It looks out at us, or towards [look] (-1 to 1 each
+/// way). [twitch] turns one ear, [blink] (0 to 1) closes its eyes.
+void _c1CuteBunny(_C1 k, Offset seat, double e, {double twitch = 0, double blink = 0, double breathe = 0, Offset look = Offset.zero}) {
+  const fur = _c1CuteFur, shade = _c1CuteFurShade, pink = _c1CuteFurPink, ink = _c1CuteFurInk;
   final canvas = k.canvas;
   canvas.save();
   canvas.translate(seat.dx, seat.dy);
-  void oval(Offset c, double rx, double ry, Color color) => canvas.drawOval(Rect.fromCenter(center: c, width: rx * 2, height: ry * 2), k._fill..color = color);
-  // Tail, body and feet.
-  oval(Offset(1.22 * e, -.6 * e), .42 * e, .42 * e, shade);
-  oval(Offset(1.16 * e, -.68 * e), .34 * e, .34 * e, fur);
   final lift = breathe * .04 * e;
-  oval(Offset(0, -1.02 * e), 1.2 * e, 1.1 * e + lift, shade);
-  oval(Offset(-.1 * e, -1.1 * e), 1.06 * e, .98 * e + lift, fur);
-  for (final side in const [-1.0, 1.0]) {
-    oval(Offset(side * .62 * e, -.14 * e), .5 * e, .27 * e, shade);
-    oval(Offset(side * .62 * e - .04 * e, -.19 * e), .44 * e, .21 * e, fur);
-  }
-  // Ears, behind the head.
-  final head = Offset(-.05 * e, -2.52 * e - lift);
+  final head = Offset(-.05 * e + look.dx * .16 * e, -2.52 * e - lift + look.dy * .1 * e);
+  final parts = <(Path, Color)>[
+    // Tail, body and feet.
+    (_c1CuteOval(Offset(1.2 * e, -.62 * e), .42 * e, .42 * e), fur),
+    (_c1CuteOval(Offset(0, -1.02 * e), 1.2 * e, 1.1 * e + lift), shade),
+    (_c1CuteOval(Offset(-.1 * e, -1.1 * e), 1.06 * e, .98 * e + lift), fur),
+    for (final side in const [-1.0, 1.0]) ...[
+      (_c1CuteOval(Offset(side * .62 * e, -.14 * e), .5 * e, .27 * e), shade),
+      (_c1CuteOval(Offset(side * .62 * e - .04 * e, -.19 * e), .44 * e, .21 * e), fur),
+    ],
+  ];
+  // Ears, behind the head: they lie back when it looks up.
+  final ears = <(Path, Color)>[];
   for (final (side, lean) in [(-1.0, -.24), (1.0, .3 + twitch)]) {
     final base = head + Offset(side * .5 * e, -.7 * e);
-    final a = -pi / 2 + lean;
-    k.fill(_C1.petalPath(base + Offset(.06 * e, .04 * e), a, 2.42 * e, .86 * e), shade);
-    k.fill(_C1.petalPath(base, a, 2.36 * e, .78 * e), fur);
-    k.fill(_C1.petalPath(base + Offset.fromDirection(a, .5 * e), a, 1.6 * e, .36 * e), pink);
+    final a = -pi / 2 + lean - look.dx * .5 * look.dy.abs();
+    parts.add((_C1.petalPath(base, a, 2.36 * e, .8 * e), fur));
+    ears.add((_C1.petalPath(base + Offset.fromDirection(a, .5 * e), a, 1.6 * e, .36 * e), pink));
   }
-  // Head.
-  oval(head + Offset(.04 * e, .05 * e), 1.16 * e, 1.02 * e, shade);
-  oval(head, 1.1 * e, .96 * e, fur);
-  // Paws on the rod.
-  oval(Offset(-.5 * e, -1.42 * e), .3 * e, .24 * e, shade);
-  oval(Offset(-.54 * e, -1.46 * e), .26 * e, .2 * e, fur);
+  parts
+    ..addAll(ears)
+    ..add((_c1CuteOval(head + Offset(.04 * e, .05 * e), 1.16 * e, 1.02 * e), shade))
+    ..add((_c1CuteOval(head, 1.1 * e, .96 * e), fur))
+    // Its front paws, together on its chest.
+    ..add((_c1CuteOval(Offset(-.36 * e + look.dx * .1 * e, -1.36 * e), .26 * e, .22 * e), shade))
+    ..add((_c1CuteOval(Offset(.2 * e + look.dx * .1 * e, -1.36 * e), .26 * e, .22 * e), shade));
+  _c1CuteFurry(k, parts, _c1CuteFurRim, .16 * e);
   // Face.
-  final open = 1 - .9 * blink;
+  final open = 1 - .9 * blink, face = head + Offset(look.dx * .3 * e, look.dy * .26 * e);
+  void oval(Offset c, double rx, double ry, Color color) => canvas.drawOval(Rect.fromCenter(center: c, width: rx * 2, height: ry * 2), k._fill..color = color);
   for (final side in const [-1.0, 1.0]) {
-    final eye = head + Offset(side * .5 * e, .08 * e);
+    final eye = face + Offset(side * .5 * e, .08 * e);
     oval(eye, .15 * e, .22 * e * open, ink);
-    if (open > .5) k.disc(eye + Offset(-.05 * e, -.08 * e), .06 * e, fur);
-    oval(head + Offset(side * .8 * e, .42 * e), .22 * e, .13 * e, pink.withValues(alpha: .8));
+    if (open > .5) k.disc(eye + Offset(-.05 * e + look.dx * .03 * e, -.08 * e), .06 * e, fur);
+    oval(face + Offset(side * .8 * e, .42 * e), .22 * e, .13 * e, pink.withValues(alpha: .8));
   }
-  oval(head + Offset(0, .33 * e), .08 * e, .06 * e, const Color(0xFFFF7CA8));
+  oval(face + Offset(0, .33 * e), .08 * e, .06 * e, const Color(0xFFFF7CA8));
   k.stroke(
     Path()
-      ..moveTo(head.dx - .14 * e, head.dy + .48 * e)
-      ..quadraticBezierTo(head.dx - .07 * e, head.dy + .56 * e, head.dx, head.dy + .42 * e)
-      ..quadraticBezierTo(head.dx + .07 * e, head.dy + .56 * e, head.dx + .14 * e, head.dy + .48 * e),
+      ..moveTo(face.dx - .14 * e, face.dy + .48 * e)
+      ..quadraticBezierTo(face.dx - .07 * e, face.dy + .56 * e, face.dx, face.dy + .42 * e)
+      ..quadraticBezierTo(face.dx + .07 * e, face.dy + .56 * e, face.dx + .14 * e, face.dy + .48 * e),
     ink,
     .05 * e,
   );
   canvas.restore();
 }
 
+/// A bunny in mid-leap, seen from the side and heading right: its head [e] in radius, its middle on [c], turned by
+/// [turn]. [stretch] (-1 to 1) tucks its legs in or stretches them out, [flap] lifts its ears, [blink] closes its
+/// eye.
+void _c1CuteBunnyLeap(_C1 k, Offset c, double e, double turn, {double stretch = 0, double flap = 0, double blink = 0}) {
+  const fur = _c1CuteFur, shade = _c1CuteFurShade, pink = _c1CuteFurPink, ink = _c1CuteFurInk;
+  final canvas = k.canvas;
+  canvas.save();
+  canvas.translate(c.dx, c.dy);
+  canvas.rotate(turn);
+  final hip = Offset(-1.35 * e, .4 * e), back = pi - .14 - .22 * stretch;
+  final foot = hip + Offset.fromDirection(back, 2.5 * e);
+  final earBase = Offset(1.42 * e, -1.5 * e), near = pi + .2 + .12 * flap, far = pi + .52 + .12 * flap;
+  final head = Offset(1.75 * e, -.82 * e);
+  _c1CuteFurry(k, [
+    // The far legs and ear, in shade.
+    (_C1.petalPath(hip + Offset(-.2 * e, -.12 * e), back + .34, 2.3 * e, .8 * e), shade),
+    (_C1.petalPath(Offset(1.05 * e, .42 * e), .62 - .25 * stretch, 1.8 * e, .52 * e), shade),
+    (_C1.petalPath(earBase + Offset(.2 * e, .1 * e), far, 2.3 * e, .76 * e), shade),
+    // Tail, body, the near legs.
+    (_c1CuteOval(Offset(-2.1 * e, -.5 * e), .5 * e, .5 * e), fur),
+    (_c1CuteOval(Offset(-.35 * e, 0), 1.95 * e, 1.1 * e), shade),
+    (_c1CuteOval(Offset(-.4 * e, -.1 * e), 1.86 * e, .97 * e), fur),
+    (_C1.petalPath(hip, back, 2.6 * e, 1.0 * e), fur),
+    (_c1CuteOval(foot + Offset.fromDirection(back, .3 * e), .62 * e, .3 * e), fur),
+    (_C1.petalPath(Offset(.8 * e, .55 * e), .34 - .25 * stretch, 2.0 * e, .58 * e), fur),
+    // The near ear and the head.
+    (_C1.petalPath(earBase, near, 2.5 * e, .82 * e), fur),
+    (_C1.petalPath(earBase + Offset.fromDirection(near, .5 * e), near, 1.7 * e, .36 * e), pink),
+    (_c1CuteOval(head + Offset(.03 * e, .06 * e), 1.1 * e, 1.0 * e), shade),
+    (_c1CuteOval(head, 1.05 * e, .95 * e), fur),
+    (_c1CuteOval(head + Offset(.72 * e, .3 * e), .46 * e, .4 * e), fur),
+  ], _c1CuteFurRim, .16 * e);
+  void oval(Offset at, double rx, double ry, Color color) => canvas.drawOval(Rect.fromCenter(center: at, width: rx * 2, height: ry * 2), k._fill..color = color);
+  final eye = head + Offset(.42 * e, -.12 * e), open = 1 - .9 * blink;
+  oval(eye, .16 * e, .23 * e * open, ink);
+  if (open > .5) k.disc(eye + Offset(-.05 * e, -.09 * e), .065 * e, fur);
+  oval(head + Offset(.22 * e, .42 * e), .25 * e, .14 * e, pink.withValues(alpha: .8));
+  oval(head + Offset(1.14 * e, .2 * e), .09 * e, .07 * e, const Color(0xFFFF7CA8));
+  k.stroke(
+    Path()
+      ..moveTo(head.dx + 1.1 * e, head.dy + .3 * e)
+      ..quadraticBezierTo(head.dx + 1.02 * e, head.dy + .5 * e, head.dx + .82 * e, head.dy + .46 * e),
+    ink,
+    .05 * e,
+  );
+  canvas.restore();
+}
+
+/// Small stars that pulse where they are, each with a darker rim so they show on a light banner too.
+void _c1CuteStars(_C1 k, List<(double, double, double, double)> stars, Color color, Color rim) {
+  final path = Path();
+  for (final (x, y, size, phase) in stars) {
+    path.addPath(_C1.starPath(Offset(x * k.u, y * k.u), size * k.u * (.75 + .25 * k.wave(2, phase)), inner: .52, turn: -pi / 2 + .25 * k.wave(1, phase)), Offset.zero);
+  }
+  k.stroke(path, rim, k.u * .7);
+  k.fill(path, color);
+}
+
 void _c1CuteMoonbunny(_C1 k) {
   final u = k.u, h = k.h;
-  const cream = Color(0xFFFFF0C4), white = Color(0xFFFFFFFF);
   _c1CuteSky(k, const [Color(0xE01E2468), Color(0xD04A3C98), Color(0xB09A5CB0)], reach: 56);
-  _c1CuteTwinkles(k, 14, 8, const Color(0xD9FFFFFF), size: .9, area: Rect.fromLTRB(0, 0, k.w, 40 * u));
   _c1CuteTwinkles(k, 10, 9, const Color(0x99D8CCFF), size: .8, area: Rect.fromLTRB(0, 40 * u, k.w, h));
+  _c1CuteStars(k, const [(9.0, 7.0, 1.7, .1), (22.0, 13.0, 2.1, .6), (36.0, 5.5, 1.5, .85), (46.0, 14.0, 1.8, .35), (92.5, 6.0, 1.7, .5), (88.0, 20.0, 1.3, .2)], const Color(0xFFFFE9A6), const Color(0xFFD49A48));
 
-  // The moon: a crescent lying back, lit from inside its curve.
-  final c = Offset(70 * u, (18.5 + .7 * k.wave(1)) * u), r = 15.5 * u;
-  const cut = -.9;
-  final inner = c + Offset.fromDirection(cut, r * .42), ri = r * .84;
-  k.glow(c, r * 3.2, const Color(0x70FFE9A6));
-  k.glow(c, r * 1.7, const Color(0x60FFF4D0));
-  final crescent = _C1.crescentPath(c, r, cut, bite: .84, shift: .42);
-  k.fill(crescent, const Color(0xFFFFE9A6));
-  k.canvas.save();
-  k.canvas.clipPath(crescent);
-  k.ring(c, r * .95, const Color(0xFFF2C078), r * .12);
-  for (final (a, d, size) in const [(2.2, .8, .09), (2.75, .86, .06), (1.6, .78, .05), (3.3, .84, .07), (1.1, .86, .04)]) {
-    final at = c + Offset.fromDirection(a, r * d);
-    k.disc(at + Offset(r * .012, r * .012), r * size, const Color(0xFFFFF8DC));
-    k.disc(at, r * size * .9, const Color(0xFFF4CC88));
+  // The moon: full, soft, a little light of its own.
+  final moon = Offset(67 * u, (15 + .5 * k.wave(1)) * u), r = 13.2 * u;
+  k.glow(moon, r * 2.7, const Color(0x66FFE9A6));
+  k.disc(moon, r * 1.07, const Color(0xFFEFC27C));
+  k.disc(moon, r, const Color(0xFFFFEDB4));
+  k.disc(moon + Offset(-r * .1, -r * .1), r * .84, const Color(0xFFFFF4CE));
+  k.disc(moon + Offset(-r * .2, -r * .22), r * .58, const Color(0xFFFFF9E0));
+  for (final (a, d, size) in const [(2.4, .62, .15), (.5, .55, .11), (4.2, .5, .09), (1.5, .74, .08), (5.4, .7, .07), (3.3, .2, .06)]) {
+    final at = moon + Offset.fromDirection(a, r * d);
+    k.disc(at + Offset(r * .015, r * .02), r * size, const Color(0xFFFFFBEA));
+    k.disc(at, r * size * .9, const Color(0xFFF6D898));
   }
-  k.ring(inner, ri + r * .035, white, r * .07);
-  k.canvas.restore();
 
-  // The bunny in its curve, with a rod and a star on the line.
-  final seat = inner + Offset.fromDirection(1.74, ri - .2 * u), e = 3.75 * u;
+  // The bunny leaping across it: hanging in the air at the top of its jump.
+  final hang = k.wave(1, .25);
+  final wink = max(exp(-pow((k.t - .42) / .016, 2)), exp(-pow((k.t - .5) / .016, 2))).toDouble();
+  _c1CuteBunnyLeap(k, moon + Offset((-.5 + 2.2 * k.wave(1)) * u, (1.2 - 1.7 * hang) * u), 2.75 * u, -.44 + .1 * k.wave(1, .5), stretch: k.wave(1, .1), flap: k.wave(3, .2), blink: wink);
+
+  // The one on its cloud below, looking up.
+  final cloud = Offset((85.5 + 1.2 * k.wave(1, .2)) * u, (44.5 + .5 * k.wave(1, .6)) * u);
+  _c1CuteCloud(k, cloud, 29 * u, 5, const Color(0xFFD8CCFF), const Color(0xFF8E7EDC), const Color(0xFF6A5ABE), lumps: 5, puff: 1.1);
   final beat = .5 + .5 * cos(2 * pi * (k.t * 2 - .3));
   final twitch = .3 * pow(beat, 16) * sin(2 * pi * k.t * 14);
-  final wink = max(exp(-pow((k.t - .42) / .016, 2)), exp(-pow((k.t - .5) / .016, 2))).toDouble();
-  final hand = seat + Offset(-.54 * e, -1.46 * e), tip = seat + Offset(-5.9 * e, (-3.1 + .12 * k.wave(2)) * e);
-  final rod = Path()
-    ..moveTo(hand.dx + .5 * e, hand.dy + .25 * e)
-    ..quadraticBezierTo(hand.dx - 2.6 * e, hand.dy - 1.5 * e, tip.dx, tip.dy);
-  k.stroke(rod, const Color(0xFF8A5A3C), u * .55);
-  k.stroke(rod, const Color(0xFFD8A070), u * .2);
-  final swing = .14 * k.wave(1, .3) + .04 * k.wave(3);
-  final star = tip + Offset.fromDirection(pi / 2 + swing, 9.5 * u);
-  k.line(tip, star, const Color(0xB0FFFFFF), u * .22);
-  k.glow(star, 7 * u, const Color(0x80FFE9A6));
-  k.fill(_C1.starPath(star, 3.1 * u, inner: .52, turn: -pi / 2 + swing * 2), const Color(0xFFFFD877));
-  k.fill(_C1.starPath(star + Offset(-.2 * u, -.25 * u), 1.6 * u, inner: .52, turn: -pi / 2 + swing * 2), cream);
-  _c1CuteBunny(k, seat, e, twitch: twitch, blink: wink, breathe: k.wave(2));
+  final blink = max(exp(-pow((k.t - .2) / .016, 2)), exp(-pow((k.t - .78) / .016, 2))).toDouble();
+  _c1CuteBunny(k, cloud + Offset(.5 * u, -6.2 * u), 3 * u, twitch: twitch, blink: blink, breathe: k.wave(2), look: Offset(-.8, -.9 + .1 * hang));
+  _c1CuteCloud(k, cloud + Offset(-5 * u, 1.2 * u), 15 * u, 21, const Color(0xFFE6DCFF), const Color(0xFFA696EC), null, lumps: 4, puff: 1.05);
 
-  // Stars on strings from the top edge.
-  for (final (x, drop, size, phase) in const [(9.0, 8.0, 2.0, .1), (20.0, 13.0, 2.5, .6), (31.0, 6.0, 1.7, .85), (43.0, 9.0, 2.0, .35), (93.0, 7.0, 1.9, .5)]) {
-    _c1CuteHungStar(k, x * u, drop * u, size * u, phase, cream);
+  // Little clouds like stepping stones down the right side, dim behind the words.
+  final room = max(0.0, h - 78 * u);
+  for (final (i, (x, f, width)) in const [(94.0, .0, 13.0), (85.0, .26, 11.0), (95.0, .5, 12.0), (86.0, .74, 13.0)].indexed) {
+    final at = Offset((x + .8 * k.wave(1, i * .23)) * u, 62 * u + room * f + .7 * u * k.wave(1, i * .31));
+    k.fill(_C1.cloudPath(at.translate(0, -.7 * u), width * u, 40 + i, lumps: 4), const Color(0xFF8676D0));
+    k.fill(_C1.cloudPath(at, width * u, 40 + i, lumps: 4), const Color(0xFF4A3E92));
   }
-
-  // Clouds under the moon, then banks of them along the bottom.
-  _c1CuteCloud(k, Offset((88 + 1.5 * k.wave(1, .2)) * u, 37 * u), 34 * u, 5, const Color(0xFFC8B8FF), const Color(0xFF6A5AB8), const Color(0xFF4E4098), lumps: 5, puff: 1.1);
-  _c1CuteCloud(k, Offset((56 - 1.5 * k.wave(1, .5)) * u, 40 * u), 26 * u, 11, const Color(0xFFB0A0F0), const Color(0xFF5648A4), const Color(0xFF40348A), lumps: 4);
-  _c1CuteHaze(k, Offset(k.w / 2, h + 2 * u), 80 * u, 26 * u, const Color(0x707C6CE0));
-  _c1CuteCloudRow(k, h - 4 * u, 42 * u, 50 * u, 25, .3, const Color(0xFF8A7AD8), const Color(0xFF40367E), const Color(0xFF2E2666), left: true);
-  _c1CuteCloudRow(k, h + 2.5 * u, 46 * u, 50 * u, 28, .0, const Color(0xFFDCD0FF), const Color(0xFF7A6AC8), const Color(0xFF5A4CAC), lumps: 6);
+  // Where they lead: a soft bank in the bottom corner.
+  _c1CuteHaze(k, Offset(k.w * .6, h + 2 * u), 80 * u, 24 * u, const Color(0x707C6CE0));
+  _c1CuteCloud(k, Offset((14 - 1.5 * k.wave(1, .4)) * u, h + 4 * u), 34 * u, 28, const Color(0xFF8A7AD8), const Color(0xFF40367E), const Color(0xFF2E2666));
+  _c1CuteCloud(k, Offset((84 + 1.5 * k.wave(1, .1)) * u, h + 3 * u), 44 * u, 25, const Color(0xFFDCD0FF), const Color(0xFF7A6AC8), const Color(0xFF5A4CAC), lumps: 6);
 }
 
 void _c1CuteMoonbunnyFront(_C1 k) {
   final u = k.u, h = k.h;
-  _c1CuteTwinkles(k, 6, 71, const Color(0xF2FFFFFF), size: 1.4, area: Rect.fromLTRB(0, 34 * u, 10 * u, h - 8 * u));
-  _c1CuteTwinkles(k, 6, 72, const Color(0xF2FFF0C4), size: 1.4, area: Rect.fromLTRB(k.w - 10 * u, 44 * u, k.w, h - 8 * u));
-  // A shooting star.
-  final life = k.loop(1, .2);
-  if (life < .22) {
-    final f = life / .22, e = 1 - pow(1 - f, 2).toDouble();
-    final from = Offset(-6 * u, 3 * u), to = Offset(58 * u, 40 * u);
-    final headAt = Offset.lerp(from, to, e)!, tail = Offset.lerp(from, to, max(0, e - .4))!;
-    final fade = sin(pi * f);
-    k.fill(_c1CuteStrip([tail, headAt], (g) => 1.6 * u * g), Color.fromRGBO(255, 240, 196, .8 * fade));
-    k.fill(_c1CuteStrip([Offset.lerp(tail, headAt, .5)!, headAt], (g) => .7 * u * g), Color.fromRGBO(255, 255, 255, fade));
-    k.sparkle(headAt, 3.4 * u * fade, const Color(0xFFFFFFFF), halo: const Color(0xFFFFE9A6));
-  }
+  _c1CuteTwinkles(k, 5, 71, const Color(0xF2FFFFFF), size: 1.3, area: Rect.fromLTRB(0, 36 * u, 10 * u, h - 8 * u));
+  _c1CuteTwinkles(k, 5, 72, const Color(0xF2FFF0C4), size: 1.3, area: Rect.fromLTRB(k.w - 10 * u, 50 * u, k.w, h - 8 * u));
+  // Dandelion fluff drifting up slowly: a seed under a little crown of hairs.
+  final hairs = Path(), tips = Path(), seeds = Path();
+  k.each(6, 33, (i, dice, life) {
+    final side = i.isEven ? 3 + 16 * dice.nextDouble() : 80 + 17 * dice.nextDouble();
+    final at = Offset((side - 9 * life) * u + 2.5 * u * sin(2 * pi * (life * 2 + dice.nextDouble())), h * (.4 + .6 * dice.nextDouble()) - 34 * u * life);
+    final s = (2.4 + 1.5 * dice.nextDouble()) * u * sqrt(sin(pi * life));
+    final tilt = .5 * sin(2 * pi * (life * 2 + dice.nextDouble()));
+    for (var j = 0; j < 9; j++) {
+      final tip = at + Offset.fromDirection(-pi / 2 + tilt + (j - 4) * .36, s * (j.isEven ? 1 : .82));
+      hairs
+        ..moveTo(at.dx, at.dy)
+        ..lineTo(tip.dx, tip.dy);
+      tips.addOval(Rect.fromCircle(center: tip, radius: s * .08));
+    }
+    final seed = at + Offset.fromDirection(pi / 2 + tilt, s * .85);
+    hairs
+      ..moveTo(at.dx, at.dy)
+      ..lineTo(seed.dx, seed.dy);
+    seeds.addOval(Rect.fromCenter(center: seed, width: s * .2, height: s * .42));
+  });
+  k.stroke(hairs, const Color(0xCCFFFFFF), u * .18);
+  k.fill(tips, const Color(0xF2FFFFFF));
+  k.fill(seeds, const Color(0xFFE8C89A));
 }
 
 // ---- Kitty ----
@@ -1864,116 +1936,106 @@ void _c1CuteLofiFront(_C1 k) {
 }
 
 // ---- Deep ocean ----
-// Calm: sunbeams slanting down through blue water, a whale and her calf gliding over the banner (dark against the
-// light, their bellies lined), a shoal of small fish wheeling together behind the words, kelp swaying up from the
-// rocks along the bottom. In front: bubbles rising and specks of plankton.
+// Calm: three manta rays gliding in formation over the banner, seen from below (pale bellies, dark backs, wings
+// slowly beating), sunbeams slanting down through blue water, a shoal of small fish wheeling together behind the
+// words, and far below a sunken stone arch with softly glowing sea plants at its feet. In front: a slow stream of
+// bubbles up the right edge, specks of plankton, and the shadow of one small manta crossing.
 
-/// A whale seen from the side, swimming left: [length] long round [c], its tail beating slowly ([phase] shifts the
-/// beat). Dark body, a lit back, a paler belly with its lines.
-void _c1CuteWhale(_C1 k, Offset c, double length, double tilt, double phase, {Color body = const Color(0xFF0A2C4E), Color belly = const Color(0xFF2E7896), Color rim = const Color(0xFF8CE0F0)}) {
-  final l = length / 2, canvas = k.canvas;
+/// The outline of a manta ray seen from below, its nose to the top: [l] from its middle to a wing tip when the
+/// wings are flat, the tips swung by [beat] (-1 to 1). [g] shrinks it (the pale belly inside the dark rim).
+Path _c1CuteMantaPath(double l, double beat, [double g = 1]) {
+  final s = l * g, tx = s * (1.02 - .15 * beat * beat), ty = s * (.1 + .2 * beat);
+  return Path()
+    ..moveTo(0, -.42 * s)
+    ..quadraticBezierTo(.1 * s, -.43 * s, .17 * s, -.37 * s)
+    ..cubicTo(.52 * s, -.5 * s, .84 * tx, ty - .3 * s, tx, ty)
+    ..cubicTo(.66 * tx, ty + .02 * s, .3 * s, .08 * s, .09 * s, .44 * s)
+    ..lineTo(-.09 * s, .44 * s)
+    ..cubicTo(-.3 * s, .08 * s, -.66 * tx, ty + .02 * s, -tx, ty)
+    ..cubicTo(-.84 * tx, ty - .3 * s, -.52 * s, -.5 * s, -.17 * s, -.37 * s)
+    ..quadraticBezierTo(-.1 * s, -.43 * s, 0, -.42 * s)
+    ..close();
+}
+
+/// A manta ray at [c] gliding towards [heading], its wings beating slowly ([phase] shifts the beat). [shadow]: only
+/// its shape, in that colour.
+void _c1CuteManta(_C1 k, Offset c, double l, double heading, double phase, {Color? shadow}) {
+  final canvas = k.canvas, beat = k.wave(2, phase);
   canvas.save();
   canvas.translate(c.dx, c.dy);
-  canvas.rotate(tilt);
-  const n = 26, end = .8;
-  double spine(double x) => l * .075 * k.wave(1, phase - x * .22) * pow((x + 1) / 2, 2);
-  double girth(double x) {
-    final f = ((x + 1) / (end + 1)).clamp(0.0, 1.0);
-    return (.035 + .965 * pow(1 - f, .95) * pow(f, .42) / .44) * l;
+  canvas.rotate(heading + pi / 2);
+  final shape = _c1CuteMantaPath(l, beat);
+  final tail = _c1CuteStrip([for (var i = 0; i <= 6; i++) Offset(l * .08 * sin(2 * pi * (k.t * 2 + phase) - i * .7) * i / 6, l * (.42 + .8 * i / 6))], (f) => l * (.065 * (1 - f) + .012));
+  // The two fins at its mouth, curling in.
+  final horns = Path();
+  for (final side in const [-1.0, 1.0]) {
+    horns.addPath(_C1.petalPath(Offset(side * .15 * l, -.35 * l), -pi / 2 - side * (.3 + .12 * beat), .22 * l, .11 * l), Offset.zero);
   }
-
-  final top = <Offset>[], bottom = <Offset>[];
-  for (var i = 0; i <= n; i++) {
-    final x = -1 + (end + 1) * i / n;
-    top.add(Offset(x * l, spine(x) - girth(x) * .235));
-    bottom.add(Offset(x * l, spine(x) + girth(x) * .27));
+  if (shadow != null) {
+    k.fill(shape..addPath(tail, Offset.zero)..addPath(horns, Offset.zero), shadow);
+    canvas.restore();
+    return;
   }
-  // The flukes, turned with the tail's beat.
-  final stock = Offset(end * l, spine(end)), slope = (spine(end) - spine(end - .1)) / (.1 * l) * 1.6;
-  Offset fluke(double x, double y) => stock + Offset(x * l - y * l * slope, y * l + x * l * slope);
-  final shape = Path()..moveTo(top.first.dx, top.first.dy);
-  for (final p in top.skip(1)) {
-    shape.lineTo(p.dx, p.dy);
-  }
-  final f1 = fluke(.2, -.3), f2 = fluke(.14, 0), f3 = fluke(.22, .26);
-  shape
-    ..quadraticBezierTo(fluke(.08, -.1).dx, fluke(.08, -.1).dy, f1.dx, f1.dy)
-    ..quadraticBezierTo(fluke(.2, -.1).dx, fluke(.2, -.1).dy, f2.dx, f2.dy)
-    ..quadraticBezierTo(fluke(.22, .1).dx, fluke(.22, .1).dy, f3.dx, f3.dy)
-    ..quadraticBezierTo(fluke(.08, .1).dx, fluke(.08, .1).dy, bottom.last.dx, bottom.last.dy);
-  for (final p in bottom.reversed.skip(1)) {
-    shape.lineTo(p.dx, p.dy);
-  }
-  shape.close();
-  // The far flipper, the body, then the near flipper over it.
-  final swing = .16 * k.wave(1, phase + .3);
-  Path flipper(double a, double size) => _C1.petalPath(Offset(-.42 * l, spine(-.42) + .15 * l), a, size * l, size * l * .3);
-  k.fill(flipper(1.0 - swing, .44), Color.lerp(body, Colors.black, .25)!);
-  // A small fin on its back.
-  final fin = Offset(.34 * l, spine(.34) - girth(.34) * .22);
-  shape
-    ..moveTo(fin.dx - .09 * l, fin.dy + .02 * l)
-    ..quadraticBezierTo(fin.dx + .03 * l, fin.dy - .06 * l, fin.dx + .1 * l, fin.dy - .075 * l)
-    ..quadraticBezierTo(fin.dx + .08 * l, fin.dy, fin.dx + .12 * l, fin.dy + .05 * l)
-    ..close();
-  k.fill(shape, body);
-  canvas.save();
-  canvas.clipPath(shape);
-  // The pale belly, and the long lines along its throat.
-  final under = Path()..moveTo(-1.1 * l, .02 * l);
-  under
-    ..cubicTo(-.7 * l, .13 * l, -.2 * l, .15 * l + spine(-.2), .5 * l, .06 * l + spine(.5))
-    ..lineTo(.5 * l, l)
-    ..lineTo(-1.1 * l, l)
-    ..close();
+  const back = Color(0xFF0C2E4E), belly = Color(0xFFE8F7FB), mark = Color(0xFF7FA9C0);
+  k.fill(tail, back);
+  k.fill(horns, back);
+  k.fill(shape, back);
+  final under = _c1CuteMantaPath(l, beat, .87);
   k.fill(under, belly);
-  final lines = Path();
-  for (var i = 0; i < 5; i++) {
-    final y = (.075 + i * .042) * l;
-    lines
-      ..moveTo(-.96 * l + i * .05 * l, y - .03 * l)
-      ..cubicTo(-.7 * l, y + .06 * l, -.35 * l, y + .09 * l, (-.12 + i * .03) * l, y + .075 * l + spine(-.1));
+  canvas.save();
+  canvas.clipPath(under);
+  // Darker towards the wing tips and along the trailing edges, as the wings curve away.
+  final tx = l * .87 * (1.02 - .15 * beat * beat), ty = l * .87 * (.1 + .2 * beat);
+  final tips = Path();
+  for (final side in const [-1.0, 1.0]) {
+    final tip = Offset(side * tx, ty);
+    tips.addPath(_C1.petalPath(tip + Offset(side * .1 * l, 0), atan2(-ty + .1 * l, -side * tx), .62 * l, .3 * l), Offset.zero);
   }
-  k.stroke(lines, rim.withValues(alpha: .75), l * .013);
-  // Light from above along its back.
-  k.stroke(Path()..addPolygon(top, false), rim.withValues(alpha: .55), l * .035);
+  k.fill(tips, const Color(0xFFB4D4E2));
+  k.fill(
+    Path()
+      ..moveTo(-tx, ty + .05 * l)
+      ..cubicTo(-.6 * tx, ty - .12 * l, -.3 * l, -.06 * l, 0, .3 * l)
+      ..cubicTo(.3 * l, -.06 * l, .6 * tx, ty - .12 * l, tx, ty + .05 * l)
+      ..lineTo(tx, l)
+      ..lineTo(-tx, l)
+      ..close(),
+    const Color(0xFFC6E2EC),
+  );
   canvas.restore();
-  k.fill(flipper(1.25 + swing, .5), Color.lerp(body, belly, .3)!);
-  k.stroke(
-    Path()
-      ..moveTo(-.42 * l, spine(-.42) + .15 * l)
-      ..lineTo(-.42 * l + cos(1.25 + swing) * .46 * l, spine(-.42) + .15 * l + sin(1.25 + swing) * .46 * l),
-    rim.withValues(alpha: .4),
-    l * .012,
-  );
-  // Its eye, and the line of its mouth.
-  k.disc(Offset(-.7 * l, .035 * l), .022 * l, const Color(0xFF041420));
-  k.disc(Offset(-.705 * l, .03 * l), .008 * l, rim);
-  k.stroke(
-    Path()
-      ..moveTo(-.99 * l, .03 * l)
-      ..quadraticBezierTo(-.84 * l, .1 * l, -.66 * l, .085 * l),
-    const Color(0xFF041420),
-    l * .012,
-  );
+  // Gill slits, its mouth, a few spots.
+  final gills = Path();
+  for (final side in const [-1.0, 1.0]) {
+    for (var i = 0; i < 4; i++) {
+      final y = (-.17 + i * .07) * l;
+      gills
+        ..moveTo(side * .06 * l, y + .012 * l)
+        ..quadraticBezierTo(side * .1 * l, y - .012 * l, side * (.165 - i * .016) * l, y - .006 * l);
+    }
+  }
+  k.stroke(gills, mark, l * .02);
+  canvas.drawOval(Rect.fromCenter(center: Offset(0, -.345 * l), width: .21 * l, height: .05 * l), k._fill..color = back);
+  final spots = Path();
+  for (final (x, y, r) in const [(.0, .1, .028), (-.07, .2, .02), (.08, .22, .024), (.02, .31, .016)]) {
+    spots.addOval(Rect.fromCircle(center: Offset(x * l, y * l), radius: r * l));
+  }
+  k.fill(spots, mark);
   canvas.restore();
 }
 
-/// Kelp growing from [root], [height] tall: a stalk that sways, with blades off both sides.
-void _c1CuteKelp(_C1 k, Path stalks, Path blades, Offset root, double height, double phase) {
-  final u = k.u;
-  const n = 9;
-  final points = <Offset>[];
-  for (var i = 0; i <= n; i++) {
-    final f = i / n;
-    points.add(root + Offset((2.4 * sin(2 * pi * (f * .8 - k.t + phase)) + 3.4 * k.wave(1, phase)) * u * f, -height * f));
-  }
-  stalks.addPath(_c1CuteStrip(points, (f) => (1.3 - .9 * f) * u), Offset.zero);
-  for (var i = 1; i <= n; i++) {
-    final side = i.isEven ? 1.0 : -1.0, f = i / n;
-    final d = points[i] - points[i - 1];
-    final a = atan2(d.dy, d.dx) + side * (.75 + .16 * sin(2 * pi * (k.t + phase + f)));
-    blades.addPath(_C1.petalPath(points[i], a, (7.5 - 3 * f) * u * (height / (30 * u)).clamp(.6, 1.2), 2.5 * u), Offset.zero);
+/// A tuft of sea plants growing from [root]: thin stalks that sway, each with a bulb of light on its tip. The
+/// stalks go to [stems], the bulbs to [bulbs].
+void _c1CuteSeaLights(_C1 k, Path stems, Path bulbs, Offset root, double height, int count, int seed) {
+  final random = Random(seed);
+  for (var i = 0; i < count; i++) {
+    final fan = (i - (count - 1) / 2) / max(1, count - 1), tall = height * (.55 + .45 * random.nextDouble());
+    final phase = random.nextDouble();
+    final sway = (.12 * k.wave(1, phase) + .05 * k.wave(2, phase * 3)) * tall;
+    final tip = root + Offset(fan * height * .9 + sway, -tall);
+    stems
+      ..moveTo(root.dx + fan * 1.2 * k.u, root.dy)
+      ..quadraticBezierTo(root.dx + fan * height * .3, root.dy - tall * .6, tip.dx, tip.dy);
+    bulbs.addOval(Rect.fromCircle(center: tip, radius: (.75 + .5 * random.nextDouble()) * k.u * (.85 + .15 * k.wave(2, phase))));
   }
 }
 
@@ -1981,84 +2043,137 @@ void _c1CuteDeepocean(_C1 k) {
   final u = k.u, h = k.h;
   // The water: bright where the sun comes in at the top.
   _c1CuteSky(k, const [Color(0xE038B0D0), Color(0xD01C82B4), Color(0xA00E5C94)], reach: 66);
-  _c1CuteHaze(k, Offset(44 * u, -4 * u), 70 * u, 20 * u, const Color(0xB0C8F8FF));
-  // Sunbeams slanting down, each swaying a little.
-  final beams = Path();
-  for (final (x, wide, phase) in const [(8.0, 9.0, .0), (27.0, 15.0, .3), (48.0, 8.0, .55), (62.0, 18.0, .8), (86.0, 10.0, .15)]) {
-    final lean = (16 + 5 * k.wave(1, phase)) * u, spread = wide * u * (1 + .15 * k.wave(2, phase));
-    beams.addPolygon([Offset(x * u, -2 * u), Offset(x * u + spread * .6, -2 * u), Offset(x * u + spread * 1.8 + lean * 2.2, 100 * u), Offset(x * u - spread * .2 + lean * 2.2, 100 * u)], true);
+  // Sunbeams slanting down, each swaying a little: the wide ones are the water's, the two thin ones the rays swim
+  // through.
+  Path beams(List<(double, double, double)> of) {
+    final path = Path();
+    for (final (x, wide, phase) in of) {
+      final lean = (16 + 5 * k.wave(1, phase)) * u, spread = wide * u * (1 + .15 * k.wave(2, phase));
+      path.addPolygon([Offset(x * u, -2 * u), Offset(x * u + spread * .6, -2 * u), Offset(x * u + spread * 1.8 + lean * 2.2, 100 * u), Offset(x * u - spread * .2 + lean * 2.2, 100 * u)], true);
+    }
+    return path;
   }
-  k.canvas.drawPath(
-    beams,
-    Paint()
-      ..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: const [Color(0x5CD8FCFF), Color(0x26A8ECFF), Color(0x00A8ECFF)], stops: const [0, .42, 1]).createShader(Rect.fromLTRB(0, 0, k.w, 100 * u)),
-  );
-  // Ripples of light just under the surface.
-  final ripples = Path();
-  for (var i = 0; i < 7; i++) {
-    final x = (i * 17 - 6 + 7 * k.wave(1, i * .17)) * u, y = (1.5 + 2.2 * (i % 3)) * u;
-    ripples
-      ..moveTo(x, y)
-      ..quadraticBezierTo(x + 5 * u, y - 1.6 * u * k.wave(2, i * .3), x + 11 * u, y);
-  }
-  k.stroke(ripples, const Color(0x80E8FFFF), u * .5);
+
+  final sun = Paint()
+    ..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: const [Color(0x5CD8FCFF), Color(0x26A8ECFF), Color(0x00A8ECFF)], stops: const [0, .42, 1]).createShader(Rect.fromLTRB(0, 0, k.w, 100 * u));
+  k.backdrop(() => k.canvas.drawPath(beams(const [(8.0, 9.0, .0), (27.0, 15.0, .3), (62.0, 18.0, .8), (86.0, 10.0, .15)]), sun));
+  k.canvas.drawPath(beams(const [(46.0, 5.0, .55), (70.0, 4.0, .05)]), sun..color = const Color(0xB0FFFFFF));
 
   // Marine snow, far off.
   final snow = Path();
   k.each(22, 12, (i, dice, life) {
     final at = Offset(k.w * dice.nextDouble() + 3 * u * sin(2 * pi * (life + dice.nextDouble())), h * ((dice.nextDouble() + life * .25) % 1));
-    snow.addOval(Rect.fromCircle(center: at, radius: (.18 + .25 * dice.nextDouble()) * u));
+    snow.addOval(Rect.fromCircle(center: at, radius: (.18 + .25 * dice.nextDouble()) * u * sin(pi * life)));
   });
-  k.fill(snow, const Color(0x70BFF4FF));
+  k.backdrop(() => k.fill(snow, const Color(0x70BFF4FF)));
 
   // The shoal: every fish keeps its place in it, a moment behind the one ahead, so it bends as it turns.
   final fish = Path(), glint = Path();
   final shoal = Random(5);
-  Offset lead(double t) => Offset(k.w * (.5 + .34 * sin(2 * pi * t)), h * .6 + 9 * u * sin(4 * pi * t + .6));
-  for (var i = 0; i < 30; i++) {
+  Offset lead(double t) => Offset(k.w * (.5 + .34 * sin(2 * pi * t)), h * .56 + 8 * u * sin(4 * pi * t + .6));
+  for (var i = 0; i < 26; i++) {
     final behind = shoal.nextDouble() * .05, off = Offset((shoal.nextDouble() - .5) * 20 * u, (shoal.nextDouble() - .5) * 13 * u);
     final p = lead(k.t - behind) + off, q = lead(k.t - behind + .004);
     final a = atan2(q.dy - (p.dy - off.dy), q.dx - (p.dx - off.dx));
-    final size = (2.5 + 1.2 * shoal.nextDouble()) * u;
+    final size = (2.3 + 1.1 * shoal.nextDouble()) * u;
     final d = Offset.fromDirection(a);
     fish.addPath(_C1.petalPath(p - d * (size * .5), a, size, size * .42), Offset.zero);
     final back = p - d * (size * .45), n = Offset(-d.dy, d.dx);
     fish.addPolygon([back, back - d * (size * .42) + n * (size * .26), back - d * (size * .42) - n * (size * .26)], true);
     glint.addPath(_C1.petalPath(p - d * (size * .3) - Offset(0, size * .05), a, size * .6, size * .14), Offset.zero);
   }
-  k.fill(fish, const Color(0x9C3C9CB8));
-  k.fill(glint, Color.fromRGBO(190, 244, 255, .4 + .25 * k.wave(2)));
+  k.fill(fish, const Color(0x8A3C9CB8));
+  k.fill(glint, Color.fromRGBO(190, 244, 255, .35 + .2 * k.wave(2)));
 
-  // The whale and her calf.
-  final glide = Offset(2.5 * u * k.wave(1, .1), 1.2 * u * k.wave(1, .35));
-  _c1CuteWhale(k, Offset(83 * u, 28.5 * u) + glide * 1.3, 21 * u, -.1 + .03 * k.wave(1, .5), .45, body: const Color(0xFF10385C), belly: const Color(0xFF3A88A4));
-  _c1CuteWhale(k, Offset(64 * u, 15.5 * u) + glide, 60 * u, -.06 + .02 * k.wave(1, .2), .0);
+  // The sea floor far below, and the sunken arch standing on it.
+  k.shade(const [Color(0x00020C1A), Color(0xD0020C1A)], area: Rect.fromLTRB(0, h - 44 * u, k.w, h));
+  k.fill(k.ridgePath(h - 5 * u, 6 * u, 14), const Color(0xFF082A3C));
+  final s = min(u, h / 132), base = Offset(60 * u, h - 4 * u);
+  Offset spot(double x, double y) => base + Offset(x * s, -y * s);
+  const stone = Color(0xFF14425C), dark = Color(0xFF0A2638), lit = Color(0xFF3E8AA4);
+  final ring = Rect.fromCircle(center: spot(0, 17), radius: 15.5 * s);
+  final thick = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 7 * s
+    ..color = stone;
+  // The arch itself, a stone missing near its top.
+  for (final (from, sweep) in const [(pi, 1.78), (2 * pi - .92, .92)]) {
+    k.canvas.drawArc(ring, from, sweep, false, thick);
+    k.canvas.drawArc(ring.inflate(3.5 * s), from, sweep, false, k._pen..color = lit..strokeWidth = .8 * s);
+    k.canvas.drawArc(ring.deflate(3.5 * s), from, sweep, false, k._pen..color = dark..strokeWidth = 1.1 * s);
+  }
+  final joints = Path(), blocks = Path();
+  for (var i = 1; i < 9; i++) {
+    final a = pi + i * pi / 9;
+    if (a > pi + 1.78 && a < 2 * pi - .92) continue;
+    final from = spot(0, 17) + Offset.fromDirection(a, 12.2 * s), to = spot(0, 17) + Offset.fromDirection(a, 18.8 * s);
+    joints
+      ..moveTo(from.dx, from.dy)
+      ..lineTo(to.dx, to.dy);
+  }
+  // Its two pillars, a capstone on each, and a block that fell.
+  for (final side in const [-1.0, 1.0]) {
+    blocks
+      ..addRect(Rect.fromPoints(spot(side * 12, 0), spot(side * 19, 17)))
+      ..addRRect(RRect.fromRectAndRadius(Rect.fromPoints(spot(side * 11, 16), spot(side * 20, 18.6)), Radius.circular(.5 * s)));
+    for (var y = 4.0; y < 16; y += 4) {
+      joints
+        ..moveTo(spot(side * 12, y).dx, spot(0, y).dy)
+        ..lineTo(spot(side * 19, y).dx, spot(0, y).dy);
+    }
+  }
+  blocks.addPolygon([spot(27, 0), spot(33.5, .8), spot(32.8, 5.2), spot(26.4, 4.4)], true);
+  k.fill(blocks, stone);
+  k.stroke(joints, dark, .45 * s);
+  final edges = Path();
+  for (final side in const [-1.0, 1.0]) {
+    edges
+      ..moveTo(spot(side * 11, 18.6).dx, spot(0, 18.6).dy)
+      ..lineTo(spot(side * 20, 18.6).dx, spot(0, 18.6).dy)
+      ..moveTo(spot(side * 15.5 - 3.5, 0).dx, spot(0, 0).dy)
+      ..lineTo(spot(side * 15.5 - 3.5, 16).dx, spot(0, 16).dy);
+  }
+  edges
+    ..moveTo(spot(26.4, 4.4).dx, spot(26.4, 4.4).dy)
+    ..lineTo(spot(32.8, 5.2).dx, spot(32.8, 5.2).dy);
+  k.stroke(edges, lit, .7 * s);
 
-  // The sea floor: rocks, with kelp in two rows swaying over them.
-  k.shade(const [Color(0x00020C1A), Color(0xD0020C1A)], area: Rect.fromLTRB(0, h - 40 * u, k.w, h));
-  final farStalks = Path(), farBlades = Path(), stalks = Path(), blades = Path();
-  for (final (x, tall, phase) in const [(22.0, 20.0, .1), (38.0, 13.0, .5), (64.0, 15.0, .8), (80.0, 24.0, .3)]) {
-    _c1CuteKelp(k, farStalks, farBlades, Offset(x * u, h), tall * u, phase);
+  // Sea plants with lights on their tips, at its feet and one tuft on top of it.
+  for (final (x, y, tall, count, seed, color) in const [
+    (-23.0, .0, 10.0, 6, 3, Color(0xFF8CFFE4)),
+    (9.0, .0, 7.0, 5, 8, Color(0xFFD2B8FF)),
+    (23.5, .0, 9.0, 5, 11, Color(0xFF8CFFE4)),
+    (-15.0, 18.6, 5.0, 4, 17, Color(0xFFD2B8FF)),
+    (-41.0, 1.0, 6.0, 4, 23, Color(0xFFD2B8FF)),
+  ]) {
+    final stems = Path(), bulbs = Path();
+    _c1CuteSeaLights(k, stems, bulbs, spot(x, y), tall * s, count, seed);
+    _c1CuteHaze(k, spot(x, y + tall * .7), tall * 1.5 * s, tall * s, color.withValues(alpha: .3 + .08 * k.wave(1, seed * .13)));
+    k.stroke(stems, const Color(0xFF1E7C78), .45 * s);
+    k.fill(bulbs, color);
   }
-  k.fill(farBlades, const Color(0xFF0C3C4C));
-  k.fill(farStalks, const Color(0xFF0C3C4C));
-  k.fill(k.ridgePath(h - 2 * u, 7 * u, 14, sharp: .3), const Color(0xFF06202E));
-  for (final (x, tall, phase) in const [(4.0, 36.0, .0), (12.0, 25.0, .35), (89.0, 30.0, .6), (97.0, 40.0, .2), (52.0, 11.0, .75)]) {
-    _c1CuteKelp(k, stalks, blades, Offset(x * u, h), tall * u, phase);
-  }
-  k.fill(blades, const Color(0xFF0E4A44));
-  k.fill(stalks, const Color(0xFF1E7460));
-  k.fill(k.ridgePath(h + 1 * u, 6 * u, 31, sharp: .2), const Color(0xFF020C16));
+  k.fill(k.ridgePath(h + 1 * u, 5 * u, 31), const Color(0xFF020C16));
+
+  // The rays: one leading, two behind it on either side, all drifting together.
+  const heading = -pi + .5;
+  final ahead = Offset.fromDirection(heading), across = Offset(-ahead.dy, ahead.dx);
+  final glide = Offset(65 * u, 13.5 * u) + Offset(2.2 * u * k.wave(1, .1), 1.1 * u * k.wave(1, .35));
+  _c1CuteManta(k, glide - ahead * (15.5 * u) + across * (9.5 * u) + Offset(.8 * u * k.wave(1, .6), 0), 8.2 * u, heading + .06 + .03 * k.wave(1, .7), .35);
+  _c1CuteManta(k, glide - ahead * (18 * u) - across * (9.5 * u) + Offset(0, .8 * u * k.wave(1, .2)), 9.4 * u, heading - .05 + .03 * k.wave(1, .4), .7);
+  _c1CuteManta(k, glide, 14.5 * u, heading + .03 * k.wave(1, .2), .0);
 }
 
 void _c1CuteDeepoceanFront(_C1 k) {
   final u = k.u, h = k.h;
-  // Bubbles wobbling up near the edges.
+  // The shadow of a small ray crossing between us and the card.
+  final cross = k.loop(1, .55);
+  _c1CuteManta(k, Offset(k.w * (1.16 - 1.32 * cross), h * (.74 - .2 * cross) + 2 * u * sin(4 * pi * cross)), 9 * u, -pi + .16, .2, shadow: const Color(0x7A031424));
+  // A slow stream of bubbles wobbling up the right edge.
   final rings = Path(), shine = Path();
-  k.each(11, 3, (i, dice, life) {
-    final x = (i % 3 == 0 ? 20 + 60 * dice.nextDouble() : (i.isEven ? 2 + 12 * dice.nextDouble() : 86 + 12 * dice.nextDouble())) * u;
-    final r = (.8 + 1.5 * dice.nextDouble()) * u * (.7 + .3 * life);
-    final at = Offset(x + 2 * u * sin(2 * pi * (life * 3 + dice.nextDouble())), h * (1.06 - 1.14 * life));
+  k.each(12, 3, (i, dice, life) {
+    final x = (87 + 9 * dice.nextDouble()) * u + 1.8 * u * sin(2 * pi * (life * 3 + dice.nextDouble()));
+    final r = (.7 + 1.4 * dice.nextDouble()) * u * (.6 + .4 * life) * min(1.0, (1 - life) * 6);
+    final at = Offset(x, h * (1.04 - .86 * life));
     rings.addOval(Rect.fromCircle(center: at, radius: r));
     shine.addArc(Rect.fromCircle(center: at, radius: r * .6), pi * 1.05, pi * .4);
   });
@@ -2184,10 +2299,12 @@ void _c1CuteMistforest(_C1 k) {
   // The sky: pale mist, a low sun in it.
   _c1CuteSky(k, const [Color(0xE08CB8A8), Color(0xD06A9C8C), Color(0x903C6C60)], reach: 52);
   final sun = Offset(71 * u, 14.5 * u);
-  k.glow(sun, 56 * u, const Color(0x80F0F4C0));
-  k.glow(sun, 24 * u, const Color(0x90FFFCDC));
-  k.disc(sun, 9.6 * u, const Color(0x66FFFDE8));
-  k.disc(sun, 8.2 * u, const Color(0xD9FFFDEC));
+  k.glow(sun, 38 * u, const Color(0x70F0F4C0));
+  k.glow(sun, 20 * u, const Color(0x90FFFCDC));
+  // A darker ring of mist round it, so that it shows on a light banner as well.
+  k.disc(sun, 9.9 * u, const Color(0x8CA9C49A));
+  k.disc(sun, 9.1 * u, const Color(0xFFDDE8B4));
+  k.disc(sun, 8.2 * u, const Color(0xFFFFFDEC));
 
   // Light falling through the trees from the sun.
   final shafts = Path();
@@ -2195,14 +2312,14 @@ void _c1CuteMistforest(_C1 k) {
     final dir = a + .03 * k.wave(1, phase), half = wide * (.8 + .2 * k.wave(2, phase));
     shafts.addPolygon([sun + Offset.fromDirection(dir, 9 * u), sun + Offset.fromDirection(dir - half, 150 * u), sun + Offset.fromDirection(dir + half, 150 * u)], true);
   }
-  k.canvas.drawPath(shafts, Paint()..shader = RadialGradient(colors: const [Color(0x50FBFFD0), Color(0x1EE8F8C0), Color(0x00E8F8C0)], stops: const [0, .45, 1]).createShader(Rect.fromCircle(center: sun, radius: 120 * u)));
+  k.backdrop(() => k.canvas.drawPath(shafts, Paint()..shader = RadialGradient(colors: const [Color(0x50FBFFD0), Color(0x1EE8F8C0), Color(0x00E8F8C0)], stops: const [0, .45, 1]).createShader(Rect.fromCircle(center: sun, radius: 120 * u))));
 
   // The far ridges, each a little darker and nearer, sliding against each other as if we swayed.
   final sway = k.wave(1);
   const farthest = Color(0xFF86B4A2);
   k.canvas.drawPath(k.ridgePath(27 * u, 6 * u, 3, shift: .002 * sway), Paint()..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [farthest, farthest, farthest.withValues(alpha: 0)], stops: const [0, .4, 1]).createShader(Rect.fromLTRB(0, 20 * u, k.w, 44 * u)));
   k.fill(_c1CutePines(k, 25 * u, 6 * u, 4.5 * u, 4, shift: .3 * u * sway), const Color(0xFF86B4A2));
-  _c1CuteFog(k, 27 * u, 12 * u, 0, mist.withValues(alpha: .4));
+  k.backdrop(() => _c1CuteFog(k, 27 * u, 12 * u, 0, mist.withValues(alpha: .4)));
   // The stag's ridge: a knoll under the sun.
   final knoll = Offset((70 + .6 * sway) * u, 27.2 * u);
   final ridge = Path()
@@ -2234,7 +2351,7 @@ void _c1CuteMistforest(_C1 k) {
     grass.addPath(_C1.petalPath(Offset(x, knoll.dy + .8 * u + (i - 4).abs() * .12 * u), -pi / 2 + (i.isEven ? .3 : -.25) + .1 * k.wave(2, i * .13), 1.8 * u, .7 * u), Offset.zero);
   }
   k.fill(grass, const Color(0xFF2A5448));
-  _c1CuteFog(k, 35 * u, 11 * u, .4, mist.withValues(alpha: .38));
+  k.backdrop(() => _c1CuteFog(k, 35 * u, 11 * u, .4, mist.withValues(alpha: .38)));
 
   // Pines behind the words: dim rows going back into the fog.
   k.fill(_c1CutePines(k, h * .5 + 16 * u, 26 * u, 13 * u, 9, shift: 1 * u * sway), const Color(0x4A2C5A4E));
