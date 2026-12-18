@@ -14,6 +14,7 @@ import 'window_active.dart';
 part 'card_motifs.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
+part 'card_upcoming_gpt2.dart';
 
 /// Stable names are also used in saved mixes.
 enum CardTint {
@@ -146,7 +147,58 @@ enum CardDecor {
   gpt1BlueHourBay.private('Blue hour bay'),
   gpt1CafePaws.private('Cafe paws'),
   gpt1StillPond.private('Still pond'),
-  gpt1FineTime.private('Fine time');
+  gpt1FineTime.private('Fine time'),
+
+  gpt2Bloodwood.private('Bloodwood'),
+  gpt2WidowGlass.private('Widow glass'),
+  gpt2PaleRider.private('Pale rider'),
+  gpt2BlackOrchard.private('Black orchard'),
+  gpt2GrimTide.private('Grim tide'),
+  gpt2BlueRupture.private('Blue rupture'),
+  gpt2SunEater.private('Sun eater'),
+  gpt2Crosswind.private('Crosswind'),
+  gpt2RoseStrike.private('Rose strike'),
+  gpt2IceVein.private('Ice vein'),
+  gpt2CraneLake.private('Crane lake'),
+  gpt2PaperFestival.private('Paper festival'),
+  gpt2BambooRain.private('Bamboo rain'),
+  gpt2FoxShrine.private('Fox shrine'),
+  gpt2FallingSilk.private('Falling silk'),
+  gpt2SunTemple.private('Sun temple'),
+  gpt2WorldTree.private('World tree'),
+  gpt2SkyForge.private('Sky forge'),
+  gpt2Hydra.private('Hydra'),
+  gpt2Firebird.private('Firebird'),
+  gpt2CloudCandy.private('Cloud candy'),
+  gpt2ButterflyBall.private('Butterfly ball'),
+  gpt2StarKeeper.private('Star keeper'),
+  gpt2PearlPalace.private('Pearl palace'),
+  gpt2TeaParty.private('Tea party'),
+  gpt2WhaleSong.private('Whale song'),
+  gpt2CoralGlow.private('Coral glow'),
+  gpt2LastLight.private('Last light'),
+  gpt2KoiPond.private('Koi pond'),
+  gpt2SeaMonster.private('Sea monster'),
+  gpt2GravityWell.private('Gravity well'),
+  gpt2DustLanding.private('Dust landing'),
+  gpt2IceGiant.private('Ice giant'),
+  gpt2StarChart.private('Star chart'),
+  gpt2MoonBase.private('Moon base'),
+  gpt2Afterburn.private('Afterburn'),
+  gpt2SkyRail.private('Sky rail'),
+  gpt2ArcadeRush.private('Arcade rush'),
+  gpt2Amplifier.private('Amplifier'),
+  gpt2Lockdown.private('Lockdown'),
+  gpt2FireflyHollow.private('Firefly hollow'),
+  gpt2NorthernPass.private('Northern pass'),
+  gpt2GoldenFall.private('Golden fall'),
+  gpt2Glasshouse.private('Glasshouse'),
+  gpt2NightCamp.private('Night camp'),
+  gpt2Thunderhead.private('Thunderhead'),
+  gpt2Magma.private('Magma'),
+  gpt2TidalForce.private('Tidal force'),
+  gpt2PrismBreak.private('Prism break'),
+  gpt2Sandstorm.private('Sandstorm');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -1671,7 +1723,7 @@ class _Frame extends CustomPainter {
       case CardDecor.none:
         break;
       default:
-        _paintGpt1(canvas, size, decor, time);
+        _paintPrivate(canvas, size, decor, time);
     }
     canvas.restore();
     final colors = this.colors;
