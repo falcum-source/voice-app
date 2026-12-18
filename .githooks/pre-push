@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  PHONE_BUILD_REV="$local_sha" node --test tests/phone-build.test.mjs
+done

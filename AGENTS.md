@@ -12,6 +12,13 @@ Applies to all AI agents working on Destinova VC (including Claude, Codex/ChatGP
 - Use a new release version for a new general release by default, rather than silently putting different content under an existing version label. Honor explicit same-version or platform-only release requests; identify the new build number so existing installations can be distinguished.
 - Keep this workflow in the repository so it applies regardless of which AI is working on the project. The project owner's current explicit task-specific instructions take precedence over defaults here.
 
+## Phone builds
+Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard Android and iPhone checks, builds and releases. Do not create a candidate workflow, branch-only dispatch workflow or a replacement for Build. Keep the existing specialized diagnostics for their original purposes.
+- Run `node --test tests/phone-build.test.mjs` from the repository root before pushing workflow edits or submitting a build. Build runs this check before the phone jobs.
+- For a compile check, use `gh workflow run build.yml --ref <branch> -F phone_check=true` or select only **phone_check** in Build. This checks the selected source against the production URL with a debug-signed APK and unsigned iOS compile. It uses no distribution keys, TestFlight upload, deploy, paid Mac or installer publication. Leave release, apps and store options off.
+- For an authorized release use the normal release inputs below. Leave phone_check off. Queue macos-latest, macos-26, macos-15 and macos-15-intel together. Only the first successful claimant builds. Use intel_mac only when explicitly requested.
+- For local protection on branch pushes, set `git config --local core.hooksPath .githooks` in a trusted clone with no existing hooks path, or integrate the pre-push check with the existing hook. It checks each outgoing branch tip. Git does not enable hooks on clone. CI runs on main pushes, pull requests and Build dispatches. A push to a different branch without a hook can start its own workflow before CI sees it. The check looks for known workflow patterns and cannot enforce organization policy or inspect arbitrary helper scripts.
+
 ## Git
 - You may push without asking, both to your working branch and to `main`.
 - Before pushing to `main`, fetch it and merge it in first (never force-push `main`), and make sure the server tests pass (`cd server && npm test`).
