@@ -12,10 +12,10 @@ const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 
-// Like the live site: no TESTERS_BEFORE, so every account is a tester until the launch.
-async function start(shop, db = openDatabase(':memory:')) {
+// [testersBefore]: when Destinova went public. By default it hasn't yet, so every account is a tester until the launch.
+async function start(shop, db = openDatabase(':memory:'), testersBefore = Number.MAX_SAFE_INTEGER) {
   const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], shop }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], shop, testersBefore }).listen(0);
   servers.push(server);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -119,6 +119,41 @@ test('SHOP_EVERYONE=1 launches it too (recording the launch), and then it can\'t
   const fresh = await signUp('new@example.com', 'fresh');
   assert.equal((await call('GET', '/api/shop', old.token)).body.status, 'open');
   assert.equal((await call('GET', '/api/shop', fresh.token)).body.status, 'trial');
+});
+
+test('Destinova went public before the shop opened: whoever joined in between is no tester, and their week starts at the launch', async () => {
+  const db = openDatabase(':memory:');
+  const first = await start({ enabled: true }, db);
+  const boss = await first.signUp('boss@example.com', 'boss');
+  const old = await first.signUp('old@example.com', 'old');
+  await tick();
+  const wentPublic = Date.now();
+  await tick();
+  // Joined after Destinova went public, ten days before the shop opens (on the shop's clock).
+  const between = await first.signUp('between@example.com', 'between');
+  const day = 864e5;
+  const atLaunch = await start({ enabled: true, now: () => Date.now() + 10 * day }, db, wentPublic);
+  // Before the launch nobody is held to anything, but only the accounts from before going public are testers.
+  assert.equal((await atLaunch.call('PUT', '/api/me/card-style', between.token, { style: 'holo' })).status, 200);
+  assert.deepEqual((await atLaunch.call('GET', '/api/me', between.token)).body.badges.available, []);
+  assert.deepEqual((await atLaunch.call('GET', '/api/me', old.token)).body.badges.available, ['tester']);
+  const state = (await atLaunch.call('PUT', '/api/admin/shop-launch', boss.token, { on: true })).body;
+  assert.equal(state.on, true);
+  assert.equal(state.testers, 2);
+  // Their account is older than 7 days, but the week counts from the launch.
+  let shop = (await atLaunch.call('GET', '/api/shop', between.token)).body;
+  assert.equal(shop.status, 'trial');
+  assert.equal(shop.tester, false);
+  assert.equal(shop.trialUntil, state.at + 7 * day);
+  assert.equal((await atLaunch.call('GET', '/api/shop', old.token)).body.status, 'open');
+  // Eight days after the launch: held to the shop; the tester keeps everything.
+  const later = await start({ enabled: true, now: () => Date.now() + 18 * day }, db, wentPublic);
+  shop = (await later.call('GET', '/api/shop', between.token)).body;
+  assert.equal(shop.status, 'basic');
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
+  shop = (await later.call('GET', '/api/shop', old.token)).body;
+  assert.equal(shop.status, 'open');
+  assert.ok(shop.styles.every(s => s.usable));
 });
 
 test('the switch can\'t launch a shop that is turned off on the server', async () => {

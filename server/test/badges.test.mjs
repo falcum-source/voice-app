@@ -1,7 +1,7 @@
 // Badges on the profile card: Destinova's admins and the app's testers (marked by an admin) can turn one on.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../app.mjs';
+import { createApp, PUBLIC_LAUNCH } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
@@ -58,9 +58,10 @@ test('admins and testers can show a badge on their profile card', async () => {
   assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.testers.length, 0);
 });
 
-test('until Destinova goes public every account is a tester, until an admin takes it off', async () => {
+test('an account from before Destinova went public is a tester, until an admin takes it off', async () => {
   const early = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'],
+    testersBefore: Date.now() + 3600e3 }).listen(0);
   await new Promise(resolve => early.once('listening', resolve));
   const at = base;
   base = `http://127.0.0.1:${early.address().port}`;
@@ -142,4 +143,27 @@ test('an owner gives the Developer badge; admins and others can\'t', async () =>
   assert.equal((await call('DELETE', `/api/admin/developers/${dev.user.id}`, helper.token)).status, 403);
   await call('DELETE', `/api/admin/developers/${dev.user.id}`, boss.token);
   assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: [], shown: [] });
+});
+
+test('Destinova is public (PUBLIC_LAUNCH): an account made now is not a tester unless an admin adds it', async () => {
+  assert.ok(PUBLIC_LAUNCH < Date.now());
+  const live = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
+  await new Promise(resolve => live.once('listening', resolve));
+  const at = base;
+  base = `http://127.0.0.1:${live.address().port}`;
+  try {
+    const signUp = async (email, username) =>
+      (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+    const boss = await signUp('boss@example.com', 'boss');
+    const nia = await signUp('nia@example.com', 'nia');
+    assert.deepEqual((await call('GET', '/api/me', nia.token)).body.badges.available, []);
+    assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.testers.length, 0);
+    await call('POST', '/api/admin/testers', boss.token, { name: 'nia' });
+    assert.deepEqual((await call('GET', '/api/me', nia.token)).body.badges.available, ['tester']);
+  } finally {
+    base = at;
+    live.closeAllConnections();
+    live.close();
+  }
 });

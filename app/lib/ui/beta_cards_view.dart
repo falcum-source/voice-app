@@ -1,7 +1,8 @@
 // Beta testers' free cards (see beta_claims.dart): a banner where cards are picked (the Customise menu, the shop) saying
 // how many free cards are left, and the page to spend them: cards for beta testers only (free), cards that aren't out
 // yet, and cards that are out that they can't use yet. Only for testers with the 'beta-claims' switch on; nothing
-// shows for anyone else.
+// shows for anyone else. The first time, a popup thanks them and takes them to the page (showBetaThanks; AppState's
+// betaThanksDue says when). A card is shown on their own profile (banner, picture, name) before they claim it.
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import '../beta_claims.dart';
 import '../features.dart';
 import '../main.dart' show AppScope;
 import 'card_styles.dart';
+import 'profile_banner.dart';
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart';
 
@@ -62,6 +64,121 @@ class BetaCardsBanner extends StatelessWidget {
 
 const _betaColor = Color(0xFFC08BFF);
 const _banner = Color(0xFF3A4A7A);
+const _previewWidth = 280.0;
+
+/// "Thanks for testing": tells a tester about their free cards, with a button to the page with every card.
+Future<void> showBetaThanks(BuildContext context) async {
+  final beta = betaClaimsNow;
+  if (beta == null) return;
+  final pick = await showAppDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      icon: const Icon(Icons.card_giftcard_rounded, color: _betaColor, size: 36),
+      title: const Text('Thanks for testing Destinova'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Text(
+          'You were here before Destinova went public, and you helped make it what it is.\n\n'
+          'As a thank-you, ${beta.claims} free cards are yours: pick any ${beta.claims} profile cards you like, even ones '
+          'that aren\'t out yet, and keep them for good. There\'s no rush, they don\'t run out.',
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Later')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('See all the cards')),
+      ],
+    ),
+  );
+  if (pick == true && context.mounted) {
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const BetaCardsScreen())));
+  }
+}
+
+/// A card on your own profile: your banner, your picture and your name in [style], as others would see it.
+class CardOnMyProfile extends StatelessWidget {
+  const CardOnMyProfile(this.style, {super.key});
+  final CardStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final me = state.user;
+    final look = me == null ? null : state.profileCards.myLook;
+    final banner = me == null ? _banner : ProfileBanner.colorOf(me.username, look);
+    // A fixed size (scaled down where a narrow phone's dialog has less room), so it can sit in a dialog.
+    final height = ProfileBanner.heightFor(_previewWidth);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Container(
+        width: _previewWidth,
+        clipBehavior: Clip.none,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: StyledCard(
+          // A new card for each style, so a scene that plays when the card opens plays again.
+          key: ValueKey(style.id),
+          style: style,
+          banner: banner,
+          radius: 14,
+          blur: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: height + 34,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: height,
+                      child: CardEffectOver(
+                        child: me == null
+                            ? ColoredBox(color: banner)
+                            : ProfileBanner(userId: me.id, username: me.username, look: look, height: height),
+                      ),
+                    ),
+                    Positioned(
+                      left: 14,
+                      top: height - 38,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
+                        child: Avatar(me?.username ?? '', size: 64),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                child: Builder(
+                  builder: (context) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        me?.name ?? 'Your name',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: CardTone.ink(context)),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(style.name, style: TextStyle(fontSize: 12, color: CardTone.muted(context))),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class BetaCardsScreen extends StatefulWidget {
   const BetaCardsScreen({super.key});
@@ -89,10 +206,18 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Claim $name?'),
-        content: Text(
-          betaOnly
-              ? 'It\'s free for beta testers and yours for good. It doesn\'t use one of your free cards.'
-              : 'Use 1 of your ${beta.left} free cards on $name? It\'s yours for good.',
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_style(id) case final style?) ...[CardOnMyProfile(style), const SizedBox(height: 14)],
+              Text(
+                betaOnly
+                    ? 'It\'s free for beta testers and yours for good. It doesn\'t use one of your free cards.'
+                    : 'Use 1 of your ${beta.left} free cards on $name? It\'s yours for good.',
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
@@ -110,6 +235,24 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  /// A card on your own profile, to look at (tapping its picture): with a button to claim it when you can.
+  Future<void> _look(String id, VoidCallback? claim) async {
+    final style = _style(id);
+    if (style == null) return;
+    final wants = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(style.name),
+        content: SingleChildScrollView(child: CardOnMyProfile(style)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Close')),
+          if (claim != null) FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Claim free')),
+        ],
+      ),
+    );
+    if (wants == true && mounted) claim?.call();
   }
 
   @override
@@ -155,7 +298,8 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
                   ),
                   subtitle: const Text(
                     'Thanks for testing Destinova. Each free card gets you one card of your choice, kept for good, '
-                    'even ones that aren\'t out yet. They don\'t run out: use them whenever you like.',
+                    'even ones that aren\'t out yet. They don\'t run out: use them whenever you like. '
+                    'Tap a card to see it on your own profile first.',
                   ),
                 ),
               ]),
@@ -199,8 +343,9 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
       width: 96,
       child: Column(
         children: [
-          IgnorePointer(
-            child: CardStyleSample(still: true, style: style, banner: _banner, selected: false, onTap: () {}),
+          Tooltip(
+            message: 'See it on your profile',
+            child: CardStyleSample(still: true, style: style, banner: _banner, selected: false, onTap: () => _look(id, onTap)),
           ),
           if (badge != null)
             Padding(

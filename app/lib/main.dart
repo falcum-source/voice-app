@@ -32,6 +32,7 @@ import 'ui/alone_popup.dart';
 import 'ui/app_logo.dart';
 import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
+import 'ui/beta_cards_view.dart' show showBetaThanks;
 import 'ui/call_banner.dart';
 import 'ui/screen_share.dart' show FullScreenControls;
 import 'ui/server_update_banner.dart';
@@ -429,6 +430,7 @@ class DestinovaApp extends StatelessWidget {
       if (GameOverlay.available) unawaited(GameChat.instance.endSession());
       _navigator.currentState?.popUntil((route) => route.isFirst);
     };
+    state.onBetaThanks = _thankBetaTester;
     state.onNotice = (title, message) => WidgetsBinding.instance.addPostFrameCallback((_) {
       final context = _navigator.currentState?.overlay?.context;
       if (context == null) return;
@@ -444,6 +446,18 @@ class DestinovaApp extends StatelessWidget {
   }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
+
+  /// Beta testers: "Thanks for testing", with their free cards (state.betaThanksDue). False while there's no page to
+  /// show it on yet (it's asked again when the shop next loads).
+  bool _thankBetaTester() {
+    if (_navigator.currentState?.overlay?.context == null) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context != null) unawaited(showBetaThanks(context));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+    return true;
+  }
 
   void showCrash(String report) => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;

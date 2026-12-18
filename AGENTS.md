@@ -62,7 +62,8 @@ Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard
   `ios-claim/<run>` tag); the others end in seconds. `-F 'inputs[intel_mac]=true'` for the Intel ones only. The `xcode-27` image never started a job:
   switch back to it once Xcode 27 is fully out there. Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
-  Apple's version number for the iPhone stays fixed at 0.1.3 (build.yml's iOS Version step; a repository variable
+  Apple's version number for the iPhone stays fixed at 0.1.4 (0.1.3 is the one on the App Store since Dec 18, 2026;
+  build.yml's iOS Version step; a repository variable
   `IOS_VERSION` overrides it), so TestFlight doesn't fully review every build: only the build number goes up, and the
   app still shows its own version. Raise it only once that version is released on the App Store.
 - Putting the exact WebRTC library testers tried live (not a rebuild): add `-f 'inputs[webrtc_from_run]=<run id>'`
@@ -118,9 +119,14 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   submission. Only after their yes, change `review` in server/server.mjs, and turn it back off afterwards if they say so.
 - Never mention the review accounts in update notes.
 - Launching the shop for everyone is the owner's own switch (Settings → Admins → Shop, "Launch the shop for everyone";
-  stored on the server, `/api/admin/shop-launch`; SHOP_EVERYONE=1 also turns it on). Never flip it yourself. Accounts
-  from before the launch stay testers and keep every style the shop had then (and 1440p); accounts made after get the
-  7-day trial, then buy. The review accounts don't see the shop either way unless `review` is on (above).
+  stored on the server, `/api/admin/shop-launch`; SHOP_EVERYONE=1 also turns it on). Never flip it yourself. The
+  testers keep every style the shop had at the launch (and 1440p); everyone else gets the 7-day trial (from when their
+  account was made, or from the launch if they joined before it), then buys. The review accounts don't see the shop
+  either way unless `review` is on (above).
+- **Who is a tester** (the owner, Dec 18, 2026, when the App Store accepted Destinova): accounts from before Destinova
+  went public (`PUBLIC_LAUNCH` in server/app.mjs, Dec 18, 2026, 21:30 Belgian time) and whoever an admin adds in
+  Settings → Admins. Accounts made after it, on any platform, are not testers: no Tester badge, no free cards, no
+  styles kept. Don't move that moment without the owner asking.
 
 ## The card catalog (the owner manages the cards in the app)
 - Which card styles are hidden, free, paid (price, shop window from/until), seasonal (free to claim until a date) or
@@ -147,6 +153,9 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   (hidden) ones included, and only they see unreleased cards for it. The catalog status `beta` ("Beta testers only",
   set by the owner in Admin → Cards) is free for them, never sold or shown to anyone else in the pickers or the shop;
   others see it on a tester's card. Claimed cards are `shop_items` 'style' rows with source `beta-claim` / `beta-free`.
+  The first time the free cards are on for a tester, the app thanks them in a popup (once per account on a device,
+  not after they've used one; `betaThanksDue` in app/lib/state.dart) and takes them to the page with every card, where
+  a card is shown on their own profile before they claim it (app/lib/ui/beta_cards_view.dart).
 - A paid style or bundle the owner makes can only be bought on the iPhone once a non-consumable with its product id
   (`style_<id>` / `bundle_<id>`, `-` as `_`; shown on the Cards screen) exists in App Store Connect; the shop doesn't
   offer it there until StoreKit finds it.
