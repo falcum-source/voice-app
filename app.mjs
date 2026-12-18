@@ -10,7 +10,7 @@ import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { installerRoute } from './installer.mjs';
 import { createStreamChat } from './stream-chat.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -46,6 +46,7 @@ import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch } from './shop.mjs';
 import { createFeatures, FEATURES } from './features.mjs';
+import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
@@ -157,7 +158,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -1033,6 +1034,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     }
     req.user = user;
     req.tokenHash = tokenHash;
+    // Held update posts (releases.mjs) are shown to the owners, admins and people listed for their platform.
+    const asking = viewer.getStore();
+    if (asking) asking.insider = platform => releases.insider(user, platform);
     const over = overBudget(req, res);
     if (over) return next(over);
     seen(user.id);
@@ -1191,6 +1195,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     mutedUntil: (...a) => mutedUntil(...a),
     onBlockedWord: (...a) => wordFilterStrike(...a),
     updateNotes,
+    updateHeld: notes => releases.notesHeld(notes),
     isAdmin: user => moderation.isAdmin(user),
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
@@ -1234,6 +1239,35 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
     isReviewer, userByName: input => userByName(db, fail, input), features: featureList });
   features.routes(app, { auth, route, limiter });
+
+  // Held releases (see releases.mjs): a live release's app updates and update posts reach only the owners, admins and
+  // chosen people until an owner greenlights it. latest.json on disk is what everyone had before (read again when the
+  // file changes); held-apps.json (next to the server) the newest live builds.
+  let diskManifest = { at: -1, json: null };
+  const latestFile = webDir ? join(webDir, 'downloads', 'latest.json') : null;
+  const staticManifest = () => {
+    if (!latestFile) return null;
+    let at;
+    try { at = statSync(latestFile).mtimeMs; } catch { return null; }
+    if (at !== diskManifest.at) {
+      let json = null;
+      try { json = JSON.parse(readFileSync(latestFile, 'utf8')); } catch {}
+      diskManifest = { at, json };
+    }
+    return diskManifest.json;
+  };
+  const releases = createReleases({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner, isReviewer,
+    userByName: input => userByName(db, fail, input), heldApps, updateNotes: () => (typeof updateNotes === 'function' ? updateNotes() : updateNotes),
+    staticManifest, onGreenlight: platform => chat.releaseHeldUpdates(platform) });
+  releases.routes(app, { auth, route, limiter });
+  // Who is asking, if they send a sign-in (the apps' update check, see app/lib/updater.dart); null otherwise or if it
+  // isn't a valid one. Never fails: the answer is then what everyone gets.
+  function signedInOrNull(req) {
+    const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
+    const session = token && q.session.get(hashToken(token), sessionCutoff());
+    const user = session && q.userById.get(session.user_id);
+    return user && user.delete_at == null && !moderation.suspension(user) ? user : null;
+  }
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -6284,6 +6318,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       .sendFile(existsSync(join(webDir, 'home.html')) ? 'home.html' : 'index.html', { root: webDir }));
     app.get('/features', (_req, res) => res.set('cache-control', 'no-cache')
       .sendFile(existsSync(join(webDir, 'features.html')) ? 'features.html' : 'index.html', { root: webDir }));
+    // Which app build to update to: the server answers once releases are held (see releases.mjs), per person; else
+    // the file as it is. The site's own download links send everyone the build greenlit after the copy on disk.
+    app.get('/downloads/latest.json', (req, res, next) => {
+      const manifest = releases.manifest(signedInOrNull(req));
+      if (!manifest) return next();
+      res.set('cache-control', 'no-store').vary('Authorization').json(manifest);
+    });
+    for (const [file, platform] of [['DestinovaSetup.exe', 'windows'], ['Destinova.apk', 'android']]) {
+      app.get(`/downloads/${file}`, (_req, res, next) => {
+        const url = releases.greenlitDownload(platform);
+        if (!url) return next();
+        res.set('cache-control', 'no-cache').redirect(302, url);
+      });
+    }
     installerRoute(app, webDir);
     app.use(express.static(webDir, {
       setHeaders: (res, path) => {

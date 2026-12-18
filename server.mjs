@@ -1,6 +1,6 @@
 // Starts the API (and the browser version, once built) on PORT.
 // Settings come from environment variables; see .env.example.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +56,22 @@ function readUpdateNotes() {
   }
 }
 
+// held-apps.json: the newest live Windows and Android builds, held for the owners, admins and chosen people until an
+// owner greenlights them (see releases.mjs). Written by the deploy (build.yml deploy-apps) on the live site only; read
+// again when it changes. Without it nothing is held.
+let heldFile = { at: -1, json: null };
+function readHeldApps() {
+  const file = new URL('./held-apps.json', import.meta.url);
+  let at;
+  try { at = statSync(file).mtimeMs; } catch { return null; }
+  if (at !== heldFile.at) {
+    let json = null;
+    try { json = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { console.error('held-apps.json:', error.message); }
+    heldFile = { at, json };
+  }
+  return heldFile.json;
+}
+
 let apns = null; // iPhone push notifications through Apple; null: off (see below)
 const mail = mailer(env);
 const app = createApp({
@@ -83,6 +99,7 @@ const app = createApp({
   // Checks pictures and videos for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
   scanner,
   updateNotes: readUpdateNotes,
+  heldApps: readHeldApps,
   // Everyone is put in this server (an invite code or link) for now; AUTO_JOIN_INVITE= (empty) turns it off.
   autoJoinInvite: env.AUTO_JOIN_INVITE ?? 'DESTINOVA',
   // The accounts app reviewers sign in with (Apple's, Microsoft's, Google's), the only ones made without an email (see
