@@ -46,7 +46,7 @@ test('the launch switch: admins only, off by default; accounts from before keep 
   assert.equal((await call('GET', '/api/admin/shop-launch', old.token)).status, 403);
   assert.equal((await call('PUT', '/api/admin/shop-launch', old.token, { on: true })).status, 403);
   assert.equal((await call('PUT', '/api/admin/shop-launch', boss.token, { on: 'yes' })).status, 400);
-  assert.deepEqual((await call('GET', '/api/shop', old.token)).body, { shown: false, noWatermark: false });
+  assert.deepEqual((await call('GET', '/api/shop', old.token)).body, { shown: false, noWatermark: false, cards: { owner: false, hidden: [], added: [] } });
   assert.equal((await call('PUT', '/api/me/card-style', old.token, { style: 'holo' })).status, 200);
   const early = await signUp('early@example.com', 'early');
   await tick();
@@ -99,7 +99,7 @@ test('the launch switch: admins only, off by default; accounts from before keep 
   state = (await call('PUT', '/api/admin/shop-launch', boss.token, { on: false })).body;
   assert.equal(state.on, false);
   assert.ok(state.offAt >= launchedAt);
-  assert.deepEqual((await call('GET', '/api/shop', fresh.token)).body, { shown: false, noWatermark: false });
+  assert.deepEqual((await call('GET', '/api/shop', fresh.token)).body, { shown: false, noWatermark: false, cards: { owner: false, hidden: [], added: [] } });
 });
 
 test('SHOP_EVERYONE=1 launches it too (recording the launch), and then it can\'t be turned off in the app', async () => {
@@ -188,7 +188,7 @@ test('over HTTP: a review account gets the normal app without the shop after the
   assert.equal((await call('PUT', '/api/admin/shop-launch', boss.token, { on: true })).status, 200);
   // Made after the launch, with a review account's address.
   db.prepare("UPDATE users SET email = 'applereview@review.invalid', created_at = ? WHERE id = ?").run(Date.now() + 1, r.user.id);
-  assert.deepEqual((await call('GET', '/api/shop', r.token)).body, { shown: false, noWatermark: false });
+  assert.deepEqual((await call('GET', '/api/shop', r.token)).body, { shown: false, noWatermark: false, cards: { owner: false, hidden: [], added: [] } });
   assert.equal((await call('PUT', '/api/me/card-style', r.token, { style: 'holo' })).status, 200);
   assert.equal((await call('POST', '/api/shop/claim', r.token, { style: 'frost' })).status, 404);
 });
