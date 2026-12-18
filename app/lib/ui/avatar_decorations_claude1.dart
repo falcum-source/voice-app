@@ -8,30 +8,30 @@ part of 'avatar_decorations.dart';
 
 const _claude1AvatarDecors = <AvatarDecor>[
   // Dark fantasy / anime.
-  AvatarDecor('claude1-demon-horns', 'Demon horns', behind: _c1aHornsBehind, front: _c1aHornsFront, spread: 1.9),
+  AvatarDecor('claude1-reaper', 'Reaper', behind: _c1aReaperBehind, front: _c1aReaperFront, spread: 2.3, period: Duration(seconds: 6)),
   AvatarDecor('claude1-cursed-flames', 'Cursed flames', behind: _c1aCursedBehind, front: _c1aCursedFront, spread: 1.7, period: Duration(seconds: 3)),
   AvatarDecor('claude1-blaze', 'Blaze', behind: _c1aBlazeBehind, front: _c1aBlazeFront, spread: 1.7, period: Duration(seconds: 3)),
   AvatarDecor('claude1-storm', 'Storm', behind: _c1aStormBehind, front: _c1aStormFront, spread: 1.7),
   AvatarDecor('claude1-raven', 'Raven', behind: _c1aRavenBehind, front: _c1aRavenFront, spread: 2, period: Duration(seconds: 6)),
   AvatarDecor('claude1-fallen-halo', 'Dark halo', behind: _c1aFallenBehind, front: _c1aFallenFront, spread: 2, period: Duration(seconds: 5)),
+  AvatarDecor('claude1-blade-ring', 'Blade ring', behind: _c1aBladesBehind, front: _c1aBladesFront, spread: 2),
   // Girly / cute.
   AvatarDecor('claude1-angel', 'Angel', behind: _c1aAngelBehind, front: _c1aAngelFront, spread: 2.1),
-  AvatarDecor('claude1-cat-ears', 'Cat ears', behind: _c1aCatEarsBehind, front: _c1aCatEarsFront, spread: 1.7, period: Duration(seconds: 5)),
+  AvatarDecor('claude1-fox', 'Fox', behind: _c1aFoxBehind, front: _c1aFoxFront, spread: 2, period: Duration(seconds: 5)),
   AvatarDecor('claude1-bunny-ears', 'Bunny ears', behind: _c1aBunnyBehind, front: _c1aBunnyFront, spread: 2.4),
-  AvatarDecor('claude1-sakura', 'Sakura', behind: _c1aSakuraBehind, front: _c1aSakuraFront, spread: 2, period: Duration(seconds: 6)),
-  AvatarDecor('claude1-butterflies', 'Butterflies', behind: _c1aButterfliesBehind, front: _c1aButterfliesFront, spread: 1.9, period: Duration(seconds: 6)),
+  AvatarDecor('claude1-lotus', 'Lotus', behind: _c1aLotusBehind, front: _c1aLotusFront, spread: 2, period: Duration(seconds: 6)),
+  AvatarDecor('claude1-rainbow', 'Rainbow', behind: _c1aRainbowBehind, front: _c1aRainbowFront, spread: 1.9, period: Duration(seconds: 6)),
   AvatarDecor('claude1-hearts', 'Heart orbit', behind: _c1aHeartsBehind, front: _c1aHeartsFront, spread: 1.8, period: Duration(seconds: 6)),
   AvatarDecor('claude1-star-tiara', 'Star tiara', behind: _c1aTiaraBehind, front: _c1aTiaraFront, spread: 1.8),
-  AvatarDecor('claude1-sleepy-cat', 'Sleepy cat', behind: _c1aSleepyBehind, front: _c1aSleepyFront, spread: 2, period: Duration(seconds: 6)),
+  AvatarDecor('claude1-little-ghost', 'Little ghost', behind: _c1aGhostBehind, front: _c1aGhostFront, spread: 2, period: Duration(seconds: 5)),
   // Gamer / gambling / fantasy.
-  AvatarDecor('claude1-crown', 'Crown', behind: _c1aCrownBehind, front: _c1aCrownFront, spread: 1.9),
-  AvatarDecor('claude1-headset', 'Headset', behind: _c1aHeadsetBehind, front: _c1aHeadsetFront, spread: 1.6),
-  AvatarDecor('claude1-crosshair', 'Lock on', behind: _c1aLockBehind, front: _c1aLockFront, spread: 1.9),
+  AvatarDecor('claude1-triple-star', 'Triple star', behind: _c1aTripleBehind, front: _c1aTripleFront, spread: 2.1, period: Duration(seconds: 5)),
+  AvatarDecor('claude1-level-up', 'Level up', behind: _c1aLevelBehind, front: _c1aLevelFront, spread: 1.7, period: Duration(seconds: 5)),
+  AvatarDecor('claude1-ammo-belt', 'Ammo belt', behind: _c1aAmmoBehind, front: _c1aAmmoFront, spread: 2),
   AvatarDecor('claude1-poker-chip', 'Chip', behind: _c1aChipBehind, front: _c1aChipFront, spread: 1.5),
   AvatarDecor('claude1-pixel', 'Pixel frame', behind: _c1aPixelBehind, front: _c1aPixelFront, spread: 2),
   AvatarDecor('claude1-wizard-hat', 'Wizard hat', behind: _c1aWizardBehind, front: _c1aWizardFront, spread: 2.3, period: Duration(seconds: 6)),
   AvatarDecor('claude1-dragon', 'Little dragon', behind: _c1aDragonBehind, front: _c1aDragonFront, spread: 1.9, period: Duration(seconds: 6)),
-  AvatarDecor('claude1-laurel', 'Laurel', behind: _c1aLaurelBehind, front: _c1aLaurelFront, spread: 1.7),
 ];
 
 const _c1aDeg = math.pi / 180;
@@ -97,6 +97,16 @@ class _C1a {
   void stroke(Path path, Color color, double width) => canvas.drawPath(
     path,
     _pen
+      ..color = color
+      ..strokeWidth = width,
+  );
+
+  final _flat = Paint()..style = PaintingStyle.stroke;
+
+  /// Like [stroke], with the ends of the lines cut off square.
+  void flat(Path path, Color color, double width) => canvas.drawPath(
+    path,
+    _flat
       ..color = color
       ..strokeWidth = width,
   );
@@ -386,52 +396,9 @@ void _c1aWing(_C1a k, double flap, List<Color> tones, {bool tattered = false, in
   k.cel(arm, tones[3], tones[0], ink * .7);
 }
 
-// ---- Demon horns ----
-// Two ridged horns curving up from the top of the picture, their ridges glowing like coals one after another;
-// behind, a dark red light and embers rising.
-
-void _c1aHornsBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.glow(const Offset(0, -22), 96, Color.fromRGBO(190, 14, 30, .5 + .16 * k.wave(1)));
-  k.halo(70, Color.fromRGBO(255, 60, 30, .55 + .2 * k.wave(2)));
-  k.each(12, 3, (i, dice, life) {
-    final x = (dice.nextDouble() * 2 - 1) * 66 + 5 * math.sin(2 * math.pi * (life * 2 + dice.nextDouble()));
-    final at = Offset(x, 46 - 132 * life);
-    final r = 1.5 + 1.8 * dice.nextDouble(), fade = math.sin(math.pi * life);
-    k.disc(at, r * 2.3, Color.fromRGBO(255, 70, 30, .3 * fade));
-    k.disc(at, r, Color.fromRGBO(255, 196, 120, fade));
-  });
-  k.done();
-}
-
-void _c1aHornsFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF14030A), base = Color(0xFF5A101C), shadow = Color(0xFF2A0610), light = Color(0xFFA8222C), rim = Color(0xFFFF7A5A);
-  k.both((side) {
-    final spine = _c1aCurve(const Offset(30, -38), const Offset(58, -47), const Offset(74, -72), const Offset(50, -90), 20);
-    final horn = _C1aRibbon(spine, (f) => 11.5 * math.pow(1 - f, .72) + .2);
-    // Its foot is the round end of a cone, seen a little from below.
-    final foot = Path()..addOval(Rect.fromCenter(center: Offset.zero, width: 9, height: 23));
-    final shape = horn.path..addPath(foot.transform((Matrix4.translationValues(spine.first.dx, spine.first.dy, 0)..rotateZ(horn.angle(0))).storage), Offset.zero);
-    k.cel(shape, base, ink, 3.4);
-    k.fill(horn.band(.56, 1, 0, .97), shadow);
-    k.fill(horn.band(.1, .34, .04, .9), light);
-    k.fill(horn.band(0, .1, .02, .96), rim);
-    // The ridges: dark grooves that light up like coals, one after the other towards the tip.
-    for (var i = 0; i < 5; i++) {
-      final s = .12 + i * .15;
-      final heat = math.max(0.0, math.sin(2 * math.pi * (t * 2 - i * .13))).toDouble();
-      k.fill(horn.band(0, 1, s, s + .05), Color.lerp(ink, const Color(0xFFFF8A3A), heat * heat * .95)!);
-    }
-    // The tip's sharp highlight.
-    k.sparkle(horn.at(.93), 3.2 + 1.6 * k.pulse(2, side * .25), const Color(0xFFFFE0C0), math.pi / 4);
-  });
-  k.done();
-}
-
 // ---- Cursed flames ----
-// Black cel flames with an electric blue rim wrapping the lower half of the picture and licking up its sides; a
-// few tongues stand in front of its lower rim, and blue sparks rise.
+// Black cel flames with a wide electric blue rim and a hot pale heart wrapping the lower half of the picture and
+// licking up its sides; a few tongues stand in front of its lower rim, and blue sparks rise.
 
 /// The flames round the lower rim: each stands on the rim and sweeps up along it. [grow] makes every tongue that
 /// much bigger (the rim colour), [band] shrinks them towards their foot (the heart).
@@ -459,15 +426,16 @@ Path _c1aCursedWall(_C1a k, double grow, double band) {
 
 void _c1aCursedBehind(Canvas canvas, Size size, Rect picture, double t) {
   final k = _C1a(canvas, picture, t);
-  const rim = Color(0xFF38A8FF), body = Color(0xFF0E0B2A), heart = Color(0xFF4F34D0);
-  k.glow(const Offset(0, 14), 84, Color.fromRGBO(40, 110, 255, .5 + .14 * k.wave(3)));
+  const rim = Color(0xFF4FC0FF), body = Color(0xFF15123E), heart = Color(0xFF5B3DEA), hot = Color(0xFFD6F0FF);
+  k.glow(const Offset(0, 14), 84, Color.fromRGBO(50, 130, 255, .6 + .14 * k.wave(3)));
   // The bed the flames stand in, hugging the lower rim.
-  k.arc(51, -30 * _c1aDeg, 240 * _c1aDeg, rim, 13);
-  k.fill(_c1aCursedWall(k, 4.2, 1), rim);
+  k.arc(51, -30 * _c1aDeg, 240 * _c1aDeg, rim, 15);
+  k.fill(_c1aCursedWall(k, 5.6, 1), rim);
   k.arc(51, -30 * _c1aDeg, 240 * _c1aDeg, body, 8);
   k.fill(_c1aCursedWall(k, 0, 1), body);
-  k.fill(_c1aCursedWall(k, 0, .66), heart);
-  k.fill(_c1aCursedWall(k, 0, .28), rim);
+  k.fill(_c1aCursedWall(k, 0, .72), heart);
+  k.fill(_c1aCursedWall(k, 0, .4), rim);
+  k.fill(_c1aCursedWall(k, 0, .17), hot);
   // Licks that have come loose, rising up the sides.
   final licks = Path();
   k.each(5, 4, (i, dice, life) {
@@ -483,22 +451,24 @@ void _c1aCursedBehind(Canvas canvas, Size size, Rect picture, double t) {
 
 void _c1aCursedFront(Canvas canvas, Size size, Rect picture, double t) {
   final k = _C1a(canvas, picture, t);
-  const rim = Color(0xFF38A8FF), body = Color(0xFF0E0B2A), heart = Color(0xFF4F34D0), hot = Color(0xFFD6ECFF);
+  const rim = Color(0xFF4FC0FF), body = Color(0xFF15123E), heart = Color(0xFF5B3DEA), hot = Color(0xFFD6F0FF);
   // Tongues standing in front of the lower rim.
   final random = math.Random(5);
-  final outer = Path(), inner = Path(), core = Path();
+  final outer = Path(), inner = Path(), core = Path(), spark = Path();
   for (final (x, tall, wide) in const [(-30.0, 15.0, 7.5), (-13.0, 20.0, 8.5), (5.0, 16.0, 7.5), (22.0, 21.0, 8.5), (37.0, 13.0, 6.5)]) {
     final phase = random.nextDouble();
     final lick = .75 + .25 * math.sin(2 * math.pi * (t * (2 + random.nextInt(2)) + phase));
     final lean = .55 * math.sin(2 * math.pi * (t * 2 + phase * 1.3));
     final base = Offset(x, math.sqrt(57 * 57 - x * x) + 2);
-    _c1aTongue(outer, base, const Offset(0, -1), wide + 3, tall * lick + 5, lean);
+    _c1aTongue(outer, base, const Offset(0, -1), wide + 4, tall * lick + 6.5, lean);
     _c1aTongue(inner, base, const Offset(0, -1), wide, tall * lick, lean);
-    _c1aTongue(core, base, const Offset(0, -1), wide * .55, tall * lick * .5, lean);
+    _c1aTongue(core, base, const Offset(0, -1), wide * .6, tall * lick * .58, lean);
+    _c1aTongue(spark, base, const Offset(0, -1), wide * .3, tall * lick * .26, lean);
   }
   k.fill(outer, rim);
   k.fill(inner, body);
   k.fill(core, heart);
+  k.fill(spark, rim);
   // Blue sparks rising past the sides.
   k.each(8, 9, (i, dice, life) {
     final side = i.isEven ? -1.0 : 1.0;
@@ -947,123 +917,6 @@ void _c1aAngelFront(Canvas canvas, Size size, Rect picture, double t) {
   k.done();
 }
 
-// ---- Cat ears ----
-// Two white cat ears with pink insides on top of the picture (one twitches twice, the other answers once), and a
-// pink collar along the lower rim with a bow and a golden bell that swings.
-
-/// A ribbon bow tied at (0, 0), each loop [s] long.
-void _c1aBow(_C1a k, double s, Color color, Color dark, Color ink) {
-  final tails = Path(), loops = Path(), folds = Path();
-  for (final side in const [-1.0, 1.0]) {
-    _c1aPetal(tails, Offset.zero, math.pi / 2 - side * .55, s * 1.05, s * .5, notch: true, belly: .6);
-    loops
-      ..moveTo(0, 0)
-      ..cubicTo(side * s * .45, -s * .8, side * s * 1.25, -s * .7, side * s * 1.15, 0)
-      ..cubicTo(side * s * 1.25, s * .65, side * s * .45, s * .65, 0, 0)
-      ..close();
-    _c1aPetal(folds, Offset(side * s * .1, 0), side > 0 ? 0 : math.pi, s * .72, s * .34, belly: .6);
-  }
-  k.cel(tails, dark, ink, 2.2);
-  k.cel(loops, color, ink, 2.2);
-  k.fill(folds, dark);
-  k.disc(Offset.zero, s * .3, ink);
-  k.disc(Offset.zero, s * .2, color);
-}
-
-/// The right ear, standing on the rim; [twitch] turns it about its foot.
-void _c1aCatEar(_C1a k, double twitch) {
-  const ink = Color(0xFF4A3558), white = Color(0xFFFFFFFF), shade = Color(0xFFD8D0F0), pink = Color(0xFFFF9EC4), deep = Color(0xFFF2709F);
-  k.placed(const Offset(29, -37), () {
-    final ear = Path()
-      ..moveTo(-18, -9)
-      ..quadraticBezierTo(-10, -31, 7, -39)
-      ..quadraticBezierTo(11.5, -40.5, 13, -36)
-      ..quadraticBezierTo(22, -14, 17, 15)
-      ..quadraticBezierTo(-2, 8, -18, -9)
-      ..close();
-    k.cel(ear, white, ink, 3.2);
-    k.fill(
-      Path()
-        ..moveTo(11, -38)
-        ..quadraticBezierTo(22, -14, 17, 15)
-        ..quadraticBezierTo(12, 12, 9, 9)
-        ..quadraticBezierTo(15, -12, 11, -38)
-        ..close(),
-      shade,
-    );
-    final inner = Path()
-      ..moveTo(-9, -8)
-      ..quadraticBezierTo(-4, -22, 7, -30)
-      ..quadraticBezierTo(12, -10, 9, 6)
-      ..quadraticBezierTo(-1, 2, -9, -8)
-      ..close();
-    k.fill(inner, pink);
-    k.fill(
-      Path()
-        ..moveTo(-9, -8)
-        ..quadraticBezierTo(0, -6, 9.4, -2)
-        ..lineTo(9, 6)
-        ..quadraticBezierTo(-1, 2, -9, -8)
-        ..close(),
-      deep,
-    );
-    // Tufts of fur over the inside.
-    k.fill(
-      Path()
-        ..moveTo(-11, -8)
-        ..lineTo(-1, -15)
-        ..lineTo(-3.5, -6)
-        ..lineTo(4, -9)
-        ..lineTo(1.5, 1)
-        ..close(),
-      white,
-    );
-  }, turn: twitch);
-}
-
-void _c1aCatEarsBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.halo(66, Color.fromRGBO(255, 150, 200, .42 + .12 * k.wave(1)));
-  k.done();
-}
-
-void _c1aCatEarsFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF4A3558);
-  final sway = .025 * k.wave(2);
-  _c1aCatEar(k, sway + .3 * (k.bump(.5, .57) + k.bump(.59, .66)));
-  canvas.save();
-  canvas.scale(-1, 1);
-  _c1aCatEar(k, -sway + .26 * k.bump(.08, .16));
-  canvas.restore();
-  // The collar along the lower rim.
-  k._pen.strokeCap = StrokeCap.butt;
-  k.arc(50, 38 * _c1aDeg, 104 * _c1aDeg, ink, 8.4);
-  k.arc(50, 39 * _c1aDeg, 102 * _c1aDeg, const Color(0xFFFF6FA5), 5.4);
-  k.arc(51.6, 41 * _c1aDeg, 98 * _c1aDeg, const Color(0xFFFFB3D0), 1.4);
-  k._pen.strokeCap = StrokeCap.round;
-  // The bow, and the bell swinging under it.
-  final swing = .26 * k.wave(2, .1) + .5 * k.bump(.52, .7) * math.sin(2 * math.pi * t * 10);
-  k.placed(const Offset(0, 50), () {
-    k.placed(Offset.zero, () {
-      const gold = Color(0xFFFFCB3D), goldDark = Color(0xFFE0951A), goldInk = Color(0xFF7A4A00);
-      const bell = Offset(0, 14.5);
-      k.disc(bell, 10.4, goldInk);
-      k.disc(bell, 8.6, gold);
-      canvas.drawArc(Rect.fromCircle(center: bell, radius: 8.6), .2, math.pi - .4, false, k._fill..color = goldDark);
-      k.line(bell + const Offset(-8.4, 0), bell + const Offset(8.4, 0), goldInk, 1.5);
-      k.disc(bell + const Offset(0, 3.6), 1.8, goldInk);
-      k.line(bell + const Offset(0, 3.6), bell + const Offset(0, 8), goldInk, 1.6);
-      k.oval(bell + const Offset(-3.6, -4.4), 4.4, 2.6, const Color(0xFFFFF6C8));
-    }, turn: swing);
-    _c1aBow(k, 10.5, const Color(0xFFFF6FA5), const Color(0xFFDB4583), ink);
-  });
-  // A twinkle off the bell now and then.
-  k.sparkle(const Offset(11, 58), 5.5 * k.bump(.2, .36), Colors.white, math.pi / 4);
-  k.sparkle(const Offset(-12, 68), 4.5 * k.bump(.7, .86), Colors.white, math.pi / 4);
-  k.done();
-}
-
 // ---- Bunny ears ----
 // Two long white ears on top of the picture, the left one upright and swaying, the right one flopped over and
 // bobbing, with a little flower tucked at the foot of one and petals of light floating up.
@@ -1122,173 +975,6 @@ void _c1aBunnyFront(Canvas canvas, Size size, Rect picture, double t) {
     if (at.distance < 54) return;
     k.sparkle(at, (2.6 + 2.4 * dice.nextDouble()) * math.sin(math.pi * life), i.isEven ? const Color(0xFFFFD0E4) : Colors.white, math.pi / 4 * i);
   });
-  k.done();
-}
-
-// ---- Sakura ----
-// A cherry branch curving up round the left of the picture, in bloom: flowers and buds on it, some over the rim,
-// and petals coming loose and falling past the sides.
-
-/// A cherry blossom [r] across at (0, 0): five notched petals, a deep heart and its stamens.
-void _c1aBlossom(_C1a k, double r, [double turn = 0]) {
-  final petals = Path(), heart = Path();
-  for (var i = 0; i < 5; i++) {
-    final a = turn + 2 * math.pi * i / 5;
-    _c1aPetal(petals, Offset.zero, a, r, r * .98, notch: true, belly: .55);
-    _c1aPetal(heart, Offset.zero, a, r * .5, r * .3, belly: .5);
-  }
-  k.cel(petals, const Color(0xFFFFD3E4), const Color(0xFFD95C93), r * .17);
-  k.fill(heart, const Color(0xFFF2609B));
-  k.disc(Offset.zero, r * .17, const Color(0xFFFFE27A));
-}
-
-List<Offset> _c1aSakuraBranch(double sway) =>
-    _c1aCurve(const Offset(-52, 66), Offset(-80, 18), Offset(-66 + sway, -44), Offset(-12 + sway * 2, -66 + sway), 22);
-
-void _c1aSakuraBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF2B1510), bark = Color(0xFF6A3E2E), barkLight = Color(0xFF9A6248);
-  k.halo(68, Color.fromRGBO(255, 150, 195, .45 + .1 * k.wave(1)));
-  final sway = k.wave(1);
-  final branch = _C1aRibbon(_c1aSakuraBranch(sway), (f) => 5.6 - 4.2 * f);
-  // Twigs off the branch, then the branch over them.
-  final twigs = Path();
-  for (final (at, angle, length) in const [(.3, -2.7, 17.0), (.52, -2.2, 20.0), (.74, -1.9, 16.0), (.9, -.2, 12.0)]) {
-    final from = branch.at(at), to = from + Offset.fromDirection(angle + .04 * sway, length);
-    final n = Offset.fromDirection(angle + math.pi / 2, 1.5);
-    twigs
-      ..moveTo(from.dx - n.dx, from.dy - n.dy)
-      ..lineTo(to.dx, to.dy)
-      ..lineTo(from.dx + n.dx, from.dy + n.dy)
-      ..close();
-  }
-  k.cel(twigs, bark, ink, 2.2);
-  k.cel(branch.path, bark, ink, 2.6);
-  k.fill(branch.band(.12, .42, .03, .9), barkLight);
-  // Flowers and buds on the outer side.
-  for (final (at, angle, length, r) in const [(.3, -2.7, 19.0, 9.5), (.52, -2.2, 22.0, 11.0), (.74, -1.9, 18.0, 8.5), (.08, 3.0, 6.0, 8.0)]) {
-    k.placed(branch.at(at) + Offset.fromDirection(angle + .04 * sway, length), () => _c1aBlossom(k, r, .3 * angle + .1 * sway));
-  }
-  final buds = Path();
-  for (final (at, angle) in const [(.4, -2.9), (.63, -2.4), (.84, -1.2), (.97, -.5)]) {
-    _c1aPetal(buds, branch.at(at), angle, 8.5, 5.4, belly: .55);
-  }
-  k.cel(buds, const Color(0xFFF2609B), const Color(0xFF9A2A5E), 1.8);
-  k.done();
-}
-
-void _c1aSakuraFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  final sway = k.wave(1);
-  final branch = _C1aRibbon(_c1aSakuraBranch(sway), (f) => 5.6 - 4.2 * f);
-  // Flowers that hang over the picture's rim.
-  for (final (at, across, r, turn) in const [(.2, -1.6, 12.5, .2), (.44, -1.9, 10.0, .9), (.66, -2.2, 12.0, .5), (.86, -2.4, 9.0, 1.3), (1.0, 0.0, 10.0, .0)]) {
-    final a = branch.angle(at) + math.pi / 2;
-    k.placed(branch.at(at) - Offset.fromDirection(a, across * 5), () => _c1aBlossom(k, r, turn + .12 * k.wave(1, at)));
-  }
-  // Petals coming loose and falling past the sides, turning over as they go.
-  k.each(9, 12, (i, dice, life) {
-    final lane = i % 3 == 0 ? 48 + 26 * dice.nextDouble() : -(46 + 34 * dice.nextDouble());
-    final at = Offset(lane + 7 * math.sin(2 * math.pi * (life * 2 + dice.nextDouble())) + 10 * life, -70 + 150 * life);
-    final fade = life < .1 ? life / .1 : (life > .85 ? (1 - life) / .15 : 1.0);
-    final flip = math.cos(2 * math.pi * (life * 3 + dice.nextDouble()));
-    final petal = Path();
-    _c1aPetal(petal, Offset.zero, 0, 8 + 3 * dice.nextDouble(), 6.5 * (.25 + .75 * flip.abs()), notch: true, belly: .55);
-    k.placed(at, () => k.cel(petal, (flip > 0 ? const Color(0xFFFFD3E4) : const Color(0xFFFF9EC4)).withValues(alpha: fade), const Color(0xFFD95C93).withValues(alpha: fade), 1.2), turn: 2 * math.pi * (life + dice.nextDouble()));
-  });
-  k.done();
-}
-
-// ---- Butterflies ----
-// Three butterflies: one settled on the rim, slowly opening and closing its wings, one fluttering round behind
-// the picture and one in front of it, each trailing glitter.
-
-/// A butterfly at (0, 0) heading up, about 30 across with its wings [open] (0 shut, 1 flat).
-void _c1aButterfly(_C1a k, double open, Color wing, Color light, Color edge) {
-  for (final side in const [-1.0, 1.0]) {
-    k.canvas.save();
-    k.canvas.scale(side * (.16 + .84 * open), 1);
-    final outer = Path()
-      ..moveTo(0, -3)
-      ..cubicTo(5, -17, 19, -19, 17.5, -7)
-      ..cubicTo(17, -2, 9, 0, 1, 0)
-      ..cubicTo(8, 1, 13.5, 5, 11.5, 10.5)
-      ..cubicTo(9.5, 15.5, 3, 12, 0, 3)
-      ..close();
-    k.fill(outer, edge);
-    final inner = Path()
-      ..moveTo(1.5, -4)
-      ..cubicTo(6, -13.5, 15.5, -15, 14.3, -7.5)
-      ..cubicTo(13.5, -3.5, 8, -2, 2, -1.6)
-      ..close()
-      ..moveTo(2, 1.6)
-      ..cubicTo(7, 2.2, 10.5, 5.5, 9.2, 9.2)
-      ..cubicTo(7.6, 12, 3.6, 9, 2, 1.6)
-      ..close();
-    k.fill(inner, wing);
-    k.fill(
-      Path()
-        ..moveTo(2.2, -4.6)
-        ..cubicTo(5, -10, 10, -11.5, 9.5, -7)
-        ..cubicTo(8, -4.5, 5, -3.6, 2.2, -4.6)
-        ..close(),
-      light,
-    );
-    k.disc(const Offset(14.3, -12.6), 1.3, Colors.white);
-    k.disc(const Offset(15.4, -8.6), 1, Colors.white);
-    k.canvas.restore();
-  }
-  // Body and feelers.
-  k.stroke(
-    Path()
-      ..moveTo(-.6, -7)
-      ..quadraticBezierTo(-3, -12, -5.5, -13.5)
-      ..moveTo(.6, -7)
-      ..quadraticBezierTo(3, -12, 5.5, -13.5),
-    edge,
-    1,
-  );
-  k.canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTRB(-1.7, -8, 1.7, 8), const Radius.circular(1.7)), k._fill..color = edge);
-}
-
-/// Where a butterfly that flutters round [c] is at [at] of its loop, and which way it heads.
-(Offset, double) _c1aFlutter(Offset c, double rx, double ry, double at, double phase) {
-  Offset where(double x) =>
-      c + Offset(rx * math.sin(2 * math.pi * (x + phase)), ry * math.sin(2 * math.pi * (2 * x + phase * .5)) + 2.5 * math.sin(2 * math.pi * 6 * x));
-  final here = where(at), d = where(at + .004) - where(at - .004);
-  return (here, d.direction + math.pi / 2);
-}
-
-void _c1aFlier(_C1a k, Offset c, double rx, double ry, double phase, double scale, Color wing, Color light, Color edge) {
-  final (at, heading) = _c1aFlutter(c, rx, ry, k.t, phase);
-  // Glitter left behind on its way.
-  for (var i = 1; i <= 4; i++) {
-    final (was, _) = _c1aFlutter(c, rx, ry, k.t - i * .022, phase);
-    k.sparkle(was + Offset(0, i * 1.5), (4.2 - i * .7) * (.6 + .4 * k.pulse(6, i * .3)), i.isOdd ? Colors.white : light, math.pi / 4 * i);
-  }
-  k.placed(at, () => _c1aButterfly(k, math.cos(2 * math.pi * (k.t * 15 + phase)).abs(), wing, light, edge), turn: heading * .55, scale: scale);
-}
-
-void _c1aButterfliesBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.halo(66, Color.fromRGBO(150, 200, 255, .36 + .1 * k.wave(1)));
-  _c1aFlier(k, const Offset(-36, -52), 32, 14, .2, 1.4, const Color(0xFF4CBCFF), const Color(0xFFC4F0FF), const Color(0xFF16306E));
-  k.done();
-}
-
-void _c1aButterfliesFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  // The one settled on the rim, opening its wings slowly.
-  final open = .3 + .7 * k.pulse(2);
-  k.placed(_c1aPolar(-40 * _c1aDeg, 55), () {
-    _c1aButterfly(k, open, const Color(0xFFFF7EC4), const Color(0xFFFFD0EA), const Color(0xFF7A1F5C));
-  }, turn: .8, scale: 1.7);
-  _c1aFlier(k, const Offset(-46, 46), 22, 13, .6, 1.4, const Color(0xFFFFB83A), const Color(0xFFFFEFB0), const Color(0xFF6B330A));
-  // Glitter in the air.
-  k.each(9, 14, (i, dice, life) {
-    final at = _c1aPolar(2 * math.pi * dice.nextDouble(), 58 + 22 * dice.nextDouble()) + Offset(0, -8 * life);
-    k.sparkle(at, (2.4 + 2.6 * dice.nextDouble()) * math.sin(math.pi * life), const [Colors.white, Color(0xFFFFE9A0), Color(0xFFC4F0FF)][i % 3], math.pi / 4 * i);
-  }, speed: 2);
   k.done();
 }
 
@@ -1449,417 +1135,6 @@ void _c1aTiaraFront(Canvas canvas, Size size, Rect picture, double t) {
     final at = _c1aPolar((-90 + (dice.nextDouble() * 2 - 1) * 100) * _c1aDeg, 62 + 22 * dice.nextDouble());
     k.sparkle(at, (2.8 + 3 * dice.nextDouble()) * math.sin(math.pi * life), i.isEven ? Colors.white : light, math.pi / 4 * (i + life));
   }, speed: 2);
-  k.done();
-}
-
-// ---- Sleepy cat ----
-// A small ginger cat asleep on top of the picture: curled up along the rim, breathing, its tail hanging down the
-// side and swishing, an ear flicking in its sleep, and little z's floating up.
-
-void _c1aSleepyBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.halo(64, Color.fromRGBO(255, 190, 120, .34 + .1 * k.wave(2)));
-  k.done();
-}
-
-void _c1aSleepyFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF5C2E10), fur = Color(0xFFF8A84C), stripe = Color(0xFFDB7A2A), cream = Color(0xFFFFEBCC), pink = Color(0xFFFF9EB0);
-  final breath = k.wave(2), swish = k.wave(1), flick = k.wave(3, .2);
-  // The tail, hanging down the right side.
-  final tail = _C1aRibbon(
-    _c1aCurve(const Offset(24, -52), const Offset(52, -56), Offset(66, -30), Offset(57 + 7 * swish, -2 + 2 * flick), 16) + [Offset(57 + 8.5 * swish + 2 * flick, 2 + 2 * flick)],
-    (f) => 5.2 - 1.2 * f,
-  );
-  k.cel(tail.path, fur, ink, 3);
-  for (final (from, to) in const [(.42, .5), (.6, .68), (.78, .86)]) {
-    k.fill(tail.band(0, 1, from, to), stripe);
-  }
-  k.fill(tail.band(0, 1, .93, 1), cream);
-  // The body, a loaf along the rim, rising and falling as it breathes.
-  final rise = 1.6 * breath;
-  final body = Path()
-    ..moveTo(-33, -40)
-    ..cubicTo(-22, -47, 18, -50, 36, -36)
-    ..cubicTo(42, -46, 40, -60, 30, -66 - rise * .5)
-    ..cubicTo(18, -75 - rise, -6, -75 - rise, -16, -66 - rise * .5)
-    ..cubicTo(-26, -60, -38, -52, -33, -40)
-    ..close();
-  k.cel(body, fur, ink, 3);
-  // Stripes down its back.
-  final stripes = Path();
-  for (final (x, lean) in const [(4.0, -.1), (15.0, .1), (25.0, .3)]) {
-    _c1aPetal(stripes, Offset(x, -73.5 - rise * (x < 20 ? 1 : .7) + (x > 20 ? 3.5 : 0)), math.pi / 2 - lean, 13, 5.4, belly: .3);
-  }
-  k.fill(stripes, stripe);
-  // The haunch tucked in at the right.
-  k.stroke(
-    Path()
-      ..moveTo(17, -44)
-      ..cubicTo(15, -56, 26, -62, 34, -55),
-    ink,
-    1.8,
-  );
-  // The head, resting at the left, with its ears.
-  k.placed(Offset(-22, -59 - rise * .4), () {
-    final ears = Path()
-      ..moveTo(-14, -4)
-      ..lineTo(-13 - 2.5 * k.bump(.3, .36), -20 + 3 * k.bump(.3, .36))
-      ..lineTo(-2, -12)
-      ..close()
-      ..moveTo(3, -12.5)
-      ..lineTo(11, -21)
-      ..lineTo(14, -6)
-      ..close();
-    k.cel(ears, fur, ink, 3);
-    k.fill(
-      Path()
-        ..moveTo(-11.5, -8)
-        ..lineTo(-11.5 - 2 * k.bump(.3, .36), -16 + 2 * k.bump(.3, .36))
-        ..lineTo(-5.5, -11.5)
-        ..close()
-        ..moveTo(6, -11.5)
-        ..lineTo(10.3, -16.5)
-        ..lineTo(11.6, -8)
-        ..close(),
-      pink,
-    );
-    final head = Path()..addOval(Rect.fromCenter(center: Offset.zero, width: 33, height: 26.5));
-    k.cel(head, fur, ink, 3);
-    final marks = Path();
-    for (final x in const [-4.5, 0.0, 4.5]) {
-      _c1aPetal(marks, Offset(x, -13.4), math.pi / 2, x == 0 ? 7.5 : 6, 2.8, belly: .3);
-    }
-    k.fill(marks, stripe);
-    k.oval(const Offset(0, 5.6), 17, 11, cream);
-    // Closed eyes, a nose, whisker dots and a blush.
-    k.stroke(
-      Path()
-        ..moveTo(-10.5, -.6)
-        ..quadraticBezierTo(-7.2, 3, -3.9, -.6)
-        ..moveTo(3.9, -.6)
-        ..quadraticBezierTo(7.2, 3, 10.5, -.6),
-      ink,
-      1.9,
-    );
-    k.fill(
-      Path()
-        ..moveTo(-1.8, 3)
-        ..lineTo(1.8, 3)
-        ..lineTo(0, 5.2)
-        ..close(),
-      const Color(0xFFE5607A),
-    );
-    k.stroke(
-      Path()
-        ..moveTo(0, 5.2)
-        ..quadraticBezierTo(-1.4, 8, -3.6, 6.6)
-        ..moveTo(0, 5.2)
-        ..quadraticBezierTo(1.4, 8, 3.6, 6.6),
-      ink,
-      1.3,
-    );
-    k.oval(const Offset(-11.5, 4.6), 5.4, 3.2, const Color(0x99FF8FA0));
-    k.oval(const Offset(11.5, 4.6), 5.4, 3.2, const Color(0x99FF8FA0));
-  }, turn: -.16);
-  // A paw peeping over the rim under its chin.
-  final paw = Path()..addOval(Rect.fromCenter(center: const Offset(-13, -44), width: 14, height: 9.5));
-  k.cel(paw, cream, ink, 2.6);
-  k.stroke(
-    Path()
-      ..moveTo(-15.5, -41.5)
-      ..lineTo(-15.5, -44)
-      ..moveTo(-11, -41.3)
-      ..lineTo(-11, -43.8),
-    ink,
-    1.1,
-  );
-  // z's floating up from it, each bigger than the last.
-  for (var i = 0; i < 3; i++) {
-    final life = k.loop(1, i / 3);
-    final s = 3.2 + 5.5 * life, fade = life < .15 ? life / .15 : (1 - life) / .85;
-    final at = Offset(-42 - 22 * life + 4 * math.sin(2 * math.pi * (life + i / 3)), -70 - 22 * life);
-    final z = Path()
-      ..moveTo(at.dx - s, at.dy - s)
-      ..lineTo(at.dx + s, at.dy - s)
-      ..lineTo(at.dx - s, at.dy + s)
-      ..lineTo(at.dx + s, at.dy + s);
-    k.stroke(z, const Color(0xFF3A4A8C).withValues(alpha: fade), 4.4);
-    k.stroke(z, const Color(0xFFEAF0FF).withValues(alpha: fade), 2.2);
-  }
-  k.done();
-}
-
-// ---- Crown ----
-// A golden crown sitting tilted on top of the picture: five points with a ball on each, a velvet cap showing
-// between them, gems on its band that glint in turn and a shine sweeping across the gold.
-
-void _c1aCrownBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.halo(68, Color.fromRGBO(255, 200, 80, .45 + .12 * k.wave(1)));
-  k.glow(const Offset(-14, -58), 60, Color.fromRGBO(255, 210, 90, .36 + .1 * k.wave(2)));
-  k.done();
-}
-
-void _c1aCrownFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF6B3A00), gold = Color(0xFFFFCB3D), dark = Color(0xFFE39A1C), light = Color(0xFFFFEE9A);
-  canvas.save();
-  canvas.rotate(-.24 + .012 * k.wave(1));
-  // Tips and dips of its five points, left to right.
-  const tips = [Offset(-41, -73), Offset(-21, -84), Offset(0, -92), Offset(21, -84), Offset(41, -73)];
-  const dips = [Offset(-30, -62), Offset(-10.5, -66), Offset(10.5, -66), Offset(30, -62)];
-  final left = _c1aPolar(-131 * _c1aDeg, 46.5), right = _c1aPolar(-49 * _c1aDeg, 46.5);
-  // The velvet cap inside it.
-  k.cel(
-    Path()
-      ..moveTo(-30, -56)
-      ..quadraticBezierTo(0, -84, 30, -56)
-      ..close(),
-    const Color(0xFF9E1438),
-    ink,
-    2.4,
-  );
-  final shape = Path()..moveTo(left.dx, left.dy);
-  for (final p in _c1aArcPoints(46.5, -131 * _c1aDeg, -49 * _c1aDeg, steps: 12).skip(1)) {
-    shape.lineTo(p.dx, p.dy);
-  }
-  shape.lineTo(tips[4].dx, tips[4].dy);
-  for (var i = 3; i >= 0; i--) {
-    shape
-      ..quadraticBezierTo(dips[i].dx + 3, dips[i].dy - 1, dips[i].dx, dips[i].dy)
-      ..quadraticBezierTo(dips[i].dx - 3, dips[i].dy - 1, tips[i].dx, tips[i].dy);
-  }
-  shape.close();
-  k.cel(shape, gold, ink, 3.2);
-  // The shaded side of each point.
-  final shades = Path();
-  for (var i = 0; i < 5; i++) {
-    final foot = Offset(tips[i].dx * .78, -58);
-    final dip = i < 4 ? dips[i] : Offset(right.dx + 4, -56);
-    shades
-      ..moveTo(tips[i].dx, tips[i].dy + 2)
-      ..lineTo(dip.dx - 1, dip.dy + 1)
-      ..lineTo(foot.dx + 2, foot.dy)
-      ..close();
-  }
-  k.fill(shades, dark);
-  // The band along its foot.
-  k._pen.strokeCap = StrokeCap.butt;
-  k.arc(51.6, -130.5 * _c1aDeg, 81 * _c1aDeg, ink, 11.6);
-  k.arc(51.6, -129.5 * _c1aDeg, 79 * _c1aDeg, dark, 8.4);
-  k.arc(54.4, -128 * _c1aDeg, 76 * _c1aDeg, light, 1.7);
-  k._pen.strokeCap = StrokeCap.round;
-  // The shine sweeping across the gold.
-  final sweep = k.loop(1);
-  canvas.save();
-  canvas.clipPath(shape);
-  final x = -70 + 150 * sweep;
-  k.fill(
-    Path()
-      ..moveTo(x, -100)
-      ..lineTo(x + 8, -100)
-      ..lineTo(x - 12, -30)
-      ..lineTo(x - 20, -30)
-      ..close(),
-    Colors.white.withValues(alpha: .6),
-  );
-  k.fill(
-    Path()
-      ..moveTo(x + 13, -100)
-      ..lineTo(x + 16, -100)
-      ..lineTo(x - 4, -30)
-      ..lineTo(x - 7, -30)
-      ..close(),
-    Colors.white.withValues(alpha: .45),
-  );
-  canvas.restore();
-  // Balls on the points.
-  for (final tip in tips) {
-    k.disc(tip, 5.2, ink);
-    k.disc(tip, 3.7, light);
-  }
-  // Gems on the band, each glinting in turn.
-  for (final (deg, color, lit, phase) in const [
-    (-113.0, Color(0xFF3FA2FF), Color(0xFFBFE2FF), .1),
-    (-90.0, Color(0xFFFF3B5C), Color(0xFFFFB4C0), .4),
-    (-67.0, Color(0xFF38D68A), Color(0xFFC2FFE0), .7),
-  ]) {
-    final p = _c1aPolar(deg * _c1aDeg, 51.6);
-    k.placed(p, () {
-      final gem = Path()
-        ..moveTo(0, -4.6)
-        ..lineTo(4.4, 0)
-        ..lineTo(0, 4.6)
-        ..lineTo(-4.4, 0)
-        ..close();
-      k.cel(gem, color, ink, 2.2);
-      k.fill(
-        Path()
-          ..moveTo(0, -4.6)
-          ..lineTo(-4.4, 0)
-          ..lineTo(0, -.6)
-          ..close(),
-        lit,
-      );
-    }, turn: (deg + 90) * _c1aDeg);
-    k.sparkle(p + const Offset(1.5, -2), 7.5 * k.bump(phase, phase + .2), Colors.white, math.pi / 4);
-  }
-  canvas.restore();
-  // Twinkles round it.
-  k.each(5, 9, (i, dice, life) {
-    final at = _c1aPolar((-104 + (dice.nextDouble() * 2 - 1) * 70) * _c1aDeg, 66 + 26 * dice.nextDouble());
-    k.sparkle(at, (3 + 3 * dice.nextDouble()) * math.sin(math.pi * life), i.isEven ? Colors.white : light, math.pi / 4 * (i + life));
-  }, speed: 2);
-  k.done();
-}
-
-// ---- Headset ----
-// A gaming headset over the picture: the band over the top, a cup at each side, a mic on a boom at the lower left,
-// and a light running through its trim in every colour.
-
-Shader _c1aRgb(double turn) => SweepGradient(
-  colors: const [Color(0xFFFF3B6B), Color(0xFFFFC23B), Color(0xFF4BFF8A), Color(0xFF3BD0FF), Color(0xFF7B5BFF), Color(0xFFFF3BD0), Color(0xFFFF3B6B)],
-  transform: GradientRotation(turn),
-).createShader(Rect.fromCircle(center: Offset.zero, radius: 80));
-
-void _c1aHeadsetBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  k.halo(66, HSVColor.fromAHSV(.5 + .1 * k.wave(2), 360 * t, .75, 1).toColor());
-  k.done();
-}
-
-void _c1aHeadsetFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF06070B), shell = Color(0xFF23262F), lit = Color(0xFF474C5E), pad = Color(0xFF14161C), metal = Color(0xFFA2A9C2);
-  final rgb = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..shader = _c1aRgb(2 * math.pi * t);
-  // The band over the top, with its padding underneath and the light along its crest.
-  k._pen.strokeCap = StrokeCap.butt;
-  k.arc(57.5, -158 * _c1aDeg, 136 * _c1aDeg, ink, 13);
-  k.arc(57.5, -157 * _c1aDeg, 134 * _c1aDeg, shell, 9.6);
-  k.arc(53.6, -132 * _c1aDeg, 84 * _c1aDeg, pad, 4.2);
-  k.arc(60, -150 * _c1aDeg, 120 * _c1aDeg, lit, 1.6);
-  k._pen.strokeCap = StrokeCap.round;
-  canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: 57.5), -140 * _c1aDeg, 100 * _c1aDeg, false, rgb..strokeWidth = 2.6);
-  // The mic's boom, from the left cup round to the mouth.
-  final boom = Path()
-    ..moveTo(-58, 20)
-    ..cubicTo(-62, 44, -44, 58, -24, 59);
-  k.stroke(boom, ink, 6);
-  k.stroke(boom, lit, 2.8);
-  k.placed(const Offset(-19, 58.5), () {
-    final mic = Path()..addRRect(RRect.fromRectAndRadius(const Rect.fromLTRB(-8, -5, 8, 5), const Radius.circular(5)));
-    k.cel(mic, shell, ink, 2.6);
-    k.line(const Offset(-3, -2.2), const Offset(3.4, -2.2), lit, 1.5);
-    k.disc(const Offset(3.6, 1.4), 1.9, HSVColor.fromAHSV(1, (360 * t + 120) % 360, .8, 1).toColor());
-  }, turn: -.1);
-  // The cups.
-  k.both((side) {
-    // The slider from the band down to the cup.
-    k.line(const Offset(52.5, -22), const Offset(55, -8), ink, 6.4);
-    k.line(const Offset(52.5, -22), const Offset(55, -8), metal, 3);
-    k.placed(const Offset(57, 8), () {
-      final cup = Path()..addRRect(RRect.fromRectAndRadius(const Rect.fromLTRB(-9, -22, 13, 22), const Radius.circular(10)));
-      k.cel(cup, shell, ink, 3.2);
-      // The cushion against the head, then the lit side.
-      k.fill(Path()..addRRect(RRect.fromRectAndRadius(const Rect.fromLTRB(-13, -18, -3, 18), const Radius.circular(5))), ink);
-      k.fill(Path()..addRRect(RRect.fromRectAndRadius(const Rect.fromLTRB(-11.6, -16.6, -4.4, 16.6), const Radius.circular(3.6))), pad);
-      k.line(const Offset(-9.6, -12), const Offset(-9.6, 12), lit, 1.3);
-      k.line(const Offset(1.5, -16), const Offset(1.5, -6), lit, 2);
-      canvas.drawLine(const Offset(8.4, -14), const Offset(8.4, 14), rgb..strokeWidth = 3);
-    }, turn: .07);
-  });
-  k.done();
-}
-
-// ---- Lock on ----
-// A tactical reticle: a ring of ticks turning round the picture, corner brackets that close in, snap shut and turn
-// red when they lock, a pulse going out at that moment and a range pip settling on its mark.
-
-/// How far the lock has got: 0 searching, 1 locked (it closes in over the first third, lets go at the end).
-double _c1aLockAmount(double t) {
-  double ease(double x) => x * x * (3 - 2 * x);
-  if (t < .3) return ease(t / .3);
-  if (t < .88) return 1;
-  return 1 - ease((t - .88) / .12);
-}
-
-void _c1aLockBehind(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  final lock = _c1aLockAmount(t);
-  k.halo(66, (t >= .3 && t < .88 ? const Color(0xFFFF3048) : const Color(0xFF33E0C0)).withValues(alpha: (.3 + .25 * lock) + .08 * k.wave(4)));
-  k.done();
-}
-
-void _c1aLockFront(Canvas canvas, Size size, Rect picture, double t) {
-  final k = _C1a(canvas, picture, t);
-  const ink = Color(0xE6050A0C), seek = Color(0xFF4AF5D2), red = Color(0xFFFF3048);
-  final lock = _c1aLockAmount(t);
-  final locked = t >= .3 && t < .88;
-  final flash = t >= .3 ? math.max(0.0, 1 - (t - .3) / .07) : 0.0;
-  final color = Color.lerp(locked ? red : seek, Colors.white, flash)!;
-  // The ring of ticks, turning (a quarter turn a loop: it has four long ticks).
-  final ticks = Path(), longs = Path();
-  final turn = math.pi / 2 * t;
-  for (var i = 0; i < 24; i++) {
-    final a = turn + 2 * math.pi * i / 24;
-    final long = i % 6 == 0;
-    final from = _c1aPolar(a, long ? 54 : 58.5), to = _c1aPolar(a, 63);
-    (long ? longs : ticks)
-      ..moveTo(from.dx, from.dy)
-      ..lineTo(to.dx, to.dy);
-  }
-  k._pen.strokeCap = StrokeCap.butt;
-  k.ring(Offset.zero, 63, ink, 4.6);
-  k.stroke(longs, ink, 6.2);
-  k.ring(Offset.zero, 63, color, 2.2);
-  k.stroke(ticks, color.withValues(alpha: .85), 2);
-  k.stroke(longs, color, 3.6);
-  // Two arcs counter-turning further out.
-  for (final half in const [0.0, math.pi]) {
-    k.arc(70, half - math.pi * t, 1.15, ink, 4.4);
-    k.arc(70, half - math.pi * t + .03, 1.09, color.withValues(alpha: .8), 2.2);
-  }
-  k._pen.strokeCap = StrokeCap.round;
-  // The corner brackets: closing in, overshooting a little as they snap, then breathing while locked.
-  final snap = t >= .3 && t < .4 ? math.sin(math.pi * (t - .3) / .1) : 0.0;
-  final reach = 84 - 24 * lock - 3.5 * snap + (locked ? .8 * k.wave(8) : 0);
-  final brackets = Path();
-  for (final (sx, sy) in const [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]) {
-    final corner = Offset(sx * reach * .72, sy * reach * .72);
-    brackets
-      ..moveTo(corner.dx - sx * 17, corner.dy)
-      ..lineTo(corner.dx, corner.dy)
-      ..lineTo(corner.dx, corner.dy - sy * 17);
-  }
-  k._pen.strokeJoin = StrokeJoin.miter;
-  k.stroke(brackets, ink, 8);
-  k.stroke(brackets, color, 4.6);
-  k._pen.strokeJoin = StrokeJoin.round;
-  // The pulse that goes out as it locks.
-  if (t >= .3 && t < .52) {
-    final life = (t - .3) / .22;
-    k.ring(Offset.zero, 52 + 34 * (1 - (1 - life) * (1 - life)), red.withValues(alpha: 1 - life), 4 * (1 - life) + .6);
-  }
-  // The range scale at the right, its pip settling on the mark.
-  final scale = Path();
-  for (var i = -2; i <= 2; i++) {
-    scale
-      ..moveTo(76, i * 6.0)
-      ..lineTo(i == 0 ? 83 : 80, i * 6.0);
-  }
-  k.stroke(scale, ink, 4);
-  k.stroke(scale, color.withValues(alpha: .9), 1.8);
-  final y = (1 - lock) * 11 * math.sin(2 * math.pi * t * 9) + (locked ? .6 * k.wave(8) : 0);
-  final pip = Path()
-    ..moveTo(84.5, y)
-    ..lineTo(91, y - 4.2)
-    ..lineTo(91, y + 4.2)
-    ..close();
-  k.cel(pip, color, ink, 2.2);
   k.done();
 }
 
@@ -2354,80 +1629,790 @@ void _c1aDragonFront(Canvas canvas, Size size, Rect picture, double t) {
   k.done();
 }
 
-// ---- Laurel ----
-// A golden victory wreath round the lower half of the picture, tied with a red bow at the bottom, the light
-// running up its leaves in a wave, and a small star shining above.
+/// Adds [shape] to [path], moved to [at] and turned by [angle].
+void _c1aAddTurned(Path path, Path shape, Offset at, double angle) =>
+    path.addPath(shape, Offset.zero, matrix4: (Matrix4.translationValues(at.dx, at.dy, 0)..rotateZ(angle)).storage);
 
-void _c1aLaurelBehind(Canvas canvas, Size size, Rect picture, double t) {
+/// Part of a circle round the picture's middle as a path, for [_C1a.flat].
+Path _c1aArcPath(double r, double from, double sweep) => Path()..addArc(Rect.fromCircle(center: Offset.zero, radius: r), from, sweep);
+
+// ---- Reaper ----
+// A tattered black hood with a violet lining draped over the top of the picture, and behind it a scythe standing at
+// a slant, a glint running down its blade; wisps of soul smoke rise at the sides.
+
+void _c1aReaperBehind(Canvas canvas, Size size, Rect picture, double t) {
   final k = _C1a(canvas, picture, t);
-  k.halo(70, Color.fromRGBO(255, 205, 90, .45 + .12 * k.wave(1)));
+  const ink = Color(0xFF120E24), rim = Color(0xFF8A62F0), wood = Color(0xFF5B4470), woodLight = Color(0xFF9279AC);
+  const steel = Color(0xFFC2CDEA), steelDark = Color(0xFF7480B4), edge = Color(0xFFF4F7FF);
+  k.glow(const Offset(0, -10), 104, Color.fromRGBO(120, 70, 255, .4 + .1 * k.wave(1)));
+  k.halo(72, Color.fromRGBO(150, 110, 255, .5 + .15 * k.wave(2)));
+  k.placed(Offset.zero, () {
+    // The shaft, from its foot at the lower left to its head at the upper right, with its metal bands.
+    const foot = Offset(-44, 84), head = Offset(46, -88), across = Offset(.886, .464);
+    k.line(foot, head, rim, 10.2);
+    k.line(foot, head, ink, 8);
+    k.line(foot, head, wood, 5);
+    k.line(foot - across * 1.3, head - across * 1.3, woodLight, 1.3);
+    for (final u in const [.04, .1, .16, .93]) {
+      final p = Offset.lerp(foot, head, u)!;
+      k.line(p - across * 2.6, p + across * 2.6, steelDark, 2.2);
+    }
+    // The blade sweeping over the top to its point at the left: a dark back, a bright cutting edge.
+    final blade = _C1aRibbon(
+      _c1aCurve(const Offset(46, -86), const Offset(24, -114), const Offset(-40, -112), const Offset(-72, -62), 24),
+      (f) => 9 * math.pow(1 - f, .75) + .2,
+    );
+    final shape = blade.path;
+    k.stroke(shape, rim, 5.8);
+    k.cel(shape, steel, ink, 3);
+    k.fill(blade.band(0, .36, 0, .97), steelDark);
+    k.fill(blade.band(.76, 1, 0, .985), edge);
+    // The glint running down it once a loop, and the point's own sharp light.
+    final s = k.loop(1) * 1.3 - .15;
+    if (s > -.09 && s < .98) k.fill(blade.band(0, 1, math.max(0, s), math.min(.985, s + .09)), Colors.white.withValues(alpha: .9));
+    k.sparkle(blade.at(.95), 3.5 + 3 * k.pulse(2), Colors.white, math.pi / 4);
+    k.disc(const Offset(46, -87), 6.4, ink);
+    k.disc(const Offset(46, -87), 4.4, steelDark);
+    k.disc(const Offset(45.2, -87.8), 1.7, edge);
+  }, turn: .022 * k.wave(1));
   k.done();
 }
 
-void _c1aLaurelFront(Canvas canvas, Size size, Rect picture, double t) {
+void _c1aReaperFront(Canvas canvas, Size size, Rect picture, double t) {
   final k = _C1a(canvas, picture, t);
-  const ink = Color(0xFF6B3F00), tones = [Color(0xFFD98E12), Color(0xFFFFC93C), Color(0xFFFFEE9A), Color(0xFFFFFBE0)];
-  k.both((side) {
-    // The right branch: from the tie at the bottom up to the upper right, a pair of leaves at each node.
-    const nodes = 9;
-    final outlines = Path(), shades = Path(), veins = Path();
-    final fills = [Path(), Path(), Path(), Path()];
-    final stem = _c1aArcPoints(57, 84 * _c1aDeg, -46 * _c1aDeg, steps: 20);
-    final stalk = Path()..moveTo(stem.first.dx, stem.first.dy);
-    for (final p in stem.skip(1)) {
-      stalk.lineTo(p.dx, p.dy);
-    }
-    k.stroke(stalk, ink, 4);
-    k.stroke(stalk, tones[0], 1.8);
-    for (var i = 0; i <= nodes; i++) {
-      final f = i / nodes;
-      final a = (74 - 118 * f) * _c1aDeg;
-      // The way the branch runs here (up the side), and the light's wave reaching this node.
-      final along = a - math.pi / 2;
-      final wave = math.pow(k.pulse(1, -f * .75), 3).toDouble();
-      final tone = 1 + (wave * 2.4).floor().clamp(0, 2);
-      final grow = 1 - .22 * f;
-      void leaf(Offset base, double angle, double length, double width) {
-        _c1aPetal(outlines, base, angle, length, width, belly: .45);
-        _c1aPetal(fills[tone], base, angle, length, width, belly: .45);
-        // The lower half of each leaf is in shade.
-        final d = Offset.fromDirection(angle), n = Offset.fromDirection(angle + math.pi / 2);
-        final tip = base + d * length, mid = base + d * (length * .45) + n * (width * .5);
-        shades
-          ..moveTo(base.dx, base.dy)
-          ..quadraticBezierTo(mid.dx, mid.dy, tip.dx, tip.dy)
-          ..close();
-        veins
-          ..moveTo(base.dx, base.dy)
-          ..lineTo(tip.dx, tip.dy);
-      }
-
-      if (i == nodes) {
-        leaf(_c1aPolar(a, 57), along - .1, 19 * grow, 8.5);
-      } else {
-        leaf(_c1aPolar(a, 58), along + .62, 21 * grow, 9.5 * grow);
-        leaf(_c1aPolar(a, 56), along - .5, 16 * grow, 7.5 * grow);
-      }
-    }
-    k.stroke(outlines, ink, 2.6);
-    for (var i = 1; i < 4; i++) {
-      k.fill(fills[i], tones[i]);
-    }
-    k.fill(shades, const Color(0x59B86A00));
-    k.stroke(veins, const Color(0x80703F00), .9);
+  const ink = Color(0xFF0C0918), rim = Color(0xFF8A62F0), cloth = Color(0xFF211940), fold = Color(0xFF3A2F62), lit = Color(0xFF53468C);
+  const lining = Color(0xFF6B3FD0), liningDark = Color(0xFF3D2196), liningLight = Color(0xFFB79BFF);
+  final sway = k.wave(1);
+  double flutter(int i) => 2.2 * math.sin(2 * math.pi * (t * 2 + i * .21));
+  // The hood: from its ragged hem at the left, over its floppy peak, down to the hem at the right, then back round
+  // the face.
+  const open = 26.5 * _c1aDeg;
+  final a = _c1aPolar(math.pi - open, 40.5), b = _c1aPolar(open, 40.5);
+  final hood = Path()..moveTo(a.dx, a.dy);
+  const hem = [(40.0, 30.0), (44.5, 21.0), (49.0, 39.0), (53.5, 24.0), (59.0, 43.0), (64.0, 23.0)];
+  for (var i = 0; i < hem.length; i++) {
+    final (x, y) = hem[i];
+    hood.lineTo(-x + (i.isEven ? sway * .8 : 0), y + (i.isEven ? flutter(i) : 0));
+  }
+  hood
+    ..cubicTo(-74, -24, -60, -54, -38, -65)
+    ..quadraticBezierTo(-27, -71, -15 + 2.5 * sway, -85 + flutter(7) * .5)
+    ..quadraticBezierTo(-6, -78, 8, -73)
+    ..cubicTo(44, -68, 73, -34, 64, 23);
+  for (var i = hem.length - 2; i >= 0; i--) {
+    final (x, y) = hem[i];
+    hood.lineTo(x + (i.isEven ? sway * .8 : 0), y + (i.isEven ? flutter(i + 3) : 0));
+  }
+  hood
+    ..lineTo(b.dx, b.dy)
+    ..arcTo(Rect.fromCircle(center: Offset.zero, radius: 40.5), open, -(math.pi + 2 * open), false)
+    ..close();
+  k.stroke(hood, rim, 5.4);
+  k.cel(hood, cloth, ink, 2.6);
+  // Its folds, and the light on its upper left.
+  k.stroke(
+    Path()
+      ..moveTo(-22, -63)
+      ..quadraticBezierTo(-52, -42, -57, 8)
+      ..moveTo(22, -62)
+      ..quadraticBezierTo(55, -42, 58, 6)
+      ..moveTo(-40, -50)
+      ..quadraticBezierTo(-52, -34, -52.5, -16)
+      ..moveTo(43, -46)
+      ..quadraticBezierTo(52, -30, 52.5, -14),
+    fold,
+    1.8,
+  );
+  k.stroke(
+    Path()
+      ..moveTo(-62, -8)
+      ..quadraticBezierTo(-60, -46, -36, -63),
+    lit,
+    2.2,
+  );
+  // The lining round the face.
+  k.arc(44.2, 24 * _c1aDeg, -228 * _c1aDeg, lining, 6.4);
+  k.arc(46.8, 24 * _c1aDeg, -228 * _c1aDeg, liningDark, 1.8);
+  k.arc(42.4, -160 * _c1aDeg, 80 * _c1aDeg, liningLight, 1.3);
+  // Soul smoke rising past the sides.
+  final smoke = Path(), core = Path();
+  k.each(6, 17, (i, dice, life) {
+    final side = i.isEven ? -1.0 : 1.0;
+    final drift = math.sin(2 * math.pi * (life * 1.5 + dice.nextDouble()));
+    final at = Offset(side * (52 + 16 * dice.nextDouble()) + 4 * drift, 40 - 100 * life);
+    final s = (4.6 + 3 * dice.nextDouble()) * math.sin(math.pi * life);
+    if (s < .4) return;
+    _c1aTongue(smoke, at, const Offset(0, -1), s * .75, s * 2.8, -drift * .9);
+    _c1aTongue(core, at + Offset(0, -s * .2), const Offset(0, -1), s * .38, s * 1.5, -drift * .9);
   });
-  // The bow that ties it.
-  k.placed(const Offset(0, 58.5), () => _c1aBow(k, 8.6, const Color(0xFFE5304E), const Color(0xFFA8142E), const Color(0xFF4A0612)));
-  // The star above.
-  final beat = k.pulse(2);
-  const star = Offset(0, -66);
-  k.glow(star, 22 + 6 * beat, const Color(0x99FFD45A));
-  k.placed(star, () {
-    k.cel(_c1aStarPath(Offset.zero, 11.5 + beat, inner: .5), tones[1], ink, 2.8);
-    k.fill(_c1aStarPath(const Offset(-.5, -.7), 7, inner: .5), tones[2]);
-  }, turn: .08 * k.wave(1));
-  k.sparkle(star + const Offset(-2.6, -3), 3.5 + 3 * beat, Colors.white, math.pi / 4);
-  k.sparkle(star + const Offset(15, -8), 5 * k.bump(.3, .55), tones[3], math.pi / 4);
-  k.sparkle(star + const Offset(-16, -3), 4.4 * k.bump(.65, .9), tones[3], math.pi / 4);
+  k.fill(smoke, const Color(0xD99C7CFF));
+  k.fill(core, const Color(0xFFE9E0FF));
+  k.done();
+}
+
+// ---- Fox ----
+// Orange fox ears with black tips and cream insides on top of the picture (one flicks), and a big fluffy tail with
+// a white tip curling round its lower right and swishing, its tip resting over the rim.
+
+/// One fox ear standing on (0, 0), which is on the picture's rim: the right one.
+void _c1aFoxEar(_C1a k) {
+  const ink = Color(0xFF4A220A), rim = Color(0xFFFFC98A), fur = Color(0xFFF58A2A), shade = Color(0xFFD96A14);
+  const tip = Color(0xFF2A1A1E), cream = Color(0xFFFFEBCF), creamDark = Color(0xFFF2C59A);
+  final ear = Path()
+    ..moveTo(-18, -8)
+    ..quadraticBezierTo(-11, -36, 8, -52)
+    ..quadraticBezierTo(24, -18, 17, 15)
+    ..quadraticBezierTo(2, 0, -18, -8)
+    ..close();
+  k.stroke(ear, rim, 5.2);
+  k.cel(ear, fur, ink, 3);
+  k.fill(
+    Path()
+      ..moveTo(8, -52)
+      ..quadraticBezierTo(24, -18, 17, 15)
+      ..quadraticBezierTo(13, -18, 8, -52)
+      ..close(),
+    shade,
+  );
+  // The black tip, its lower edge ragged fur.
+  k.canvas.save();
+  k.canvas.clipPath(ear);
+  k.fill(
+    Path()..addPolygon(const [Offset(-22, -26), Offset(-9, -34), Offset(-4, -28), Offset(2, -36), Offset(8, -29), Offset(14, -35), Offset(28, -26), Offset(28, -60), Offset(-22, -60)], true),
+    tip,
+  );
+  k.canvas.restore();
+  // The inside.
+  k.fill(
+    Path()
+      ..moveTo(-10, -7)
+      ..quadraticBezierTo(-6, -28, 6, -37)
+      ..quadraticBezierTo(15, -16, 10, 6)
+      ..quadraticBezierTo(0, -2, -10, -7)
+      ..close(),
+    cream,
+  );
+  k.fill(
+    Path()
+      ..moveTo(-10, -7)
+      ..quadraticBezierTo(-6, -28, 6, -37)
+      ..quadraticBezierTo(-1, -22, -3, -5)
+      ..close(),
+    creamDark,
+  );
+}
+
+/// The fox's tail, from behind the picture's lower edge round its right side. [tipOnly]: just the end of it, for
+/// the layer in front of the picture.
+void _c1aFoxTail(_C1a k, bool tipOnly) {
+  const ink = Color(0xFF4A220A), rim = Color(0xFFFFC98A), fur = Color(0xFFF58A2A), shade = Color(0xFFD96A14), light = Color(0xFFFFB45E);
+  const white = Color(0xFFFFF6E8), whiteShade = Color(0xFFE9D3BF);
+  final sw = k.wave(1);
+  final tail = _C1aRibbon(
+    _c1aCurve(const Offset(4, 44), const Offset(70, 82), Offset(100 + 3 * sw, 4), Offset(41 + 6 * sw, -16 + 3 * sw), 28),
+    (f) => 4 * (1 - f) + 17 * math.pow(math.max(0, math.sin(math.pi * math.pow(f, .7))), .6),
+  );
+  if (tipOnly) {
+    final a = tail.at(.6, -.8), b = tail.at(.6, 1.8), v = tail.at(1) - tail.at(.6);
+    final far = v / v.distance * 80;
+    k.canvas.save();
+    k.canvas.clipPath(Path()..addPolygon([a, a + far, b + far, b], true));
+  }
+  // Tufts of fur standing off its outer edge, sweeping towards the tip.
+  final tufts = Path(), tipTufts = Path();
+  for (final s in const [.18, .29, .4, .51, .62, .76, .88]) {
+    final a = tail.at(s - .05, .12), b = tail.at(s + .035, .12), top = tail.at(s + .06, -.2);
+    (s > .7 ? tipTufts : tufts)
+      ..moveTo(a.dx, a.dy)
+      ..lineTo(top.dx, top.dy)
+      ..lineTo(b.dx, b.dy)
+      ..close();
+  }
+  final shape = tail.path;
+  for (final path in [shape, tufts, tipTufts]) {
+    k.stroke(path, rim, 5.2);
+  }
+  for (final path in [shape, tufts, tipTufts]) {
+    k.stroke(path, ink, 3);
+  }
+  k.fill(tufts, shade);
+  k.fill(shape, fur);
+  k.fill(tail.band(0, .28, .02, .8), shade);
+  k.fill(tail.band(.66, .86, .1, .7), light);
+  // The white tip, the fur's edge ragged.
+  final tip = Path();
+  const zig = [.7, .78, .71, .79, .72, .8, .73];
+  for (var j = 0; j < zig.length; j++) {
+    final p = tail.at(zig[j], j / (zig.length - 1));
+    j == 0 ? tip.moveTo(p.dx, p.dy) : tip.lineTo(p.dx, p.dy);
+  }
+  for (final across in const [1.0, 0.0]) {
+    final p = tail.at(.805, across);
+    tip.lineTo(p.dx, p.dy);
+  }
+  k.fill(tip..close(), white);
+  k.fill(tail.band(0, 1, .8, 1), white);
+  k.fill(tail.band(0, .28, .8, 1), whiteShade);
+  k.fill(tipTufts, whiteShade);
+  if (tipOnly) k.canvas.restore();
+}
+
+void _c1aFoxBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  k.glow(const Offset(18, 6), 96, Color.fromRGBO(255, 140, 50, .34 + .08 * k.wave(1)));
+  k.halo(70, Color.fromRGBO(255, 176, 96, .45 + .12 * k.wave(2)));
+  _c1aFoxTail(k, false);
+  k.done();
+}
+
+void _c1aFoxFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  _c1aFoxTail(k, true);
+  k.both((side) {
+    // The left ear flicks twice; the right one answers once.
+    final flick = side < 0 ? k.bump(.5, .58) + k.bump(.6, .68) : .3 * k.bump(.2, .3);
+    k.placed(const Offset(29, -37), () => _c1aFoxEar(k), turn: .035 * k.wave(1, side * .08) + .2 * flick);
+  });
+  k.done();
+}
+
+// ---- Little ghost ----
+// A small sheet ghost peeking from behind the upper right of the picture, one mitten on its rim: it bobs, blinks
+// and waves a stubby arm, cheeks blushing, in a soft light with two candy sparkles.
+
+void _c1aGhostBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const ink = Color(0xFF5A5F9E), white = Color(0xFFFFFFFF), shade = Color(0xFFCDD6FA), eye = Color(0xFF2B2E63);
+  final at = Offset(41, -45 + 3 * k.wave(1));
+  k.glow(at, 60, Color.fromRGBO(170, 190, 255, .55 + .12 * k.wave(2)));
+  k.halo(66, Color.fromRGBO(190, 200, 255, .36 + .1 * k.wave(2, .5)));
+  k.placed(at, () {
+    // The arm it waves: up for half the loop, then resting at its side.
+    final up = k.bump(.08, .58);
+    final arm = Path();
+    _c1aPetal(arm, const Offset(21, 6), .55 - 1.5 * up + .42 * up * math.sin(2 * math.pi * t * 8), 17, 13, belly: .6);
+    k.cel(arm, white, ink, 2.6);
+    // The sheet: a round head, and a hem that ripples.
+    final body = Path()
+      ..moveTo(-25, 2)
+      ..cubicTo(-25, -33, 25, -33, 25, 2)
+      ..lineTo(26.5, 38);
+    for (var i = 0; i < 4; i++) {
+      final x = 26.5 - 13.25 * (i + 1);
+      body.quadraticBezierTo(x + 6.6, 49 + 2.5 * math.sin(2 * math.pi * (t * 2 + i * .25)), x, 38);
+    }
+    body.close();
+    k.cel(body, shade, ink, 2.8);
+    k.canvas.save();
+    k.canvas.clipPath(body);
+    k.oval(const Offset(-5, -1), 50, 122, white);
+    k.canvas.restore();
+    // Its face.
+    final blink = k.beat(const [.34, .84], .05) > 0;
+    for (final c in const [Offset(-9, -7), Offset(7, -6)]) {
+      if (blink) {
+        k.stroke(
+          Path()
+            ..moveTo(c.dx - 3, c.dy)
+            ..quadraticBezierTo(c.dx, c.dy + 2.8, c.dx + 3, c.dy),
+          eye,
+          1.8,
+        );
+      } else {
+        k.oval(c, 6, 8.6, eye);
+        k.disc(c + const Offset(-1.1, -1.9), 1.35, white);
+      }
+    }
+    k.oval(const Offset(-16.5, .5), 7.5, 4.2, const Color(0xE6FF9FC0));
+    k.oval(const Offset(14.5, 1.5), 7.5, 4.2, const Color(0xE6FF9FC0));
+    k.oval(const Offset(-1, 1), 3.4, 3 + 2.4 * up, eye);
+  }, turn: .12 + .03 * k.wave(1, .25), scale: 1.12);
+  k.done();
+}
+
+void _c1aGhostFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const ink = Color(0xFF5A5F9E), white = Color(0xFFFFFFFF);
+  // The mitten holding on to the rim.
+  k.placed(_c1aPolar(-80 * _c1aDeg, 50.5) + Offset(0, .8 * k.wave(1)), () {
+    k.cel(Path()..addOval(Rect.fromCenter(center: Offset.zero, width: 13, height: 10)), white, ink, 2.6);
+    k.line(const Offset(-2.2, 1.2), const Offset(-2.2, 4.4), ink, 1.2);
+    k.line(const Offset(2.2, 1.2), const Offset(2.2, 4.4), ink, 1.2);
+  }, turn: 10 * _c1aDeg);
+  // Two candy sparkles and a few specks.
+  for (final (i, c, color) in const [(0, Offset(8, -79), Color(0xFFFF8FC0)), (1, Offset(85, -15), Color(0xFF7FEFCB))]) {
+    final r = 6.6 * (.62 + .38 * k.wave(2, i * .5)), turn = .35 * k.wave(1, i * .3);
+    k.stroke(_c1aSparklePath(c, r, turn, .3), ink, 1.8);
+    k.fill(_c1aSparklePath(c, r, turn, .3), color);
+    k.sparkle(c, r * .5, white, turn);
+  }
+  for (final (i, c) in const [(0, Offset(-6, -66)), (1, Offset(66, -60)), (2, Offset(74, -40))]) {
+    k.disc(c, 1.7 * k.pulse(2, i / 3), i == 1 ? const Color(0xFFFFE28A) : white);
+  }
+  k.done();
+}
+
+// ---- Blade ring ----
+// Six swords floating in a ring round the picture, points outwards, slowly going round and bobbing: steel with a
+// cyan edge light, a glint running round them the other way. Those under the picture pass in front of its rim.
+
+/// The swords of the ring that are in front of the picture ([front]) or behind it.
+void _c1aBlades(_C1a k, bool front) {
+  const ink = Color(0xFF101A36), steel = Color(0xFFE6EEFF), steelDark = Color(0xFF8FA0CC), cyan = Color(0xFF45DCFF);
+  const gold = Color(0xFFFFC24A), grip = Color(0xFF2C3658);
+  // One sword lying along x, its pommel at (0, 0).
+  final blade = Path()..addPolygon(const [Offset(12, -5.2), Offset(31.5, -5.2), Offset(40, 0), Offset(31.5, 5.2), Offset(12, 5.2)], true);
+  final lightHalf = Path()..addPolygon(const [Offset(12, -5.2), Offset(31.5, -5.2), Offset(40, 0), Offset(12, 0)], true);
+  final guard = Path()
+    ..addRRect(RRect.fromLTRBR(8.6, -10, 12.8, 10, const Radius.circular(2)))
+    ..addOval(Rect.fromCircle(center: Offset.zero, radius: 3.5));
+  final handle = Path()..addRect(const Rect.fromLTRB(1, -2.5, 9, 2.5));
+  final blades = Path(), lights = Path(), guards = Path(), handles = Path();
+  final shines = <(Offset, double, double)>[];
+  final marker = -2 * math.pi * k.t - math.pi / 2;
+  for (var i = 0; i < 6; i++) {
+    // One place on in a loop, so the ring is the same again when the loop starts over.
+    final a = 2 * math.pi * (i + k.t) / 6, low = math.sin(a);
+    if ((low > 1e-9) != front) continue;
+    final at = _c1aPolar(a, 53.5 - 9 * math.max(0, low) + 2.5 * math.sin(2 * a + 4 * math.pi * k.t));
+    final turn = a + .07 * math.sin(3 * a + 4 * math.pi * k.t);
+    _c1aAddTurned(blades, blade, at, turn);
+    _c1aAddTurned(lights, lightHalf, at, turn);
+    _c1aAddTurned(guards, guard, at, turn);
+    _c1aAddTurned(handles, handle, at, turn);
+    final shine = math.pow(math.max(0, math.cos(a - marker)), 10).toDouble();
+    if (shine > .02) shines.add((at, turn, shine));
+  }
+  k.stroke(blades, cyan.withValues(alpha: .4), 8);
+  k.stroke(blades, ink, 3.2);
+  k.stroke(guards, ink, 3.2);
+  k.stroke(handles, ink, 3.2);
+  k.fill(handles, grip);
+  k.fill(blades, steelDark);
+  k.fill(lights, steel);
+  k.fill(guards, gold);
+  k.stroke(blades, cyan, 1.2);
+  for (final (at, turn, shine) in shines) {
+    final d = Offset.fromDirection(turn);
+    k.fill(Path()..addPath(blade, Offset.zero, matrix4: (Matrix4.translationValues(at.dx, at.dy, 0)..rotateZ(turn)).storage), Colors.white.withValues(alpha: .85 * shine));
+    k.sparkle(at + d * 27, 9 * shine, Colors.white, turn + math.pi / 4);
+  }
+}
+
+void _c1aBladesBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  k.glow(Offset.zero, 104, Color.fromRGBO(40, 170, 255, .3 + .08 * k.wave(2)));
+  k.halo(72, Color.fromRGBO(70, 220, 255, .5 + .15 * k.wave(2, .25)));
+  // Motes of light going round the other way.
+  k.each(8, 31, (i, dice, life) {
+    final at = _c1aPolar(2 * math.pi * (dice.nextDouble() - t), 58 + 32 * dice.nextDouble());
+    k.sparkle(at, (1.6 + 2.2 * dice.nextDouble()) * math.sin(math.pi * life), const Color(0xFFA8F0FF), math.pi / 4);
+  }, speed: 2);
+  _c1aBlades(k, false);
+  k.done();
+}
+
+void _c1aBladesFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  _c1aBlades(k, true);
+  k.done();
+}
+
+// ---- Ammo belt ----
+// A linked belt of brass rounds with copper tips wrapped round the lower half of the picture, a shine travelling
+// along it, its loose end hanging at the lower left and swinging.
+
+/// The parts of one round lying along x with its link at (0, 0): the whole of it (for its outline), its case, the
+/// case's shade and light, its bullet, the bullet's light, its link and the link's light.
+final _c1aRoundParts = <Path>[
+  Path()
+    ..moveTo(-7.5, -6)
+    ..lineTo(-5.5, -6)
+    ..lineTo(-5.5, -5.2)
+    ..lineTo(4.5, -5.2)
+    ..lineTo(7, -3.7)
+    ..quadraticBezierTo(12.2, -3.5, 14.8, 0)
+    ..quadraticBezierTo(12.2, 3.5, 7, 3.7)
+    ..lineTo(4.5, 5.2)
+    ..lineTo(-5.5, 5.2)
+    ..lineTo(-5.5, 6)
+    ..lineTo(-7.5, 6)
+    ..close(),
+  Path()..addPolygon(const [Offset(-7.5, -6), Offset(-5.5, -6), Offset(-5.5, -5.2), Offset(4.5, -5.2), Offset(7, -3.7), Offset(7, 3.7), Offset(4.5, 5.2), Offset(-5.5, 5.2), Offset(-5.5, 6), Offset(-7.5, 6)], true),
+  Path()..addPolygon(const [Offset(-7.5, 2.6), Offset(6.3, 2.6), Offset(7, 3.7), Offset(4.5, 5.2), Offset(-5.5, 5.2), Offset(-5.5, 6), Offset(-7.5, 6)], true),
+  Path()..addRect(const Rect.fromLTRB(-4.6, -3.9, 5.4, -2)),
+  Path()
+    ..moveTo(7, -3.7)
+    ..quadraticBezierTo(12.2, -3.5, 14.8, 0)
+    ..quadraticBezierTo(12.2, 3.5, 7, 3.7)
+    ..close(),
+  Path()..addPolygon(const [Offset(7.8, -2.5), Offset(11, -2.2), Offset(12.4, -1), Offset(7.8, -1.1)], true),
+  Path()..addRRect(RRect.fromLTRBR(-2.3, -6.4, 1.7, 6.4, const Radius.circular(1.2))),
+  Path()..addRect(const Rect.fromLTRB(-1.6, -5.2, -.6, -1.4)),
+];
+
+void _c1aAmmoBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  k.glow(const Offset(0, 22), 92, Color.fromRGBO(255, 170, 60, .34 + .08 * k.wave(1)));
+  k.halo(72, Color.fromRGBO(255, 200, 110, .42 + .12 * k.wave(2)));
+  k.done();
+}
+
+void _c1aAmmoFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const ink = Color(0xFF3A2206), brass = Color(0xFFE8B03A), brassLight = Color(0xFFFFE590), brassDark = Color(0xFFB8781A);
+  const copper = Color(0xFFD9703A), copperLight = Color(0xFFFFAA7A);
+  const metal = Color(0xFF4A5064), metalLight = Color(0xFF9AA2BA), metalInk = Color(0xFF161A26);
+  // Where each round is held and which way it points: thirteen round the lower rim, pointing outwards, then the
+  // three of the loose end, which leaves the belt between two rounds at the lower left and hangs.
+  final places = <(Offset, double)>[
+    for (var i = 0; i < 13; i++) (_c1aPolar((-18 + 18 * i) * _c1aDeg, 52.5), (-18 + 18 * i) * _c1aDeg),
+  ];
+  final hang = <Offset>[_c1aPolar(135 * _c1aDeg, 52.5), _c1aPolar(137 * _c1aDeg, 66)];
+  for (var j = 0; j < 3; j++) {
+    final swing = .17 * math.sin(2 * math.pi * (t - .06 * (j + 1)));
+    final down = Offset(-math.sin(swing), math.cos(swing));
+    hang.add(hang.last + down * (j == 0 ? 14 : 12.5));
+    places.add((hang.last, down.direction + math.pi / 2));
+  }
+  hang.add(hang.last + (hang.last - hang[hang.length - 2]) * .5);
+  // The links' strap under the rounds.
+  final strap = _c1aArcPath(52.5, -25 * _c1aDeg, 230 * _c1aDeg)..addPolygon(hang, false);
+  k.stroke(strap, metalInk, 6.6);
+  k.stroke(strap, metal, 3.8);
+  final parts = [for (var i = 0; i < _c1aRoundParts.length; i++) Path()];
+  for (final (at, angle) in places) {
+    for (var i = 0; i < parts.length; i++) {
+      _c1aAddTurned(parts[i], _c1aRoundParts[i], at, angle);
+    }
+  }
+  k.stroke(parts[0], ink, 2.6);
+  k.fill(parts[1], brass);
+  k.fill(parts[2], brassDark);
+  k.fill(parts[3], brassLight);
+  k.fill(parts[4], copper);
+  k.fill(parts[5], copperLight);
+  k.stroke(parts[6], metalInk, 1.6);
+  k.fill(parts[6], metal);
+  k.fill(parts[7], metalLight);
+  k.ring(hang[1], 3.2, metalInk, 3.6);
+  k.ring(hang[1], 3.2, metalLight, 1.6);
+  // The shine going along the belt, from its right end to its left.
+  final shine = k.loop(1) * 19 - 3;
+  for (var i = 0; i < 13; i++) {
+    final lit = 1 - (i - shine).abs() / 1.7;
+    if (lit <= 0) continue;
+    final (at, angle) = places[i];
+    final whole = Path();
+    _c1aAddTurned(whole, _c1aRoundParts[0], at, angle);
+    k.fill(whole, Colors.white.withValues(alpha: .7 * lit));
+    k.sparkle(_c1aPolar(angle, 64), 6.5 * lit * lit, Colors.white, angle + math.pi / 4);
+  }
+  k.done();
+}
+
+// ---- Triple star ----
+// Three gold stars in an arc over the top of the picture, the middle one the biggest, on a red ribbon with forked
+// tails: they pop in one after another, each with a burst, then shimmer. Gold flecks drift down behind.
+
+/// A faceted gold star round [c], [glint] (0 to 1) how brightly its middle shines.
+void _c1aGoldStar(_C1a k, Offset c, double r, double turn, double glint) {
+  const ink = Color(0xFF6A3A00), gold = Color(0xFFFFC62E), dark = Color(0xFFEE9A12), light = Color(0xFFFFF3B0);
+  k.cel(_c1aStarPath(c, r, inner: .5, turn: turn), gold, ink, 2.8);
+  final facets = Path();
+  for (var i = 0; i < 5; i++) {
+    final tip = c + Offset.fromDirection(turn + i * 2 * math.pi / 5, r);
+    final dent = c + Offset.fromDirection(turn + (i * 2 + 1) * math.pi / 5, r * .5);
+    facets
+      ..moveTo(c.dx, c.dy)
+      ..lineTo(tip.dx, tip.dy)
+      ..lineTo(dent.dx, dent.dy)
+      ..close();
+  }
+  k.fill(facets, dark);
+  k.fill(_c1aStarPath(c, r * .42, inner: .5, turn: turn), light.withValues(alpha: .5 + .5 * glint));
+  k.sparkle(c + Offset.fromDirection(turn - .63, r * .78), r * .42 * glint, Colors.white);
+}
+
+void _c1aTripleBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const ink = Color(0xFF4A0612), dark = Color(0xFFB01A38), deep = Color(0xFF7E0C22);
+  k.glow(const Offset(0, -40), 96, Color.fromRGBO(255, 190, 60, .32 + .1 * k.wave(1)));
+  k.halo(70, Color.fromRGBO(255, 210, 110, .45 + .12 * k.wave(2)));
+  // Gold flecks drifting down.
+  k.each(9, 12, (i, dice, life) {
+    final at = Offset((dice.nextDouble() * 2 - 1) * 80 + 4 * math.sin(2 * math.pi * (life + dice.nextDouble())), -92 + 80 * life);
+    k.sparkle(at, (1.8 + 2 * dice.nextDouble()) * math.sin(math.pi * life), i.isEven ? const Color(0xFFFFE28A) : const Color(0xFFFFC62E), math.pi / 4 * i);
+  });
+  // The ribbon's forked tails hanging from its two ends.
+  k.both((side) {
+    k.placed(_c1aPolar(-28 * _c1aDeg, 56), () {
+      final tail = Path()..addPolygon(const [Offset(-5.6, -3), Offset(5.6, -3), Offset(5.6, 25), Offset(0, 18), Offset(-5.6, 25)], true);
+      k.cel(tail, dark, ink, 2.8);
+      k.fill(Path()..addRect(const Rect.fromLTRB(-5.6, -3, 5.6, 5)), deep);
+    }, turn: -.36 - .1 * k.wave(1, side * .12));
+  });
+  k.done();
+}
+
+void _c1aTripleFront(Canvas canvas, Size size, Rect picture, double t) {
+  // The loop starts (and a picture that doesn't move shows) all three stars out: their story is .6 on by then.
+  final k = _C1a(canvas, picture, (t + .6) % 1);
+  const ink = Color(0xFF4A0612), red = Color(0xFFE5304E), redDark = Color(0xFFB01A38), redLight = Color(0xFFFF7C90);
+  final ribbon = _C1aRibbon(_c1aArcPoints(56, -154 * _c1aDeg, -26 * _c1aDeg, steps: 24), (f) => 5.6);
+  k.cel(ribbon.path, red, ink, 2.8);
+  k.fill(ribbon.band(0, .3), redDark);
+  k.fill(ribbon.band(.68, .84, .03, .97), redLight);
+  final out = 1 - k.span(.9, .97);
+  for (var i = 0; i < 3; i++) {
+    final a = (-128 + 38 * i) * _c1aDeg, r = i == 1 ? 17.0 : 12.5;
+    final c = _c1aPolar(a, i == 1 ? 70 : 67);
+    // Its place on the ribbon, always there.
+    k.cel(_c1aStarPath(c, r * .84, inner: .5, turn: a), const Color(0xFF7A0F28), ink, 2.4);
+    final x = (k.t - .08 - .11 * i) / .09;
+    if (x <= 0) continue;
+    // It pops in past its size and settles, then shimmers until all three go out together.
+    final pop = x >= 1 ? 1.0 : 1 + 2.7 * math.pow(x - 1, 3) + 1.7 * math.pow(x - 1, 2);
+    final s = pop * out * (1 + .04 * k.wave(3, i / 3));
+    if (s > .02) _c1aGoldStar(k, c, r * s, a, k.pulse(2, i / 3) * out);
+    if (x < 2.4) {
+      final u = x / 2.4, rays = Path();
+      for (var j = 0; j < 8; j++) {
+        final d = Offset.fromDirection(a + (j + .5) * math.pi / 4);
+        final p = c + d * (r * (1 + .5 * u)), q = c + d * (r * (1.2 + .55 * u));
+        rays
+          ..moveTo(p.dx, p.dy)
+          ..lineTo(q.dx, q.dy);
+      }
+      k.stroke(rays, const Color(0xFFFFF3B0).withValues(alpha: 1 - u), 2.6 * (1 - u) + .4);
+    }
+  }
+  k.done();
+}
+
+// ---- Lotus ----
+// The picture sits in an open lotus: rows of pink petals with paler tips fan out behind it and a low row lies over
+// its lower rim, opening a little and closing; two pads and a bud at the sides, ripples under it, motes rising.
+
+/// One lotus petal from [base] towards [angle]: its body, its paler tip and its vein.
+void _c1aLotusPetal(_C1a k, Offset base, double angle, double length, double width, Color body, Color tip) {
+  const ink = Color(0xFF8A1F52);
+  final d = Offset.fromDirection(angle);
+  final shape = Path(), pale = Path();
+  _c1aPetal(shape, base, angle, length, width, belly: .5);
+  _c1aPetal(pale, base + d * (length * .46), angle, length * .47, width * .64, belly: .45);
+  k.cel(shape, body, ink, 2.4);
+  k.fill(pale, tip);
+  k.line(base + d * (length * .3), base + d * (length * .66), ink.withValues(alpha: .35), 1.2);
+}
+
+void _c1aLotusBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const base = Offset(0, 62), padGreen = Color(0xFF3FAE6A), padLight = Color(0xFF7FD68E), padInk = Color(0xFF1C6B42);
+  final open = k.wave(1);
+  k.glow(const Offset(0, 38), 96, Color.fromRGBO(255, 120, 180, .36 + .08 * open));
+  k.halo(70, Color.fromRGBO(255, 170, 210, .4 + .1 * k.wave(2)));
+  // Ripples spreading under it.
+  for (final phase in const [0.0, .5]) {
+    final life = k.loop(2, phase);
+    k.stroke(
+      Path()..addOval(Rect.fromCenter(center: const Offset(0, 77), width: 70 + 100 * life, height: 9 + 14 * life)),
+      Color.fromRGBO(190, 232, 255, .75 * math.sin(math.pi * life)),
+      1.8,
+    );
+  }
+  // The pads, lying flat, and the bud on its stalk.
+  void pad(Offset c, double w, double notch) {
+    Path wedge(Offset c, double w) => Path()
+      ..moveTo(c.dx, c.dy)
+      ..arcTo(Rect.fromCenter(center: c, width: w, height: w * .34), notch, 2 * math.pi - .6, false)
+      ..close();
+    k.cel(wedge(c, w), padGreen, padInk, 2.4);
+    k.fill(wedge(c + Offset(0, -w * .03), w * .7), padLight);
+  }
+
+  pad(Offset(-64, 72 + .8 * k.wave(2)), 40, -.5);
+  pad(Offset(66, 75 + .8 * k.wave(2, .4)), 34, 3.4);
+  final nod = 2.5 * k.wave(1, .2);
+  final stalk = Path()
+    ..moveTo(-71, 70)
+    ..quadraticBezierTo(-88, 62, -83 + nod, 44);
+  k.stroke(stalk, padInk, 3.8);
+  k.stroke(stalk, padGreen, 1.8);
+  _c1aLotusPetal(k, Offset(-83 + nod, 46), -math.pi / 2 + nod * .03, 18, 15, const Color(0xFFF06A9E), const Color(0xFFFFB0CE));
+  // The back rows of petals, the flatter ones first.
+  const back = Color(0xFFD9447F), backTip = Color(0xFFF58AB4), middle = Color(0xFFF06A9E), middleTip = Color(0xFFFFB0CE);
+  k.both((side) {
+    _c1aLotusPetal(k, base, (-28 + 3 * open) * _c1aDeg, 88, 34, back, backTip);
+    _c1aLotusPetal(k, base, (-50 + 2.2 * open) * _c1aDeg, 104, 34, back, backTip);
+  });
+  k.both((side) {
+    _c1aLotusPetal(k, base, (-10 + 3.5 * open) * _c1aDeg, 66, 28, middle, middleTip);
+    _c1aLotusPetal(k, base, (-40 + 2.6 * open) * _c1aDeg, 86, 30, middle, middleTip);
+  });
+  // Motes of light rising round it.
+  k.each(8, 23, (i, dice, life) {
+    final at = Offset((dice.nextDouble() * 2 - 1) * 78 + 4 * math.sin(2 * math.pi * (life * 2 + dice.nextDouble())), 56 - 130 * life);
+    final r = (1.3 + 1.5 * dice.nextDouble()) * math.sin(math.pi * life);
+    k.disc(at, r * 2.4, Color.fromRGBO(255, 236, 170, .3));
+    k.disc(at, r, const Color(0xFFFFF6D0));
+  }, speed: 1);
+  k.done();
+}
+
+void _c1aLotusFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const base = Offset(0, 62), front = Color(0xFFFF8FBA), frontTip = Color(0xFFFFD6E6);
+  final open = k.wave(1);
+  k.both((side) {
+    _c1aLotusPetal(k, base, (-18 + 3 * open) * _c1aDeg, 52, 24, front, frontTip);
+    _c1aLotusPetal(k, base, (-58 + 2 * open) * _c1aDeg, 36, 24, front, frontTip);
+  });
+  _c1aLotusPetal(k, base, -math.pi / 2, 25 - 1.5 * open, 30, front, frontTip);
+  k.done();
+}
+
+// ---- Rainbow ----
+// A pastel rainbow arching over the top of the picture from one small cloud to another, a shimmer travelling along
+// its bands, the clouds bobbing, three tiny stars twinkling.
+
+void _c1aRainbowBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  const bands = [Color(0xFFFF9EC0), Color(0xFFFFC89A), Color(0xFFFFF0A0), Color(0xFFA8F0C0), Color(0xFF9AD0FF), Color(0xFFC8B0FF)];
+  const from = 188 * _c1aDeg, sweep = 164 * _c1aDeg;
+  k.glow(const Offset(0, -30), 100, Color.fromRGBO(255, 190, 235, .3 + .08 * k.wave(1)));
+  k.halo(68, Color.fromRGBO(200, 190, 255, .34 + .1 * k.wave(2)));
+  k.arc(66, from, sweep, const Color(0xFF8E86D8), 22.6);
+  for (var i = 0; i < bands.length; i++) {
+    k.arc(74.25 - 3.3 * i, from, sweep, bands[i], 3.5);
+  }
+  k.arc(75.2, 222 * _c1aDeg, 34 * _c1aDeg, Colors.white.withValues(alpha: .7), 1.1);
+  k.arc(75.2, 262 * _c1aDeg, 5 * _c1aDeg, Colors.white.withValues(alpha: .7), 1.1);
+  // The shimmer: a light going along it from left to right, a thinner one after it.
+  for (final (back, wide, alpha) in const [(0.0, 11.0, .46), (15.0, 3.5, .3)]) {
+    final at = from + sweep * (k.loop(1) * 1.4 - .15) - back * _c1aDeg;
+    final a = math.max(from, at), b = math.min(from + sweep, at + wide * _c1aDeg);
+    if (b > a) k.flat(_c1aArcPath(66, a, b - a), Colors.white.withValues(alpha: alpha), 19.8);
+  }
+  k.done();
+}
+
+/// A small cel cloud round (0, 0).
+void _c1aCloud(_C1a k) {
+  const lumps = [(-12.0, 1.0, 9.0), (-1.5, -6.0, 12.0), (11.0, -.5, 9.5), (1.0, 3.5, 9.0)];
+  final shape = Path()..addRRect(RRect.fromLTRBR(-21, 0, 20.5, 10.5, const Radius.circular(5.2)));
+  final white = Path()..addRRect(RRect.fromLTRBR(-19, -1, 18.5, 6, const Radius.circular(3.5)));
+  for (final (x, y, r) in lumps) {
+    shape.addOval(Rect.fromCircle(center: Offset(x, y), radius: r));
+    white.addOval(Rect.fromCircle(center: Offset(x - .8, y - 1.8), radius: r - 2.2));
+  }
+  k.cel(shape, const Color(0xFFD3DAFA), const Color(0xFF8A94D0), 2.6);
+  k.fill(white, Colors.white);
+}
+
+void _c1aRainbowFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, t);
+  k.placed(Offset(-66, -1 + 2.2 * k.wave(1)), () => _c1aCloud(k));
+  k.placed(Offset(66, -1 + 2.2 * k.wave(1, .5)), () => _c1aCloud(k), scaleX: -1);
+  for (final (i, c, r) in const [(0, Offset(-56, -64), 5.6), (1, Offset(20, -86), 4.6), (2, Offset(72, -46), 5.2)]) {
+    final s = r * (.68 + .32 * k.wave(2, i / 3)), turn = -math.pi / 2 + .3 * k.wave(1, i / 3);
+    k.cel(_c1aStarPath(c, s, inner: .5, turn: turn), const Color(0xFFFFF3A8), const Color(0xFFE0A040), 1.8);
+    k.disc(c, s * .22, Colors.white);
+  }
+  k.done();
+}
+
+// ---- Level up ----
+// A ring of cells round the picture that fills clockwise from the top, cyan to violet, flashes when it is full and
+// sends chevrons up at the sides; a small badge with two gold chevrons at the bottom.
+
+const _c1aLevelCells = 14;
+
+/// Where in its story the loop starts, which is also what a picture that doesn't move shows: the ring full, just
+/// after the flash. (The story itself starts with the empty ring, at 0.)
+const _c1aLevelStart = .86;
+
+/// Where cell [i] of the ring starts, and how far it goes (radians).
+(double, double) _c1aLevelCell(int i) {
+  const step = 2 * math.pi / _c1aLevelCells, gap = 5 * _c1aDeg;
+  return (-math.pi / 2 + i * step + gap / 2, step - gap);
+}
+
+void _c1aLevelBehind(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, (t + _c1aLevelStart) % 1);
+  const cyan = Color(0xFF3FE0FF), violet = Color(0xFF9A5BFF);
+  final full = (k.t / .7).clamp(0.0, 1.0) * (1 - k.span(.92, 1));
+  k.glow(Offset.zero, 84, Color.lerp(cyan, violet, full)!.withValues(alpha: .22 + .3 * full + .04 * k.wave(4)));
+  k.ring(Offset.zero, 58, const Color(0xFF3B4580), 11);
+  k.ring(Offset.zero, 58, const Color(0xFF0E1226), 8.6);
+  final cells = Path();
+  for (var i = 0; i < _c1aLevelCells; i++) {
+    final (from, sweep) = _c1aLevelCell(i);
+    cells.addArc(Rect.fromCircle(center: Offset.zero, radius: 58), from, sweep);
+  }
+  k.flat(cells, const Color(0xFF262D58), 6.6);
+  k.done();
+}
+
+void _c1aLevelFront(Canvas canvas, Size size, Rect picture, double t) {
+  final k = _C1a(canvas, picture, (t + _c1aLevelStart) % 1);
+  const cyan = Color(0xFF3FE0FF), violet = Color(0xFF9A5BFF), ink = Color(0xFF0E1226);
+  const gold = Color(0xFFFFC83A), goldLight = Color(0xFFFFF0A8), navy = Color(0xFF1B2248);
+  // The cells light one after another until the ring is full at .7 of the loop, and go out together at its end.
+  final filled = (k.t / .7).clamp(0.0, 1.0) * _c1aLevelCells, fade = 1 - k.span(.92, 1);
+  final lights = Path();
+  for (var i = 0; i < _c1aLevelCells && fade > 0; i++) {
+    final part = (filled - i).clamp(0.0, 1.0);
+    if (part <= 0) break;
+    final (from, sweep) = _c1aLevelCell(i);
+    k.flat(_c1aArcPath(58, from, sweep * part), Color.lerp(cyan, violet, i / (_c1aLevelCells - 1))!.withValues(alpha: fade), 6.6);
+    lights.addArc(Rect.fromCircle(center: Offset.zero, radius: 60), from, sweep * part);
+  }
+  k.flat(lights, Colors.white.withValues(alpha: .55 * fade), 1.4);
+  final head = k.span(0, .03) * (1 - k.span(.66, .7));
+  if (head > 0) k.sparkle(_c1aPolar(-math.pi / 2 + filled * 2 * math.pi / _c1aLevelCells, 58), (5 + 2 * k.pulse(8)) * head, Colors.white, math.pi / 4);
+  // Full: a flash and a ring of light going out from it.
+  final flash = (k.t - .7) / .13;
+  if (flash > 0 && flash < 1) {
+    final all = Path();
+    for (var i = 0; i < _c1aLevelCells; i++) {
+      final (from, sweep) = _c1aLevelCell(i);
+      all.addArc(Rect.fromCircle(center: Offset.zero, radius: 58), from, sweep);
+    }
+    k.flat(all, Colors.white.withValues(alpha: 1 - flash), 7.4);
+    k.ring(Offset.zero, 58 + 20 * flash, Colors.white.withValues(alpha: .8 * (1 - flash)), 3.2 * (1 - flash) + .4);
+  }
+  // Chevrons going up at both sides, one after another.
+  for (var j = 0; j < 3; j++) {
+    final x = (k.t - .7 - .045 * j) / .2;
+    if (x <= 0 || x >= 1) continue;
+    final alpha = math.sin(math.pi * x);
+    for (final side in const [-1.0, 1.0]) {
+      final c = Offset(side * 73, 22 - 58 * x);
+      final chevron = Path()
+        ..moveTo(c.dx - 6.5, c.dy + 4)
+        ..lineTo(c.dx, c.dy - 3.5)
+        ..lineTo(c.dx + 6.5, c.dy + 4);
+      k.stroke(chevron, ink.withValues(alpha: alpha), 6.2);
+      k.stroke(chevron, Color.lerp(cyan, Colors.white, .35)!.withValues(alpha: alpha), 3.2);
+    }
+  }
+  // The badge: a small shield with two gold chevrons, jumping as the ring fills.
+  k.placed(const Offset(0, 59), () {
+    final shield = Path()..addPolygon(const [Offset(-11.5, -11), Offset(11.5, -11), Offset(11.5, 3), Offset(0, 13), Offset(-11.5, 3)], true);
+    k.stroke(shield, ink, 6.6);
+    k.stroke(shield, gold, 3.6);
+    k.fill(shield, navy);
+    final chevrons = Path()
+      ..moveTo(-6, -1.5)
+      ..lineTo(0, -7)
+      ..lineTo(6, -1.5)
+      ..moveTo(-6, 5.5)
+      ..lineTo(0, 0)
+      ..lineTo(6, 5.5);
+    k.stroke(chevrons, gold, 3);
+    k.stroke(chevrons.shift(const Offset(-.4, -.6)), goldLight, 1);
+  }, scale: 1 + .28 * k.bump(.7, .86));
+  k.sparkle(const Offset(13, 46), 7 * k.bump(.72, .9) + 1.6 * k.pulse(3), Colors.white, math.pi / 4);
   k.done();
 }

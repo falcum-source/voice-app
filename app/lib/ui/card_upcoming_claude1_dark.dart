@@ -23,74 +23,89 @@ const _c1DarkEffects = <CardDecor, _C1Effect>{
 };
 
 // ---- Blood moon ----
-// A huge crimson moon over the banner with craters and a hard cel shadow, dark clouds sliding across it, bats
-// crossing its face, crooked spires and bare trees along the bottom in a red mist. In front: ash drifting down and
-// two big bats that swoop over the card once a loop.
+// A huge crimson moon rising low behind a rocky ridge that runs along the foot of the banner, and on the ridge a
+// wolf in silhouette against it: once a loop it lifts its head and howls, its breath steaming, its ears and tail
+// never quite still. Below the ridge the slope falls away into mist; along the bottom, snowdrifts in deep crimson
+// and black with snow blowing off their crests. In front: snow drifting on the wind and a few dark red leaves.
 
-/// A bat seen from the front, [span] wide, its wings at [flap] (-1 down to 1 up).
-Path _c1DarkBat(Offset c, double span, double flap) {
-  final path = Path();
-  final lift = flap * span * .22;
-  for (final side in const [-1.0, 1.0]) {
-    final tip = Offset(c.dx + side * span / 2, c.dy - lift);
-    final elbow = Offset(c.dx + side * span * .22, c.dy - span * .1 - lift * .5);
-    path
-      ..moveTo(c.dx, c.dy - span * .05)
-      ..quadraticBezierTo(c.dx + side * span * .1, c.dy - span * .14, elbow.dx, elbow.dy)
-      ..quadraticBezierTo(c.dx + side * span * .4, c.dy - span * .16 - lift, tip.dx, tip.dy)
-      // The wing's scalloped trailing edge, back to the body.
-      ..quadraticBezierTo(c.dx + side * span * .4, c.dy - lift * .6, c.dx + side * span * .33, c.dy + span * .09 - lift * .3)
-      ..quadraticBezierTo(c.dx + side * span * .27, c.dy - span * .02, c.dx + side * span * .2, c.dy + span * .1 - lift * .15)
-      ..quadraticBezierTo(c.dx + side * span * .13, c.dy, c.dx + side * span * .06, c.dy + span * .11)
-      ..lineTo(c.dx, c.dy + span * .08)
-      ..close();
+/// A wolf sitting with its front paws on [feet], facing left, about 1.25 [s] to the tips of its ears. [howl]: 0 its
+/// head level, 1 thrown back with its jaws open. [ear]: its ears laid back (0 to 1). [tail]: the tip of its tail
+/// lifted (-1 to 1). [blink]: its eye is shut.
+void _c1DarkWolf(_C1 k, Offset feet, double s, double howl, double ear, double tail, {bool blink = false}) {
+  Offset b(double x, double y) => feet + Offset(x, y) * s;
+  // Its neck straightens as it howls, and its head tips back on top of it.
+  final pivot = const Offset(.08, -.66) + Offset.fromDirection(-pi / 2 - .5 + .44 * howl, .22);
+  final lift = -.1 + 1.2 * howl, cosL = 1.22 * cos(lift), sinL = 1.22 * sin(lift);
+  Offset hd(double x, double y) => b(pivot.dx + x * cosL - y * sinL, pivot.dy + x * sinL + y * cosL);
+  // Its parts, each filled by itself: overlapping shapes drawn in one path can cancel each other out.
+  final parts = <Path>[];
+  void part(List<Offset> points) => parts.add(Path()..addPolygon(points, true));
+  // Front leg, the deep chest, its back and haunch, the hind foot tucked under it.
+  final body = Path();
+  void to(double x, double y) => body.lineTo(b(x, y).dx, b(x, y).dy);
+  void curve(double x1, double y1, double x2, double y2, double x, double y) => body.cubicTo(b(x1, y1).dx, b(x1, y1).dy, b(x2, y2).dx, b(x2, y2).dy, b(x, y).dx, b(x, y).dy);
+  body.moveTo(b(-.14, 0).dx, b(-.14, 0).dy);
+  to(-.13, -.05);
+  to(-.045, -.07);
+  to(-.05, -.33);
+  curve(-.1, -.37, -.19, -.47, -.09, -.6);
+  to(.3, -.73);
+  curve(.5, -.69, .68, -.45, .73, -.22);
+  curve(.78, -.08, .75, 0, .62, 0);
+  to(.2, 0);
+  to(.19, -.045);
+  to(.31, -.08);
+  curve(.24, -.14, .22, -.24, .2, -.33);
+  to(.075, -.3);
+  to(.06, -.05);
+  to(.075, 0);
+  parts.add(body..close());
+  // Its bushy tail lies behind it, the tip lifting.
+  final lifted = .5 + .5 * tail;
+  final upper = <Offset>[], lower = <Offset>[];
+  for (var i = 0; i <= 7; i++) {
+    final m = i / 7;
+    final x = .64 + .52 * m, y = -.085 - (.03 + .14 * lifted) * m * m;
+    final wide = .105 * sin(pi * (.16 + .84 * m));
+    upper.add(b(x, y - wide));
+    lower.add(b(x, min(y + wide, 0.0)));
   }
-  // Head and ears.
-  return path
-    ..addOval(Rect.fromCenter(center: c, width: span * .12, height: span * .2))
-    ..moveTo(c.dx - span * .05, c.dy - span * .07)
-    ..lineTo(c.dx - span * .045, c.dy - span * .16)
-    ..lineTo(c.dx, c.dy - span * .08)
-    ..lineTo(c.dx + span * .045, c.dy - span * .16)
-    ..lineTo(c.dx + span * .05, c.dy - span * .07)
-    ..close();
-}
-
-/// A bare, crooked tree growing from [root], [height] tall, leaning to [lean] (-1 left, 1 right).
-Path _c1DarkDeadTree(Offset root, double height, double lean, int seed) {
-  final random = Random(seed);
-  final path = Path();
-  void limb(Offset from, double angle, double length, double thick, int depth) {
-    final bend = angle + (random.nextDouble() - .5) * .5;
-    final to = from + Offset.fromDirection(bend, length);
-    final n = Offset.fromDirection(bend + pi / 2, thick / 2);
-    path
-      ..moveTo(from.dx - n.dx, from.dy - n.dy)
-      ..lineTo(to.dx - n.dx * .45, to.dy - n.dy * .45)
-      ..lineTo(to.dx + n.dx * .45, to.dy + n.dy * .45)
-      ..lineTo(from.dx + n.dx, from.dy + n.dy)
-      ..close();
-    if (depth == 0) return;
-    final twigs = depth > 1 ? 2 : 2 + random.nextInt(2);
-    for (var i = 0; i < twigs; i++) {
-      final spread = (i - (twigs - 1) / 2) * (.75 + random.nextDouble() * .3);
-      limb(Offset.lerp(from, to, .55 + .45 * random.nextDouble())!, bend + spread, length * (.55 + .2 * random.nextDouble()), thick * .55, depth - 1);
-    }
+  part([...upper, ...lower.reversed]);
+  // Its thick neck.
+  part([b(-.1, -.55), hd(-.1, .09), hd(.13, -.1), b(.31, -.72)]);
+  // Head: skull, muzzle, the jaw that drops as it howls, both ears, the ruff under its cheek.
+  parts.add(Path()..addOval(Rect.fromCircle(center: hd(-.06, -.03), radius: .16 * s)));
+  part([hd(-.08, -.15), hd(-.22, -.12), hd(-.3, -.085), hd(-.46, -.065), hd(-.49, -.02), hd(-.46, .012), hd(-.08, .05)]);
+  final gape = -.3 * howl, cosJ = cos(gape), sinJ = sin(gape);
+  Offset jaw(double x, double y) => hd(-.1 + (x + .1) * cosJ - (y - .03) * sinJ, .03 + (x + .1) * sinJ + (y - .03) * cosJ);
+  part([jaw(-.1, 0), jaw(-.39, .02), jaw(-.37, .055), jaw(-.1, .11)]);
+  part([hd(-.02, -.14), hd(.05 + .15 * ear, -.3 + .1 * ear), hd(.1, -.08)]);
+  part([hd(-.12, -.13), hd(-.07 + .15 * ear, -.29 + .04 * ear), hd(-.02, -.15)]);
+  part([hd(-.12, .07), hd(-.05, .2), hd(.02, .14), hd(.09, .22), hd(.16, .02)]);
+  // The moon's light just catches its upper edge.
+  for (final path in parts) {
+    k.fill(path.shift(Offset(-.014 * s, -.02 * s)), const Color(0xFF7A1226));
   }
-
-  limb(root, -pi / 2 + lean * .35, height * .5, height * .085, 3);
-  return path;
+  for (final path in parts) {
+    k.fill(path, const Color(0xFF0A0308));
+  }
+  if (!blink && howl < .3) k.disc(hd(-.19, -.06), .022 * s, const Color(0xFFFFD0A0));
 }
 
 void _c1DarkBloodmoon(_C1 k) {
-  final u = k.u;
-  final moon = Offset(71 * u, 19 * u), r = 16.5 * u;
+  final u = k.u, c = k.canvas;
+  final moon = Offset(68 * u, 27.5 * u), r = 23 * u;
   const black = Color(0xFF0A0308);
-  // The sky: a red glow round the moon and a darker top-left corner.
-  k.glow(moon, r * 4.6, const Color(0xB0C4142C));
-  k.glow(moon, r * 2.1, const Color(0x90FF4A3C));
-  // The moon: lit from the upper left, with a hard-edged shadow on its lower right.
-  k.canvas.drawCircle(
+  // The ridge the wolf sits on runs along the foot of the person's banner: left to right, x then y.
+  const top = <double>[0, 42, 6, 40.5, 12, 41.5, 20, 39, 28, 39.8, 36, 37, 42, 37.4, 47, 34.2, 51, 34.5, 54, 33.3, 57, 33.6, 59.5, 32.2, 66, 32, 72, 32.2, 78, 31.9, 81, 32.6, 84, 30.2, 87, 30.8, 89.5, 28.2, 92, 29.4, 95, 32.6, 100, 33.4];
+  // The red of the sky stays off the banner; the moon keeps a halo of its own there.
+  k.backdrop(() => k.glow(moon, r * 3.4, const Color(0x99C4142C)));
+  k.glow(moon, r * 1.42, const Color(0x80FF4A3C));
+  // The moon, huge and low, rising behind the ridge: lit from the upper left, a hard-edged shadow on its lower
+  // right. What is below the ridge isn't drawn.
+  c.save();
+  c.clipRect(Rect.fromLTRB(0, 0, k.w, 35 * u));
+  c.drawCircle(
     moon,
     r,
     Paint()
@@ -101,92 +116,131 @@ void _c1DarkBloodmoon(_C1 k) {
         stops: [0, .35, .7, 1],
       ).createShader(Rect.fromCircle(center: moon, radius: r)),
   );
-  k.canvas.save();
-  k.canvas.clipPath(Path()..addOval(Rect.fromCircle(center: moon, radius: r)));
-  k.disc(moon + Offset(r * .62, r * .58), r * 1.02, const Color(0x7A4A0618));
+  c.clipPath(Path()..addOval(Rect.fromCircle(center: moon, radius: r)));
+  k.disc(moon + Offset(r * .66, r * .5), r * 1.02, const Color(0x7A4A0618));
   // Craters: a dark bowl with a lit lip on the far side.
-  for (final (dx, dy, size) in const [(-.42, -.2, .2), (.1, -.5, .12), (.28, .05, .25), (-.2, .42, .15), (-.62, .22, .09), (.52, -.38, .08), (0.0, .0, .07)]) {
-    final c = moon + Offset(dx * r, dy * r), cr = size * r;
-    k.canvas.drawOval(Rect.fromCenter(center: c + Offset(cr * .12, cr * .12), width: cr * 2.1, height: cr * 1.8), k._fill..color = const Color(0x55FFC09A));
-    k.canvas.drawOval(Rect.fromCenter(center: c, width: cr * 2, height: cr * 1.7), k._fill..color = const Color(0xA08C0F26));
+  for (final (dx, dy, size) in const [(-.5, -.34, .17), (.06, -.62, .1), (.36, -.2, .2), (-.14, .02, .12), (-.7, .06, .08), (.56, -.52, .07), (.72, .02, .09), (-.3, -.7, .06)]) {
+    final at = moon + Offset(dx * r, dy * r), cr = size * r;
+    c.drawOval(Rect.fromCenter(center: at + Offset(cr * .12, cr * .12), width: cr * 2.1, height: cr * 1.8), k._fill..color = const Color(0x55FFC09A));
+    c.drawOval(Rect.fromCenter(center: at, width: cr * 2, height: cr * 1.7), k._fill..color = const Color(0xA08C0F26));
   }
-  // Clouds sliding across its face.
-  for (final (row, width, speed, phase) in const [(.22, 34.0, 1, .1), (-.38, 26.0, 1, .62)]) {
-    final x = -40 * u + 190 * u * k.loop(speed, phase);
-    final at = Offset(x, moon.dy + row * r);
-    k.fill(_C1.cloudPath(at.translate(0, -u * .7), width * u, 31 + width.round(), lumps: 6), const Color(0xFF7A1226));
-    k.fill(_C1.cloudPath(at, width * u, 31 + width.round(), lumps: 6), const Color(0xF21A060F));
-  }
-  k.canvas.restore();
   // The lit rim.
-  k.canvas.drawArc(Rect.fromCircle(center: moon, radius: r - u * .35), pi * .95, pi * .75, false, k._pen..color = const Color(0xCCFFD9B8)..strokeWidth = u * .7);
-  k.ring(moon, r * 1.22, const Color(0x30FF6A5A), u * .35);
-
-  // A flock of bats crossing the moon.
-  k.each(5, 7, (i, dice, life) {
-    final y = moon.dy - r * .6 + dice.nextDouble() * r * 1.3 + 2 * u * sin(2 * pi * (life * 2 + i));
-    final at = Offset(k.w * 1.15 - k.w * 1.35 * life, y - 6 * u * life);
-    k.fill(_c1DarkBat(at, (4.5 + 2.5 * dice.nextDouble()) * u, sin(2 * pi * (k.t * 12 + i * .3))), black);
-  });
-
-  // The far hills, then spires and bare trees along the bottom, each row darker.
-  final ground = k.h;
-  // A red glow low in the sky, so the skyline stands out against it.
-  k.shade(const [Color(0x00B01830), Color(0x8CB01830), Color(0xE6E0382E)], area: Rect.fromLTRB(0, ground - 58 * u, k.w, ground), stops: const [0, .6, 1]);
-  k.fill(k.ridgePath(ground - 8 * u, 15 * u, 4, sharp: .55), const Color(0xFF4A0C1C));
-  final spires = Path();
-  final random = Random(11);
-  for (var i = 0; i < 9; i++) {
-    final x = (i + .2 + random.nextDouble() * .6) / 9 * k.w;
-    final edge = (x / k.w - .5).abs() * 2;
-    final tall = (9 + 16 * edge * edge + 5 * random.nextDouble()) * u, wide = (2.2 + random.nextDouble() * 1.6) * u;
-    spires
-      ..moveTo(x - wide, ground)
-      ..lineTo(x - wide, ground - tall * .62)
-      ..lineTo(x - wide * .55, ground - tall * .7)
-      ..lineTo(x, ground - tall)
-      ..lineTo(x + wide * .55, ground - tall * .7)
-      ..lineTo(x + wide, ground - tall * .62)
-      ..lineTo(x + wide, ground)
-      ..close();
-    // A lit window.
-    if (i.isEven) k.canvas.drawRect(Rect.fromCenter(center: Offset(x, ground - tall * .45), width: wide * .5, height: wide * .9), k._fill..color = Color.fromRGBO(255, 120, 80, .35 + .35 * k.pulse(2, i * .3)));
+  c.drawArc(Rect.fromCircle(center: moon, radius: r - u * .4), pi * .95, pi * .75, false, k._pen..color = const Color(0xCCFFD9B8)..strokeWidth = u * .8);
+  c.restore();
+  // Mist rising along the ridge in front of the moon's foot.
+  for (var i = 0; i < 3; i++) {
+    k.glow(Offset((50 + 17 * i + 4 * k.wave(1, i * .31)) * u, (33.5 - 1.2 * k.pulse(1, i * .4)) * u), (8 + 2 * i) * u, const Color(0x38FF9A86));
   }
-  k.fill(spires, const Color(0xFF1E0610));
-  k.fill(_c1DarkDeadTree(Offset(7 * u, ground + u), 46 * u, .5, 3), black);
-  k.fill(_c1DarkDeadTree(Offset(94 * u, ground + u), 38 * u, -.6, 9), black);
-  k.fill(k.ridgePath(ground - 1.5 * u, 6 * u, 23), black);
-  // Red mist creeping over the ground.
+
+  // The slope far below: snowdrifts in deep crimson and black, their crests catching the light, mist lying between
+  // them and snow blowing off them.
+  final ground = k.h;
+  void mist(double y, double tall, double phase, Color color) {
+    final path = Path()..moveTo(0, ground);
+    for (var i = 0; i <= 28; i++) {
+      final x = i / 28;
+      final swell = .5 + .28 * sin(2 * pi * (2 * x + k.t + phase)) + .22 * sin(2 * pi * (3 * x - k.t + phase * 2.7));
+      path.lineTo(k.w * x, y - tall * swell);
+    }
+    k.fill(path..lineTo(k.w, ground)..close(), color);
+  }
+
+  void drift(double y, double tall, int seed, Color snow, Color crest) {
+    final path = k.ridgePath(y, tall, seed, sharp: .12);
+    k.fill(path.shift(Offset(0, -.55 * u)), crest);
+    k.fill(path, snow);
+  }
+
+  k.shade(const [Color(0x00B01830), Color(0x73B01830), Color(0xCCD0303A)], area: Rect.fromLTRB(0, ground - 54 * u, k.w, ground), stops: const [0, .6, 1]);
+  drift(ground - 13 * u, 15 * u, 4, const Color(0xFF4A0C1C), const Color(0xFFB8454E));
+  mist(ground - 12 * u, 8 * u, 0, const Color(0x40E0525A));
+  drift(ground - 6 * u, 13 * u, 31, const Color(0xFF2A0812), const Color(0xFF8A2434));
+  mist(ground - 5 * u, 7 * u, .37, const Color(0x38C02840));
+  // Snow blown off the crests in long thin wisps.
+  k.each(5, 13, (i, dice, life) {
+    final y = ground - (7 + 20 * dice.nextDouble()) * u, long = (14 + 10 * dice.nextDouble()) * u;
+    final x = k.w * (1.3 - 1.6 * life), there = sin(pi * life);
+    final wisp = Path()
+      ..moveTo(x, y)
+      ..quadraticBezierTo(x + long * .5, y - 1.6 * u - 1.2 * u * sin(2 * pi * life * 2), x + long, y - .6 * u)
+      ..quadraticBezierTo(x + long * .5, y - .5 * u - 1.2 * u * sin(2 * pi * life * 2), x, y)
+      ..close();
+    k.fill(wisp, Color.fromRGBO(255, 196, 190, .3 * there));
+  });
+  drift(ground - 1 * u, 8 * u, 23, black, const Color(0xFF5E1626));
+  // Red mist creeping over the snow: each glow crosses the card and comes round again where none of it shows.
   for (var i = 0; i < 4; i++) {
-    final x = k.w * ((i * .31 + k.loop(1, i * .25)) % 1.3 - .15);
+    final x = k.w * (1.84 * k.loop(1, i * .25) - .42);
     k.glow(Offset(x, ground - 5 * u), (22 + 6 * i) * u, const Color(0x38D0203A));
+  }
+
+  // The ridge: black rock with the moon's light along its edge, fading into the mist of the slope below it.
+  k.stroke(_c1DarkShape(Offset(0, -.3 * u), u, top, open: true), const Color(0xFFD23246), u * .55);
+  c.drawPath(
+    _c1DarkShape(Offset.zero, u, const [...top, 100, 72, 0, 72]),
+    Paint()
+      ..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [black, black, Color(0x000A0308)], stops: [0, .3, 1]).createShader(Rect.fromLTRB(0, 28 * u, k.w, 72 * u)),
+  );
+  // Slabs of the rock that face the light, and snow lying in its hollows.
+  k.fill(_c1DarkShape(Offset.zero, u, const [60, 33.4, 70, 33.2, 79, 33.4, 82.5, 34.6, 76, 36.8, 66, 36.2, 58.5, 35.2]), const Color(0xFF1C0710));
+  k.fill(_c1DarkShape(Offset.zero, u, const [84.6, 31.2, 87, 31.6, 89.4, 29.6, 91.6, 30.8, 93.6, 34, 88, 35.6, 84, 34]), const Color(0xFF1C0710));
+  k.fill(_c1DarkShape(Offset.zero, u, const [22, 40.2, 28, 40.6, 36, 38, 41, 38.4, 45, 36.4, 40, 41.6, 30, 43, 21, 42.4]), const Color(0xFF16050C));
+  // The wolf: it sits a while, then lifts its head and howls.
+  double ease(double x) {
+    final v = x < 0 ? 0.0 : (x > 1 ? 1.0 : x);
+    return v * v * (3 - 2 * v);
+  }
+
+  final howl = ease((k.t - .3) / .1) - ease((k.t - .7) / .12);
+  final flick = pow(max(0.0, k.wave(3, .1)), 8).toDouble();
+  final feet = Offset(63 * u, 32.3 * u), s = 16.5 * u * (1 + .006 * k.wave(4));
+  _c1DarkWolf(k, feet, s, howl * (1 + .02 * k.wave(18)), .85 * howl + .5 * flick * (1 - howl), k.wave(2, .1), blink: k.loop(2, .15) < .04);
+  // Its breath steaming in the cold: a long plume while it howls, a small puff now and then while it sits.
+  final mouth = feet + Offset(-.2, -1.43) * s;
+  for (var i = 0; i < 6; i++) {
+    final life = (k.t - .4 - i * .05) / .22;
+    if (life <= 0 || life >= 1) continue;
+    final at = mouth + Offset(-(.8 + 5.5 * life) * u + .5 * u * sin(2 * pi * (life + i * .3)), -(.7 + 3.4 * life) * u);
+    final size = (.6 + 1.5 * life) * u, there = sin(pi * life);
+    k.disc(at, size, Color.fromRGBO(255, 236, 226, .3 * there));
+    k.disc(at + Offset(size * .55, -size * .4), size * .65, Color.fromRGBO(255, 236, 226, .22 * there));
+  }
+  final nose = feet + Offset(-.64, -.83) * s;
+  for (final start in const [.02, .16, .88]) {
+    final life = (k.t - start) / .1;
+    if (life <= 0 || life >= 1) continue;
+    k.disc(nose + Offset(-(.6 + 2.2 * life) * u, -(.2 + 1.6 * life) * u), (.5 + 1.1 * life) * u, Color.fromRGBO(255, 236, 226, .26 * sin(pi * life)));
   }
 }
 
 void _c1DarkBloodmoonFront(_C1 k) {
   final u = k.u;
-  // Ash and embers drifting down, the near ones bigger.
+  // Snow drifting down slowly on the wind, tinted by the moon, the near flakes bigger.
   k.each(16, 5, (i, dice, life) {
-    final x = k.w * dice.nextDouble() + 5 * u * sin(2 * pi * (life + dice.nextDouble()));
-    final size = (.35 + .75 * dice.nextDouble()) * u;
-    final at = Offset(x - 8 * u * life, k.h * (life * 1.1 - .05));
+    final x = k.w * (dice.nextDouble() * 1.2 - .05) + 5 * u * sin(2 * pi * (life + dice.nextDouble()));
+    final size = (.3 + .6 * dice.nextDouble()) * u;
+    final at = Offset(x - 16 * u * life, k.h * (life * 1.1 - .05));
     final fade = sin(pi * life);
     if (i % 4 == 0) {
-      k.glow(at, size * 4, Color.fromRGBO(255, 90, 60, .5 * fade));
-      k.disc(at, size * .7, Color.fromRGBO(255, 190, 150, .95 * fade));
+      k.glow(at, size * 3.4, Color.fromRGBO(255, 170, 160, .4 * fade));
+      k.disc(at, size * .8, Color.fromRGBO(255, 224, 216, .9 * fade));
     } else {
-      k.disc(at, size, Color.fromRGBO(30, 8, 14, .7 * fade));
+      k.disc(at, size, Color.fromRGBO(255, 190, 184, .6 * fade));
     }
   });
-  // Two big bats swoop across, close to the eye.
-  for (final (phase, y0, dir) in const [(.0, .34, 1.0), (.5, .62, -1.0)]) {
-    final life = k.loop(1, phase);
-    if (life > .42) continue;
-    final f = life / .42;
-    final x = dir > 0 ? k.w * (-.15 + 1.3 * f) : k.w * (1.15 - 1.3 * f);
-    final y = k.h * y0 - 18 * u * sin(pi * f);
-    k.fill(_c1DarkBat(Offset(x, y), 15 * u, sin(2 * pi * f * 5)), const Color(0xF2060205));
-  }
+  // A few dark red leaves blown across on the wind, turning over as they go.
+  k.each(3, 31, (i, dice, life) {
+    final row = .16 + .66 * dice.nextDouble(), spin = dice.nextDouble();
+    final at = Offset(k.w * (1.12 - 1.24 * life), k.h * row + 8 * u * sin(2 * pi * (life * 2 + spin)) + 16 * u * life);
+    final long = (4.4 + 2 * dice.nextDouble()) * u;
+    final angle = 2 * pi * (life * (i.isEven ? 2 : -3) + spin);
+    // Seen edge-on now and then.
+    final flat = .45 + .55 * cos(2 * pi * (life * 3 + spin)).abs();
+    final d = Offset.fromDirection(angle);
+    k.fill(_C1.petalPath(at, angle, long, long * .56 * flat), const Color(0xF2821224));
+    k.fill(_C1.petalPath(at, angle + .16 * flat, long * .9, long * .26 * flat), const Color(0xF24E0A16));
+    k.line(at - d * (long * .22), at + d * (long * .8), const Color(0xD9D0443E), u * .22);
+  });
 }
 
 // ---- Shared by the scenes below ----
@@ -357,7 +411,7 @@ void _c1DarkCursedblade(_C1 k) {
   }
   k.fill(far, const Color(0xFF1A1036));
   for (var i = 0; i < 3; i++) {
-    final x = k.w * ((i * .37 + k.loop(1, i * .3)) % 1.3 - .15);
+    final x = k.w * (1.84 * k.loop(1, i * .34) - .42);
     k.glow(Offset(x, ground - 7 * u), (20 + 5 * i) * u, const Color(0x337A3CF0));
   }
   k.fill(near, const Color(0xFF07040D));
@@ -509,10 +563,10 @@ void _c1DarkCursedbladeFront(_C1 k) {
 }
 
 // ---- Raven court ----
-// Inside a cathedral at night: a rose window glowing with moonlight over the banner, lights running round its
-// tracery, shafts of its light falling across the card, lancet windows and pillars in the dark, and ravens holding
-// court: one on the sill under the window, three on a ledge along the bottom (heads turning, blinking), one flying
-// past the glass. In front: black feathers drifting down and dust in the light.
+// A throne room at night: an empty high-backed throne on its dais over the banner, black against a blind arch, its
+// spiked back rimmed with the light of two lancet windows whose shafts fall across the card, a tattered banner
+// hanging beside it. Ravens hold court: the biggest on the top of the throne (it looks about, blinks, ruffles its
+// feathers), three on a ledge along the bottom. In front: black feathers drifting down and dust in the light.
 
 /// A raven perched with its feet on [feet], [s] tall, seen from the side. [turn]: where it looks, 1 the way it
 /// faces, -1 over its shoulder. [facing] -1 mirrors the bird. [blink]: its eye is shut.
@@ -592,43 +646,6 @@ void _c1DarkRaven(_C1 k, Offset feet, double s, double turn, {double facing = 1,
   c.restore();
 }
 
-/// A raven in flight seen from the side, [s] from beak to tail, its wings at [flap] (-1 down to 1 up), heading
-/// left ([heading] 1: right).
-Path _c1DarkRavenFlying(Offset at, double s, double flap, {double heading = -1}) {
-  final path = Path();
-  Offset p(double x, double y) => Offset(at.dx - heading * x * s, at.dy + y * s);
-  void move(double x, double y) => path.moveTo(p(x, y).dx, p(x, y).dy);
-  void to(double x, double y) => path.lineTo(p(x, y).dx, p(x, y).dy);
-  void curve(double cx, double cy, double x, double y) => path.quadraticBezierTo(p(cx, cy).dx, p(cx, cy).dy, p(x, y).dx, p(x, y).dy);
-  // Beak, head, body, a wedge of a tail.
-  move(-.6, .01);
-  to(-.44, -.07);
-  curve(-.36, -.15, -.24, -.1);
-  curve(.06, -.13, .3, -.04);
-  to(.66, -.1);
-  to(.73, .0);
-  to(.66, .09);
-  to(.3, .06);
-  curve(.0, .16, -.4, .05);
-  path.close();
-  // Both wings with fingered tips, the far one further forward. They beat between high and nearly level, never
-  // below the bird: seen from the side a lowered wing hides behind the body and the shape stops reading.
-  final f = .24 + .76 * (.5 + .5 * flap);
-  for (final (front, back, tx, reach) in const [(-.22, .08, -.04, .74), (-.12, .26, .4, .88)]) {
-    final ty = -reach * f;
-    move(front, -.03);
-    curve(front + (tx - front) * .2 - .12, ty * .8, tx, ty);
-    to(tx + .06, ty * .78);
-    to(tx + .13, ty * .82);
-    to(tx + .12, ty * .6);
-    to(tx + .2, ty * .62);
-    to(tx + .17, ty * .4);
-    curve(back + .12, ty * .15, back, .02);
-    path.close();
-  }
-  return path;
-}
-
 /// A shaft of light from [a] and [b] (its two edges where it starts) towards [angle], fading out over [length].
 void _c1DarkShaft(_C1 k, Offset a, Offset b, double angle, double length, Color color) {
   final from = Offset.lerp(a, b, .5)!, to = from + Offset.fromDirection(angle, length);
@@ -663,23 +680,31 @@ void _c1DarkLancet(Path path, Offset base, double wide, double tall) {
     ..close();
 }
 
-/// The court's rose window, and where its ravens look.
-const _c1DarkRoseAt = Offset(72, 18.5);
+/// Where the court's light comes in (between its two windows), and the way it falls.
+const _c1DarkCourtLight = Offset(45.75, 21);
+const _c1DarkCourtFall = 1.2;
 
 void _c1DarkRavencourt(_C1 k) {
   final u = k.u, c = k.canvas;
-  const stone = Color(0xFF070A11), moon = Color(0xFFF2FFFA), teal = Color(0xFFA8F0E4);
-  final rose = _c1DarkRoseAt * u, r = 14.6 * u, glass = r * .9;
+  const stone = Color(0xFF070A11), ink = Color(0xFF04060A), teal = Color(0xFFA8F0E4);
   _c1DarkStage(k, const Color(0xF005080F), 56);
-  // The light in the nave: a haze round the window, and its shafts falling across the card.
-  k.glow(rose, r * 3.6, const Color(0x595FC8C8));
-  const fall = 2.12;
-  final across = Offset.fromDirection(fall - pi / 2);
-  for (final (i, (at, wide)) in const [(-.78, .2), (-.34, .34), (.14, .22), (.56, .36)].indexed) {
+  // The middle of the dais's top step: the throne is measured from here.
+  final dais = Offset(73 * u, 44 * u);
+  // The wall behind the throne, a tall blind arch in the haze: backdrop, so it stays off the person's banner.
+  // Over the banner the throne has a pale halo of its own, to stand dark against whatever is there.
+  k.backdrop(() {
+    k.glow(Offset(73 * u, 30 * u), 42 * u, const Color(0x595FC8C8));
+    final niche = Path();
+    _c1DarkLancet(niche, dais, 30 * u, 49 * u);
+    k.fill(niche, const Color(0x1F90E0DC));
+    k.stroke(niche, const Color(0x803E6578), u * .4);
+  });
+  k.glow(Offset(73 * u, 19 * u), 27 * u, const Color(0x9996E6DC));
+  // The light of the two lancet windows falls across the court: a wide shaft from each, a brighter streak in it.
+  for (final (i, (x, left, low, right, high, strength)) in const [(41.5, -2.8, 31.0, 2.8, 14.0, .15), (50.0, -2.8, 31.0, 2.8, 14.0, .13), (41.5, -.4, 25.0, 1.6, 19.0, .11), (50.0, -2.2, 28.0, -.6, 23.0, .1)].indexed) {
     final shimmer = .62 + .38 * k.wave(1, i * .27);
-    _c1DarkShaft(k, rose + across * (r * (at - wide / 2)), rose + across * (r * (at + wide / 2)), fall + .012 * k.wave(1, i * .4), 150 * u, teal.withValues(alpha: .2 * shimmer));
+    _c1DarkShaft(k, Offset((x + left) * u, low * u), Offset((x + right) * u, high * u), _c1DarkCourtFall + .012 * k.wave(1, i * .4), 150 * u, teal.withValues(alpha: strength * shimmer));
   }
-  // Two lancet windows further down the nave.
   final lancets = Path(), bars = Path();
   for (final x in const [41.5, 50.0]) {
     _c1DarkLancet(lancets, Offset(x * u, 31 * u), 5.6 * u, 22 * u);
@@ -689,64 +714,15 @@ void _c1DarkRavencourt(_C1 k) {
       ..moveTo((x - 2.8) * u, 22 * u)
       ..lineTo((x + 2.8) * u, 22 * u);
   }
-  k.glow(Offset(45.7 * u, 21 * u), 16 * u, const Color(0x333F9AA0));
+  k.glow(Offset(45.7 * u, 21 * u), 16 * u, const Color(0x403F9AA0));
   k.fill(lancets, const Color(0xFF1C5560));
   c.save();
   c.clipPath(lancets);
-  k.shade(const [Color(0xCC8FE0D6), Color(0x001C5560)], area: Rect.fromLTRB(36 * u, 9 * u, 54 * u, 24 * u));
+  k.shade(const [Color(0xE6A8F0E4), Color(0x001C5560)], area: Rect.fromLTRB(36 * u, 9 * u, 54 * u, 26 * u));
   c.restore();
   k.stroke(bars, stone, u * .5);
 
-  // The rose window: its stone ring, the glass, coloured panes, then the tracery in silhouette.
-  k.glow(rose, r * 1.9, const Color(0x80BFFFF2));
-  k.disc(rose, r * 1.1, stone);
-  k.ring(rose, r * 1.07, const Color(0xFF35566A), u * .4);
-  c.drawCircle(
-    rose,
-    glass,
-    Paint()
-      ..shader = const RadialGradient(
-        colors: [moon, Color(0xFFBDF7EC), Color(0xFF58CCC6), Color(0xFF1F7286)],
-        stops: [0, .34, .72, 1],
-      ).createShader(Rect.fromCircle(center: rose, radius: glass)),
-  );
-  final panes = Path(), deep = Path();
-  for (var i = 0; i < 12; i++) {
-    final a = i * pi / 6 + pi / 12, into = i.isEven ? panes : deep;
-    final from = rose + Offset.fromDirection(a, glass * .62);
-    into
-      ..moveTo(from.dx, from.dy)
-      ..arcTo(Rect.fromCircle(center: rose, radius: glass), a, pi / 6, false)
-      ..arcTo(Rect.fromCircle(center: rose, radius: glass * .62), a + pi / 6, -pi / 6, false)
-      ..close();
-  }
-  k.fill(panes, const Color(0x662A4C9A));
-  k.fill(deep, const Color(0x40186078));
-  // A light runs round the roundels, as if the moon were passing behind them.
-  for (var i = 0; i < 12; i++) {
-    final since = (k.t - i / 12 + 1) % 1;
-    final lit = pow(max(0.0, 1 - since * 2.6), 2).toDouble();
-    if (lit > .02) k.disc(rose + Offset.fromDirection(i * pi / 6 - pi / 2, glass * .81), glass * .15, moon.withValues(alpha: .85 * lit));
-  }
-  final tracery = Path(), roundels = Path();
-  for (var i = 0; i < 12; i++) {
-    final a = i * pi / 6 - pi / 2;
-    final at = rose + Offset.fromDirection(a, glass * .81);
-    roundels.addOval(Rect.fromCircle(center: at, radius: glass * .165));
-    final from = rose + Offset.fromDirection(a + pi / 12, glass * .6), to = rose + Offset.fromDirection(a + pi / 12, glass);
-    tracery
-      ..moveTo(from.dx, from.dy)
-      ..lineTo(to.dx, to.dy);
-    if (i.isEven) tracery.addPath(_C1.petalPath(rose, a, glass * .6, glass * .3), Offset.zero);
-  }
-  k.stroke(roundels, stone, glass * .075);
-  k.stroke(tracery, stone, glass * .07);
-  k.ring(rose, glass * .6, stone, glass * .08);
-  k.ring(rose, glass, stone, glass * .12);
-  k.disc(rose, glass * .13, stone);
-  k.sparkle(rose, glass * (.2 + .07 * k.pulse(2)), moon, turn: pi / 4);
-
-  // The pillars at the sides, each with the foot of an arch springing from its capital.
+  // The pillars at the sides, each with the foot of an arch springing from its capital: backdrop too.
   final pillars = Path()
     ..moveTo(0, 0)
     ..lineTo(27 * u, 0)
@@ -766,7 +742,6 @@ void _c1DarkRavencourt(_C1 k) {
     ..lineTo(k.w - 4 * u, k.h)
     ..lineTo(k.w, k.h)
     ..close();
-  k.fill(pillars, stone);
   final lit = Path()
     ..moveTo(27 * u, 0)
     ..quadraticBezierTo(8 * u, 9 * u, 4.6 * u, 35 * u)
@@ -774,24 +749,86 @@ void _c1DarkRavencourt(_C1 k) {
     ..lineTo(6 * u, 38.5 * u)
     ..moveTo(4.4 * u, 38.5 * u)
     ..lineTo(4.4 * u, k.h);
-  k.stroke(lit, const Color(0x8C3E6578), u * .4);
+  k.backdrop(() {
+    k.fill(pillars, stone);
+    k.stroke(lit, const Color(0x8C3E6578), u * .4);
+  });
 
-  // The court along the bottom: far arches in the haze, the ledge, and the ravens on it.
-  final ground = k.h;
-  k.shade(const [Color(0x005FB8C0), Color(0x4D5FB8C0), Color(0x807FD8D8)], area: Rect.fromLTRB(0, ground - 44 * u, k.w, ground), stops: const [0, .7, 1]);
-  final arcade = Path();
-  for (var i = 0; i < 5; i++) {
-    _c1DarkLancet(arcade, Offset((12 + i * 19) * u, ground - 4 * u), 13 * u, 27 * u);
+  // A tattered banner hangs beside the throne and stirs. Across it from 0 to 1, and us down from its rod: the
+  // lower, the more it sways.
+  const rod = 2.2, drop = 25.0;
+  Offset drape(double x, double y) {
+    final m = y / drop;
+    return Offset((88.4 + 6.8 * x + .9 * m * k.wave(1, -.7 * m) + .35 * m * k.wave(2, .3 + x * .25 - m)) * u, (rod + y + .35 * m * k.wave(2, x * .5)) * u);
   }
-  k.fill(arcade, const Color(0x2690E0DC));
+
+  Path cloth(List<double> xy) {
+    final path = Path();
+    for (var i = 0; i < xy.length; i += 2) {
+      final p = drape(xy[i], xy[i + 1]);
+      i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
+    }
+    return path..close();
+  }
+
+  k.fill(cloth(const [0, 0, 0, 4, 0, 8, 0, 12, 0, 16, 0, 20, 0, 24, .04, 30.5, .2, 25, .31, 27.6, .43, 23.4, .6, 29.2, .72, 24.4, .86, 26.6, 1, 21.6, 1, 20, 1, 16, 1, 12, 1, 8, 1, 4, 1, 0]), const Color(0xFF12383F));
+  k.fill(cloth(const [0, 0, 0, 4, 0, 8, 0, 12, 0, 16, 0, 20, 0, 24, .04, 30.5, .2, 25, .26, 20, .26, 16, .26, 12, .26, 8, .26, 4, .26, 0]), const Color(0xFF1F5A62));
+  k.fill(cloth(const [.66, 0, .66, 4, .66, 8, .66, 12, .66, 16, .66, 20, .72, 24.4, .86, 26.6, .84, 20, .84, 16, .84, 12, .84, 8, .84, 4, .84, 0]), const Color(0xFF0B262D));
+  // A rent in it, and its mark: a hollow diamond.
+  k.fill(cloth(const [.5, 13.4, .62, 16, .56, 19.6, .44, 17.2]), ink);
+  k.stroke(cloth(const [.5, 4.4, .8, 7.6, .5, 10.8, .2, 7.6]), const Color(0xCC6FC8C4), u * .4);
+  k.disc(drape(.5, 7.6), u * .5, const Color(0xCC6FC8C4));
+  k.line(drape(0, 0), drape(.04, 30.5), teal.withValues(alpha: .4), u * .25);
+  k.line(Offset(87.4 * u, rod * u), Offset(96.2 * u, rod * u), const Color(0xFF3E6578), u * .7);
+  k.disc(Offset(87.4 * u, rod * u), u * .7, const Color(0xFF5E93A6));
+
+  // The dais: three steps seen a little from above, a runner up the middle, their edges lit from the windows' side.
   for (var i = 0; i < 3; i++) {
-    final x = k.w * ((i * .4 + k.loop(1, i * .3)) % 1.3 - .15);
-    k.glow(Offset(x, ground - 9 * u), (18 + 5 * i) * u, const Color(0x2E8FE0DC));
+    final half = 11.8 + 3.4 * i, run = 3.6 + .4 * i, y = 3.0 * i;
+    k.fill(_c1DarkShape(dais, u, [-half + .8, y - .9, half - .8, y - .9, half, y, -half, y]), const Color(0xFF16252F));
+    k.fill(_c1DarkShape(dais, u, [-run + .15, y - .9, run - .15, y - .9, run, y, -run, y]), const Color(0xFF1B4A54));
+    c.drawRect(Rect.fromLTRB(dais.dx - half * u, dais.dy + y * u, dais.dx + half * u, dais.dy + (y + 2.1) * u), k._fill..color = const Color(0xFF080C14));
+    c.drawRect(Rect.fromLTRB(dais.dx - run * u, dais.dy + y * u, dais.dx + run * u, dais.dy + (y + 2.1) * u), k._fill..color = const Color(0xFF0F2C35));
+    k.line(dais + Offset(-half * u, y * u), dais + Offset(-half * .3 * u, y * u), teal.withValues(alpha: .55), u * .3);
   }
-  final ledge = ground - 6.4 * u;
-  c.drawRect(Rect.fromLTRB(0, ledge + 1.6 * u, k.w, ground), k._fill..color = stone);
-  c.drawRect(Rect.fromLTRB(0, ledge, k.w, ledge + 1.8 * u), k._fill..color = const Color(0xFF0D141F));
-  k.line(Offset(0, ledge), Offset(k.w, ledge), const Color(0xFF3E6578), u * .35);
+  // The empty throne, black against the arch, the wall showing through its back and under its seat. The top of
+  // its tall back: horns curving out from the shoulders, pinnacles, a gable with crockets, the spire the raven
+  // perches on, and the pointed heads of the three gaps in the back.
+  const top = <double>[-6.5, -18.5, -6.5, -20.4, -8.6, -21, -11.2, -24.9, -8.4, -22.8, -7.6, -22.6, -7.3, -26, -6.2, -23.2, -5.4, -22.9, -4.4, -24.6, -3.9, -23.9, -1.3, -26.6, -.75, -29.9, -1.8, -29.9, -1.8, -30.7];
+  const heads = <double>[3.9, -18.5, 3, -20, 2.1, -18.5, .9, -18.5, 0, -20.3, -.9, -18.5, -2.1, -18.5, -3, -20, -3.9, -18.5];
+  k.fill(_c1DarkShape(dais, u, [...top, for (var i = top.length - 2; i >= 0; i -= 2) ...[-top[i], top[i + 1]], ...heads]), ink);
+  for (final (l, r) in const [(-6.5, -3.9), (-2.1, -.9), (.9, 2.1), (3.9, 6.5)]) {
+    c.drawRect(Rect.fromLTRB(dais.dx + l * u, dais.dy - 18.6 * u, dais.dx + r * u, dais.dy - 10.2 * u), k._fill..color = ink);
+  }
+  c.drawRect(Rect.fromLTRB(dais.dx - 6.5 * u, dais.dy - 10.3 * u, dais.dx + 6.5 * u, dais.dy - 7 * u), k._fill..color = ink);
+  // Nobody sits there: the cushion catches a little light.
+  k.fill(_c1DarkShape(dais, u, const [-5.8, -9.7, 5.8, -9.7, 7.4, -7, -7.4, -7]), const Color(0xFF1B4A54));
+  k.fill(_c1DarkShape(dais, u, const [-5.8, -9.7, -1, -9.7, .6, -7, -7.4, -7]), Color.lerp(const Color(0xFF1B4A54), const Color(0xFF3C8E92), .5 + .25 * k.wave(1, .3))!);
+  c.drawRect(Rect.fromLTRB(dais.dx - 7.4 * u, dais.dy - 7 * u, dais.dx + 7.4 * u, dais.dy - 4.8 * u), k._fill..color = ink);
+  // Its arms run back to the stiles from two posts with a ball on each; the posts are its front legs.
+  for (final flip in const [-1.0, 1.0]) {
+    k.fill(_c1DarkShape(dais, u, const [7.4, -12.4, 10.2, -12.4, 8.7, -14.9, 6.5, -14.9], flip: flip), const Color(0xFF0D1B26));
+    c.drawRect(Rect.fromLTRB(dais.dx + (flip > 0 ? 7.4 : -10.2) * u, dais.dy - 12.5 * u, dais.dx + (flip > 0 ? 10.2 : -7.4) * u, dais.dy), k._fill..color = ink);
+    k.disc(dais + Offset(flip * 8.8 * u, -13.5 * u), 1.5 * u, ink);
+  }
+  c.drawRect(Rect.fromLTRB(dais.dx - 11.4 * u, dais.dy - 1.3 * u, dais.dx + 11.4 * u, dais.dy - .4 * u), k._fill..color = ink);
+  // A stone set in the gable.
+  k.fill(_c1DarkShape(dais, u, const [0, -24.3, .8, -23.2, 0, -22.1, -.8, -23.2]), const Color(0xFF2B6670));
+  k.sparkle(dais + Offset(0, -23.2 * u), (.7 + .6 * k.pulse(2, .2)) * u, teal);
+  // A faint rim of the windows' light up its left side.
+  final rim = Path();
+  _c1DarkShape(dais, u, const [-10.2, -.4, -10.2, -12.4], open: true, into: rim);
+  _c1DarkShape(dais, u, const [-6.5, -15, -6.5, -20.4, -8.6, -21, -11.2, -24.9], open: true, into: rim);
+  _c1DarkShape(dais, u, const [-7.6, -22.6, -7.3, -26], open: true, into: rim);
+  _c1DarkShape(dais, u, const [-5.4, -22.9, -4.4, -24.6], open: true, into: rim);
+  _c1DarkShape(dais, u, const [-3.9, -23.9, -1.3, -26.6, -.75, -29.9, -1.8, -29.9, -1.8, -30.7, 1.8, -30.7], open: true, into: rim);
+  _c1DarkShape(dais, u, const [-7.4, -7, 7.4, -7], open: true, into: rim);
+  for (final x in const [-2.1, .9, 3.9]) {
+    _c1DarkShape(dais, u, [x, -10.6, x, -18.3], open: true, into: rim);
+  }
+  rim.addArc(Rect.fromCircle(center: dais + Offset(-8.8 * u, -13.5 * u), radius: 1.5 * u), pi * .75, pi * .7);
+  k.stroke(rim, teal.withValues(alpha: .5), u * .3);
+
   double look(double from, double to, double phase) {
     // Looks one way, turns its head over a few frames, looks the other way, turns back.
     final t = k.loop(1, phase);
@@ -802,23 +839,36 @@ void _c1DarkRavencourt(_C1 k) {
 
   bool blinks(double phase) => k.loop(2, phase) < .035;
   final breath = .012 * k.wave(2);
-  _c1DarkRaven(k, Offset(15 * u, ledge), 16.5 * u * (1 + breath), look(.12, .5, 0), blink: blinks(.3));
-  _c1DarkRaven(k, Offset(33 * u, ledge), 11.5 * u * (1 - breath), look(.4, .86, .3), facing: -1, blink: blinks(.62));
-  _c1DarkRaven(k, Offset(84 * u, ledge), 15 * u * (1 + breath), look(.3, .7, .55), facing: -1, blink: blinks(.05));
+  // The biggest raven holds the throne from the top of its back: it looks about, blinks, and ruffles its feathers
+  // once a loop.
+  final perch = dais + Offset(0, -30.7 * u);
+  final ruffle = ((k.t - .6) / .13).clamp(0, 1).toDouble(), puff = sin(pi * ruffle);
+  c.save();
+  c.translate(perch.dx, perch.dy);
+  c.rotate(.07 * puff * sin(2 * pi * 5 * ruffle));
+  c.scale(1 + .13 * puff, 1 + .03 * puff);
+  _c1DarkRaven(k, Offset.zero, 12 * u * (1 - breath), look(.16, .46, .1), facing: -1, blink: blinks(.8) || (ruffle > .1 && ruffle < .9), rim: teal);
+  c.restore();
 
-  // One more on the sill under the window, dark against its light, and one flying past the glass.
-  final sill = 36.2 * u;
-  c.drawRect(Rect.fromLTRB(60 * u, sill, k.w - 4 * u, sill + 1.5 * u), k._fill..color = stone);
-  k.line(Offset(60 * u, sill), Offset(k.w - 4 * u, sill), const Color(0xFF3E6578), u * .35);
-  _c1DarkRaven(k, Offset(88.5 * u, sill), 10.5 * u * (1 - breath), look(.55, .9, .1), facing: -1, blink: blinks(.8), rim: teal);
-  final flight = k.loop(1, .3);
-  if (flight < .5) {
-    final f = flight / .5;
-    final flap = sin(2 * pi * k.t * 9);
-    final bird = _c1DarkRavenFlying(Offset(k.w * (1.2 - 1.5 * f), (24 - 7 * sin(pi * f) - 1.2 * flap) * u), 17 * u, flap);
-    k.stroke(bird, const Color(0x735E93A6), u * .5);
-    k.fill(bird, const Color(0xFF04060A));
+  // The court along the bottom: far arches in the haze, the ledge, and the ravens on it.
+  final ground = k.h;
+  k.shade(const [Color(0x005FB8C0), Color(0x4D5FB8C0), Color(0x807FD8D8)], area: Rect.fromLTRB(0, ground - 44 * u, k.w, ground), stops: const [0, .7, 1]);
+  final arcade = Path();
+  for (var i = 0; i < 5; i++) {
+    _c1DarkLancet(arcade, Offset((12 + i * 19) * u, ground - 4 * u), 13 * u, 27 * u);
   }
+  k.fill(arcade, const Color(0x2690E0DC));
+  for (var i = 0; i < 3; i++) {
+    final x = k.w * (1.84 * k.loop(1, i * .34) - .42);
+    k.glow(Offset(x, ground - 9 * u), (18 + 5 * i) * u, const Color(0x2E8FE0DC));
+  }
+  final ledge = ground - 6.4 * u;
+  c.drawRect(Rect.fromLTRB(0, ledge + 1.6 * u, k.w, ground), k._fill..color = stone);
+  c.drawRect(Rect.fromLTRB(0, ledge, k.w, ledge + 1.8 * u), k._fill..color = const Color(0xFF0D141F));
+  k.line(Offset(0, ledge), Offset(k.w, ledge), const Color(0xFF3E6578), u * .35);
+  _c1DarkRaven(k, Offset(15 * u, ledge), 12 * u * (1 + breath), look(.12, .5, 0), blink: blinks(.3));
+  _c1DarkRaven(k, Offset(31 * u, ledge), 9.5 * u * (1 - breath), look(.4, .86, .3), facing: -1, blink: blinks(.62));
+  _c1DarkRaven(k, Offset(85 * u, ledge), 11 * u * (1 + breath), look(.3, .7, .55), facing: -1, blink: blinks(.05));
 }
 
 void _c1DarkRavencourtFront(_C1 k) {
@@ -834,11 +884,11 @@ void _c1DarkRavencourtFront(_C1 k) {
     k.fill(_C1.petalPath(at, angle - .17, length * .82, length * .18), Color.fromRGBO(48, 72, 92, fade));
     k.line(at - Offset.fromDirection(angle, length * .22), at + Offset.fromDirection(angle, length * .8), Color.fromRGBO(150, 200, 212, .9 * fade), u * .25);
   });
-  // Dust turning over in the light from the window.
-  final rose = _c1DarkRoseAt * u;
+  // Dust turning over in the light from the windows.
+  final light = _c1DarkCourtLight * u;
   k.each(14, 9, (i, dice, life) {
-    final along = dice.nextDouble(), off = (dice.nextDouble() - .5) * 26 * u;
-    final at = rose + Offset.fromDirection(2.12, (14 + 110 * along) * u) + Offset.fromDirection(2.12 - pi / 2, off) + Offset(3 * u * sin(2 * pi * (life + along)), -5 * u * life);
+    final along = dice.nextDouble(), off = (dice.nextDouble() - .5) * 20 * u;
+    final at = light + Offset.fromDirection(_c1DarkCourtFall, (10 + 100 * along) * u) + Offset.fromDirection(_c1DarkCourtFall - pi / 2, off) + Offset(3 * u * sin(2 * pi * (life + along)), -5 * u * life);
     final twinkle = sin(pi * life) * (.5 + .5 * sin(2 * pi * (life * 3 + along)));
     k.disc(at, (.22 + .3 * dice.nextDouble()) * u, Color.fromRGBO(220, 255, 248, .7 * twinkle));
   });
@@ -923,10 +973,12 @@ void _c1DarkNecromancer(_C1 k) {
   final ground = k.h;
   final ring = Offset(50 * u, ground - 15 * u);
   // Mist drifting through the dark behind the figure.
-  for (var i = 0; i < 3; i++) {
-    final x = k.w * ((i * .41 + k.loop(1, i * .3)) % 1.4 - .2);
-    k.glow(Offset(x, (22 + 9 * i) * u), (20 + 4 * i) * u, const Color(0x2422C777));
-  }
+  k.backdrop(() {
+    for (var i = 0; i < 3; i++) {
+      final x = k.w * (1.84 * k.loop(1, i * .34) - .42);
+      k.glow(Offset(x, (22 + 9 * i) * u), (20 + 4 * i) * u, const Color(0x2422C777));
+    }
+  });
 
   // The light of the circle on the floor and in the air over it.
   k.shade(const [Color(0x0022C777), Color(0x4022C777), Color(0x7322C777)], area: Rect.fromLTRB(0, ground - 62 * u, k.w, ground), stops: const [0, .7, 1]);
@@ -1484,7 +1536,7 @@ void _c1DarkDarkknight(_C1 k) {
   }
   k.fill(keep, const Color(0xFF223049));
   for (var i = 0; i < 3; i++) {
-    final x = k.w * ((i * .37 + k.loop(1, i * .3)) % 1.3 - .15);
+    final x = k.w * (1.84 * k.loop(1, i * .34) - .42);
     k.glow(Offset(x, ground - 8 * u), (20 + 5 * i) * u, const Color(0x337FA0CC));
   }
   final shafts = Path(), heads = Path();
