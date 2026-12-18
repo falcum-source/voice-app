@@ -543,6 +543,16 @@ void main() {
     await state.signOut();
   });
 
+  testWidgets('the last DM opened is kept after going to Friends, for a phone swipe to reopen it', (tester) async {
+    final (state, _) = await _open(tester);
+    expect(state.lastOpenedDmId, isNull);
+    state.openDmChat(_dm);
+    state.openFriends();
+    expect(state.lastOpenedDmId, 'dm');
+    await state.signOut();
+    expect(state.lastOpenedDmId, isNull);
+  });
+
   testWidgets('opening the first server shares its request with prefetch and live updates', (tester) async {
     final (state, api) = await _open(tester);
     api.pending.complete(_group('Team'));

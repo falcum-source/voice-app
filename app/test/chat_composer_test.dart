@@ -433,6 +433,43 @@ void main() {
     expect(view.input, isEmpty);
   });
 
+  check('emptied edit deletes the message after asking', (tester, view) async {
+    await tester.enterText(view.field, 'Unsent draft');
+    await view.action('Edit');
+    await tester.enterText(view.field, '   ');
+    await tester.pump();
+    expect(find.text('Delete'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this message?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    // Still editing: nothing deleted or saved.
+    expect(view.api.deleted, isEmpty);
+    expect(view.api.edits, isEmpty);
+    expect(find.text('Editing message'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete for everyone'));
+    await tester.pumpAndSettle();
+    expect(view.api.deleted, ['m']);
+    expect(view.api.edits, isEmpty);
+    expect(view.state.chat!.messages, isEmpty);
+    expect(view.input, 'Unsent draft');
+  });
+
+  check('emptied edit on a phone deletes with the send button', (tester, view) async {
+    await view.action('Edit');
+    await tester.enterText(view.field, '');
+    await tester.pump();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete for everyone'));
+    await tester.pumpAndSettle();
+    expect(view.api.deleted, ['m']);
+    expect(view.state.chat!.messages, isEmpty);
+  }, phone: true);
+
   check('switch while editing', (tester, view) async {
     await tester.enterText(view.field, 'Keep this draft');
     await view.action('Edit');

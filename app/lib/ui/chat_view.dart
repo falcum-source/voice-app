@@ -1370,7 +1370,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     var words = _withTokens(input.text.trim());
     final editingNow = editing;
     if (editingNow != null) {
-      if (words.isEmpty) return;
+      // All its words taken out: the same as choosing Delete on it (with its question; Cancel keeps editing). One with
+      // a picture, video or file keeps that and only loses its words.
+      if (words.isEmpty && editingNow.attachmentPreview.isEmpty) {
+        try {
+          await _delete(editingNow, _canDeleteForAll(editingNow));
+        } catch (e) {
+          if (mounted) showError(context, e);
+        }
+        return;
+      }
       setState(() => _savingEdit = true);
       try {
         await target.edit(editingNow, words);
@@ -4013,7 +4022,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             shape: const StadiumBorder(),
             textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
           ),
-          child: Text(editing != null ? 'Save' : (wait > Duration.zero ? _waitLabel(wait) : 'Send')),
+          child: Text(
+            editing != null
+                ? (input.text.trim().isEmpty && editing!.attachmentPreview.isEmpty ? 'Delete' : 'Save')
+                : (wait > Duration.zero ? _waitLabel(wait) : 'Send'),
+          ),
         ),
       ),
     ),
@@ -4116,7 +4129,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         _waitingForReply == null &&
         (editing != null || !preparing) &&
         wait == Duration.zero &&
-        (input.text.trim().isNotEmpty || (editing == null && (attached.isNotEmpty || attachedFiles.isNotEmpty)));
+        // While editing, an empty box can be sent too: it deletes the message (see _submit).
+        (input.text.trim().isNotEmpty || editing != null || attached.isNotEmpty || attachedFiles.isNotEmpty);
     // With nothing to send yet, the send button is the mic. On a phone it stays while you hold it to record; on a
     // computer the recording bar has its own Send button.
     final recording = recorder.recording;
