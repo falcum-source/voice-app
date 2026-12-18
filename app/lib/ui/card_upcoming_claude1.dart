@@ -153,13 +153,21 @@ class _C1 {
   /// [colors] over [area] (the whole card if null), from [begin] to [end].
   void shade(List<Color> colors, {Rect? area, Alignment begin = Alignment.topCenter, Alignment end = Alignment.bottomCenter, List<double>? stops}) {
     final r = area ?? rect;
-    canvas.drawRect(r, Paint()..shader = LinearGradient(begin: begin, end: end, colors: colors, stops: stops).createShader(r));
+    final paint = Paint()..shader = LinearGradient(begin: begin, end: end, colors: colors, stops: stops).createShader(r);
+    // A fill over most of the banner is backdrop, whatever the scene calls it.
+    final b = banner;
+    if (b != null && _area(r.intersect(b)) > _area(b) * .5) return backdrop(() => canvas.drawRect(r, paint));
+    canvas.drawRect(r, paint);
   }
 
+  static double _area(Rect r) => r.width <= 0 || r.height <= 0 ? 0 : r.width * r.height;
+
   /// [colors] over the whole card, from [c] outwards to [r].
-  void radial(Offset c, double r, List<Color> colors, [List<double>? stops]) => canvas.drawRect(
-    rect,
-    Paint()..shader = RadialGradient(colors: colors, stops: stops).createShader(Rect.fromCircle(center: c, radius: r)),
+  void radial(Offset c, double r, List<Color> colors, [List<double>? stops]) => backdrop(
+    () => canvas.drawRect(
+      rect,
+      Paint()..shader = RadialGradient(colors: colors, stops: stops).createShader(Rect.fromCircle(center: c, radius: r)),
+    ),
   );
 
   /// Darkens the card's edges (and so draws the eye to its middle).
