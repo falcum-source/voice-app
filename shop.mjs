@@ -6,9 +6,11 @@
 // trial is over). Nobody else is held to it: everyone keeps every style as before.
 //
 // Launching it for everyone: an admin's switch (Settings → Admins → Shop; stored on the server, see createShopLaunch)
-// or SHOP_EVERYONE=1, either one. The launch time is recorded: every account from before it is one of the testers
-// (unless TESTERS_BEFORE is earlier; see isTester in moderation.mjs) and keeps every style the shop had then, and 1440p;
-// accounts made after it get the 7-day trial and then buy. Styles added after the launch are for sale to testers too.
+// or SHOP_EVERYONE=1, either one. The launch time is recorded. The testers (every account from before Destinova went
+// public on the App Store, PUBLIC_LAUNCH in app.mjs, or before the launch if that's earlier; see isTester in
+// moderation.mjs) keep every style the shop had at the launch, and 1440p; everyone else gets the 7-day trial (from when
+// their account was made, or from the launch if they joined before it) and then buys. Styles added after the launch are
+// for sale to testers too.
 // The app review accounts never see the shop, launched or not, unless `review` is on.
 //
 // Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
@@ -17,7 +19,7 @@
 // way, with its own `source`.
 //
 // Beta testers' thank-you (the 'beta-claims' feature switch, features.mjs; betaOn): each of the app's testers (isTester:
-// accounts from before the shop's launch; never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
+// accounts from before Destinova went public; never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
 // they like, one card of their choice each, kept for good: any card they can't use yet, out or paid or not out yet
 // (hidden, from batches not released, added later too). They see every card for it, unreleased ones included; nobody
 // else does. Cards the owner marks 'beta' (card-catalog.mjs) are for them only, free to claim without a claim. A claimed
@@ -247,7 +249,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const tester = !preview && isTester(user);
     const everyone = launch.on();
     if (!tester && !preview && !everyone && !reviewing(user)) return null;
-    const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
+    // The 7 days start when their account was made, or when the shop opened if that was later: someone who joined
+    // between Destinova going public and the shop opening still gets their week.
+    const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity
+      : tester ? user.created_at : Math.max(user.created_at, launch.at() ?? 0);
     const { owned, claimed, bundles } = holdings(user);
     const memberUntil = q.member.get(user.id)?.until ?? null;
     const kept = launch.kept();

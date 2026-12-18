@@ -89,8 +89,8 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), number: env.LEGAL_NUMBER?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
-  // Everyone with an account from before Destinova goes public is one of the app's testers (see moderation.mjs and
-  // PUBLIC_LAUNCH in app.mjs; until then, every account); TESTERS_BEFORE (a date, like 2027-02-01T00:00+01:00) sets it.
+  // Everyone with an account from before Destinova went public is one of the app's testers (see moderation.mjs and
+  // PUBLIC_LAUNCH in app.mjs); TESTERS_BEFORE (a date, like 2027-02-01T00:00+01:00) sets another moment.
   ...(env.TESTERS_BEFORE?.trim() && { testersBefore: Date.parse(env.TESTERS_BEFORE.trim()) }),
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
