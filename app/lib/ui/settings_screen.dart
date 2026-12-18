@@ -104,9 +104,9 @@ class SettingsScreen extends StatelessWidget {
                 title: 'Feature switches',
                 onTap: () => open(const FeatureSwitchesScreen()),
               ),
-            // Only the owners manage the cards: which are free, paid, seasonal or hidden, and the bundles (card_catalog_view.dart).
-            if (state.api.owner)
-              SettingsNavRow(icon: Icons.style_outlined, title: 'Cards', onTap: () => open(const CardCatalogScreen())),
+            // Every card style, hidden ones too: the owners manage them (free, paid, seasonal, hidden, bundles), admins
+            // look (card_catalog_view.dart).
+            SettingsNavRow(icon: Icons.style_outlined, title: 'Cards', onTap: () => open(const CardCatalogScreen())),
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),

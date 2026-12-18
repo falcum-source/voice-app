@@ -614,7 +614,7 @@ class AppState extends ChangeNotifier {
     }
     // The owners' app tells the server which card styles it has, so a new batch is held back from everyone else
     // (server/card-catalog.mjs) as soon as the owner opens an app that has it. Once per sign-in.
-    if (CardAccess.now.value.owner && _cardsSent != session) {
+    if (CardAccess.now.value.manage && _cardsSent != session) {
       _cardsSent = session;
       unawaited(api.registerCards(cardRegistry()).then((_) {}, onError: (Object _) => _cardsSent = null));
     }

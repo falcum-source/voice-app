@@ -55,7 +55,7 @@ test('the shop is hidden from everyone but admins, and nothing changes for anyon
   const { call, signUp } = await start({ enabled: true, testMode: true });
   const boss = await signUp('boss@example.com', 'boss');
   const tess = await signUp('t@example.com', 'tess');
-  assert.deepEqual((await call('GET', '/api/shop', tess.token)).body, { shown: false, noWatermark: false, cards: { owner: false, hidden: [], added: [] } });
+  assert.deepEqual((await call('GET', '/api/shop', tess.token)).body, { shown: false, noWatermark: false, cards: { all: false, manage: false, hidden: [], added: [] } });
   assert.equal((await call('POST', '/api/shop/test-buy', tess.token, { kind: 'style', item: 'holo' })).status, 404);
   // A tester keeps every style.
   assert.equal((await call('PUT', '/api/me/card-style', tess.token, { style: 'holo' })).status, 200);
@@ -67,7 +67,7 @@ test('the shop is hidden from everyone but admins, and nothing changes for anyon
   // Turned off (the live site): not even admins see it.
   const off = await start({});
   const offBoss = await off.signUp('boss@example.com', 'boss');
-  assert.deepEqual((await off.call('GET', '/api/shop', offBoss.token)).body, { shown: false, noWatermark: false, cards: { owner: true, hidden: [], added: [] } });
+  assert.deepEqual((await off.call('GET', '/api/shop', offBoss.token)).body, { shown: false, noWatermark: false, cards: { all: true, manage: true, hidden: [], added: [] } });
 });
 
 test('an admin looking as a new account: trial, then basic, claims, test purchases and a membership', async () => {
@@ -147,14 +147,14 @@ test('admins give memberships without payment: no watermark, shop or not, until 
   assert.equal(list.members.length, 1);
   assert.equal(list.members[0].username.startsWith('sam'), true);
   assert.ok(list.members[0].until > Date.now() + 29 * 864e5);
-  assert.deepEqual((await call('GET', '/api/shop', sam.token)).body, { shown: false, noWatermark: true, cards: { owner: false, hidden: [], added: [] } });
+  assert.deepEqual((await call('GET', '/api/shop', sam.token)).body, { shown: false, noWatermark: true, cards: { all: false, manage: false, hidden: [], added: [] } });
   // No end.
   list = (await call('POST', '/api/admin/memberships', boss.token, { name: 'sam', days: 0 })).body;
   assert.equal(list.members[0].until, null);
   // Ended: the watermark is back.
   list = (await call('DELETE', `/api/admin/memberships/${list.members[0].id}`, boss.token)).body;
   assert.deepEqual(list.members, []);
-  assert.deepEqual((await call('GET', '/api/shop', sam.token)).body, { shown: false, noWatermark: false, cards: { owner: false, hidden: [], added: [] } });
+  assert.deepEqual((await call('GET', '/api/shop', sam.token)).body, { shown: false, noWatermark: false, cards: { all: false, manage: false, hidden: [], added: [] } });
 });
 
 test('a member sees the watermark perk, and a test membership takes it away', async () => {

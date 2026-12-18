@@ -60,7 +60,7 @@ test('seeded from what the shop had: the same styles, prices, seasons and bundle
   for (const s of seasonal) assert.deepEqual([s.season, s.seasonName, s.until, s.state], ['winter-2026', 'Winter', SEASONS[0].until, 'claimable']);
   assert.deepEqual(shop.bundles.map(b => [b.id, b.name, b.styles, b.price, b.apple]),
     BUNDLES.map(b => [b.id, b.name, b.styles, PRICES.bundle, `bundle_${b.id}`]));
-  assert.deepEqual(shop.cards, { owner: true, hidden: [], added: [] });
+  assert.deepEqual(shop.cards, { all: true, manage: true, hidden: [], added: [] });
 
   const admin = (await call('GET', '/api/admin/cards', boss.token)).body;
   assert.equal(admin.styles.length, FREE_STYLES.length + Object.keys(PAID_STYLES).length + Object.keys(SEASONS[0].styles).length);
@@ -80,16 +80,22 @@ test('a restart keeps the owner\'s edits (seeded only once)', async () => {
   assert.equal(cards.styles.find(s => s.id === 'holo').status, 'free');
 });
 
-test('only the owner sees and changes the catalog: not admins, users or the app review accounts', async () => {
+test('only the owner changes the catalog; admins only look; users and the app review accounts neither', async () => {
   const { call, signUp, db } = await start();
   const boss = await signUp('boss@example.com', 'boss');
   const ada = await signUp('ada@example.com', 'ada');
   const sam = await signUp('sam@example.com', 'sam');
   const rev = await signUp('rev@example.com', 'rev');
   assert.equal((await call('POST', '/api/admin/admins', boss.token, { name: ada.user.username })).status, 200);
+  // A review account made an admin is still a review account.
+  assert.equal((await call('POST', '/api/admin/admins', boss.token, { name: rev.user.username })).status, 200);
   db.prepare("UPDATE users SET email = 'applereview@review.invalid' WHERE id = ?").run(rev.user.id);
+  const look = await call('GET', '/api/admin/cards', ada.token);
+  assert.equal(look.status, 200);
+  assert.equal(look.body.canManage, false);
+  assert.equal((await call('GET', '/api/admin/cards', boss.token)).body.canManage, true);
+  for (const who of [sam, rev]) assert.equal((await call('GET', '/api/admin/cards', who.token)).status, 403);
   for (const who of [ada, sam, rev]) {
-    assert.equal((await call('GET', '/api/admin/cards', who.token)).status, 403);
     assert.equal((await call('PUT', '/api/admin/cards/registry', who.token, registry)).status, 403);
     assert.equal((await call('PUT', '/api/admin/cards/styles/holo', who.token, { status: 'free' })).status, 403);
     assert.equal((await call('POST', '/api/admin/cards/bundles', who.token, { name: 'X', styles: ['holo'] })).status, 403);
@@ -107,13 +113,16 @@ test('only the owner sees and changes the catalog: not admins, users or the app 
   assert.equal((await call('PUT', '/api/admin/cards/registry', boss.token, { styles: [{ id: 'Bad Id' }] })).status, 400);
 });
 
-test('hidden styles: only the owner sees and uses them, the server holds everyone else to it', async () => {
+test('hidden styles: only the owner and admins see and use them, the server holds everyone else to it', async () => {
   const { call, signUp, db } = await start();
   const boss = await signUp('boss@example.com', 'boss');
+  const adam = await signUp('adam@example.com', 'adam');
   const ada = await signUp('ada@example.com', 'ada');
   const tess = await signUp('tess@example.com', 'tess');
   const rev = await signUp('rev@example.com', 'rev');
-  assert.equal((await call('POST', '/api/admin/admins', boss.token, { name: ada.user.username })).status, 200);
+  assert.equal((await call('POST', '/api/admin/admins', boss.token, { name: adam.user.username })).status, 200);
+  // A review account, even made an admin, never sees hidden cards.
+  assert.equal((await call('POST', '/api/admin/admins', boss.token, { name: rev.user.username })).status, 200);
   db.prepare("UPDATE users SET email = 'applereview@review.invalid' WHERE id = ?").run(rev.user.id);
 
   // The owner's app sends its styles: a new batch comes in hidden; one already out that the catalog didn't know is free.
@@ -130,25 +139,32 @@ test('hidden styles: only the owner sees and uses them, the server holds everyon
     // An effect the menu lists for everyone stays usable, even though a hidden style has it.
     assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'mix_midnight_none_meteors' })).status, 200);
     assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'eclipse' })).status, 200);
-    assert.deepEqual((await call('GET', '/api/shop', who.token)).body.cards, { owner: false, hidden: [], added: [] });
+    assert.deepEqual((await call('GET', '/api/shop', who.token)).body.cards, { all: false, manage: false, hidden: [], added: [] });
   }
-  // The owner can use it, and others see the owner's card as plain.
+  // The owner and admins can use it (admins can't change the catalog), and others see their card as plain.
   assert.equal((await call('PUT', '/api/me/card-style', boss.token, { style: 'nova' })).status, 200);
-  assert.equal((await call('GET', '/api/shop', boss.token)).body.cards.owner, true);
+  assert.deepEqual((await call('GET', '/api/shop', boss.token)).body.cards, { all: true, manage: true, hidden: [], added: [] });
+  assert.equal((await call('PUT', '/api/me/card-style', adam.token, { style: 'mix_midnight_nova_planets' })).status, 200);
+  assert.deepEqual((await call('GET', '/api/shop', adam.token)).body.cards, { all: true, manage: false, hidden: [], added: [] });
+  assert.equal((await call('PUT', '/api/admin/cards/styles/nova', adam.token, { status: 'free' })).status, 403);
+  assert.equal((await call('POST', '/api/admin/cards/bundles', adam.token, { name: 'X', styles: ['nova'] })).status, 403);
+  assert.equal((await call('GET', `/api/users/${adam.user.id}`, adam.token)).body.user.cardStyle, 'mix_midnight_nova_planets');
   await call('POST', '/api/friends', tess.token, { username: boss.user.username });
   assert.equal((await call('GET', `/api/users/${boss.user.id}`, tess.token)).body.user.cardStyle, undefined);
   assert.equal((await call('GET', `/api/users/${boss.user.id}`, boss.token)).body.user.cardStyle, 'nova');
 
   // Made free: everyone gets it, the apps list it.
   await call('PUT', '/api/admin/cards/styles/nova', boss.token, { status: 'free' });
-  assert.deepEqual((await call('GET', '/api/shop', tess.token)).body.cards, { owner: false, hidden: [], added: ['nova'] });
+  assert.deepEqual((await call('GET', '/api/shop', tess.token)).body.cards, { all: false, manage: false, hidden: [], added: ['nova'] });
   assert.equal((await call('PUT', '/api/me/card-style', tess.token, { style: 'nova' })).status, 200);
   assert.equal((await call('GET', `/api/users/${boss.user.id}`, tess.token)).body.user.cardStyle, 'nova');
 
   // A style that's out hidden again: the apps are told; whoever already has it keeps it.
   await call('PUT', '/api/admin/cards/styles/nova', boss.token, { status: 'hidden' });
   await call('PUT', '/api/admin/cards/styles/midnight', boss.token, { status: 'hidden' });
-  assert.deepEqual((await call('GET', '/api/shop', ada.token)).body.cards, { owner: false, hidden: ['midnight'], added: [] });
+  // Launched for everyone, so ada sees the shop.
+  assert.equal((await call('PUT', '/api/admin/shop-launch', boss.token, { on: true })).status, 200);
+  assert.deepEqual((await call('GET', '/api/shop', ada.token)).body.cards, { all: false, manage: false, hidden: ['midnight'], added: [] });
   assert.equal((await call('PUT', '/api/me/card-style', ada.token, { style: 'midnight' })).status, 403);
   assert.ok((await call('GET', '/api/shop', ada.token)).body.styles.some(s => s.id === 'midnight' && s.state === 'hidden' && !s.usable));
   assert.equal((await call('POST', '/api/shop/test-buy', ada.token, { kind: 'style', item: 'holo' })).status, 200);

@@ -1,13 +1,13 @@
 // The card catalog: every profile card style the shop knows, and how each is offered. The owner manages it in the app
-// (Settings → Admin → Cards, owner only; the routes below): no build, release or AI needed, and agents never change it
-// through the API.
+// (Settings → Admin → Cards; only the owner changes it, admins see it read-only; the routes below): no build, release
+// or AI needed, and agents never change it through the API.
 //
 // Kept in the database (server_keys 'card_catalog', one JSON record), seeded on first run from the constants below
 // (what the shop had before it could be edited), so nothing changes for anyone until the owner edits it.
 //
 // Each style has a status:
-//   'hidden'   only the owners see and use it (new batches start here); nobody else, not admins, testers or the app
-//              review accounts, unless they already own it
+//   'hidden'   only the owners and Destinova's admins see and use it (new batches start here); nobody else, not
+//              testers or the app review accounts (even if made an admin), unless they already own it
 //   'free'     free for everyone
 //   'paid'     for sale at its own price (euro cents), while its shop window lasts (from / until, both optional)
 //   'seasonal' free to claim while its window lasts (until is required), kept for good once claimed
@@ -176,12 +176,17 @@ export function createCatalog({ db, now }) {
 }
 
 /**
- * The owners' routes (Settings → Admin → Cards). Only an owner (ADMIN_EMAILS) may look or change anything: not
- * Destinova's other admins, not testers, never the app review accounts.
+ * The owners' routes (Settings → Admin → Cards). Only an owner (ADMIN_EMAILS) changes anything; Destinova's admins
+ * may look (read-only). Never the app review accounts, even if made an admin.
  */
-export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isReviewer, owners, appleProductId }) {
+export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin = () => false, isReviewer, owners,
+  appleProductId }) {
   const ownerOnly = req => {
     if (!isOwner(req.user) || isReviewer(req.user)) fail(403, 'Only the owner manages the cards.');
+  };
+  // Destinova's admins see the catalog (read-only), never a review account.
+  const canLook = req => {
+    if (!(isOwner(req.user) || isAdmin(req.user)) || isReviewer(req.user)) fail(403, 'Only the owner and admins see the cards.');
   };
   const limit = limiter(600, 600e3, req => req.user.id);
   const time = (value, what) => {
@@ -207,13 +212,13 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
     else target[key] = value;
   };
 
-  const shape = () => {
+  const shape = req => {
     const v = catalog.view();
     const t = catalog.now();
     const counts = owners();
     const inBundles = id => v.bundles.filter(b => !b.removed && v.bundleNow(b.id).includes(id)).map(b => b.id);
     return {
-      canManage: true,
+      canManage: isOwner(req.user) && !isReviewer(req.user),
       now: t,
       statuses: STATUSES,
       prices: v.prices,
@@ -232,8 +237,8 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
   };
 
   app.get('/api/admin/cards', auth, route(req => {
-    ownerOnly(req);
-    return shape();
+    canLook(req);
+    return shape(req);
   }));
 
   // The styles the owner's app has ({ styles: [{ id, batch (null: out; else the batch's name), decor }], effects: the
@@ -262,7 +267,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
       }
       if (effects) data.effects = [...new Set(effects)].sort();
     });
-    return shape();
+    return shape(req);
   }));
 
   // One style: { status, price (cents, paid), from, until (ms; a seasonal card needs until), seasonName }.
@@ -291,7 +296,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
         : `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'season'}-${new Date(until).getUTCFullYear()}`;
     }
     catalog.edit(data => { data.styles[id] = next; });
-    return shape();
+    return shape(req);
   }));
 
   const bundleStyles = list => {
@@ -327,7 +332,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
       put(b, 'until', until);
       data.bundles.push(b);
     });
-    return shape();
+    return shape(req);
   }));
 
   // Changes a bundle (any of name, styles, price, from, until, removed). New styles are a new version: whoever bought it
@@ -354,7 +359,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
         b.versions.push({ at: Math.max(catalog.now(), (b.versions.at(-1)?.at ?? 0) + 1), styles });
       }
     });
-    return shape();
+    return shape(req);
   }));
 
   // Takes a bundle out of the shop (kept for whoever bought it; its id isn't used again).
@@ -362,6 +367,6 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
     ownerOnly(req);
     if (!catalog.view().bundle(req.params.id)) fail(404, 'No such bundle.');
     catalog.edit(data => { data.bundles.find(x => x.id === req.params.id).removed = true; });
-    return shape();
+    return shape(req);
   }));
 }

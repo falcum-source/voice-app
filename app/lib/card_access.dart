@@ -1,14 +1,23 @@
 // Which card styles the app shows you (server/card-catalog.mjs, `cards` in GET /api/shop, shop or not): the owner
 // keeps new batches hidden until they make them free or put them in the shop, and can hide a style that's out. The
-// owners (ADMIN_EMAILS) see every style. See cardStyleShown in ui/card_styles.dart.
+// owners (ADMIN_EMAILS) and Destinova's admins see every style. See cardStyleShown in ui/card_styles.dart.
 import 'package:flutter/foundation.dart';
 
 @immutable
 class CardAccess {
-  const CardAccess({this.owner = false, this.hidden = const {}, this.added = const {}, this.known = false});
+  const CardAccess({
+    this.all = false,
+    this.manage = false,
+    this.hidden = const {},
+    this.added = const {},
+    this.known = false,
+  });
 
-  /// You're an owner: you see and use every style, hidden ones too.
-  final bool owner;
+  /// You see and use every style, hidden ones too: the owners and Destinova's admins (never a review account).
+  final bool all;
+
+  /// You change which are hidden, free or for sale (Settings → Admin → Cards): the owners.
+  final bool manage;
 
   /// Styles the app has out that the owner hid (not ones you have).
   final Set<String> hidden;
@@ -34,13 +43,15 @@ class CardAccess {
           if (id is String) id,
     };
     final next = CardAccess(
-      owner: json['owner'] == true,
+      all: json['all'] == true,
+      manage: json['manage'] == true,
       hidden: ids(json['hidden']),
       added: ids(json['added']),
       known: true,
     );
     final was = now.value;
-    if (was.owner != next.owner ||
+    if (was.all != next.all ||
+        was.manage != next.manage ||
         !setEquals(was.hidden, next.hidden) ||
         !setEquals(was.added, next.added) ||
         !was.known) {

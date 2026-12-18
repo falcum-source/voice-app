@@ -126,7 +126,8 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
 - Which card styles are hidden, free, paid (price, shop window from/until), seasonal (free to claim until a date) or
   not for sale, and the bundles (name, exact styles, price, window), live in the database (`server/card-catalog.mjs`,
   server_keys `card_catalog`; seeded once from the old constants). The owner edits it in Settings → Admin → Cards
-  (owner only, `ADMIN_EMAILS`); it applies at once, with no build or release.
+  (changes owner only, `ADMIN_EMAILS`; the server refuses them for admins); it applies at once, with no build or
+  release. Destinova's admins see that page read-only, like Feature switches.
 - **Never change the catalog through the API, and don't change what's in it by editing the seed constants** (they
   only seed a new database). Agents only change the code. If a change needs the catalog edited, tell the owner what to
   set in Settings → Admin → Cards.
@@ -136,8 +137,9 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   (`'<batch>': upcoming<Batch>CardStyles,`; batch names: letters, digits, spaces, `-`, `_`). New effects a batch needs
   stay out of the Customise menu's groups. Don't add a batch's styles to `cardStyles` or the Customise menu's
   groups yourself. The owners' app tells the server which styles it has (PUT /api/admin/cards/registry, on sign-in
-  and when the Cards screen opens): a batch comes in **hidden** (only the owners see and use it; the server refuses it
-  for everyone else, admins, testers and review accounts too) until the owner makes it free, paid or seasonal. Ids are
+  and when the Cards screen opens): a batch comes in **hidden**: only the owners and Destinova's admins see and use hidden
+  styles; the server refuses them for everyone else (testers, everyone, and the app review accounts even if made an
+  admin) until the owner makes them free, paid or seasonal. Ids are
   for good: never reuse or rename one.
 - Whatever someone bought or claimed stays theirs whatever the owner changes (a bundle's styles are kept per version).
 - A paid style or bundle the owner makes can only be bought on the iPhone once a non-consumable with its product id

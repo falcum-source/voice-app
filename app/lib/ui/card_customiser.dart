@@ -162,7 +162,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   ShopInfo? get _shop => AppScope.of(context).shop;
 
   /// Styles of batches that aren't out yet that you may pick: the ones the owner made available (every one, for the
-  /// owners). Each is picked whole (its colours, frame and effect).
+  /// owners and admins). Each is picked whole (its colours, frame and effect).
   List<CardStyle> get _newStyles => [
     for (final batch in upcomingCardBatches.values)
       for (final s in batch)
@@ -318,9 +318,9 @@ class _CardCustomiserState extends State<_CardCustomiser> {
             [
               for (final s in styles)
                 _option(
-                  // The owners see a batch before anyone else: marked until it's made available.
-                  CardAccess.now.value.owner && !CardAccess.now.value.added.contains(s.id)
-                      ? '${s.name} (only you)'
+                  // The owners and admins see a batch before anyone else: marked until it's made available.
+                  CardAccess.now.value.all && !CardAccess.now.value.added.contains(s.id)
+                      ? '${s.name} (hidden)'
                       : s.name,
                   s,
                   !parts.custom && parts.id == s.id,

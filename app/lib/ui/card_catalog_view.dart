@@ -1,5 +1,6 @@
-// For the owners only (Settings → Admin → Cards): every card style in the app, and how each is offered. Hidden
-// (only the owners see and use it; new batches start so), free, paid (price, shop window), seasonal (free to claim
+// Settings → Admin → Cards: every card style in the app, and how each is offered. Only the owners change anything;
+// Destinova's admins see it read-only (as with Feature switches). Hidden (only the owners and admins see and use it;
+// new batches start so), free, paid (price, shop window), seasonal (free to claim
 // until a date) or not for sale; and the bundles. Changes apply at once for everyone, with no build or release
 // (server/card-catalog.mjs). What someone already got stays theirs whatever is changed here.
 import 'dart:async';
@@ -31,7 +32,7 @@ const _statusNames = {
 };
 
 const _statusDetails = {
-  'hidden': 'Only you see and use it. Nobody else, not admins or testers.',
+  'hidden': 'Only you and the admins see and use it. Nobody else, not testers or app reviewers.',
   'free': 'Free for everyone.',
   'paid': 'For sale in the shop, while its shop window lasts.',
   'seasonal': 'Free to claim until a date, kept for good once claimed.',
@@ -68,6 +69,9 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
 
   Api get _api => AppScope.of(context).api;
 
+  /// Only the owners change the cards; admins look.
+  bool get _canManage => data?['canManage'] == true;
+
   List<Map<String, dynamic>> get _styles => [
     for (final s in (data?['styles'] as List?) ?? const []) s as Map<String, dynamic>,
   ];
@@ -85,7 +89,9 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
   Future<void> _load() async {
     try {
       // Tells the server which styles this app has first (a new batch comes in hidden).
-      final json = await _api.registerCards(cardRegistry()).catchError((Object _) => _api.cardCatalog());
+      final json = _api.owner
+          ? await _api.registerCards(cardRegistry()).catchError((Object _) => _api.cardCatalog())
+          : await _api.cardCatalog();
       if (!mounted) return;
       setState(() {
         data = json;
@@ -200,6 +206,14 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
             'theirs.',
             style: TextStyle(color: mutedText, fontSize: 13),
           ),
+          if (!_canManage)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'Only the owner can change the cards. You see them as they are, hidden ones too.',
+                style: TextStyle(color: Color(0xFFFFB14A), fontSize: 13),
+              ),
+            ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -377,99 +391,104 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
           content: SizedBox(
             width: 420,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: CardStyleSample(
-                      style: _look(id),
-                      label: _name(id),
-                      banner: _banner,
-                      selected: false,
-                      onTap: () {},
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    [
-                      id,
-                      if (s['batch'] != null) 'new batch: ${s['batch']}',
-                      if (!_inApp(id)) 'not in this app',
-                      '${s['owners'] ?? 0} ${s['owners'] == 1 ? 'person has' : 'people have'} it from the shop',
-                    ].join(' · '),
-                    style: const TextStyle(color: mutedText, fontSize: 12),
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final st in _statusNames.keys)
-                        ChoiceChip(
-                          label: Text(_statusNames[st]!),
-                          selected: status == st,
-                          onSelected: (_) => set(() => status = st),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(_statusDetails[status] ?? '', style: const TextStyle(color: mutedText, fontSize: 12)),
-                  if (status == 'paid') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: price,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(labelText: 'Price in euro', prefixText: '€ '),
-                    ),
-                  ],
-                  if (status == 'seasonal') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: season,
-                      maxLength: 40,
-                      decoration: const InputDecoration(labelText: 'Season (shown in the shop)', hintText: 'Winter'),
-                    ),
-                  ],
-                  if (status == 'paid' || status == 'seasonal') ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      status == 'paid' ? 'In the shop' : 'Free to claim',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+              child: AbsorbPointer(
+                absorbing: !_canManage,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: CardStyleSample(
+                        style: _look(id),
+                        label: _name(id),
+                        banner: _banner,
+                        selected: false,
+                        onTap: () {},
+                      ),
                     ),
                     const SizedBox(height: 6),
-                    _dateRow('From', from, (v) => set(() => from = v)),
-                    const SizedBox(height: 6),
-                    _dateRow('Until', until, (v) => set(() => until = v), end: true, clearable: status == 'paid'),
                     Text(
-                      status == 'paid'
-                          ? 'No dates: always in the shop. Outside the dates it can\'t be bought; whoever has it keeps it.'
-                          : 'It needs a last day. Once claimed it\'s kept for good.',
+                      [
+                        id,
+                        if (s['batch'] != null) 'new batch: ${s['batch']}',
+                        if (!_inApp(id)) 'not in this app',
+                        '${s['owners'] ?? 0} ${s['owners'] == 1 ? 'person has' : 'people have'} it from the shop',
+                      ].join(' · '),
                       style: const TextStyle(color: mutedText, fontSize: 12),
                     ),
-                  ],
-                  if (status == 'paid') _appleProduct(apple, bundle: false),
-                  if (status != 'free' && _bundles.any((b) => b['removed'] != true)) ...[
-                    const SizedBox(height: 12),
-                    const Text('Bundles', style: TextStyle(fontWeight: FontWeight.w600)),
-                    for (final b in _bundles.where((b) => b['removed'] != true))
-                      CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        value: inBundles.contains(b['id']),
-                        title: Text(b['name'] as String? ?? ''),
-                        subtitle: Text('${(b['styles'] as List).length} cards · ${euros((b['price'] as num).toInt())}'),
-                        onChanged: (on) =>
-                            set(() => on == true ? inBundles.add(b['id'] as String) : inBundles.remove(b['id'])),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final st in _statusNames.keys)
+                          ChoiceChip(
+                            label: Text(_statusNames[st]!),
+                            selected: status == st,
+                            onSelected: (_) => set(() => status = st),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(_statusDetails[status] ?? '', style: const TextStyle(color: mutedText, fontSize: 12)),
+                    if (status == 'paid') ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: price,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Price in euro', prefixText: '€ '),
                       ),
+                    ],
+                    if (status == 'seasonal') ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: season,
+                        maxLength: 40,
+                        decoration: const InputDecoration(labelText: 'Season (shown in the shop)', hintText: 'Winter'),
+                      ),
+                    ],
+                    if (status == 'paid' || status == 'seasonal') ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        status == 'paid' ? 'In the shop' : 'Free to claim',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      _dateRow('From', from, (v) => set(() => from = v)),
+                      const SizedBox(height: 6),
+                      _dateRow('Until', until, (v) => set(() => until = v), end: true, clearable: status == 'paid'),
+                      Text(
+                        status == 'paid'
+                            ? 'No dates: always in the shop. Outside the dates it can\'t be bought; whoever has it keeps it.'
+                            : 'It needs a last day. Once claimed it\'s kept for good.',
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
+                    ],
+                    if (status == 'paid') _appleProduct(apple, bundle: false),
+                    if (status != 'free' && _bundles.any((b) => b['removed'] != true)) ...[
+                      const SizedBox(height: 12),
+                      const Text('Bundles', style: TextStyle(fontWeight: FontWeight.w600)),
+                      for (final b in _bundles.where((b) => b['removed'] != true))
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: inBundles.contains(b['id']),
+                          title: Text(b['name'] as String? ?? ''),
+                          subtitle: Text(
+                            '${(b['styles'] as List).length} cards · ${euros((b['price'] as num).toInt())}',
+                          ),
+                          onChanged: (on) =>
+                              set(() => on == true ? inBundles.add(b['id'] as String) : inBundles.remove(b['id'])),
+                        ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text(_canManage ? 'Cancel' : 'Close')),
+            if (_canManage) FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
           ],
         ),
       ),
@@ -523,15 +542,17 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
             'bought it before. A removed bundle only leaves the shop.',
             style: TextStyle(color: mutedText, fontSize: 13),
           ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: () => _editBundle(null),
-              icon: const Icon(Icons.add),
-              label: const Text('New bundle'),
+          if (_canManage) ...[
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.icon(
+                onPressed: () => _editBundle(null),
+                icon: const Icon(Icons.add),
+                label: const Text('New bundle'),
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
           for (final b in bundles) _bundleCard(b),
         ],
@@ -598,8 +619,10 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
             Wrap(
               spacing: 8,
               children: [
-                OutlinedButton(onPressed: () => _editBundle(b), child: const Text('Edit')),
-                if (removed)
+                OutlinedButton(onPressed: () => _editBundle(b), child: Text(_canManage ? 'Edit' : 'Details')),
+                if (!_canManage)
+                  ...[]
+                else if (removed)
                   OutlinedButton(
                     onPressed: () => _change(() => _api.setCardBundle(id, {'removed': false})),
                     child: const Text('Put back'),
@@ -645,64 +668,68 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
           content: SizedBox(
             width: 520,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: name,
-                    maxLength: 40,
-                    decoration: const InputDecoration(labelText: 'Name', hintText: 'Glow pack'),
-                  ),
-                  TextField(
-                    controller: price,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Price in euro', prefixText: '€ '),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('In the shop', style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  _dateRow('From', from, (v) => set(() => from = v)),
-                  const SizedBox(height: 6),
-                  _dateRow('Until', until, (v) => set(() => until = v), end: true),
-                  if (b != null)
-                    _appleProduct(b['apple'] as String, bundle: true)
-                  else
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text(
-                        'Its App Store product ID is shown once it\'s made (bundle_ and its name).',
-                        style: TextStyle(color: mutedText, fontSize: 12),
-                      ),
+              child: AbsorbPointer(
+                absorbing: !_canManage,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: name,
+                      maxLength: 40,
+                      decoration: const InputDecoration(labelText: 'Name', hintText: 'Glow pack'),
                     ),
-                  const SizedBox(height: 12),
-                  Text('Cards in it (${picked.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 10,
-                    children: [
-                      for (final s in choices)
-                        CardStyleSample(
-                          still: true,
-                          style: _look(s['id'] as String),
-                          label:
-                              '${_name(s['id'] as String)}${s['status'] == 'paid' ? '' : ' (${_statusNames[s['status']]})'}',
-                          banner: _banner,
-                          selected: picked.contains(s['id']),
-                          onTap: () => set(
-                            () => picked.contains(s['id']) ? picked.remove(s['id']) : picked.add(s['id'] as String),
-                          ),
+                    TextField(
+                      controller: price,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'Price in euro', prefixText: '€ '),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text('In the shop', style: TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    _dateRow('From', from, (v) => set(() => from = v)),
+                    const SizedBox(height: 6),
+                    _dateRow('Until', until, (v) => set(() => until = v), end: true),
+                    if (b != null)
+                      _appleProduct(b['apple'] as String, bundle: true)
+                    else
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Its App Store product ID is shown once it\'s made (bundle_ and its name).',
+                          style: TextStyle(color: mutedText, fontSize: 12),
                         ),
-                    ],
-                  ),
-                ],
+                      ),
+                    const SizedBox(height: 12),
+                    Text('Cards in it (${picked.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 10,
+                      children: [
+                        for (final s in choices)
+                          CardStyleSample(
+                            still: true,
+                            style: _look(s['id'] as String),
+                            label:
+                                '${_name(s['id'] as String)}${s['status'] == 'paid' ? '' : ' (${_statusNames[s['status']]})'}',
+                            banner: _banner,
+                            selected: picked.contains(s['id']),
+                            onTap: () => set(
+                              () => picked.contains(s['id']) ? picked.remove(s['id']) : picked.add(s['id'] as String),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(b == null ? 'Make it' : 'Save')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text(_canManage ? 'Cancel' : 'Close')),
+            if (_canManage)
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(b == null ? 'Make it' : 'Save')),
           ],
         ),
       ),
@@ -828,7 +855,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 onTap: () => _editBundle(b),
               ),
           ],
-          heading('Hidden, only you (${hidden.length})'),
+          heading('Hidden: only the owner and admins (${hidden.length})'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(

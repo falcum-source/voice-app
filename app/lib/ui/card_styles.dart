@@ -632,10 +632,10 @@ String? cardBatchOf(String id) {
 }
 
 /// Whether the pickers show you the style [id] (see [CardAccess]): one that's out unless the owner hid it, one from
-/// an upcoming batch once the owner made it available; the owners see them all.
+/// an upcoming batch once the owner made it available; the owners and admins see them all.
 bool cardStyleShown(String id, [CardAccess? access]) {
   final a = access ?? CardAccess.now.value;
-  if (a.owner) return true;
+  if (a.all) return true;
   return cardBatchOf(id) == null ? !a.hidden.contains(id) : a.added.contains(id);
 }
 

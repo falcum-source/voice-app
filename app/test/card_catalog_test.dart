@@ -10,8 +10,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _Api extends Fake implements Api {
-  _Api(this.catalog);
+  _Api(this.catalog, {this.owner = true});
   Map<String, dynamic> catalog;
+  @override
+  bool owner;
   final registered = <Map<String, dynamic>>[];
   final changes = <(String, Map<String, dynamic>)>[];
 
@@ -77,11 +79,11 @@ void main() {
     expect(registry['effects'], isNot(contains('none')));
   });
 
-  test('the pickers show what the owner made available; the owners see everything', () {
+  test('the pickers show what the owner made available; the owners and admins see everything', () {
     addTearDown(CardAccess.clear);
     expect(cardStyleShown('midnight'), isTrue);
     CardAccess.take({
-      'owner': false,
+      'all': false,
       'hidden': ['midnight'],
       'added': <String>[],
     });
@@ -89,7 +91,7 @@ void main() {
     expect(cardStyleShown('midnight'), isFalse);
     expect(cardStyleShown('ocean'), isTrue);
     CardAccess.take({
-      'owner': true,
+      'all': true,
       'hidden': ['midnight'],
       'added': <String>[],
     });
@@ -99,7 +101,7 @@ void main() {
       for (final s in batch) {
         expect(cardStyleShown(s.id, const CardAccess(known: true)), isFalse);
         expect(cardStyleShown(s.id, CardAccess(known: true, added: {s.id})), isTrue);
-        expect(cardStyleShown(s.id, const CardAccess(owner: true, known: true)), isTrue);
+        expect(cardStyleShown(s.id, const CardAccess(all: true, known: true)), isTrue);
       }
     }
   });
@@ -139,6 +141,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(api.changes.single.$1, 'eclipse');
     expect(api.changes.single.$2, {'status': 'paid', 'price': 149, 'from': null, 'until': null});
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('an admin sees every card, hidden ones too, but can\'t change anything', (tester) async {
+    final api = _Api({
+      'canManage': false,
+      'now': DateTime(2026, 12, 20).millisecondsSinceEpoch,
+      'prices': {'style': 99, 'bundle': 299},
+      'styles': [_style('midnight', 'free'), _style('eclipse', 'hidden')],
+      'bundles': <Map<String, dynamic>>[],
+    }, owner: false);
+    await tester.pumpWidget(
+      AppScope(
+        state: _State(api),
+        child: const MaterialApp(home: CardCatalogScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(api.registered, isEmpty);
+    expect(find.textContaining('Only the owner can change the cards'), findsOneWidget);
+    await tester.tap(find.text('Eclipse'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Save'), findsNothing);
+    expect(find.text('Close'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Paid'), warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('style_eclipse'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(api.changes, isEmpty);
     await tester.pump(const Duration(seconds: 4));
   });
 }

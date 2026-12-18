@@ -169,6 +169,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const shown = user => enabled && Boolean(user) && (isReviewer(user) ? review : launch.on() || isAdmin(user));
 
   const isOwnerNow = user => Boolean(user) && isOwner(user) && !isReviewer(user);
+  /** Who sees (and may use) every style, hidden ones too: the owners and Destinova's admins, never a review account.
+   * Only the owners change the catalog. */
+  const seesAll = user => Boolean(user) && (isOwner(user) || isAdmin(user)) && !isReviewer(user);
   /** What they got in the shop, whatever the catalog says now: bought styles (a bundle's as it was when they bought
    * it) and claimed seasonal cards. */
   function holdings(user) {
@@ -187,9 +190,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return { owned, claimed, bundles };
   }
 
-  /** Whether they may see and use a style the owner keeps hidden: the owners, and whoever got it before it was hidden. */
+  /** Whether they may see and use a style the owner keeps hidden: the owners and admins, and whoever got it before it
+   * was hidden. */
   function hiddenAllowed(user, style) {
-    if (isOwnerNow(user)) return true;
+    if (seesAll(user)) return true;
     const v = catalog.view();
     let mine = null;
     return styleAllowed(style, id => {
@@ -245,11 +249,12 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   /**
    * Which styles the app shows this person in its pickers (`cards` in GET /api/shop, shop or not): `hidden`, styles
    * the app has out that the owner hid (not ones they have); `added`, styles of batches that aren't out in the app yet
-   * that the owner made available. `owner`: they see every style (hidden ones marked as only theirs).
+   * that the owner made available. `all`: they see every style (the owners and admins; hidden ones marked as such),
+   * `manage`: they change the catalog (the owners).
    */
   function cards(user) {
     const v = catalog.view();
-    const owner = isOwnerNow(user);
+    const owner = seesAll(user);
     const mine = user && !owner ? holdings(user) : null;
     const has = id => owner || (mine && (mine.owned.has(id) || mine.claimed.has(id)));
     const hidden = [];
@@ -264,14 +269,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         added.push(id);
       }
     }
-    return { owner, hidden, added };
+    return { all: owner, manage: isOwnerNow(user), hidden, added };
   }
 
   function shape(user) {
     const s = standing(user);
     const t = now();
     const v = catalog.view();
-    const owner = isOwnerNow(user);
+    const owner = seesAll(user);
     const mine = s ?? holdings(user);
     const has = id => mine.owned.has(id) || mine.claimed.has(id);
     const styles = [];
@@ -309,7 +314,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       shown: true,
       test: testMode,
       admin: isAdmin(user),
-      owner,
+      owner: isOwnerNow(user),
       preview: s?.preview ?? null,
       // How they stand: 'open' (nothing held back: a tester, or the shop doesn't apply to them), 'trial', 'member' or
       // 'basic'.
@@ -402,7 +407,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user)
       : { shown: false, noWatermark: noWatermark(req.user), cards: cards(req.user) })));
     // The owner's card catalog (Settings → Admin → Cards; see card-catalog.mjs).
-    catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isReviewer, appleProductId, owners: () => {
+    catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
       const styles = new Map();
       const bundles = new Map();
       for (const r of q.owners.all()) {
