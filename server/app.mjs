@@ -32,7 +32,7 @@ import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
-import { createModeration } from './moderation.mjs';
+import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
 import { liveEntries } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
@@ -45,6 +45,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop } from './shop.mjs';
+import { createFeatures, FEATURES } from './features.mjs';
 import { createGrowth } from './growth.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
@@ -156,7 +157,7 @@ export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3 }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -1211,10 +1212,18 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
   }
 
+  // The app review accounts (Apple, Google, Microsoft; see review-account.mjs).
+  const isReviewer = user => /@review\.invalid$/i.test(String(user?.email ?? ''));
   // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
-    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
+    isReviewer, ...shopOptions });
   shop.routes(app, { auth, route, limiter });
+
+  // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
+  // them on for everyone. The app review accounts only get the ones on for everyone.
+  const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
+    isReviewer, userByName: input => userByName(db, fail, input), features: featureList });
+  features.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {
     const group = q.group.get(groupId);
@@ -2100,7 +2109,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
-    owner: moderation.isOwner(req.user),
+    owner: moderation.isOwner(req.user), features: features.on(req.user),
     settings: settingsOf(req.user.id), profile: profileShape(req.user.id), badges: badgesOf(req.user.id) })));
   // Legacy clients replace all settings. New clients name only the sections they changed.
   app.put('/api/me/settings', auth, limiter(120, 600e3, req => req.user.id), route(req => {
