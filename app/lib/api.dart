@@ -3749,6 +3749,10 @@ class Api {
   Future<Map<String, dynamic>> giveMembership(String name, int days) =>
       _send('POST', '/api/admin/memberships', {'name': name, 'days': days});
   Future<Map<String, dynamic>> endMembership(String userId) => _send('DELETE', '/api/admin/memberships/$userId');
+  /// Admins: whether the shop is launched for everyone ({on, at, by, env: SHOP_EVERYONE=1 is set, enabled: the shop is
+  /// on on this server, offAt, testers: accounts that keep their styles, styles: how many they keep}).
+  Future<Map<String, dynamic>> shopLaunch() => _send('GET', '/api/admin/shop-launch');
+  Future<Map<String, dynamic>> setShopLaunch(bool on) => _send('PUT', '/api/admin/shop-launch', {'on': on});
   Future<Map<String, dynamic>> addDeveloper(String name) => _send('POST', '/api/admin/developers', {'name': name});
   Future<Map<String, dynamic>> removeDeveloper(String userId) => _send('DELETE', '/api/admin/developers/$userId');
   Future<Map<String, dynamic>> addSupporter(String name) => _send('POST', '/api/admin/supporters', {'name': name});

@@ -3,8 +3,13 @@
 //
 // For now it's hidden: it only shows on a server with the shop on (SHOP=1; on by itself on the test site), and there
 // only to Destinova's admins, who pick in the shop whom they see it as (a tester, a new account in its trial, one whose
-// trial is over). Nobody else is held to it: everyone keeps every style as before. SHOP_EVERYONE=1 (at launch) holds
-// everyone who isn't a tester to it.
+// trial is over). Nobody else is held to it: everyone keeps every style as before.
+//
+// Launching it for everyone: an admin's switch (Settings → Admins → Shop; stored on the server, see createShopLaunch)
+// or SHOP_EVERYONE=1, either one. The launch time is recorded: every account from before it is one of the testers
+// (unless TESTERS_BEFORE is earlier; see isTester in moderation.mjs) and keeps every style the shop had then, and 1440p;
+// accounts made after it get the 7-day trial and then buy. Styles added after the launch are for sale to testers too.
+// The app review accounts never see the shop, launched or not, unless `review` is on.
 //
 // Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
 // appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
@@ -83,8 +88,53 @@ export function styleAllowed(style, allowed) {
   return with_.length === 0 || with_.some(ok);
 }
 
+/**
+ * Whether the shop is launched for everyone: the admins' switch (kept in server_keys as 'shop_launch') or
+ * SHOP_EVERYONE=1 ([envEveryone]). Each launch records when (`at`; accounts from before it are testers) and which styles
+ * the shop had then (`styles`: what testers keep). Started with SHOP_EVERYONE=1 and no launch recorded, it records one.
+ * Read from the database each time, so every server process on the same data agrees.
+ */
+export function createShopLaunch({ db, now, envEveryone = false }) {
+  db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const get = db.prepare("SELECT value FROM server_keys WHERE name = 'shop_launch'");
+  const put = db.prepare("INSERT OR REPLACE INTO server_keys (name, value) VALUES ('shop_launch', ?)");
+  let raw = null;
+  let saved = {};
+  const read = () => {
+    const value = get.get()?.value ?? null;
+    if (value !== raw) {
+      raw = value;
+      try { saved = JSON.parse(value ?? '{}') ?? {}; } catch { saved = {}; }
+    }
+    return saved;
+  };
+  const write = value => put.run(JSON.stringify(value));
+  const on = () => envEveryone || read().on === true;
+  /** Turns the launch on (recording now, who and the shop's styles) or off. Turning it on while on changes nothing. */
+  function set(value, by = null) {
+    const was = read();
+    if (value && was.on) return;
+    if (value) write({ on: true, at: now(), by, styles: [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)] });
+    else write({ ...was, on: false, offAt: now(), offBy: by });
+  }
+  if (envEveryone && !read().on) set(true, null);
+  return {
+    on,
+    /** Whether SHOP_EVERYONE=1 is set (then it can't be turned off from the app). */
+    env: envEveryone,
+    /** When the shop was launched (null: not launched now). */
+    at: () => (on() ? (read().at ?? null) : null),
+    /** The styles testers keep (null: every style, before the launch). */
+    kept: () => (on() && Array.isArray(read().styles) ? read().styles : null),
+    /** The whole record, for the admins. */
+    record: () => ({ ...read(), on: on() }),
+    set,
+  };
+}
+
 export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false,
-  isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT }) {
+  isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
+  launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -133,10 +183,10 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
   const noWatermark = isMember;
 
   /** Whether the shop shows for this person at all. */
-  // The app review accounts see it too when `review` is on (SHOP_REVIEW=1: Apple reviews the in-app purchases), held to
-  // it like a new account. Off while the purchases aren't in App Store Connect, so the review is without the shop.
+  // The app review accounts see it only when `review` is on (Apple reviews the in-app purchases), held to it like a new
+  // account; otherwise never, not even once it's launched for everyone (they get the normal app without the shop).
   const reviewing = user => review && isReviewer(user);
-  const shown = user => enabled && Boolean(user) && (everyone || isAdmin(user) || reviewing(user));
+  const shown = user => enabled && Boolean(user) && (isReviewer(user) ? review : launch.on() || isAdmin(user));
 
   /**
    * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
@@ -146,8 +196,10 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     if (!shown(user)) return null;
     const p = q.preview.get(user.id) ?? {};
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
-    // Testers (everyone from before Destinova went public) keep everything, unless an admin looks as someone new.
+    // Testers (everyone from before Destinova went public, or before the shop's launch) keep everything (once launched:
+    // every style the shop had then), unless an admin looks as someone new.
     const tester = !preview && isTester(user);
+    const everyone = launch.on();
     if (!tester && !preview && !everyone && !reviewing(user)) return null;
     const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
     const owned = new Set();
@@ -158,7 +210,9 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       if (row.kind === 'claim') claimed.add(row.item);
     }
     const memberUntil = q.member.get(user.id)?.until ?? null;
-    return { tester, preview, trialUntil: trialFrom + TRIAL_MS, memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed };
+    const kept = launch.kept();
+    return { tester, kept: tester && kept ? new Set(kept) : null, preview, trialUntil: trialFrom + TRIAL_MS,
+      memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed };
   }
 
   const inTrial = s => s.trialUntil > now();
@@ -167,7 +221,9 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
 
   /** Whether they may use a style (by id) now. */
   function mayUse(s, id) {
-    if (allOpen(s) || FREE_STYLES.includes(id) || !known(id)) return true;
+    if (!s || inTrial(s) || FREE_STYLES.includes(id) || !known(id)) return true;
+    // A tester keeps every style the shop had when it was launched (all of them, before).
+    if (s.tester && (!s.kept || s.kept.has(id))) return true;
     if (id in seasonalStyles) return s.claimed.has(id);
     return s.owned.has(id) || Boolean(s.memberUntil);
   }
@@ -374,6 +430,29 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
       q.endGift.run(now(), req.params.userId, now());
       return gifts();
     }));
+    // Admins: the switch that launches the shop for everyone (see createShopLaunch). Off by default; SHOP_EVERYONE=1
+    // turns it on too, and then it can't be turned off here. { on, at, by, env, enabled, testers (accounts that keep
+    // their styles), styles (how many they keep) }.
+    const launchState = () => {
+      const r = launch.record();
+      const name = id => (id ? q.user.get(id)?.username ?? null : null);
+      return { on: r.on, at: r.on ? r.at ?? null : null, by: r.on ? name(r.by) : null, env: launch.env, enabled,
+        offAt: r.on ? null : r.offAt ?? null, testers: countTesters(), styles: (launch.kept() ?? [...Object.keys(PAID_STYLES),
+          ...Object.keys(seasonalStyles)]).length };
+    };
+    app.get('/api/admin/shop-launch', auth, route(req => {
+      admin(req);
+      return launchState();
+    }));
+    app.put('/api/admin/shop-launch', auth, limit, route(req => {
+      admin(req);
+      const on = req.body?.on;
+      if (typeof on !== 'boolean') fail(400, 'Say on or off.');
+      if (on && !enabled) fail(409, 'The shop is turned off on this server (SHOP=0).');
+      if (!on && launch.env) fail(409, 'SHOP_EVERYONE=1 is set on this server. Take it out of the server\'s settings to turn the shop off for everyone.');
+      launch.set(on, req.user.id);
+      return launchState();
+    }));
     // Admins: whom they see the shop as ('me', 'trial': a new account's trial starting now, 'expired').
     app.put('/api/shop/preview', auth, limit, route(req => {
       const user = shopUser(req);
@@ -385,5 +464,5 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     }));
   }
 
-  return { routes, shown, standing, cardStyleAllowed, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, shown, standing, cardStyleAllowed, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }

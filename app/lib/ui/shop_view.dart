@@ -287,7 +287,11 @@ class _ShopScreenState extends State<ShopScreen> {
         'Your free trial is over',
         'Keep your favourite style for ${euros(shop.stylePrice)}, a bundle of 5, or become a member for every style and 1440p.',
       ),
-      _ => (Icons.verified_rounded, 'Everything is yours', 'As one of Destinova\'s testers you keep every style and 1440p streaming.'),
+      _ => (
+        Icons.verified_rounded,
+        'Everything is yours',
+        'As one of Destinova\'s testers you keep every style from before the shop opened, and 1440p streaming.',
+      ),
     };
     return SettingsSection('Your styles', [
       ListTile(

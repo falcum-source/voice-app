@@ -44,7 +44,7 @@ import { createPush } from './push.mjs';
 import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
-import { createShop } from './shop.mjs';
+import { createShop, createShopLaunch } from './shop.mjs';
 import { createGrowth } from './growth.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
@@ -240,7 +240,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
 
   const q = {
-    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, delete_at FROM users WHERE id = ?'),
+    userById: db.prepare('SELECT id, email, username, created_at, status, suspended_until, suspended_reason, site_admin, app_tester, delete_at FROM users WHERE id = ?'),
     // Accounts their owner deleted: closed until delete_at, then deleted for good (see DELETE /api/me).
     closeAccount: db.prepare('UPDATE users SET delete_at = ? WHERE id = ?'),
     cancelDeletion: db.prepare('UPDATE users SET delete_at = NULL WHERE id = ? AND delete_at IS NOT NULL'),
@@ -1194,7 +1194,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
-  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner, testersBefore,
+  // Once the shop is launched for everyone (see createShopLaunch in shop.mjs), the testers are the accounts from before
+  // the launch (or before testersBefore, if that's earlier): they keep the styles they had.
+  const shopLaunch = createShopLaunch({ db, now: shopOptions.now ?? now, envEveryone: shopOptions.everyone === true });
+  const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
+    testersBefore: () => Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
 
   // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
@@ -1211,9 +1215,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
   }
 
-  // The shop (see shop.mjs): hidden from all but Destinova's admins (and the app review accounts) for now.
+  // The shop (see shop.mjs): hidden from all but Destinova's admins until it's launched; never for the app review accounts.
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isTester: moderation.isTester,
-    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions });
+    isReviewer: user => /@review\.invalid$/i.test(String(user?.email ?? '')), ...shopOptions, launch: shopLaunch,
+    countTesters: moderation.countTesters });
   shop.routes(app, { auth, route, limiter });
 
   function memberOfAny(req, groupId) {

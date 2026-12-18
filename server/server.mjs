@@ -122,7 +122,8 @@ const app = createApp({
   // iPhone: the Apple team ID (APNS_TEAM_ID's is the same team).
   androidCerts: (env.ANDROID_CERT_SHA256 ?? '').split(',').map(s => s.trim()).filter(Boolean),
   appleTeamId: env.APPLE_TEAM_ID?.trim() || env.APNS_TEAM_ID?.trim() || null,
-  // The shop (see shop.mjs): on unless SHOP=0, but only admins see it until SHOP_EVERYONE=1. The app review accounts
+  // The shop (see shop.mjs): on unless SHOP=0, but only admins see it until it's launched for everyone: by an admin's
+  // switch in the app (Settings → Admins → Shop, kept in the database) or SHOP_EVERYONE=1, either one. The app review accounts
   // (Apple, Google, Microsoft) always get the normal app without the shop (the user's call, Dec 2026); SHOP_REVIEW is
   // ignored. Test purchases (no money) only on the test site (it has
   // ACCOUNTS_FROM), or with SHOP_TEST=1.

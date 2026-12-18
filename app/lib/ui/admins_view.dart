@@ -4,7 +4,8 @@
 // removes them. Then the supporters, whom any admin gives the Supporter badge, and the developers, whom only an owner
 // gives the Developer badge. Admins, testers and supporters can
 // show a badge on their profile card (Settings → Profile → Badges). Last, memberships given without payment (while
-// people can't pay everywhere): the same as a bought one, so no "Powered by Destinova" on their streams.
+// people can't pay everywhere): the same as a bought one, so no "Powered by Destinova" on their streams. At the top,
+// the switch that launches the shop for everyone (off until the owner turns it on, once the stores have approved it).
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -22,6 +23,8 @@ class AdminsScreen extends StatefulWidget {
 class _AdminsScreenState extends State<AdminsScreen> {
   Map<String, dynamic>? data;
   Map<String, dynamic>? members; // memberships given (null: not loaded, or a server without them)
+  Map<String, dynamic>? launch; // whether the shop is launched for everyone (null: not loaded, or a server without it)
+  bool launching = false;
   Object? error;
 
   Api get _api => AppScope.of(context).api;
@@ -43,6 +46,82 @@ class _AdminsScreenState extends State<AdminsScreen> {
       final json = await _api.givenMemberships();
       if (mounted) setState(() => members = json);
     } catch (_) {}
+    try {
+      final json = await _api.shopLaunch();
+      if (mounted) setState(() => launch = json);
+    } catch (_) {}
+  }
+
+  Future<void> _setLaunch(bool on) async {
+    final l = launch;
+    if (l == null || launching) return;
+    final testers = (l['testers'] as num?)?.toInt();
+    final keep = testers == null
+        ? 'Everyone who has an account now'
+        : '${testers == 1 ? '1 account' : '$testers accounts'} from before today';
+    final sure = on
+        ? await confirm(
+            context,
+            title: 'Launch the shop for everyone?',
+            message:
+                'Everyone sees the shop straight away. $keep keep every style they can use now and 1440p streaming. '
+                'Accounts made from now on get the 7-day free trial, then buy styles or the membership. '
+                'The app review accounts still don’t see the shop.\n\nOnly do this once the stores have approved the '
+                'in-app purchases.',
+            action: 'Launch',
+          )
+        : await confirm(
+            context,
+            title: 'Hide the shop again?',
+            message:
+                'Only admins see the shop again, and everyone can use every style as before. What people bought stays '
+                'theirs. Launching it again later counts accounts made until then as testers.',
+            action: 'Hide',
+          );
+    if (!sure || !mounted) return;
+    setState(() => launching = true);
+    try {
+      final json = await _api.setShopLaunch(on);
+      if (mounted) setState(() => launch = json);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => launching = false);
+    }
+  }
+
+  List<Widget> _launchSection(Map<String, dynamic> l) {
+    final on = l['on'] == true;
+    final env = l['env'] == true;
+    final enabled = l['enabled'] != false;
+    final at = l['at'] is num ? DateTime.fromMillisecondsSinceEpoch((l['at'] as num).toInt()) : null;
+    final by = l['by'] as String?;
+    final String status;
+    if (on) {
+      status = [
+        'Launched${at == null ? '' : ' on ${_date(at)}'}${by == null ? '' : ' by $by'}',
+        if (env) ' (SHOP_EVERYONE=1 on the server)',
+        '. Accounts from before then keep their styles; newer ones get the trial, then buy.',
+      ].join();
+    } else if (!enabled) {
+      status = 'The shop is turned off on this server (SHOP=0).';
+    } else {
+      status = 'Not launched: only admins see the shop, and everyone can use every style.';
+    }
+    return [
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+        child: Text('Shop', style: TextStyle(fontWeight: FontWeight.w600)),
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.storefront_outlined),
+        title: const Text('Launch the shop for everyone'),
+        subtitle: Text(status, style: const TextStyle(color: mutedText)),
+        value: on,
+        onChanged: launching || (on && env) || (!on && !enabled) ? null : _setLaunch,
+      ),
+      const Divider(height: 32),
+    ];
   }
 
   static String _date(DateTime at) {
@@ -248,6 +327,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
               child: ListView(
                 padding: const EdgeInsets.only(bottom: 88),
                 children: [
+                  if (launch case final l?) ..._launchSection(l),
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
                     child: Text(
