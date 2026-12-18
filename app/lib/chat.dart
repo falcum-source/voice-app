@@ -877,7 +877,8 @@ class ChannelChat extends ChangeNotifier {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final before = (message.text, message.editedAt);
     final words = text.trim();
-    if (words.isEmpty || words == message.text) return;
+    // Only a message with a picture, video or file can be left without words (one with only words is deleted).
+    if ((words.isEmpty && message.attachmentPreview.isEmpty) || words == message.text) return;
     message
       ..text = words
       ..editedAt = DateTime.now();

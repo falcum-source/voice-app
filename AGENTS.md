@@ -16,6 +16,17 @@ Codex implements, reviews and tests requested changes, reconciles current main, 
 - Use a new release version for a new general release by default, rather than silently putting different content under an existing version label. Honor explicit same-version or platform-only release requests; identify the new build number so existing installations can be distinguished.
 - Keep this workflow in the repository so it applies regardless of which AI is working on the project. The project owner's current explicit task-specific instructions take precedence over defaults here.
 
+## Risk check before a live release
+All work goes to `main` (test) as usual. When the owner asks for a live release, first look at everything since the
+last release (`git diff v0.1.x..main`) and flag what is risky for live users and data, before dispatching anything:
+- database changes (new or changed tables/columns, migrations, data rewrites, deletes) in `server/`;
+- changes to how the server starts, updates or rolls back (`vps/`, systemd units, `rolling-live.mjs`, `build.yml` deploy
+  steps), sign-in, accounts, payments/shop, encryption or anything that can't be undone;
+- server API changes that apps already out there might not understand (old apps must keep working);
+- anything that has been on the test site only a short time or that testers haven't tried.
+For each risky change, say in plain words what it is, what could go wrong, and recommend leaving it on test a while
+longer (or releasing it separately) when that's safer. The owner decides; then release as they say.
+
 ## Phone builds
 Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard Android and iPhone checks, builds and releases. Do not create a candidate workflow, branch-only dispatch workflow or a replacement for Build. Keep the existing specialized diagnostics for their original purposes.
 - Run `node --test tests/phone-build.test.mjs` from the repository root before pushing workflow edits or submitting a build. Build runs this check before the phone jobs.
@@ -96,6 +107,16 @@ Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard
 Live since Dec 14, 2026 (the user's OK): `StreamOut.available` (app/lib/stream_out.dart) is true on Android and the
 iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHandler.swift keeps its
 `#if canImport(HaishinKit)` fallback only for a build without the pod.
+
+## The shop and app review (Apple, Google, Microsoft)
+- Today the review accounts (server/review-account.mjs) get the normal app **without the shop**: `review: false` is
+  hard-wired in server/server.mjs (the owner's call, Dec 2026; the App Store 1.0 review is without in-app purchases).
+  Never turn it on by yourself, never set it through an environment variable, and don't ask about it in routine work.
+- When the owner decides to launch the shop (or to send in-app purchases or a big shop update for review), the review
+  accounts, **and only they** (not everyone), must be able to see and test the shop so Apple can check it. **Ask the
+  owner every time before you do this**, in plain words: what the reviewer will see, on which site, and for which
+  submission. Only after their yes, change `review` in server/server.mjs, and turn it back off afterwards if they say so.
+- Never mention the review accounts in update notes.
 
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:
