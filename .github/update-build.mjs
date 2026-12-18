@@ -19,7 +19,10 @@ const text = file.replace(/^\s*<!--[\s\S]*?-->/, '').trim();
 // The build number (the run number the apps are built with): an app's post only reaches apps with that build or a
 // newer one (see server/chat.mjs viewerHasBuild). The website's has none.
 const build = Number.parseInt(process.env.UPDATE_BUILD || process.env.GITHUB_RUN_NUMBER || '', 10);
-if (id && text) builds[platform] = { id, version, text, ...(platform !== 'web' && Number.isSafeInteger(build) && { build }) };
+// HOLD_UPDATE=1 (a live release): the post is held, only shown to the owners, admins and chosen people until an owner
+// greenlights the platform (see server/releases.mjs).
+const held = process.env.HOLD_UPDATE === '1';
+if (id && text) builds[platform] = { id, version, text, ...(platform !== 'web' && Number.isSafeInteger(build) && { build }), ...(held && { held }) };
 else console.log(`No update notes in ${notesFile}: ${platform}'s entry stays as it was.`);
 writeFileSync(out, JSON.stringify(builds, null, 2) + '\n');
-console.log(`${platform}: ${builds[platform] ? `${builds[platform].id} (${builds[platform].version})` : 'none'}`);
+console.log(`${platform}: ${builds[platform] ? `${builds[platform].id} (${builds[platform].version})${builds[platform].held ? ', held' : ''}` : 'none'}`);

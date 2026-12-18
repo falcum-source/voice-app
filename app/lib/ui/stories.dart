@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart' show Permission, PermissionActions, PermissionStatusGetters;
 
 import '../api.dart';
 import '../pictures.dart';
@@ -12,6 +14,19 @@ import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'story_editor.dart';
 
+/// Whether a camera can be opened for a story here: phones (apps and phone browsers) and browsers, which offer the
+/// camera or fall back to choosing a file. Computers without a camera picker choose a picture instead.
+bool get _storyCamera {
+  try {
+    return kIsWeb || ImagePicker().supportsImageSource(ImageSource.camera);
+  } catch (_) {
+    return false;
+  }
+}
+
+/// The story row at the top of the DMs: your own bubble (your picture with a + to add a story, ringed once you have
+/// one; it asks: take a photo or choose a picture), friends who are live, then your friends' stories: the ones you haven't watched first with a
+/// coloured ring, the watched ones after them with a grey ring, still there to watch again.
 class StoryRow extends StatefulWidget {
   const StoryRow(this.state, {super.key});
   final AppState state;
@@ -23,22 +38,28 @@ class StoryRow extends StatefulWidget {
 class _StoryRowState extends State<StoryRow> {
   bool busy = false;
 
-  Future<void> _add() async {
+  /// Takes a picture (or, where there's no camera, chooses one) and opens it in the editor, ready to share.
+  Future<void> _add({bool camera = false}) async {
     final state = widget.state;
     final session = state.api.token;
+    if (busy) return;
     setState(() => busy = true);
     try {
-      final file = await ImagePicker().pickImage(source: ImageSource.gallery);
-      if (file == null) return;
-      final picture = await preparePicture(await file.readAsBytes());
+      final bytes = await storyPicturePicker(context, camera: camera);
+      if (bytes == null || !mounted || session != state.api.token) return;
+      final picture = await preparePicture(bytes);
       if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
       if (!mounted || session != state.api.token) return;
-      final layers = await Navigator.push<String>(
+      final result = await Navigator.push<StoryDraft>(
         context,
-        MaterialPageRoute(builder: (_) => StoryEditor(picture.bytes, username: state.user?.username)),
+        MaterialPageRoute(
+          builder: (_) => StoryEditor(picture.bytes, username: state.user?.username, retake: _retake),
+        ),
       );
-      if (layers == null || !mounted || session != state.api.token) return;
-      await state.api.postStory(picture, layers: layers.isEmpty ? null : layers);
+      if (result == null || !mounted || session != state.api.token) return;
+      final shared = identical(result.bytes, picture.bytes) ? picture : await preparePicture(result.bytes);
+      if (shared.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
+      await state.api.postStory(shared, layers: result.layers.isEmpty ? null : result.layers);
       if (mounted) showMessage(context, 'Story shared with friends');
       await state.loadDms().catchError((Object _) {});
     } catch (error) {
@@ -48,26 +69,87 @@ class _StoryRowState extends State<StoryRow> {
     }
   }
 
+  /// The + (and your bubble with no story): take a photo or choose a picture, then the editor. Where there's no camera
+  /// to open, it goes straight to choosing one.
+  Future<void> _addStory() async {
+    if (busy) return;
+    if (!_storyCamera) return _add();
+    final camera = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const ValueKey('story-pick-camera'),
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            ListTile(
+              key: const ValueKey('story-pick-gallery'),
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose a picture'),
+              onTap: () => Navigator.pop(context, false),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (camera != null && mounted) await _add(camera: camera);
+  }
+
+  /// The editor's camera button: another picture in place of the one being edited.
+  Future<Uint8List?> _retake(BuildContext context) => storyPicturePicker(context, camera: true);
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
+    final meId = state.user?.id;
+    final mine = <Story>[];
     final groups = <String, List<Story>>{};
     for (final s in state.stories) {
-      if (s.active && (s.author == state.user?.id || !state.watched(s))) {
+      if (!s.active) continue;
+      if (s.author == meId) {
+        mine.add(s);
+      } else {
         (groups[s.author] ??= []).add(s);
       }
     }
-    final authors = groups.values.toList();
+    // Unwatched first (in the server's order), then the ones watched all the way through.
+    final fresh = [
+      for (final list in groups.values)
+        if (!list.every(state.watched)) list,
+    ];
+    final watched = [
+      for (final list in groups.values)
+        if (list.every(state.watched)) list,
+    ];
+    final authors = [...fresh, ...watched];
     const pink = Color(0xFFFF2860);
     // Every bubble is the same size: a thin ring hugging the picture with a small gap, like other story apps.
     // Avatar keeps a 4.5 px clear margin for its speaking ring, so it is drawn larger than the ring's inside and the
     // picture itself ends 3 px inside the ring.
     const ring = 62.0, line = 2.5, picture = ring - 2 * (line + 3);
-    Widget bubble(String label, Widget child, VoidCallback? tap, {bool live = false, bool ringed = true}) => SizedBox(
+    final seenRing = Colors.white.withValues(alpha: .28);
+    Widget bubble(
+      String label,
+      Widget child,
+      VoidCallback? tap, {
+      Key? key,
+      Color? ringColor,
+      bool live = false,
+      bool dim = false,
+      VoidCallback? longPress,
+      List<Widget> badges = const [],
+    }) => SizedBox(
+      key: key,
       width: 76,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: tap,
+        onLongPress: longPress,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -78,12 +160,13 @@ class _StoryRowState extends State<StoryRow> {
                 clipBehavior: Clip.none,
                 children: [
                   child,
-                  if (ringed)
+                  if (ringColor != null)
                     IgnorePointer(
+                      key: const ValueKey('story-ring'),
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          border: Border.all(color: live ? pink : accent, width: line),
+                          border: Border.all(color: ringColor, width: dim ? 1.5 : line),
                         ),
                         child: const SizedBox.expand(),
                       ),
@@ -104,66 +187,123 @@ class _StoryRowState extends State<StoryRow> {
                         ),
                       ),
                     ),
+                  ...badges,
                 ],
               ),
             ),
             const SizedBox(height: 5),
-            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: dim ? mutedText : null),
+            ),
           ],
         ),
       ),
     );
     Widget face(String name) => Avatar(name, size: picture + 9);
     final me = state.user?.username;
+    final hasStory = mine.isNotEmpty;
+    // The + on your picture always adds a story, also when the bubble itself opens the one you have.
+    final plus = Positioned(
+      right: -6,
+      bottom: -6,
+      child: Tooltip(
+        message: 'Add to your story',
+        child: InkResponse(
+          key: const ValueKey('story-add'),
+          radius: 18,
+          onTap: busy ? null : _addStory,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: accent,
+                shape: BoxShape.circle,
+                border: Border.all(color: panelColor.withValues(alpha: 1), width: 2),
+              ),
+              child: busy
+                  ? Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: accentInk),
+                    )
+                  : Icon(Icons.add, size: 16, color: accentInk),
+            ),
+          ),
+        ),
+      ),
+    );
+    final mineWatched = hasStory && mine.every(state.watched);
     return SizedBox(
       height: 96,
       child: ListView(
         scrollDirection: Axis.horizontal,
         children: [
           bubble(
-            'Add story',
-            Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: [
-                if (me != null) face(me) else CircleAvatar(radius: picture / 2, backgroundColor: Colors.white12),
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: accent,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: panelColor.withValues(alpha: 1), width: 2),
-                    ),
-                    child: busy
-                        ? Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: CircularProgressIndicator(strokeWidth: 2, color: accentInk),
-                          )
-                        : Icon(Icons.add, size: 16, color: accentInk),
-                  ),
-                ),
-              ],
-            ),
-            busy ? null : _add,
-            ringed: false,
+            'Your story',
+            me != null ? face(me) : CircleAvatar(radius: picture / 2, backgroundColor: Colors.white12),
+            busy
+                ? null
+                : hasStory
+                ? () => _watch(context, state, [mine], 0, onAdd: _addStory)
+                : _addStory,
+            key: const ValueKey('story-mine'),
+            ringColor: hasStory ? (mineWatched ? seenRing : accent) : null,
+            longPress: busy ? null : _addStory,
+            badges: [plus],
           ),
           for (final f in state.friends.friends)
             if (f.streaming != null || f.live.isNotEmpty)
-              bubble(f.name, face(f.username), () => showProfile(context, state, f), live: true),
+              bubble(f.name, face(f.username), () => showProfile(context, state, f), ringColor: pink, live: true),
           for (final (i, list) in authors.indexed)
             bubble(
-              list.first.author == state.user?.id ? 'Your story' : shownName(list.first.username),
-              face(list.first.username),
+              shownName(list.first.username),
+              i < fresh.length ? face(list.first.username) : Opacity(opacity: .6, child: face(list.first.username)),
               () => _watch(context, state, authors, i),
+              key: ValueKey('story-${list.first.author}'),
+              ringColor: i < fresh.length ? accent : seenRing,
+              dim: i >= fresh.length,
             ),
         ],
       ),
     );
   }
+}
+
+/// Where the story row gets its pictures; tests put their own in.
+@visibleForTesting
+Future<Uint8List?> Function(BuildContext context, {bool camera}) storyPicturePicker = pickStoryPicture;
+
+/// A picture for a story: from the camera when [camera] and there is one, else chosen from the device.
+Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false}) async {
+  final useCamera = camera && _storyCamera;
+  XFile? file;
+  try {
+    // Android refuses the camera to an app that lists the camera permission (for calls) but hasn't been given it.
+    if (useCamera && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (!(await Permission.camera.request()).isGranted) throw StateError('camera');
+    }
+    if (!context.mounted) return null;
+    // Camera photos are made smaller here already (preparePicture does the rest); chosen pictures go as they are, so
+    // GIFs stay animated.
+    file = useCamera
+        ? await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2048, maxHeight: 2048, imageQuality: 90)
+        : await ImagePicker().pickImage(source: ImageSource.gallery);
+  } catch (_) {
+    if (context.mounted) {
+      showMessage(
+        context,
+        useCamera
+            ? 'Couldn’t open the camera. Check that $appName is allowed to use it.'
+            : 'Couldn’t open your pictures.',
+      );
+    }
+    return null;
+  }
+  return file?.readAsBytes();
 }
 
 class StoryReplay extends StatelessWidget {
@@ -186,7 +326,7 @@ class StoryReplay extends StatelessWidget {
   );
 }
 
-void _watch(BuildContext context, AppState state, List<List<Story>> authors, int start) {
+void _watch(BuildContext context, AppState state, List<List<Story>> authors, int start, {VoidCallback? onAdd}) {
   Navigator.push(
     context,
     PageRouteBuilder<void>(
@@ -195,7 +335,7 @@ void _watch(BuildContext context, AppState state, List<List<Story>> authors, int
       transitionDuration: const Duration(milliseconds: 220),
       // The viewer animates its own way out (see _ViewerState._close).
       reverseTransitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => _Viewer(state, authors, start),
+      pageBuilder: (_, _, _) => _Viewer(state, authors, start, onAdd: onAdd),
       transitionsBuilder: (context, animation, _, child) {
         if (MediaQuery.disableAnimationsOf(context)) return child;
         final eased = animation.drive(CurveTween(curve: surfaceCurve));
@@ -209,10 +349,13 @@ void _watch(BuildContext context, AppState state, List<List<Story>> authors, int
 }
 
 class _Viewer extends StatefulWidget {
-  const _Viewer(this.state, this.authors, this.start);
+  const _Viewer(this.state, this.authors, this.start, {this.onAdd});
   final AppState state;
   final List<List<Story>> authors;
   final int start;
+
+  /// Adds to your story (the "Add" button while watching your own).
+  final VoidCallback? onAdd;
 
   @override
   State<_Viewer> createState() => _ViewerState();
@@ -241,6 +384,8 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     author = widget.start;
+    // Like other story apps, a friend's stories pick up at the first one you haven't watched yet.
+    index = math.max(0, stories.indexWhere((s) => s.active && !widget.state.watched(s)));
     session = widget.state.api.token;
     progress.addStatusListener((status) {
       if (status == AnimationStatus.completed) _move(1);
@@ -315,8 +460,8 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     if (settle.duration == Duration.zero) step();
   }
 
-  /// Slides the story down and fades it out, then closes the viewer.
-  void _close() {
+  /// Slides the story down and fades it out, then closes the viewer, and runs [after] once it's gone.
+  void _close({VoidCallback? after}) {
     if (closing || !mounted) return;
     closing = true;
     paused = true;
@@ -328,7 +473,9 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
       200,
       Curves.easeIn,
       then: () {
-        if (mounted) Navigator.pop(context);
+        if (!mounted) return;
+        Navigator.pop(context);
+        after?.call();
       },
     );
   }
@@ -500,10 +647,21 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
             ListTile(
               leading: Avatar(current.username),
               title: Text(current.username, style: const TextStyle(color: Colors.white)),
-              trailing: IconButton(
-                tooltip: 'Close',
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: _close,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (own && widget.onAdd != null)
+                    IconButton(
+                      tooltip: 'Add to your story',
+                      icon: const Icon(Icons.add_circle_outline, color: Colors.white),
+                      onPressed: () => _close(after: widget.onAdd),
+                    ),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: _close,
+                  ),
+                ],
               ),
             ),
             Expanded(

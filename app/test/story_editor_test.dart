@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:destinova/ui/story_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,14 +31,14 @@ void main() {
   testWidgets('compose, transform, preview, revise and share a Story', (
     tester,
   ) async {
-    String? posted;
+    StoryDraft? posted;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
               onPressed: () async {
-                posted = await Navigator.push<String>(
+                posted = await Navigator.push<StoryDraft>(
                   context,
                   MaterialPageRoute(
                     builder: (_) => StoryEditor(
@@ -87,12 +88,72 @@ void main() {
     expect(find.text('Open external link?'), findsOneWidget);
     await tap(find.text('Cancel'));
     await tap(find.byTooltip('Share story'));
-    final layers = StoryLayer.decode(posted);
+    final layers = StoryLayer.decode(posted!.layers);
     expect(layers.length, 2);
     expect(layers.first.scale, greaterThan(1));
     expect(layers.first.angle, greaterThan(0));
     expect(layers.first.color, 2);
     expect(layers.first.x, greaterThan(.5));
     expect(layers.last.text, 'https://example.org/story');
+  });
+  testWidgets('the camera button swaps in a new picture and Share sends it', (tester) async {
+    final first = base64Decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
+    final second = Uint8List.fromList([...first]);
+    StoryDraft? posted;
+    var asked = 0;
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(780, 1688);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                posted = await Navigator.push<StoryDraft>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => StoryEditor(
+                      first,
+                      username: 'me#0001',
+                      retake: (_) async {
+                        asked++;
+                        return second;
+                      },
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Start'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+    // Close top left, the tools in a column on the right edge, Share bottom right.
+    final size = tester.getSize(find.byType(Scaffold).last);
+    final close = tester.getCenter(find.byTooltip('Close'));
+    expect(close.dx, lessThan(size.width / 3));
+    expect(close.dy, lessThan(size.height / 4));
+    final tools = ['Text', 'Sticker', 'Link', 'Preview', 'Camera'].map((t) => tester.getCenter(find.byTooltip(t)));
+    for (final c in tools) {
+      expect(c.dx, closeTo(tools.first.dx, .5));
+      expect(c.dx, greaterThan(size.width * 2 / 3));
+    }
+    expect(tools.map((c) => c.dy).toList(), orderedEquals([...tools.map((c) => c.dy)]..sort()));
+    final share = tester.getCenter(find.byTooltip('Share story'));
+    expect(share.dx, greaterThan(size.width * 2 / 3));
+    expect(share.dy, greaterThan(size.height * 3 / 4));
+    expect(find.text('Share'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Camera'));
+    await tester.pumpAndSettle();
+    expect(asked, 1);
+    await tester.tap(find.byTooltip('Share story'));
+    await tester.pumpAndSettle();
+    expect(posted?.bytes, same(second));
+    expect(posted?.layers, '');
   });
 }
