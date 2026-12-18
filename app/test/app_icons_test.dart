@@ -67,7 +67,14 @@ void main() {
       expect(match.group(1)!.split(' '), alternates);
     }
     for (final name in alternates) {
-      expect(File('$_catalog/$name.appiconset/icon.png').existsSync(), isTrue, reason: name);
+      final folder = Directory('$_catalog/$name.appiconset');
+      final catalog = jsonDecode(File('${folder.path}/Contents.json').readAsStringSync());
+      expect(catalog['images'], contains(allOf(
+        containsPair('platform', 'ios'),
+        containsPair('size', '1024x1024'),
+        containsPair('filename', 'icon.png'),
+      )), reason: name);
+      expect(File('${folder.path}/icon.png').existsSync(), isTrue, reason: name);
     }
   });
 
