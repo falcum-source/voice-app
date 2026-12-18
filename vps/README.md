@@ -34,6 +34,7 @@ the retired key again.
 
 The override runs the installed copy in `/usr/local/lib/destinova` under a lock. Static updates can go
 straight through. Backend releases wait for both sites to have no open LiveKit rooms or active TCP relays.
+For a mixed release, the updater first publishes the Windows GitHub release URL, checksum, build and matching notes in a local Git commit. This requires no service restart and can run during calls or pending schema review. Other platforms and the website stay on their current versions until the full rollout. A rollback to this local commit keeps Windows available.
 The timer retries while voice is busy or its status is unknown, with no automatic timeout.
 The reviewed 0.1.38 to 0.1.40 database change and guarded nullable `users` column additions immediately
 following an existing one-line migration deploy automatically. Other database edits, npm dependencies
@@ -46,8 +47,8 @@ unchanged HTTP configuration. A reload can close WebSockets. The updater waits f
 to drain before restarting the primary. It checks the new primary before returning traffic. A failed
 activation attempts rollback behind the standby. A failed handoff holds that revision for investigation.
 
-To replace the December 15 updater, copy the new script to /root/rolling-live.mjs and run as root.
-This verifies the installed script hash, saves a .previous copy and leaves rollout to the timer.
+To replace the December 15 or first voice-safe updater, copy the new script to /root/rolling-live.mjs and run as root.
+This verifies the installed script hash, saves a hash-suffixed .previous copy and leaves rollout to the timer.
 
 ```sh
 flock /run/destinova-rollout.lock node /root/rolling-live.mjs upgrade-policy

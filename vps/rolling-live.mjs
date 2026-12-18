@@ -2,7 +2,8 @@
 // server. A temporary second copy accepts ONLY new Caddy loopback connections.
 // The original port is changed only after earlier requests have drained.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, symlinkSync, rmSync, statfsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, symlinkSync, rmSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -138,6 +139,48 @@ export function classify(names) {
   if (names.some(p => /^(?:db\.mjs|package(?:-lock)?\.json|picture-check\/|node_modules\/)/.test(p))) return 'review';
   return names.some(p => !p.startsWith('web/') && !['README.md', 'version.json', 'update-builds.json'].includes(p))
     ? 'backend' : 'static';
+}
+// A GitHub-hosted Windows installer is already downloadable. Publish its feed
+// and matching notes without switching the API, website or Android build.
+// A local commit keeps the checkout clean for validation and rollback.
+export function publishWindows(from, to, cwd = root) {
+  const feed = 'web/downloads/latest.json', notes = 'update-builds.json';
+  const gitAt = (args, input, env = process.env) => execFileSync('/usr/bin/git', args,
+    {cwd, input, env, encoding:'utf8', timeout:30000, maxBuffer:8 << 20}).trimEnd();
+  const json = (rev, path) => JSON.parse(gitAt(['show', rev + ':' + path]));
+  const live = json(from, feed), next = json(to, feed);
+  if (!Number.isSafeInteger(live.build) || !Number.isSafeInteger(next.build) || next.build < live.build ||
+      next.version !== '0.1.' + next.build || !/^\d+\.\d+\.\d+$/.test(next.name) ||
+      next.windows?.url !== 'https://github.com/falcum-source/voice-app/releases/download/v' + next.name + '/DestinovaSetup.exe' ||
+      !/^[a-f0-9]{64}$/.test(next.windows.sha256)) return from;
+  const current = json(from, notes), pending = json(to, notes).windows;
+  const files = [];
+  if (next.build > live.build) {
+    const {version, name, build, windows} = next;
+    files.push([feed, {...live, version, name, build, windows}]);
+  } else if (live.windows?.sha256 !== next.windows.sha256 || live.name !== next.name) return from;
+  if (pending?.build === next.build && pending.version === next.name && pending.id && pending.text &&
+      JSON.stringify(current.windows) !== JSON.stringify(pending)) {
+    files.push([notes, {...current, windows:pending}]);
+  }
+  if (!files.length) return from;
+  const tmp = mkdtempSync(join(tmpdir(), 'destinova-index-'));
+  try {
+    const env = {...process.env, GIT_INDEX_FILE:join(tmp,'index')};
+    gitAt(['read-tree',from], undefined, env);
+    for (const [path, data] of files) {
+      check(gitAt(['ls-tree',from,'--',path]).startsWith('100644 blob '), 'unexpected feed file mode');
+      const hash = gitAt(['hash-object','-w','--stdin'], JSON.stringify(data,null,2)+'\n');
+      gitAt(['update-index','--cacheinfo','100644',hash,path], undefined, env);
+    }
+    const tree = gitAt(['write-tree'], undefined, env);
+    const commit = gitAt(['-c','user.name=Destinova updater','-c','user.email=updater@localhost',
+      'commit-tree',tree,'-p',from,'-m','Publish Windows build ' + next.build + ' independently']);
+    check(gitAt(['rev-parse','HEAD']) === from, 'live revision changed');
+    gitAt(['checkout','-q','--detach',commit]);
+    log('published Windows build ' + next.build + ' without restarting services');
+    return commit;
+  } finally { rmSync(tmp,{recursive:true,force:true}); }
 }
 function prepare(sha) {
   check(state(bridge) === 'inactive' && !diverted(), 'another rollout is active');
@@ -372,9 +415,10 @@ function upgradePolicy() {
   check(!diverted() && !existsSync(journal + '/transition') && state(bridge) === 'inactive', 'handoff in progress');
   const current = read(installed), source = read(fileURLToPath(import.meta.url));
   if (current === source) return;
-  check(createHash('sha256').update(current).digest('hex') ===
-    'f8da281b0545dae89b23064798411fcbb2bb54b5ddfd2478e28bd5c84ed329bd', 'unexpected installed updater, review before replacing');
-  atomic(installed + '.previous', current);
+  check(['194dab3cb5590b931ad21d44790112d4f4fcc36e537178ec4d148354bca5e23e',
+    'f8da281b0545dae89b23064798411fcbb2bb54b5ddfd2478e28bd5c84ed329bd'].includes(
+    createHash('sha256').update(current).digest('hex')), 'unexpected installed updater, review before replacing');
+  atomic(installed + '.previous-' + createHash('sha256').update(current).digest('hex').slice(0,12), current);
   atomic(installed, source);
   log('updated rollout policy, timer will check the release');
 }
@@ -391,7 +435,8 @@ async function update(retry = false) {
   }
   check(!diverted(), 'unexpected handoff rule');
   git('fetch','-q','--depth','1','origin','deploy');
-  const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
+  let from = git('rev-parse','HEAD');
+  const to = git('rev-parse','FETCH_HEAD');
   if (retry) await upgrade(from,to);
   if (from === to) {
     if (retry) log('already active ' + to.slice(0,12));
@@ -399,6 +444,14 @@ async function update(retry = false) {
   }
   validateHost();
   const type = releaseType(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean), from, to);
+  if (type !== 'static' && !retry) {
+    try { from = publishWindows(from, to); }
+    catch (error) {
+      log('Windows feed deferred: ' + error.message);
+      validateHost();
+      check(git('rev-parse','HEAD') === from, 'checkout changed, retry next tick');
+    }
+  }
   check(reviewCleared(type, to), 'schema, model or dependency update needs compatibility review, then: node '
     + installed + ' approve (release ' + to.slice(0,12) + ')');
   check(retry || !existsSync(journal+'/failed-'+to), 'release held after a failed handoff');

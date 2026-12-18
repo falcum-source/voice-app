@@ -120,3 +120,49 @@ for (const fail of ['none','start','redirect','drain','activate','verify','rollb
     }
   });
 }
+
+import { publishWindows } from './rolling-live.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('Windows feed and notes can advance while a mixed backend release waits', t => {
+  const cwd = mkdtempSync(join(tmpdir(),'windows-live-'));
+  t.after(() => rmSync(cwd,{recursive:true,force:true}));
+  const git = (...args) => execFileSync('git',['-c','user.name=test','-c','user.email=test@localhost',...args],
+    {cwd,encoding:'utf8'}).trim();
+  git('init','-q');
+  const feed = 'web/downloads/latest.json', notes = 'update-builds.json';
+  mkdirSync(join(cwd,'web/downloads'), {recursive:true});
+  const read = path => JSON.parse(readFileSync(join(cwd,path),'utf8'));
+  const save = (path, data) => writeFileSync(join(cwd,path),JSON.stringify(data));
+  function release(build,name,local=false) {
+    const url = local ? 'downloads/DestinovaSetup.exe' :
+      'https://github.com/falcum-source/voice-app/releases/download/v' + name + '/DestinovaSetup.exe';
+    save(feed,{version:'0.1.'+build,build,name,windows:{url,sha256:'a'.repeat(64)},android:{build}});
+    save(notes,{windows:{version:name,build,id:name,text:'notes'},ios:{build},web:{build}});
+    for (const path of ['db.mjs','web/index.html','app.mjs']) save(path,build);
+    git('add','.');
+    git('commit','-qm',name);
+    return git('rev-parse','HEAD');
+  }
+  const live = release(2097,'0.1.38'), next = release(2118,'0.1.40'), local = release(2120,'0.1.41',true);
+  git('checkout','-q','--detach',live);
+  assert.equal(publishWindows(live,local,cwd),live);
+  const staged = publishWindows(live,next,cwd);
+  assert.equal(git('diff','--name-only',live,staged),notes+'\n'+feed);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(read(feed).build,2118);
+  assert.equal(read(feed).android.build,2097);
+  assert.equal(read(notes).windows.build,2118);
+  assert.equal(read(notes).ios.build,2097);
+  assert.equal(read(notes).web.build,2097);
+  assert.equal(publishWindows(staged,next,cwd),staged);
+  assert.equal(publishWindows(staged,live,cwd),staged);
+  git('checkout','-q','--detach',next);
+  assert.equal(read('db.mjs'),2118);
+  git('checkout','-q','--detach',staged);
+  assert.equal(read('db.mjs'),2097);
+  assert.equal(read(feed).build,2118);
+});
