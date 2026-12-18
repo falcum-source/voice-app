@@ -1,13 +1,14 @@
 name: Verify 0.1.40 phone candidate
 on:
   push:
-    branches: [checks/voice-0140-phone-editor]
+    branches: ['checks/voice-*-phone-editor', 'checks/voice-*-phone-ios']
 permissions:
   contents: read
 env:
   FLUTTER_VERSION: 3.50.2
 jobs:
   server:
+    if: endsWith(github.ref_name, '-phone-ios') == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -18,6 +19,7 @@ jobs:
       - run: npm ci && npm test
         working-directory: server
   app:
+    if: endsWith(github.ref_name, '-phone-ios') == false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults: { run: { working-directory: app } }
@@ -31,6 +33,7 @@ jobs:
       - if: success() || failure()
         run: flutter test --no-pub --reporter expanded test/story_editor_test.dart test/notifications_test.dart test/push_refresh_test.dart test/notification_preview_test.dart test/app_icons_test.dart test/profile_card_test.dart test/windows_voice_performance_test.dart
   android:
+    if: endsWith(github.ref_name, '-phone-ios') == false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults: { run: { working-directory: app } }
@@ -47,13 +50,34 @@ jobs:
       - run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64 --build-name=0.1.40 --dart-define=APP_VERSION=0.1.40 --dart-define=API_URL=https://destinovacall.com
         env: { DESTINOVA_REQUIRE_DFN: '1' }
   ios:
-    runs-on: macos-latest # as build.yml's iPhone build
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-latest, macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 90
     defaults: { run: { working-directory: app } }
     steps:
+      - name: Claim one unsigned compile for this attempt
+        id: claim
+        working-directory: .
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          tag="ios-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "won=true" >> "$GITHUB_OUTPUT"
+            echo "Compiling on ${{ matrix.mac }}"
+          else
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+            echo "Another free runner claimed this check."
+          fi
       - uses: actions/checkout@v4
+        if: steps.claim.outputs.won == 'true'
         with: { persist-credentials: false }
       - name: Newest Xcode
+        if: steps.claim.outputs.won == 'true'
         working-directory: .
         timeout-minutes: 15
         run: |
@@ -62,6 +86,7 @@ jobs:
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
       - uses: actions/cache@v4
+        if: steps.claim.outputs.won == 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -70,13 +95,17 @@ jobs:
             app/native/dfn/vendor
           key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
       - name: DeepFilterNet for the iPhone
+        if: steps.claim.outputs.won == 'true'
         timeout-minutes: 30
         run: native/dfn/build-ios.sh
       - uses: subosito/flutter-action@v2
+        if: steps.claim.outputs.won == 'true'
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: Use CocoaPods for the add-ons
+        if: steps.claim.outputs.won == 'true'
         run: flutter config --no-enable-swift-package-manager
       - name: Compile (no signing)
+        if: steps.claim.outputs.won == 'true'
         shell: bash
         run: |
           set -o pipefail
@@ -98,4 +127,5 @@ jobs:
             exit 1
           fi
       - name: App size
+        if: steps.claim.outputs.won == 'true'
         run: du -sh build/ios/iphoneos/Runner.app && du -sh build/ios/iphoneos/Runner.app/Runner
