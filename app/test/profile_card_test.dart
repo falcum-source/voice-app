@@ -165,6 +165,65 @@ void main() {
     state.dispose();
   });
 
+  testWidgets('a story follows the finger down, springs back on a short pull and slides away on a long one', (
+    tester,
+  ) async {
+    mockDevices(tester);
+    final api = _Api();
+    final me = User('me', 'me#0001');
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..stories = [
+        Story({
+          'author': me.id,
+          'username': me.username,
+          'id': 'mine',
+          'seen': 0,
+          'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+        }),
+      ];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: Scaffold(body: StoryRow(state))),
+    ));
+    await tester.tap(find.text('Your story'));
+    await tester.pumpAndSettle();
+    double scale() => tester
+        .widgetList<Transform>(find.ancestor(of: find.text('Viewers'), matching: find.byType(Transform)))
+        .map((t) => t.transform.storage[0])
+        .reduce((a, b) => a < b ? a : b);
+    final centre = tester.getCenter(find.text('Story unavailable'));
+
+    final short = await tester.startGesture(centre);
+    for (var i = 0; i < 6; i++) {
+      await short.moveBy(const Offset(0, 10));
+      await tester.pump();
+    }
+    expect(tester.getCenter(find.text('Story unavailable')).dy, greaterThan(centre.dy + 30));
+    expect(scale(), lessThan(1));
+    await short.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Viewers'), findsOneWidget);
+    expect(scale(), closeTo(1, .001));
+    expect(tester.getCenter(find.text('Story unavailable')).dy, closeTo(centre.dy, .5));
+
+    final long = await tester.startGesture(centre);
+    for (var i = 0; i < 8; i++) {
+      await long.moveBy(const Offset(0, 20));
+      await tester.pump();
+    }
+    await long.up();
+    await tester.pump(const Duration(milliseconds: 100));
+    // Still on its way out, not gone at once.
+    expect(find.text('Viewers'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Viewers'), findsNothing);
+    expect(find.text('Your story'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
+
   testWidgets('watching stories leaves replay and live streams available', (tester) async {
     mockDevices(tester);
     final api = _Api();
