@@ -18,8 +18,8 @@
   },
   "ios": {
     "id": "2026-12-18-story-replies-and-dashboard",
-    "version": "0.1.39",
+    "version": "0.1.40",
     "text": "## Added\n- Share vertical Stories up to 10 MB.\n- See who watched your story and reply privately to friends’ stories.\n  Swipe up or select Viewers or Send message. You can also reply with an emoji.\n- Switch between people’s stories with a swipe.\n- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.\n- Undo account deletion by signing back in within 7 days.\n\n## Fixed\n- Fixed a black screen when starting a screen share during a call.",
-    "build": 2115
+    "build": 2118
   }
 }
