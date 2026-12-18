@@ -23,6 +23,7 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
+import 'features.dart';
 import 'device_secrets.dart';
 import 'picture_cache.dart';
 import 'pictures.dart';
@@ -1435,6 +1436,8 @@ class AppState extends ChangeNotifier {
     _callsMark = '';
     starting = false;
     admin = false;
+    api.owner = false;
+    Features.clear();
     voice.setScreenAdmin(admin);
     shop = null;
     noWatermark = false;

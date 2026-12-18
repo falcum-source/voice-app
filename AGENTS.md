@@ -122,6 +122,22 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   from before the launch stay testers and keep every style the shop had then (and 1440p); accounts made after get the
   7-day trial, then buy. The review accounts don't see the shop either way unless `review` is on (above).
 
+## Feature switches (new features live for some people first)
+A new feature can go out in a live release but only be on for the owners, the admins and people the owner picks;
+the owner then turns it on for everyone in the app, with no new build or release.
+- Declare the switch in `FEATURES` in `server/features.mjs` (the one place): `{ key: 'short-key', name, description }`.
+  A new switch starts as **Owner, admins and chosen people** (`testers`). Never reuse a key.
+- In the app, put the feature behind `Features.on('short-key')` (`app/lib/features.dart`; listen to `Features.keys`
+  to rebuild). A key the server doesn't send is off, so older servers and apps are unaffected. Server-side checks of
+  the same feature use `features.on(user).includes('short-key')` in app.mjs.
+- The owner sets each switch in Settings → Admin → Feature switches (only shown to the owners, `ADMIN_EMAILS`): Off,
+  Owner, admins and chosen people (plus "Add people"), or Everyone. Admins can see the list but not change it.
+  **Switching a feature to Everyone is the owner's call**: never do it yourself or through the API, and don't ask
+  after every feature; the owner decides.
+- The app review accounts only ever get switches that are on for Everyone (never `testers`, even if listed or made
+  an admin). This doesn't change the shop's own `review: false`.
+- Once a feature is on for everyone for good, remove its switch and the `Features.on` check in a later release.
+
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:
 - The glass is set only by `SetGlass` in `app/windows/runner/flutter_window.cpp` (from `lib/ui/glass_window_io.dart`).

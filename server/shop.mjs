@@ -132,7 +132,7 @@ export function createShopLaunch({ db, now, envEveryone = false }) {
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, everyone = false, testMode = false,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false,
   isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -446,6 +446,8 @@ export function createShop({ db, now, fail, isAdmin, isTester, enabled = false, 
     }));
     app.put('/api/admin/shop-launch', auth, limit, route(req => {
       admin(req);
+      // Launching (or hiding) the shop for everyone is the owner's call, not every admin's.
+      if (!isOwner(req.user)) fail(403, 'Only the owner can launch or hide the shop.');
       const on = req.body?.on;
       if (typeof on !== 'boolean') fail(400, 'Say on or off.');
       if (on && !enabled) fail(409, 'The shop is turned off on this server (SHOP=0).');

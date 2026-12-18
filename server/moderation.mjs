@@ -60,6 +60,21 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id
     LEFT JOIN users handler ON handler.id = r.resolved_by`;
 
+/** Someone by name: name#1234, or just the name while only one person has it ({ id, username, email }). */
+export function userByName(db, fail, input) {
+  const name = String(input ?? '').trim().replace(/^@/, '');
+  if (!name) fail(400, 'Type their name.');
+  let user = db.prepare("SELECT id, username, email FROM users WHERE username = ? AND id != 'deleted'").get(name);
+  if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
+    const named = db.prepare("SELECT id, username, email FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2")
+      .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
+    if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
+    user = named[0];
+  }
+  if (!user) fail(404, `Nobody is called ${name}.`);
+  return user;
+}
+
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
   mediaDir = null, evidenceDir = null, canSee = () => true }) {
   const q = {
@@ -325,20 +340,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       // Developers (see isDeveloper): only an owner gives or takes the Developer badge.
       developers: adminQ.developers.all().map(u => ({ id: u.id, username: u.username })),
     });
-    // Someone by name: name#1234, or just the name while only one person has it.
-    const byName = input => {
-      const name = String(input ?? '').trim().replace(/^@/, '');
-      if (!name) fail(400, 'Type their name.');
-      let user = db.prepare("SELECT id, username, email FROM users WHERE username = ? AND id != 'deleted'").get(name);
-      if (!user && /^[A-Za-z0-9_.]{2,24}$/.test(name)) {
-        const named = db.prepare("SELECT id, username, email FROM users WHERE username LIKE ? ESCAPE '\\' LIMIT 2")
-          .all(name.replace(/[\\%_]/g, '\\$&') + '#____');
-        if (named.length > 1) fail(400, `More than one person is called ${name}. Add their # number (like ${name}#1234).`);
-        user = named[0];
-      }
-      if (!user) fail(404, `Nobody is called ${name}.`);
-      return user;
-    };
+    const byName = input => userByName(db, fail, input);
     const owner = (req, _res, next) => {
       try {
         if (!isOwner(req.user)) fail(403, 'Only the owners can make or remove admins.');

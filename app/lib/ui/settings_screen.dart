@@ -35,6 +35,7 @@ import 'shop_view.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
 import 'crash_reports_view.dart';
+import 'feature_switches_view.dart';
 import 'moderation_view.dart';
 import 'my_emojis.dart';
 import 'picture_framer.dart';
@@ -92,6 +93,13 @@ class SettingsScreen extends StatelessWidget {
             SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
             SettingsNavRow(icon: Icons.bug_report_outlined, title: 'Crash reports', onTap: () => open(const CrashReportsScreen())),
             SettingsNavRow(icon: Icons.admin_panel_settings_outlined, title: 'Admins', onTap: () => open(const AdminsScreen())),
+            // Only the owners (ADMIN_EMAILS on the server) switch features on (see feature_switches_view.dart).
+            if (state.api.owner)
+              SettingsNavRow(
+                icon: Icons.toggle_on_outlined,
+                title: 'Feature switches',
+                onTap: () => open(const FeatureSwitchesScreen()),
+              ),
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
