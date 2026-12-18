@@ -1,0 +1,23 @@
+name: Verify 0.1.40 candidate
+on:
+  push:
+    branches: [checks/voice-0140-d2650e25]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.2', cache: true }
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --no-pub --reporter expanded test/app_icons_test.dart test/push_refresh_test.dart test/windows_voice_performance_test.dart
+        if: success() || failure()
