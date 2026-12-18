@@ -52,6 +52,10 @@ test('stories are friends-only, viewed independently, replayable until expiry', 
   assert.deepEqual(await feed(c), []);
   assert.equal((await read(c)).status, 404);
   assert.equal((await api('POST', path + '/view', c)).status, 404);
+  const viewers = user => api('GET', path + '/viewers', user);
+  assert.equal((await viewers(c)).status, 404);
+  assert.equal((await api('POST', path + '/view', a)).status, 200);
+  assert.deepEqual((await viewers(a)).body.viewers, []);
   await befriend(a, c);
   assert.deepEqual((await feed(b)).map(s => s.seen), [0, 0]);
   for (let i = 0; i < 2; i++) {
@@ -60,6 +64,12 @@ test('stories are friends-only, viewed independently, replayable until expiry', 
   }
   assert.deepEqual((await feed(b)).filter(s => s.seen).map(s => s.id), [id]);
   assert.deepEqual((await feed(c)).map(s => s.seen), [0, 0]);
+  assert.equal((await viewers(b)).status, 404);
+  assert.deepEqual((await viewers(a)).body.viewers, [b.username]);
+  assert.equal((await api('POST', path + '/view', c)).status, 200);
+  assert.deepEqual((await viewers(a)).body.viewers, [b.username, c.username]);
+  const other = (await feed(a)).find(s => s.id !== id);
+  assert.deepEqual((await api('GET', '/api/stories/' + other.id + '/viewers', a)).body.viewers, []);
   await api('DELETE', '/api/friends/' + a.id, c);
   assert.equal((await read(c)).status, 404);
   const expires = (await feed(b)).find(s => s.id === id).expires;
@@ -68,6 +78,7 @@ test('stories are friends-only, viewed independently, replayable until expiry', 
   assert.equal((await feed(b)).length, 1);
   assert.equal((await read(b)).status, 404);
   assert.equal((await read(a)).status, 404);
+  assert.equal((await viewers(a)).status, 404);
   const store = storyStore(db, mediaDir + '-stories');
   assert.ok(existsSync(store.path(id)));
   store.sweep();
@@ -75,4 +86,21 @@ test('stories are friends-only, viewed independently, replayable until expiry', 
   assert.equal(db.prepare('SELECT count(*) AS n FROM story_views').get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM stories').get().n, 1);
   assert.ok(existsSync(store.path((await feed(b))[0].id)));
+});
+
+test('story uploads accept exactly 10 MB and reject one byte more', async () => {
+  const author = await person('storysize');
+  const limit = 10 * 1024 * 1024;
+  const photo = Buffer.alloc(limit + 1);
+  Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64').copy(photo);
+  const post = body => fetch(base + '/api/stories', {
+    method: 'POST', headers: { authorization: 'Bearer ' + author.token, 'content-type': 'image/gif' }, body,
+  });
+  const accepted = await post(photo.subarray(0, limit));
+  assert.equal(accepted.status, 200);
+  assert.ok((await accepted.json()).id);
+  const rejected = await post(photo);
+  assert.equal(rejected.status, 413);
+  assert.equal((await rejected.json()).error, 'Stories can be up to 10 MB.');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM stories WHERE author = ?').get(author.id).n, 1);
 });

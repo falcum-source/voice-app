@@ -2825,6 +2825,8 @@ class Api {
   Future<void> postStory(OutgoingPicture picture) =>
       _bytes('POST', '/api/stories', body: picture.bytes, type: picture.type);
   Future<Uint8List?> storyImage(String id) => _bytes('GET', '/api/stories/$id');
+  Future<List<String>> storyViewers(String id) async =>
+      ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
 
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.

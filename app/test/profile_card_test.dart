@@ -16,6 +16,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Api {
   _Api() : super('http://test', token: 'first');
+  final viewerRequests = <String>[];
+  @override
+  Future<List<String>> storyViewers(String id) async {
+    viewerRequests.add(id);
+    return ['Bea#0002'];
+  }
+
+  @override
+  Future<Uint8List?> storyImage(String id) async => null;
+
   final views = <String>[];
   @override
   Future<void> viewStory(String id) async { views.add(id); }
@@ -27,6 +37,16 @@ class _Api extends Api {
     final request = Completer<Profile>();
     requests.add(request);
     return request.future;
+  }
+}
+
+class _StoryState extends AppState {
+  _StoryState(super.prefs, super.api);
+  final messages = <(String, String)>[];
+
+  @override
+  Future<void> sendDm(String userId, String text) async {
+    messages.add((userId, text));
   }
 }
 
@@ -87,6 +107,63 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('swiping up on stories shows viewers to the author and sends private replies to a friend', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final me = User('me', 'me#0001');
+    Story story(User author) => Story({
+      'author': author.id,
+      'username': author.username,
+      'id': 'story-${author.id}',
+      'seen': 0,
+      'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+    });
+    final state = _StoryState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..stories = [story(me), story(friend)];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: StoryRow(state)),
+      ),
+    ));
+    Future<void> swipe(Offset offset) async {
+      await tester.dragFrom(tester.getCenter(find.byType(Scaffold).last), offset);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.text('Your story'));
+    await tester.pumpAndSettle();
+    await swipe(const Offset(0, -150));
+    expect(api.viewerRequests, ['story-me']);
+    expect(find.text('Seen by 1'), findsOneWidget);
+    expect(find.text('Bea#0002'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await swipe(const Offset(-150, 0));
+    expect(find.text('Send message'), findsOneWidget);
+    await swipe(const Offset(150, 0));
+    expect(find.text('Viewers'), findsOneWidget);
+    await swipe(const Offset(0, 150));
+
+    await tester.tap(find.text('Ari'));
+    await tester.pumpAndSettle();
+    await swipe(const Offset(0, -150));
+    expect(api.viewerRequests, ['story-me']);
+    expect(find.text('Reply privately to Ari#0001'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Nice!');
+    expect(state.messages, isEmpty);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(state.messages, [(friend.id, 'Story reply\nNice!')]);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
 
   testWidgets('watching stories leaves replay and live streams available', (tester) async {
     mockDevices(tester);

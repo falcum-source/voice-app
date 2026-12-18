@@ -2252,8 +2252,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     catch (error) { console.error('Story cleanup failed:', error.message); }
   }, 60000).unref();
 
+  const storyBody = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
+  const readStory = (req, res, next) => storyBody(req, res, error =>
+    next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
-    express.raw({ type: () => true, limit: '5mb' }), route(async req => {
+    readStory, route(async req => {
       const type = Buffer.isBuffer(req.body) && imageType(req.body);
       if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
       await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
@@ -2266,6 +2269,17 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
       .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
   });
+  app.get('/api/stories/:id/viewers', auth, route((req, res) => {
+    const id = req.params.id;
+    const owner = req.user.id;
+    if (!db.prepare('SELECT 1 FROM stories WHERE id = ? AND author = ? AND expires > ?').get(id, owner, now())) {
+      fail(404, 'Story unavailable.');
+    }
+    res.set('cache-control', 'private, no-store');
+    const viewers = db.prepare(`SELECT u.username FROM story_views v JOIN users u ON u.id = v.viewer
+      WHERE v.story = ? AND v.viewer <> ? ORDER BY u.username COLLATE NOCASE`).all(id, owner);
+    return { viewers: viewers.map(v => v.username) };
+  }));
   app.post('/api/stories/:id/view', auth, route(req => {
     const id = req.params.id;
     if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
