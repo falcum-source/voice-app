@@ -1,0 +1,101 @@
+name: Verify 0.1.40 phone candidate
+on:
+  push:
+    branches: [checks/voice-0140-phone-editor]
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: 3.50.2
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci && npm test
+        working-directory: server
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.2', cache: true }
+      - run: flutter pub get
+      - run: flutter analyze
+      - if: success() || failure()
+        run: flutter test --no-pub --reporter expanded test/story_editor_test.dart test/notifications_test.dart test/push_refresh_test.dart test/notification_preview_test.dart test/app_icons_test.dart test/profile_card_test.dart test/windows_voice_performance_test.dart
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.2', cache: true }
+      - run: bash native/test/run_android_chain.sh
+      - run: native/dfn/build-apps.sh android
+      - run: flutter pub get && python3 android/livekit_arm.py
+      - run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64 --build-name=0.1.40 --dart-define=APP_VERSION=0.1.40 --dart-define=API_URL=https://destinovacall.com
+        env: { DESTINOVA_REQUIRE_DFN: '1' }
+  ios:
+    runs-on: macos-latest # as build.yml's iPhone build
+    timeout-minutes: 90
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Newest Xcode
+        working-directory: .
+        timeout-minutes: 15
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/native/dfn/target
+            app/native/dfn/vendor
+          key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      - name: DeepFilterNet for the iPhone
+        timeout-minutes: 30
+        run: native/dfn/build-ios.sh
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - name: Use CocoaPods for the add-ons
+        run: flutter config --no-enable-swift-package-manager
+      - name: Compile (no signing)
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/ios-compile.log"
+          if ! flutter build ios --release --no-codesign --dart-define=APP_VERSION=0.1.40 --dart-define=API_URL=https://destinovacall.com 2>&1 | tee "$log"; then
+            # Flutter wraps Xcode errors, so GitHub's built-in problem matcher misses them.
+            awk '
+              /Failed to build iOS app/ { failed = 1; next }
+              failed && NF && ++lines <= 12 { context = context $0 "\n" }
+              tolower($0) ~ /error:|\(xcode\):|fatal error|could not build|^\[!\]/ {
+                if (++count <= 8) issues = issues $0 "\n"
+              }
+              END {
+                message = count ? issues : context
+                if (!length(message)) exit
+                gsub(/%/, "%25", message); gsub(/\r/, "", message); gsub(/\n/, "%0A", message)
+                print "::error title=iPhone compile::" substr(message, 1, 3000)
+              }' "$log"
+            exit 1
+          fi
+      - name: App size
+        run: du -sh build/ios/iphoneos/Runner.app && du -sh build/ios/iphoneos/Runner.app/Runner
