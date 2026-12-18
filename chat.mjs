@@ -1,3 +1,4 @@
+import { notificationPreview } from './notification-preview.mjs';
 // Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
 // Replies, reactions (any emoji, several per person), "Seen by" under your newest message, who is typing, editing,
 // and deleting for everyone or only for you.
@@ -595,7 +596,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // An encrypted message's words: for apps that can open them, the scrambled words and the key version (the app
   // makes its own preview); for older apps, a note to update.
   const words = (row, encrypted, max) => {
-    if (!row.enc) return { text: preview(row).slice(0, max) };
+    if (!row.enc) return { text: max === 120 ? notificationPreview(preview(row)) : preview(row).slice(0, max) };
     if (!encrypted) return { text: LOCKED_TEXT };
     return { text: '', cipher: row.text, enc: row.enc,
       ...(row.picture_id && ({ file: { hasFile: true }, voice: { hasVoice: true } }[attachmentKind(row.picture_id)]
@@ -889,7 +890,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (row.reply_user === userId || tagged) {
         counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
         if (tags && !tags.latest && row.username) {
-          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: (row.text ?? '').slice(0, 200) };
+          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: notificationPreview(row.text ?? '') };
         }
       }
       if (tagged && tags) tags.n++;
