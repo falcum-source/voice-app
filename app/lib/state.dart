@@ -1482,7 +1482,17 @@ class AppState extends ChangeNotifier {
     Avatars.instance.clear();
     final clearing = Future.wait<void>([
       DeviceSecrets.save('token', null),
-      for (final key in ['token', 'lastView', 'lastGroup', 'saved.me', 'saved.admin', 'saved.groups', 'saved.sidebar', 'tutorialPending'])
+      for (final key in [
+        'token',
+        'lastView',
+        'lastGroup',
+        'lastDm',
+        'saved.me',
+        'saved.admin',
+        'saved.groups',
+        'saved.sidebar',
+        'tutorialPending',
+      ])
         _prefs.remove(key),
     ]);
     onSessionEnded?.call();
@@ -2237,6 +2247,10 @@ class AppState extends ChangeNotifier {
   /// The DM or group chat last open in Home, so going back to Home from a server reopens it.
   String? _lastDmId;
 
+  /// The DM or group chat last opened on this device, kept after going to Friends or a server and across app starts:
+  /// a phone's swipe into the chat on Home's list opens it again (as a server's last channel is for its list).
+  String? get lastOpenedDmId => _prefs.getString('lastDm');
+
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     _opening = null;
@@ -2244,6 +2258,7 @@ class AppState extends ChangeNotifier {
     _lastDmId = dm.id;
     api.e2ee.remember(dm.channelId, dm.id);
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
+    if (lastOpenedDmId != dm.id) unawaited(_prefs.setString('lastDm', dm.id));
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     final current = dms.where((d) => d.id == dm.id).firstOrNull;
     if (current != null && current.unread > 0) {
@@ -2324,6 +2339,7 @@ class AppState extends ChangeNotifier {
     if (chat?.channelId == dm.channelId) closeChannel(notify: false);
     if (delete) ChatCache.forget(dm.channelId);
     if (_lastDmId == dm.id) _lastDmId = null;
+    if (lastOpenedDmId == dm.id) unawaited(_prefs.remove('lastDm'));
     notifyListeners();
     await loadDms();
   }

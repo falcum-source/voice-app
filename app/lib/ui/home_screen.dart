@@ -2535,9 +2535,17 @@ String? _inCategory(Group group, String? id) => group.categories.any((c) => c.id
 bool get _touchFirst => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
 /// On a phone's channel list: opens the channel marked as the one you're in (the server's last channel), if any.
+/// On Home's list it's the DM or group chat last opened on this device.
 bool _openMarkedChannel(BuildContext context, AppState state) {
+  if (state.showFriends) {
+    final id = state.lastOpenedDmId;
+    final dm = id == null ? null : state.dms.where((d) => d.id == id).firstOrNull;
+    if (dm == null) return false;
+    openDm(context, state, dm);
+    return true;
+  }
   final group = state.group;
-  if (state.showFriends || group == null) return false;
+  if (group == null) return false;
   final id = state.chat?.channelId ?? state.lastChannelId;
   final channel = group.channels.where((c) => c.id == id).firstOrNull;
   if (channel == null) return false;
