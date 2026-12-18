@@ -138,6 +138,28 @@ the owner then turns it on for everyone in the app, with no new build or release
   an admin). This doesn't change the shop's own `review: false`.
 - Once a feature is on for everyone for good, remove its switch and the `Features.on` check in a later release.
 
+## Held live releases (owner greenlights them for everyone)
+A live release first reaches only the owners, the admins and people the owner lists per platform; everyone else sees
+nothing new until the owner greenlights that platform (`server/releases.mjs`, `app/lib/ui/releases_view.dart`).
+- **Held**: the Windows and Android app updates (a live release puts its apps on GitHub as `DestinovaSetup-<build>.exe`
+  / `Destinova-<build>.apk` and records them in `held-apps.json` on the deploy branch; the site's own downloads and
+  `latest.json` stay what everyone has), and every platform's post in the Updates channels (web, Windows, Android, iOS;
+  `held` in `update-builds.json`, set by `.github/update-build.mjs` with `HOLD_UPDATE=1` on live releases). The server
+  answers `/downloads/latest.json` per person: apps signed in to the built-in server send their sign-in with the
+  update check; apps that don't (all apps from before this, signed-out ones) get the greenlit build.
+- **Not held**: the website and server (live for everyone on release; use feature switches for new web/server
+  features), the iPhone app itself (TestFlight / App Store Connect, the owner releases it there; only its update post
+  is held), the Microsoft Store and Google Play copies (their stores update them), and an `app_tag` rollback (it goes
+  to everyone at once, as before). The test site holds nothing.
+- **Greenlight**: the owner opens Settings → Admin → Releases and presses "Release to everyone" on a platform (it asks
+  first). Then its newest build is offered to everyone and its held update posts are posted again as new, for
+  everyone, with the usual notification. Admins see the page but can't release; "Add people" (owner only) lists extra
+  testers per platform. **Greenlighting is the owner's call**: never do it yourself or through the API, and don't ask
+  after every release. A newer live release before the greenlight replaces the held build (the greenlight then
+  releases the newest).
+- The app review accounts are never offered a held build or shown held posts, even if listed or made an admin.
+- After a live release, tell the owner it is held for testers until they release it in Settings → Admin → Releases.
+
 ## See-through window (Windows app) — don't break it
 The user relies on it and it has broken before. When changing anything near it:
 - The glass is set only by `SetGlass` in `app/windows/runner/flutter_window.cpp` (from `lib/ui/glass_window_io.dart`).
@@ -169,7 +191,8 @@ The user relies on it and it has broken before. When changing anything near it:
   deploy branch (`.github/update-build.mjs`); the server reads it every minute. An app's post (Windows, Android, iPhone) is only shown,
   with its notification, in apps that already have that build (the run number, recorded as `build`; the apps send
   theirs as `x-app-build`), so nobody hears of an update they can't install yet. The website's post reaches everyone. Test site: on pushes to `main` and test
-  app builds; live site: when the user releases. Keep this per-platform posting. Format: `## Added`, `## Fixed`,
+  app builds; live site: when the user releases, held for the owners, admins and listed people until the owner
+  greenlights that platform (see Held live releases). Keep this per-platform posting. Format: `## Added`, `## Fixed`,
   `## Removed`, `## To test`, with `- ` points.
   **Main points only, with a pull-down per point** (the user wants this since Dec 15, 2026): each `- ` point is one
   short main point; extra information goes on lines indented by two spaces right under it, which the apps show when

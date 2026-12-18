@@ -40,6 +40,7 @@ test('models, schema and dependencies require review, web releases stay static',
   for (const file of ['package-lock.json','package.json','picture-check/model/a','db.mjs'])
     assert.equal(classify(['app.mjs',file]), 'review');
   assert.equal(classify(['web/main.dart.mjs','web/downloads/latest.json','version.json']), 'static');
+  assert.equal(classify(['held-apps.json','update-builds.json']), 'static');
   assert.equal(classify(['web/index.html','chat.mjs']), 'backend');
 });
 test('a review release goes out only once that exact revision is approved', () => {

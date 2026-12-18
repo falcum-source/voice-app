@@ -313,7 +313,10 @@ jobs:
             if [ -d previous/web/downloads ]; then cp -r previous/web/downloads site/web/; fi
             mv previous/.git site/
             # The website's update post, keeping the app builds' entries already on the branch.
-            node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes/web.md previous/update-builds.json
+            # A live release's post is held for the owners, admins and chosen people until the owner greenlights it
+            # (server/releases.mjs); the website itself goes live for everyone.
+            HOLD_UPDATE=$([ "$RELEASE" = true ] && echo 1 || true) \
+              node .github/update-build.mjs site/update-builds.json web "$APP_VERSION" server/update-notes/web.md previous/update-builds.json
             ls -la site/web/downloads 2>/dev/null || echo "No app downloads yet: they arrive with deploy-apps."
             cd site
             git config user.name "github-actions[bot]"
@@ -375,14 +378,23 @@ jobs:
       # Releases also put the apps on GitHub (release v0.1.x, made with its tag: tag-release then leaves the tag be),
       # and latest.json and the download page point there: in Russia, big downloads from our own server stall (its
       # provider is throttled there), while GitHub's work. The site keeps its own copies too.
+      # A live release (not an app_tag rollback) is held (server/releases.mjs): its apps go up under their own build's
+      # name (DestinovaSetup-<build>.exe, Destinova-<build>.apk), so the files everyone is offered now, maybe under the
+      # same tag (same_version), stay as they are until the owner greenlights the new ones.
       - name: Put the apps on GitHub
         if: env.RELEASE == 'true'
-        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}' }
+        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}' }
         run: |
           tag="v$APP_VERSION"
           files=()
-          if [ "$BUILT_WINDOWS" = "true" ]; then files+=(apps/DestinovaSetup.exe); fi
-          if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
+          if [ -z "$APP_TAG" ]; then
+            echo "HELD=true" >> "$GITHUB_ENV"
+            if [ "$BUILT_WINDOWS" = "true" ]; then cp apps/DestinovaSetup.exe "$RUNNER_TEMP/DestinovaSetup-$BUILD.exe"; files+=("$RUNNER_TEMP/DestinovaSetup-$BUILD.exe"); fi
+            if [ "$BUILT_ANDROID" = "true" ]; then cp apps/Destinova.apk "$RUNNER_TEMP/Destinova-$BUILD.apk"; files+=("$RUNNER_TEMP/Destinova-$BUILD.apk"); fi
+          else
+            if [ "$BUILT_WINDOWS" = "true" ]; then files+=(apps/DestinovaSetup.exe); fi
+            if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
+          fi
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
             notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
@@ -403,6 +415,10 @@ jobs:
       # branch changes before the push (a site deploy), it starts again from the new one.
       # "name" is the version people see, "build" what newer apps compare. "version" (0.1.<build>) is for apps from
       # before release numbers (up to 0.1.211), which compare it with their own.
+      # A held live release (HELD, see above) leaves the site's downloads and latest.json as they are (what everyone is
+      # offered) and records its builds in held-apps.json instead, next to the server (not served): the server offers
+      # them to the owners, admins and chosen people, and to everyone once the owner greenlights them
+      # (server/releases.mjs). Its update posts are held too.
       - name: Announce the newest version and publish to the deploy branch
         env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
@@ -413,6 +429,32 @@ jobs:
             rm -rf out
             git clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" out
             mkdir -p out/web/downloads
+            if [ "$HELD" = "true" ]; then
+              # Only the files that aren't the apps (Android's signing key fingerprint).
+              find apps -maxdepth 1 -type f ! -name DestinovaSetup.exe ! -name Destinova.apk -exec cp {} out/web/downloads/ \;
+              entry() { jq -n --arg v "$LEGACY" --arg n "$APP_VERSION" --argjson b "$BUILD" --arg s "$(sha256sum "$1" | cut -d' ' -f1)" --arg u "$GITHUB_DOWNLOADS/$2" \
+                '{version: $v, name: $n, build: $b, url: $u, sha256: $s}'; }
+              heldApps=$( (jq -c . out/held-apps.json 2>/dev/null) || echo '{}')
+              if [ "$BUILT_WINDOWS" = "true" ]; then heldApps=$(jq -c --argjson e "$(entry apps/DestinovaSetup.exe "DestinovaSetup-$BUILD.exe")" '.windows = $e' <<<"$heldApps"); fi
+              if [ "$BUILT_ANDROID" = "true" ]; then heldApps=$(jq -c --argjson e "$(entry apps/Destinova.apk "Destinova-$BUILD.apk")" '.android = $e' <<<"$heldApps"); fi
+              jq . <<<"$heldApps" > out/held-apps.json
+              cat out/held-apps.json
+              cd out
+              if [ "$BUILT_WINDOWS" = "true" ]; then
+                HOLD_UPDATE=1 node "$top/src/.github/update-build.mjs" update-builds.json windows "$APP_VERSION" "$top/src/server/update-notes/windows.md"
+              fi
+              if [ "$BUILT_ANDROID" = "true" ]; then
+                HOLD_UPDATE=1 node "$top/src/.github/update-build.mjs" update-builds.json android "$APP_VERSION" "$top/src/server/update-notes/android.md"
+              fi
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -A
+              git commit -q -m "Deploy apps ${APP_VERSION} (${GITHUB_SHA::7}), held"
+              if git push origin "$DEPLOY_BRANCH"; then exit 0; fi
+              echo "The deploy branch changed meanwhile; trying again."
+              sleep $((attempt * 5))
+              continue
+            fi
             cp -r apps/. out/web/downloads/
             cd out/web/downloads
             if [ "$BUILT_ANDROID" = "true" ]; then
@@ -1490,7 +1532,10 @@ jobs:
             cd "$top"
             rm -rf "$RUNNER_TEMP/deploy"
             git clone -q --depth 1 -b "$IOS_DEPLOY_BRANCH" "$repo" "$RUNNER_TEMP/deploy"
-            node .github/update-build.mjs "$RUNNER_TEMP/deploy/update-builds.json" ios "$APP_VERSION" "$notes"
+            # A live build's post is held until the owner greenlights iOS (server/releases.mjs), e.g. once it's out
+            # on the App Store.
+            HOLD_UPDATE=$([ "$IOS_DEPLOY_BRANCH" = deploy ] && echo 1 || true) \
+              node .github/update-build.mjs "$RUNNER_TEMP/deploy/update-builds.json" ios "$APP_VERSION" "$notes"
             cd "$RUNNER_TEMP/deploy"
             if [ -z "$(git status --porcelain)" ]; then echo "Already posted."; exit 0; fi
             git config user.name "github-actions[bot]"

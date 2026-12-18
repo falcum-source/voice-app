@@ -27,15 +27,18 @@ Map<String, dynamic> _manifest() => {
   },
 };
 
-Future<AvailableUpdate?> _check(Object data, {int status = 200}) => http.runWithClient(
+Future<AvailableUpdate?> _check(Object data, {int status = 200, String? token}) => http.runWithClient(
   () => fetchUpdate(
     _server,
     android: defaultTargetPlatform == TargetPlatform.android,
     currentVersion: '0.1.1',
     currentBuild: 20,
+    token: token,
   ),
   () => MockClient((req) async {
     expect(req.url.toString(), '$_server/downloads/latest.json');
+    // The sign-in goes along only when there is one (the server then answers with the build that person may have).
+    expect(req.headers['authorization'], token == null ? isNull : 'Bearer $token');
     return http.Response(jsonEncode(data), status);
   }),
 );
@@ -59,6 +62,10 @@ void main() {
     expect(update?.version, '0.1.2-test.25');
     expect(update?.url.toString(), '$_server/downloads/setup.exe');
     expect(update?.sha256, _sha);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('a signed-in check sends the sign-in', (tester) async {
+    expect((await _check(_manifest(), token: 'abc'))?.version, '0.1.2-test.25');
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('a Windows-only release leaves Android up to date', (tester) async {

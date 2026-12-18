@@ -1,6 +1,8 @@
 // Auto-update for the apps. When they start (the Windows app: only its first start since Windows started, see
 // [firstStartThisSession]) they ask the server which version is newest (/downloads/latest.json,
-// written by each GitHub build) and download a newer one, checking its fingerprint (SHA-256).
+// written by each GitHub build) and download a newer one, checking its fingerprint (SHA-256). Signed in to the
+// built-in server, they send their sign-in with it: a live release is held for the owners, admins and chosen people
+// until the owner greenlights it, and the server answers each with the build they may have (server/releases.mjs).
 //   - Windows, like Discord: runs the installer silently and closes; the installer reopens the new version. The app
 //     gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
 //   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
@@ -12,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_secrets.dart';
 import 'updater_install_stub.dart' if (dart.library.io) 'updater_install_io.dart' as install;
 import 'webrtc_library.dart';
 
@@ -81,7 +84,25 @@ bool isNewer(String a, String b) {
 /// installer, and let a person who asked for a check retry it.
 Future<AvailableUpdate?> findUpdate(String server) async {
   if (!(canAutoUpdate || canUpdateInBackground)) return null;
-  return fetchUpdate(server, android: canUpdateInBackground, currentVersion: appVersion, currentBuild: appBuild);
+  return fetchUpdate(
+    server,
+    android: canUpdateInBackground,
+    currentVersion: appVersion,
+    currentBuild: appBuild,
+    token: await _signInFor(server),
+  );
+}
+
+/// The saved sign-in, if it's for [server] (not a chat server chosen on the sign-in screen); null otherwise or if it
+/// can't be read (then the update check gets what everyone gets).
+Future<String?> _signInFor(String server) async {
+  try {
+    final chosen = (await SharedPreferences.getInstance()).getString('server');
+    if (chosen != null && chosen != server) return null;
+    return await DeviceSecrets.read('token');
+  } catch (_) {
+    return null;
+  }
 }
 
 Future<AvailableUpdate?> fetchUpdate(
@@ -89,11 +110,14 @@ Future<AvailableUpdate?> fetchUpdate(
   required bool android,
   required String currentVersion,
   required int currentBuild,
+  String? token,
 }) async {
   final base = Uri.parse(server.endsWith('/') ? server : '$server/');
   final client = http.Client();
   try {
-    final response = await client.get(base.resolve('downloads/latest.json')).timeout(const Duration(seconds: 6));
+    final response = await client
+        .get(base.resolve('downloads/latest.json'), headers: {if (token != null) 'authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 6));
     if (response.statusCode != 200) throw http.ClientException('Update check failed (${response.statusCode})');
     final json = jsonDecode(response.body);
     if (json is! Map) throw const FormatException('Invalid update information');
