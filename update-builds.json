@@ -5,9 +5,9 @@
     "text": "## Added\n- Share vertical Stories up to 10 MB.\n- See who watched your story and reply privately to friends’ stories.\n  Swipe up or select Viewers or Send message. You can also reply with an emoji.\n- Switch between people’s stories with a swipe.\n- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.\n- Undo account deletion by signing back in within 7 days."
   },
   "windows": {
-    "id": "2026-12-18-story-replies-and-dashboard",
+    "id": "0.1.40-windows-voice",
     "version": "0.1.40",
-    "text": "## Added\n- Share vertical Stories up to 10 MB.\n- See who watched your story and reply privately to friends’ stories.\n  Swipe up or select Viewers or Send message. You can also reply with an emoji.\n- Switch between people’s stories with a swipe.\n- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.\n- Undo account deletion by signing back in within 7 days.",
+    "text": "## Fixed\n- Reduced memory usage when out of calls or muted.\n- Hovering over voice channels no longer loads voice components.\n- Improved microphone noise suppression resource management.",
     "build": 2118
   },
   "android": {
@@ -17,9 +17,9 @@
     "build": 2118
   },
   "ios": {
-    "id": "2026-12-18-story-replies-and-dashboard",
+    "id": "0.1.40-ios-push-icons",
     "version": "0.1.40",
-    "text": "## Added\n- Share vertical Stories up to 10 MB.\n- See who watched your story and reply privately to friends’ stories.\n  Swipe up or select Viewers or Send message. You can also reply with an emoji.\n- Switch between people’s stories with a swipe.\n- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.\n- Undo account deletion by signing back in within 7 days.\n\n## Fixed\n- Fixed a black screen when starting a screen share during a call.",
+    "text": "## Fixed\n- Fixed push notifications sometimes stopping unexpectedly.\n- Fixed alternative app icons in Appearance settings.",
     "build": 2118
   }
 }
