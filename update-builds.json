@@ -5,10 +5,10 @@
     "text": "## Added\n- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.\n- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.\n- Undo account deletion by signing back in within seven days.\n- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.\n## Fixed\n- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis."
   },
   "windows": {
-    "id": "2026-12-18-story-replies-and-dashboard",
-    "version": "0.1.40-test.2117",
-    "text": "## Added\n- Share vertical Stories up to 10 MB.\n- See who watched your story and reply privately to friends’ stories.\n  Swipe up or select Viewers or Send message. You can also reply with an emoji.\n- Switch between people’s stories with a swipe.\n- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.\n- Undo account deletion by signing back in within 7 days.",
-    "build": 2117
+    "id": "0.1.40-windows-story-editor-notifications",
+    "version": "0.1.41-test.2119",
+    "text": "## Added\n- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.\n- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.\n- Undo account deletion by signing back in within seven days.\n- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.\n## Fixed\n- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis.\n- Reduced memory use during calls and improved how the app releases microphone resources.",
+    "build": 2119
   },
   "android": {
     "id": "2026-12-15-translate-and-speed",
