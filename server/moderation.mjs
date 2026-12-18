@@ -170,8 +170,11 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
   // The app's testers: everyone whose account is from before Destinova went public (testersBefore; not guests or the
   // app review accounts), and whoever an admin adds. users.app_tester: 1 added by an admin, -1 taken off by one, 0 as
   // their account's age says.
-  const isTester = user => user?.app_tester === 1 || (user?.app_tester === 0 && user.created_at < testersBefore
+  // testersBefore is a time, or a function giving it (it moves to the shop's launch once it's launched; see app.mjs).
+  const testersCutoff = () => (typeof testersBefore === 'function' ? testersBefore() : testersBefore);
+  const isTester = user => user?.app_tester === 1 || (user?.app_tester === 0 && user.created_at < testersCutoff()
     && !/(\.invalid|@guest\.test)$/i.test(String(user.email ?? '')));
+  const countTesters = () => adminQ.testers.all(testersCutoff()).length;
   // Supporters: whoever an admin gives the Supporter badge (users.supporter).
   const isSupporter = user => user?.supporter === 1;
   // Developers: whoever an owner gives the Developer badge (users.developer).
@@ -316,7 +319,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       owners: adminEmails.map(email => db.prepare('SELECT username FROM users WHERE email = ?').get(email)?.username).filter(Boolean),
       admins: adminQ.made.all().filter(u => !isOwner(u)).map(u => ({ id: u.id, username: u.username })),
       // The app's testers (see isTester): any admin adds or removes them. They can show a Tester badge on their card.
-      testers: adminQ.testers.all(testersBefore).map(u => ({ id: u.id, username: u.username })),
+      testers: adminQ.testers.all(testersCutoff()).map(u => ({ id: u.id, username: u.username })),
       // Supporters (see isSupporter): any admin gives or takes the Supporter badge.
       supporters: adminQ.supporters.all().map(u => ({ id: u.id, username: u.username })),
       // Developers (see isDeveloper): only an owner gives or takes the Developer badge.
@@ -722,5 +725,5 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     }));
   }
 
-  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, isSupporter, isDeveloper };
+  return { routes, suspension, checkPicture, checkVideo, addReport, isAdmin, isOwner, isTester, countTesters, isSupporter, isDeveloper };
 }
