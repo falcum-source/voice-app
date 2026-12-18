@@ -11,6 +11,13 @@ import 'window_active.dart';
 
 part 'card_motifs.dart';
 part 'card_anime.dart';
+part 'card_upcoming_claude1.dart';
+part 'card_upcoming_claude1_dark.dart';
+part 'card_upcoming_claude1_anime.dart';
+part 'card_upcoming_claude1_cute.dart';
+part 'card_upcoming_claude1_gamer.dart';
+part 'card_upcoming_claude1_play.dart';
+part 'card_upcoming_claude1_quest.dart';
 
 /// Stable names are also used in saved mixes.
 enum CardTint {
@@ -91,7 +98,29 @@ enum CardDecor {
   equalizer,
   planets,
   ripples,
-  pixels;
+  pixels,
+
+  // Private until the owner releases them (batch claude-1; drawn in card_upcoming_claude1.dart). No style in
+  // [cardStyles] has one, the Customise menu doesn't list them and a saved card can't name them (see [private]).
+  bloodmoon, cursedblade, ravencourt, necromancer, demonsigil, darkknight,
+  cursedaura, crimsonslash, thunderbreak, impactframe, firewave, voidshatter, spiritburst, windcutter,
+  magicalgirl, sakurabreeze, cottonsky, crystalwings, sweetheart, moonbunny, kitty,
+  carbon, tactical, mechcore, neonskull,
+  tracers, marksman, camo, engraved,
+  highroller, vegas, goldrush, acehigh,
+  arcade, turbo, eventhorizon, outbreak, champion, dropzone, loot, ronin, corsair, neoncity, mistforest, deepocean,
+  clubnight, lofi, phoenix, rgbroom, obsidian,
+  nat20, dungeon, spellbook, hoard;
+
+  /// Not released yet: only the private style lists (upcomingClaude1CardStyles) have it. It isn't in the Customise
+  /// menu ([CardParts.effectGroups]) and a saved card that names it shows without an effect, so nobody can put one on
+  /// their card before the owner releases it. Releasing one: give it a style in [cardStyles], list it in
+  /// [CardParts.effectGroups] and take it out of its batch's private list.
+  bool get private => _claude1Effects.containsKey(this);
+
+  /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
+  /// it is drawn behind the words like any [behind] effect.
+  bool get front => _claude1Effects[this]?.front != null;
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
   Duration? get opening => switch (this) {
@@ -108,7 +137,7 @@ enum CardDecor {
     aura, seal, wings, vortex, crescent, shards, fox, lotusbloom, eclipse, speedlines, feathers, wisps,
     koi, jellies, butterflies, leaves, lanterns, hearts, confetti, fireworks, skyline, equalizer, planets, ripples,
     redglare, meteors, fireflies, blossoms, bubbles, borealis, peaks, synth, stars,
-  }.contains(this);
+  }.contains(this) || _claude1Effects.containsKey(this);
 
   CardTint? get defaultTint => switch (this) {
     glow => CardTint.purple,
@@ -145,7 +174,10 @@ enum CardDecor {
 
   static final _saved = {
     for (final effect in values)
-      if (effect.defaultTint == null)
+      // A private effect can't be named by a saved card.
+      if (effect.private)
+        ...const <String, (CardDecor, CardTint?)>{}
+      else if (effect.defaultTint == null)
         effect.name: (effect, null)
       else
         for (final tone in CardTint.values) effect.savedName(tone): (effect, tone),
@@ -210,6 +242,7 @@ enum CardDecor {
     roulette => 'Roulette',
     bullets => 'Shootout',
     pixels => 'Pixels',
+    _ => _claude1Effects[this]?.label ?? name,
   };
 }
 
@@ -1145,12 +1178,13 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           : box,
     );
     final frame = style.frame;
-    if (frame == null && (decor == CardDecor.none || behind)) return body;
+    if (frame == null && (decor == CardDecor.none || (behind && !decor.front))) return body;
     // What's drawn over the card: its frame and an effect that isn't behind the text. It follows the clock only if
     // one of them moves (an effect behind the text draws itself, above).
     // Reels can pulse after a win and the wheel keeps spinning. The die
     // and dealt cards only need the opening controller.
-    final looping = !behind && decor != CardDecor.none && decor != CardDecor.dice && decor != CardDecor.cards;
+    // An effect behind the text with a layer in front of it too ([CardDecor.front]) draws that layer here.
+    final looping = (!behind || decor.front) && decor != CardDecor.none && decor != CardDecor.dice && decor != CardDecor.cards;
     final moving = (style.turning && frame != null) || looping;
     // Give the painter real space for the halo without enlarging the card or its hit target.
     final outside = frame != null && (style.glow || (style.edge != FrameKind.line && style.edge != FrameKind.pixel));
@@ -1203,7 +1237,8 @@ class _LiveFrame extends CustomPainter {
       glow: style.glow,
       edge: style.edge,
       radius: radius,
-      decor: style.decor.behind ? CardDecor.none : style.decor,
+      decor: style.decor.behind && !style.decor.front ? CardDecor.none : style.decor,
+      layer: style.decor.behind ? _Layer.front : _Layer.behind,
       time: phase,
       roll: roll.value,
       face: face,
@@ -1435,6 +1470,10 @@ class _RenderEffectOver extends RenderBox {
 
 enum _DragonKind { water, fire, lightning }
 
+/// Which part of an effect with a layer in front of the card ([CardDecor.front]) is drawn: what's behind the words,
+/// what passes over them, or both at once (the picker's stills).
+enum _Layer { behind, front, both }
+
 class _Frame extends CustomPainter {
   _Frame(
     this.colors,
@@ -1449,8 +1488,12 @@ class _Frame extends CustomPainter {
     this.roll = 1,
     this.face = 1,
     this.seed = 0,
+    this.layer = _Layer.behind,
   });
   final List<Color>? colors;
+
+  /// For an effect with a layer in front of the card; the others have one layer and ignore it.
+  final _Layer layer;
   final double turn;
   final double margin;
   final bool glow;
@@ -1555,6 +1598,9 @@ class _Frame extends CustomPainter {
         _nightlife(canvas, size);
       case CardDecor.none:
         break;
+      default:
+        // The private effects (see [CardDecor.private]).
+        _claude1(canvas, size);
     }
     canvas.restore();
     final colors = this.colors;
@@ -4034,7 +4080,8 @@ class _Frame extends CustomPainter {
       old.colors != colors ||
       old.edge != edge ||
       old.glow != glow ||
-      old.decor != decor;
+      old.decor != decor ||
+      old.layer != layer;
 }
 
 /// A small sample of a style, to pick it by.
@@ -4076,6 +4123,7 @@ class CardStyleSample extends StatelessWidget {
           tint: style.tint,
           time: phase,
           face: 5,
+          layer: _Layer.both,
         ),
         child: Container(
           clipBehavior: Clip.antiAlias,

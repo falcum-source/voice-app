@@ -16,6 +16,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'window_active.dart';
 
+part 'avatar_decorations_claude1.dart';
+
 /// Paints part of a decoration. [canvas] is [size] (the whole decoration area); [picture] is where the profile picture
 /// is in it (a circle in that square); [t] is the animation's place, 0 to 1.
 typedef AvatarDecorPainter = void Function(Canvas canvas, Size size, Rect picture, double t);
@@ -135,6 +137,8 @@ const upcomingAvatarDecors = <AvatarDecor>[
   AvatarDecor('example-glow-ring', 'Glow ring', behind: _glowRingBehind, front: _glowRingFront),
   AvatarDecor('example-halo', 'Halo', front: _halo, spread: 1.6, period: Duration(seconds: 3)),
   AvatarDecor('example-sparkles', 'Sparkles', front: _sparkles, period: Duration(seconds: 6)),
+  // Batch claude-1 (ids start with claude1-), drawn in avatar_decorations_claude1.dart.
+  ..._claude1AvatarDecors,
 ];
 
 // A soft glow behind the picture and a ring that turns round it.
