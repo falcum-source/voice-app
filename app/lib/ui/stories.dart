@@ -196,7 +196,7 @@ class _StoryRowState extends State<StoryRow> {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: dim ? mutedText : null),
+              style: const TextStyle(fontSize: 12),
             ),
           ],
         ),
@@ -261,7 +261,7 @@ class _StoryRowState extends State<StoryRow> {
           for (final (i, list) in authors.indexed)
             bubble(
               shownName(list.first.username),
-              i < fresh.length ? face(list.first.username) : Opacity(opacity: .6, child: face(list.first.username)),
+              face(list.first.username),
               () => _watch(context, state, authors, i),
               key: ValueKey('story-${list.first.author}'),
               ringColor: i < fresh.length ? accent : seenRing,
