@@ -272,6 +272,48 @@ void main() {
     }
   });
 
+  testWidgets('a full scene plays over the banner once, then fades so the banner shows', (tester) async {
+    expect(CardDecor.gpt1ThornOath.scene, isTrue);
+    expect(CardDecor.fire.scene, isFalse);
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: RepaintBoundary(
+            key: key,
+            child: SizedBox(
+              width: 300,
+              height: 400,
+              child: StyledCard(
+                style: CardParts(colours: 'midnight', decor: CardDecor.gpt1ThornOath).style,
+                banner: const Color(0xFF336699),
+                blur: false,
+                child: Stack(children: [CardEffectOver(child: Container(height: 150, color: const Color(0xFF336699)))]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<List<int>> banner() async {
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final pixels = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return data!;
+      });
+      final i = (60 * 300 + 150) * 4;
+      return [pixels!.getUint8(i), pixels.getUint8(i + 1), pixels.getUint8(i + 2)];
+    }
+
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(await banner(), isNot([0x33, 0x66, 0x99]), reason: 'the scene first plays over the banner');
+    await tester.pump(CardEffectOver.sceneShown);
+    await tester.pump(CardEffectOver.sceneFade + const Duration(milliseconds: 100));
+    expect(await banner(), [0x33, 0x66, 0x99], reason: 'then the banner shows');
+  });
+
   testWidgets('continuous effects and frames advance on consecutive 60 Hz ticks', (tester) async {
     final styles = [
       // Opening animations settle, and Shootout has pauses between shots.

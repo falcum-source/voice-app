@@ -106,6 +106,15 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
   await notice(tx({ revocationDate: Date.now() }));
   shop = (await call('GET', '/api/shop', t)).body;
   assert.equal(shop.styles.find(s => s.id === 'holo').state, 'for-sale');
+  // A bundle the owner made in the app has its own product id, and a purchase of it counts.
+  await call('POST', '/api/admin/cards/bundles', t, { name: 'Night pack', styles: ['neon', 'storm'] });
+  shop = (await call('GET', '/api/shop', t)).body;
+  assert.equal(shop.bundles.find(b => b.id === 'night-pack').apple, 'bundle_night_pack');
+  shop = (await call('POST', '/api/shop/apple', t, {
+    transactions: [jws(tx({ productId: 'bundle_night_pack', transactionId: '4001', originalTransactionId: '4001', appAccountToken: id }))],
+  })).body;
+  assert.equal(shop.bundles.find(b => b.id === 'night-pack').owned, true);
+  assert.equal(shop.styles.find(s => s.id === 'storm').state, 'owned');
   // A notice not signed by Apple is refused.
   assert.equal((await call('POST', '/api/apple/notifications', null, { signedPayload: 'nope' })).status, 400);
 });

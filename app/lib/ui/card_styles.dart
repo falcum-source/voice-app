@@ -1,11 +1,22 @@
 // Styles people pick for their profile card (Settings > Profile): a background behind the card and, for some, a frame
 // around it that glows or slowly turns. Saved by name on the server; a style this app doesn't know shows as Plain.
+//
+// Every style in the app is in [allCardStyles]: the ones that are out ([cardStyles]) and every batch that isn't out yet
+// ([upcomingCardBatches]). The owner decides in the app (Settings → Admin → Cards, server/card-catalog.mjs) which are
+// hidden, free, paid, seasonal or not for sale, and what's in which bundle; no build is needed for that.
+// A new batch of styles: put them in `card_upcoming_<batch>.dart` (starting `part of 'card_styles.dart';`) as
+// `const upcoming<Batch>CardStyles = <CardStyle>[...]`, add a `part` line for it below and one line to
+// [upcomingCardBatches] (`'<batch>': upcoming<Batch>CardStyles,`). The batch stays hidden from everyone but the
+// owners and admins (the server holds everyone else to it) until the owner makes its styles available. Ids are for
+// good: never reuse or rename one (cards are saved by them).
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
+import '../card_access.dart';
 import 'gpt1_ink.dart';
 import 'theme.dart';
 import 'window_active.dart';
@@ -266,6 +277,10 @@ enum CardDecor {
   const CardDecor.private(this._privateLabel);
   final String? _privateLabel;
   bool get isPrivate => _privateLabel != null;
+
+  /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
+  /// once when the card opens and then fades away, so it doesn't hide the person's banner.
+  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1');
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
@@ -786,6 +801,48 @@ const cardStyles = [
   CardStyle('inkedge', 'Ink frame', frame: [Color(0xFFF4EBDD), Color(0xFF16101E)], turning: true, edge: FrameKind.ink),
 ];
 
+/// Batches of styles that aren't out yet, by the batch's name (letters, digits, spaces, - and _): hidden from
+/// everyone but the owners and admins until the owner makes them available (see the top of this file). Add a batch here, e.g.
+/// `'gpt-1': upcomingGpt1CardStyles,`.
+const Map<String, List<CardStyle>> upcomingCardBatches = {
+  'gpt-1': upcomingGpt1CardStyles,
+  'gpt-2': upcomingGpt2CardStyles,
+};
+
+/// Every style in the app: those that are out, then every upcoming batch's.
+final allCardStyles = [...cardStyles, for (final batch in upcomingCardBatches.values) ...batch];
+
+/// The upcoming batch a style is in; null for one that's out (or not in the app).
+String? cardBatchOf(String id) {
+  for (final MapEntry(:key, :value) in upcomingCardBatches.entries) {
+    if (value.any((s) => s.id == id)) return key;
+  }
+  return null;
+}
+
+/// Whether the pickers show you the style [id] (see [CardAccess]): one that's out unless the owner hid it, one from
+/// an upcoming batch once the owner made it available; the owners and admins see them all.
+bool cardStyleShown(String id, [CardAccess? access]) {
+  final a = access ?? CardAccess.now.value;
+  if (a.all) return true;
+  return cardBatchOf(id) == null ? !a.hidden.contains(id) : a.added.contains(id);
+}
+
+/// What the owners' app tells the server it has (PUT /api/admin/cards/registry): every style with its batch (null:
+/// out) and effect, and the effects the Customise menu lists for everyone.
+Map<String, dynamic> cardRegistry() => {
+  'styles': [
+    for (final s in allCardStyles)
+      if (!s.custom || s.id == 'custom')
+        {'id': s.id, 'batch': cardBatchOf(s.id), 'decor': s.decor == CardDecor.none ? null : s.decor.name},
+  ],
+  'effects': [
+    for (final (_, effects) in CardParts.effectGroups)
+      for (final d in effects)
+        if (d != CardDecor.none) d.name,
+  ],
+};
+
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
 
 const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
@@ -795,7 +852,7 @@ CardStyle cardStyleOf(String? id) {
   if (id != null && id.startsWith('mix_')) return CardParts.of(id).style;
   final picked = customCardColors(id);
   if (picked != null) return customCardStyle(picked.$1, picked.$2);
-  return cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
+  return allCardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
 }
 
 /// The gradient a custom card starts with: the first of the role gradients (Sunset).
@@ -1108,7 +1165,7 @@ class CardParts {
       }
       return const CardParts();
     }
-    final s = cardStyles.firstWhere((s) => s.id == id && !s.custom, orElse: () => cardStyles.first);
+    final s = allCardStyles.firstWhere((s) => s.id == id && !s.custom, orElse: () => cardStyles.first);
     return CardParts(colours: s.id, frame: s.frame != null ? s.id : null, decor: s.decor);
   }
 
@@ -1120,7 +1177,7 @@ class CardParts {
       final pair = '${hex(g.$1)}-${hex(g.$2)}';
       return frame == null && decor == CardDecor.none ? 'custom-$pair' : 'mix_${pair}_${frame ?? 'none'}_${decor.savedName(tint)}';
     }
-    for (final s in cardStyles) {
+    for (final s in allCardStyles) {
       if (s.custom || s.id != colours) continue;
       if ((s.frame != null ? s.id : null) == frame && s.decor == decor) return s.plain ? null : s.id;
     }
@@ -1130,8 +1187,12 @@ class CardParts {
   /// The card these parts make.
   CardStyle get style {
     final g = gradient ?? defaultCardGradient;
-    final bg = custom ? customCardStyle(g.$1, g.$2) : backgrounds.firstWhere((s) => s.id == colours, orElse: () => cardStyles.first);
-    final f = frames.where((s) => s.id == frame).firstOrNull;
+    // A style of a batch that isn't out (picked whole) isn't one of the menu's parts: its own colours and frame.
+    final bg = custom
+        ? customCardStyle(g.$1, g.$2)
+        : backgrounds.where((s) => s.id == colours).firstOrNull ??
+              allCardStyles.firstWhere((s) => s.id == colours, orElse: () => cardStyles.first);
+    final f = frames.where((s) => s.id == frame).firstOrNull ?? allCardStyles.where((s) => s.id == frame).firstOrNull;
     return CardStyle(
       id ?? 'plain',
       'Custom',
@@ -1486,32 +1547,81 @@ class _CardEffectScope extends InheritedWidget {
 /// A styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is drawn
 /// over this too, so a banner picture or GIF doesn't hide it. It's drawn right on top of [child] and under whatever
 /// comes after it (the profile picture, which overlaps the banner, stays in front of the flames).
-class CardEffectOver extends StatelessWidget {
+class CardEffectOver extends StatefulWidget {
   const CardEffectOver({super.key, required this.child});
   final Widget child;
+
+  /// How long a full scene (one that fills the top of the card) plays over the banner when the card opens, before it
+  /// fades away so the person's own banner shows.
+  static const sceneShown = Duration(milliseconds: 4500);
+  static const sceneFade = Duration(milliseconds: 1200);
+
+  @override
+  State<CardEffectOver> createState() => _CardEffectOverState();
+}
+
+class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(vsync: this, duration: CardEffectOver.sceneFade, value: 1);
+  Timer? _wait;
+  CardDecor? _scene;
+
+  void _play(CardDecor? scene, bool still) {
+    if (scene == _scene) return;
+    _scene = scene;
+    _wait?.cancel();
+    _fade.value = 1;
+    if (scene == null) return;
+    if (still) {
+      _fade.value = 0;
+      return;
+    }
+    _wait = Timer(CardEffectOver.sceneShown, () {
+      if (mounted) _fade.reverse();
+    });
+  }
+
+  @override
+  void dispose() {
+    _wait?.cancel();
+    _fade.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
+    final decor = scope?.decor.$1;
+    // A full scene (the private batches: a sky, a castle, a moon) would hide the banner for good: it plays once,
+    // then fades out. Lighter effects (flames, snow) stay over the banner as before.
+    _play(decor != null && decor.scene ? decor : null, MediaQuery.disableAnimationsOf(context));
+    Widget? over;
+    if (scope != null) {
+      over = _EffectOver(
+        decor: scope.decor,
+        area: scope.area,
+        radius: scope.radius,
+        clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
+            ? _StyledCardState._turn
+            : null,
+        // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
+        // whole card is in (that redrew the effect on every scroll step for nothing).
+        scroll: scroll == scope.outerScroll ? null : scroll,
+      );
+      if (_scene != null) {
+        over = AnimatedBuilder(
+          animation: _fade,
+          builder: (context, child) =>
+              _fade.value == 0 ? const SizedBox.shrink() : Opacity(opacity: _fade.value, child: child),
+          child: over,
+        );
+      }
+    }
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        child,
-        if (scope != null)
-          Positioned.fill(
-            child: _EffectOver(
-              decor: scope.decor,
-              area: scope.area,
-              radius: scope.radius,
-              clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
-                  ? _StyledCardState._turn
-                  : null,
-              // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
-              // whole card is in (that redrew the effect on every scroll step for nothing).
-              scroll: scroll == scope.outerScroll ? null : scroll,
-            ),
-          ),
+        widget.child,
+        if (over != null) Positioned.fill(child: IgnorePointer(child: over)),
       ],
     );
   }

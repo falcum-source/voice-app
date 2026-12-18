@@ -67,6 +67,10 @@ void main() {
         expect(p.id, isNot(startsWith('claude1-')));
       }
     }
+    // Not in the owner's card catalog either, until the owner has gone through them: registering the batch
+    // (a line in upcomingCardBatches) shows it to the owners and admins and makes its ids permanent.
+    expect(upcomingCardBatches.values.expand((b) => b).where((s) => s.id.startsWith('claude1-')), isEmpty);
+    expect(allCardStyles.where((s) => s.id.startsWith('claude1-')), isEmpty);
     // The shop and its bundles and seasons don't know them.
     final shop = File('../server/shop.mjs').readAsStringSync();
     expect(shop, isNot(contains('claude1')));

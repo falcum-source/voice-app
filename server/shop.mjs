@@ -20,6 +20,7 @@
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
+import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
 
 /** The App Store product id of a style, a bundle, or the membership ('member'). */
 export const appleProductId = (kind, item) =>
@@ -32,50 +33,17 @@ export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
 export const GIFT_DAYS = [30, 90, 365, 0];
 
-/** Prices in euro cents. */
-export const PRICES = { style: 99, bundle: 299, membership: 399 };
-
-/** Free for everyone: the plain card, the banner colour, your own gradient and the simple gradients. */
-export const FREE_STYLES = ['plain', 'banner', 'custom', 'midnight', 'sunset', 'ocean', 'forest'];
-
-/** Paid styles (each PRICES.style), with the effect each brings (for cards put together in the Customise menu). */
-export const PAID_STYLES = {
-  sakura: null, gold: null, neon: null, holo: null, ember: null, aurora: null, storm: 'lightning', smoke: 'smoke',
-  inferno: 'fire', waves: 'water', dice: 'dice', jackpot: 'slots', 'royal-flush': 'cards', roulette: 'roulette',
-  shootout: 'bullets', pixel: 'pixels',
-};
-
-/** Effects that have no style of their own, with the effect whose styles unlock them. */
-const UNLOCKED_BY = { inksmoke: 'smoke' };
-
-/** Bundles of 5 paid styles (each PRICES.bundle). What's in one is fixed and shown: never anything random. */
-export const BUNDLES = [
-  { id: 'glow', name: 'Glow pack', styles: ['gold', 'neon', 'holo', 'ember', 'aurora'] },
-  { id: 'casino', name: 'Casino pack', styles: ['dice', 'jackpot', 'royal-flush', 'roulette', 'shootout'] },
-  { id: 'elements', name: 'Elements pack', styles: ['storm', 'smoke', 'inferno', 'waves', 'sakura'] },
-];
+// The catalog (which styles are free, paid, seasonal, hidden, in which bundles, for how long) is in the database and
+// the owner edits it in the app: see card-catalog.mjs. Its seed is what the shop had before that.
+export { PRICES, FREE_STYLES, PAID_STYLES, BUNDLES, SEASONS } from './card-catalog.mjs';
 
 /**
- * Seasonal cards: free to claim until `until`, kept for good once claimed; not claimable (or for sale) after that.
- * Each style with the effect it brings.
+ * Whether a saved card style (a style's id, custom-rrggbb-rrggbb, or mix_<colours>_<frame>_<effect>) only uses styles
+ * in `allowed` (a function of a style's id), by the catalog [view] (the seeded one by default).
  */
-export const SEASONS = [
-  {
-    id: 'winter-2026', name: 'Winter', until: Date.parse('2027-02-01T00:00:00+01:00'),
-    styles: { christmas: 'lights', evergreen: 'snow', 'candy-cane': null, gingerbread: 'lights', snowfall: 'snow', frost: 'snow' },
-  },
-];
-
-const seasonalStyles = Object.fromEntries(SEASONS.flatMap(s => Object.entries(s.styles).map(([id, decor]) => [id, { season: s, decor }])));
-const decorOf = id => PAID_STYLES[id] ?? seasonalStyles[id]?.decor ?? null;
-/** Whether a style is one the shop knows (and so may be locked). Others (from a newer app) are left alone. */
-const known = id => FREE_STYLES.includes(id) || id in PAID_STYLES || id in seasonalStyles;
-
-/** Whether a saved card style (a style's id, custom-rrggbb-rrggbb, or mix_<colours>_<frame>_<effect>) only uses styles
- * in `allowed` (a function of a style's id). */
-export function styleAllowed(style, allowed) {
+export function styleAllowed(style, allowed, view = SEED_VIEW) {
   if (style == null || style === 'plain' || /^custom-[0-9a-f]{6}-[0-9a-f]{6}$/.test(style)) return true;
-  const ok = id => !known(id) || FREE_STYLES.includes(id) || allowed(id);
+  const ok = id => !view.known(id) || view.free(id) || allowed(id);
   const mix = /^mix_([^_]+)_([^_]+)_([^_]+)$/.exec(style);
   if (!mix) return ok(style);
   const [, colours, frame, decor] = mix;
@@ -83,9 +51,13 @@ export function styleAllowed(style, allowed) {
   if (frame !== 'none' && !ok(frame)) return false;
   if (decor === 'none') return true;
   // An effect comes with the styles that have it: any of them will do. A hand-drawn take on an effect comes with it.
+  // Hidden styles don't count, unless only hidden ones have it and the app's Customise menu doesn't list it for
+  // everyone (an effect of a batch that isn't out yet).
   const effect = UNLOCKED_BY[decor] ?? decor;
-  const with_ = [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)].filter(id => decorOf(id) === effect);
-  return with_.length === 0 || with_.some(ok);
+  const { shown, hidden } = view.carriers(effect);
+  if (shown.length) return shown.some(ok);
+  if (hidden.length && !view.publicEffect(effect)) return hidden.some(ok);
+  return true;
 }
 
 /**
@@ -94,7 +66,10 @@ export function styleAllowed(style, allowed) {
  * the shop had then (`styles`: what testers keep). Started with SHOP_EVERYONE=1 and no launch recorded, it records one.
  * Read from the database each time, so every server process on the same data agrees.
  */
-export function createShopLaunch({ db, now, envEveryone = false }) {
+/** The styles testers keep at the launch: every style the shop holds back then that anyone may see (not free, not hidden). */
+const launchStyles = view => view.ids.filter(id => !view.free(id) && !view.hidden(id));
+
+export function createShopLaunch({ db, now, envEveryone = false, catalog = createCatalog({ db, now }) }) {
   db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const get = db.prepare("SELECT value FROM server_keys WHERE name = 'shop_launch'");
   const put = db.prepare("INSERT OR REPLACE INTO server_keys (name, value) VALUES ('shop_launch', ?)");
@@ -114,7 +89,7 @@ export function createShopLaunch({ db, now, envEveryone = false }) {
   function set(value, by = null) {
     const was = read();
     if (value && was.on) return;
-    if (value) write({ on: true, at: now(), by, styles: [...Object.keys(PAID_STYLES), ...Object.keys(seasonalStyles)] });
+    if (value) write({ on: true, at: now(), by, styles: launchStyles(catalog.view()) });
     else write({ ...was, on: false, offAt: now(), offBy: by });
   }
   if (envEveryone && !read().on) set(true, null);
@@ -128,13 +103,16 @@ export function createShopLaunch({ db, now, envEveryone = false }) {
     kept: () => (on() && Array.isArray(read().styles) ? read().styles : null),
     /** The whole record, for the admins. */
     record: () => ({ ...read(), on: on() }),
+    /** How many styles testers keep (every one the shop holds back, before the launch). */
+    keptCount: () => (on() && Array.isArray(read().styles) ? read().styles : launchStyles(catalog.view())).length,
+    catalog,
     set,
   };
 }
 
 export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false,
   isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
-  launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null }) {
+  launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -157,7 +135,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   }
   db.exec('CREATE TABLE IF NOT EXISTS shop_refunds (source TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (source, ref)) WITHOUT ROWID');
   const q = {
-    items: db.prepare('SELECT kind, item, until FROM shop_items WHERE user_id = ?'),
+    items: db.prepare('SELECT kind, item, until, created_at FROM shop_items WHERE user_id = ?'),
     add: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until) VALUES (?, ?, ?, ?, ?, ?)'),
     member: db.prepare("SELECT max(until) AS until FROM shop_items WHERE user_id = ? AND kind = 'membership'"),
     endMember: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND until > ?"),
@@ -172,6 +150,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     refunded: db.prepare('SELECT 1 FROM shop_refunds WHERE source = ? AND ref = ?'),
     preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
     setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
+    owners: db.prepare(`SELECT kind, item, count(DISTINCT user_id) AS n FROM shop_items WHERE kind IN ('style', 'claim', 'bundle')
+      GROUP BY kind, item`),
     gifts: db.prepare(`SELECT s.user_id AS id, u.username, max(s.until) AS until FROM shop_items s JOIN users u ON u.id = s.user_id
       WHERE s.kind = 'membership' AND s.source = 'gift' AND s.until > ? GROUP BY s.user_id ORDER BY u.username`),
     endGift: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND source = 'gift' AND until > ?"),
@@ -188,6 +168,41 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const reviewing = user => review && isReviewer(user);
   const shown = user => enabled && Boolean(user) && (isReviewer(user) ? review : launch.on() || isAdmin(user));
 
+  const isOwnerNow = user => Boolean(user) && isOwner(user) && !isReviewer(user);
+  /** Who sees (and may use) every style, hidden ones too: the owners and Destinova's admins, never a review account.
+   * Only the owners change the catalog. */
+  const seesAll = user => Boolean(user) && (isOwner(user) || isAdmin(user)) && !isReviewer(user);
+  /** What they got in the shop, whatever the catalog says now: bought styles (a bundle's as it was when they bought
+   * it) and claimed seasonal cards. */
+  function holdings(user) {
+    const v = catalog.view();
+    const owned = new Set();
+    const claimed = new Set();
+    const bundles = new Set();
+    for (const row of q.items.all(user.id)) {
+      if (row.kind === 'style') owned.add(row.item);
+      if (row.kind === 'bundle') {
+        bundles.add(row.item);
+        for (const id of v.bundleStyles(row.item, row.created_at)) owned.add(id);
+      }
+      if (row.kind === 'claim') claimed.add(row.item);
+    }
+    return { owned, claimed, bundles };
+  }
+
+  /** Whether they may see and use a style the owner keeps hidden: the owners and admins, and whoever got it before it
+   * was hidden. */
+  function hiddenAllowed(user, style) {
+    if (seesAll(user)) return true;
+    const v = catalog.view();
+    let mine = null;
+    return styleAllowed(style, id => {
+      if (!v.hidden(id)) return true;
+      mine ??= user ? holdings(user) : { owned: new Set(), claimed: new Set() };
+      return mine.owned.has(id) || mine.claimed.has(id);
+    }, v);
+  }
+
   /**
    * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
    * otherwise { tester, trialUntil, memberUntil, owned (Set of style ids), claimed (Set), preview }.
@@ -202,49 +217,104 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const everyone = launch.on();
     if (!tester && !preview && !everyone && !reviewing(user)) return null;
     const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
-    const owned = new Set();
-    const claimed = new Set();
-    for (const row of q.items.all(user.id)) {
-      if (row.kind === 'style') owned.add(row.item);
-      if (row.kind === 'bundle') for (const s of BUNDLES.find(b => b.id === row.item)?.styles ?? []) owned.add(s);
-      if (row.kind === 'claim') claimed.add(row.item);
-    }
+    const { owned, claimed, bundles } = holdings(user);
     const memberUntil = q.member.get(user.id)?.until ?? null;
     const kept = launch.kept();
     return { tester, kept: tester && kept ? new Set(kept) : null, preview, trialUntil: trialFrom + TRIAL_MS,
-      memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed };
+      memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed, bundles };
   }
 
   const inTrial = s => s.trialUntil > now();
   /** Whether everything (every style, 1440p) is open to them now. */
   const allOpen = s => !s || s.tester || inTrial(s);
 
-  /** Whether they may use a style (by id) now. */
+  /** Whether they may use a style (by id) now, as far as the shop goes (hidden ones: see hiddenAllowed). */
   function mayUse(s, id) {
-    if (!s || inTrial(s) || FREE_STYLES.includes(id) || !known(id)) return true;
+    const v = catalog.view();
+    if (!s || inTrial(s) || !v.known(id) || v.free(id)) return true;
     // A tester keeps every style the shop had when it was launched (all of them, before).
     if (s.tester && (!s.kept || s.kept.has(id))) return true;
-    if (id in seasonalStyles) return s.claimed.has(id);
-    return s.owned.has(id) || Boolean(s.memberUntil);
+    if (s.owned.has(id) || s.claimed.has(id)) return true;
+    // Members get every paid style (in its shop window or not); seasonal cards are claimed, 'off' ones kept by owners.
+    return v.status(id) === 'paid' && Boolean(s.memberUntil);
   }
 
-  /** Whether they may use this saved card style (see styleAllowed). */
+  /** Whether they may use this saved card style (see styleAllowed): nothing hidden they don't have, and the shop's say. */
   const cardStyleAllowed = (user, style) => {
+    if (!hiddenAllowed(user, style)) return false;
     const s = standing(user);
-    return !s || styleAllowed(style, id => mayUse(s, id));
+    return !s || styleAllowed(style, id => mayUse(s, id), catalog.view());
   };
+
+  /**
+   * Which styles the app shows this person in its pickers (`cards` in GET /api/shop, shop or not): `hidden`, styles
+   * the app has out that the owner hid (not ones they have); `added`, styles of batches that aren't out in the app yet
+   * that the owner made available. `all`: they see every style (the owners and admins; hidden ones marked as such),
+   * `manage`: they change the catalog (the owners).
+   */
+  function cards(user) {
+    const v = catalog.view();
+    const owner = seesAll(user);
+    const mine = user && !owner ? holdings(user) : null;
+    const has = id => owner || (mine && (mine.owned.has(id) || mine.claimed.has(id)));
+    const hidden = [];
+    const added = [];
+    for (const id of v.ids) {
+      const e = v.entry(id);
+      if (e.batch == null) {
+        if (e.status === 'hidden' && (owner || !has(id))) hidden.push(id);
+      } else if (e.status !== 'hidden' || (!owner && has(id))) {
+        // Seasonal cards before their window are kept back like hidden ones.
+        if (e.status === 'seasonal' && e.from != null && e.from > now() && !has(id)) continue;
+        added.push(id);
+      }
+    }
+    return { all: owner, manage: isOwnerNow(user), hidden, added };
+  }
 
   function shape(user) {
     const s = standing(user);
     const t = now();
-    const season = id => seasonalStyles[id]?.season;
-    const state = id => (FREE_STYLES.includes(id) ? 'free'
-      : season(id) ? (s?.claimed.has(id) ? 'claimed' : season(id).until > t ? 'claimable' : 'gone')
-      : s?.owned.has(id) ? 'owned' : 'for-sale');
+    const v = catalog.view();
+    const owner = seesAll(user);
+    const mine = s ?? holdings(user);
+    const has = id => mine.owned.has(id) || mine.claimed.has(id);
+    const styles = [];
+    for (const id of v.ids) {
+      const e = v.entry(id);
+      const usable = mayUse(s, id);
+      if (e.status === 'free') {
+        if (id !== 'custom') styles.push({ id, state: 'free', usable: true });
+      } else if (e.status === 'hidden') {
+        // Not in the shop. Listed (locked) for others only when it's a style their app has out, so apps hide it.
+        if (owner || e.batch != null) continue;
+        styles.push(has(id) ? { id, state: 'owned', usable } : { id, state: 'hidden', usable: false });
+      } else if (e.status === 'seasonal') {
+        if (!owner && e.from != null && e.from > t && !has(id)) continue;
+        styles.push({ id, state: mine.claimed.has(id) ? 'claimed' : inWindow(e, t) ? 'claimable' : 'gone', usable,
+          season: e.season ?? null, seasonName: e.seasonName ?? 'Seasonal', until: e.until ?? null, from: e.from ?? null });
+      } else {
+        // Paid (for sale in its window) or off (not for sale). One for sale, or yours, shows with its price.
+        const sale = v.forSale(id, t);
+        const state = mine.owned.has(id) ? 'owned' : sale ? 'for-sale' : 'not-for-sale';
+        styles.push({ id, state, usable, ...((sale || state === 'owned') && { price: e.price ?? v.prices.style,
+          apple: appleProductId('style', id) }), ...(sale && e.until != null && { shopUntil: e.until }) });
+      }
+    }
+    const bundles = [];
+    for (const b of v.bundles) {
+      const list = v.bundleNow(b.id);
+      const owned = list.every(id => mine.owned.has(id)) || mine.bundles?.has(b.id) === true;
+      const sale = v.bundleForSale(b.id, t);
+      if (!sale && !(owned && !b.removed)) continue;
+      bundles.push({ id: b.id, name: b.name, styles: list, price: b.price ?? v.prices.bundle, owned,
+        apple: appleProductId('bundle', b.id), ...(sale && b.until != null && { shopUntil: b.until }) });
+    }
     return {
       shown: true,
       test: testMode,
       admin: isAdmin(user),
+      owner: isOwnerNow(user),
       preview: s?.preview ?? null,
       // How they stand: 'open' (nothing held back: a tester, or the shop doesn't apply to them), 'trial', 'member' or
       // 'basic'.
@@ -254,29 +324,27 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       memberUntil: s?.memberUntil ?? null,
       stream1440: allOpen(s) || Boolean(s.memberUntil),
       noWatermark: noWatermark(user),
-      prices: PRICES,
+      prices: { style: v.prices.style, bundle: v.prices.bundle, membership: PRICES.membership },
       currency: 'EUR',
-      styles: [
-        ...FREE_STYLES.filter(id => id !== 'custom').map(id => ({ id, state: 'free', usable: true })),
-        ...Object.keys(PAID_STYLES).map(id => ({ id, state: state(id), usable: mayUse(s, id), price: PRICES.style,
-          apple: appleProductId('style', id) })),
-        ...Object.keys(seasonalStyles).map(id => ({ id, state: state(id), usable: mayUse(s, id), season: season(id).id,
-          seasonName: season(id).name, until: season(id).until })),
-      ],
-      bundles: BUNDLES.map(b => ({ ...b, price: PRICES.bundle, owned: b.styles.every(id => s?.owned.has(id)),
-        apple: appleProductId('bundle', b.id) })),
+      styles,
+      bundles,
       membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
         'No "Powered by Destinova" on your streams and replays'],
         apple: appleProductId('membership') },
+      cards: cards(user),
     };
   }
 
   // ---------- Apple ----------
-  const appleItems = new Map([
-    ...Object.keys(PAID_STYLES).map(id => [appleProductId('style', id), { kind: 'style', item: id }]),
-    ...BUNDLES.map(b => [appleProductId('bundle', b.id), { kind: 'bundle', item: b.id }]),
-    [appleProductId('membership'), { kind: 'membership', item: 'member' }],
-  ]);
+  // Every style and bundle the catalog has (in the shop now or not: a purchase Apple took money for is honoured).
+  const appleItem = productId => {
+    if (productId === appleProductId('membership')) return { kind: 'membership', item: 'member' };
+    const v = catalog.view();
+    const style = v.ids.find(id => !v.free(id) && appleProductId('style', id) === productId);
+    if (style) return { kind: 'style', item: style };
+    const bundle = v.bundles.find(b => appleProductId('bundle', b.id) === productId);
+    return bundle ? { kind: 'bundle', item: bundle.id } : null;
+  };
 
   /**
    * Records one App Store transaction (the payload of its JWS) for [userId] (null: whoever it was recorded for
@@ -286,7 +354,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   function applyApple(tx, userId = null) {
     if (tx.bundleId !== appleBundleId) fail(400, 'That purchase is for another app.');
     if (tx.environment !== 'Production' && tx.environment !== 'Sandbox') fail(400, 'That purchase can\'t be used.');
-    const what = appleItems.get(tx.productId);
+    const what = appleItem(tx.productId);
     if (!what) return false;
     const source = tx.environment === 'Sandbox' ? 'apple-sandbox' : 'apple';
     const ref = String(tx.originalTransactionId ?? tx.transactionId ?? '');
@@ -336,14 +404,25 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       return req.user;
     };
     const limit = limiter(120, 3600e3, req => req.user.id);
-    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user) : { shown: false, noWatermark: noWatermark(req.user) })));
+    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user)
+      : { shown: false, noWatermark: noWatermark(req.user), cards: cards(req.user) })));
+    // The owner's card catalog (Settings → Admin → Cards; see card-catalog.mjs).
+    catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
+      const styles = new Map();
+      const bundles = new Map();
+      for (const r of q.owners.all()) {
+        if (r.kind === 'bundle') bundles.set(r.item, r.n);
+        else styles.set(r.item, (styles.get(r.item) ?? 0) + r.n);
+      }
+      return { styles, bundles };
+    } });
     // Claims a seasonal card while its season lasts (free; kept for good).
     app.post('/api/shop/claim', auth, limit, route(req => {
       const user = shopUser(req);
       const id = String(req.body?.style ?? '');
-      const season = seasonalStyles[id]?.season;
-      if (!season) fail(400, 'That card can\'t be claimed.');
-      if (season.until <= now()) fail(410, 'That card\'s season is over.');
+      const v = catalog.view();
+      if (v.status(id) !== 'seasonal' || !hiddenAllowed(user, id)) fail(400, 'That card can\'t be claimed.');
+      if (!v.claimable(id, now())) fail(410, (v.entry(id).until ?? Infinity) <= now() ? 'That card\'s season is over.' : 'That card can\'t be claimed yet.');
       if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
       return shape(user);
     }));
@@ -353,8 +432,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!testMode) fail(403, 'Test purchases are only on the test site.');
       const kind = String(req.body?.kind ?? '');
       const item = String(req.body?.item ?? '');
-      if (kind === 'style' && item in PAID_STYLES) q.add.run(user.id, 'style', item, 'test', now(), null);
-      else if (kind === 'bundle' && BUNDLES.some(b => b.id === item)) q.add.run(user.id, 'bundle', item, 'test', now(), null);
+      const v = catalog.view();
+      if (kind === 'style' && v.forSale(item, now())) q.add.run(user.id, 'style', item, 'test', now(), null);
+      else if (kind === 'bundle' && v.bundleForSale(item, now())) q.add.run(user.id, 'bundle', item, 'test', now(), null);
       else if (kind === 'membership') {
         const from = Math.max(now(), q.member.get(user.id)?.until ?? 0);
         q.add.run(user.id, 'membership', 'member', 'test', now(), from + MEMBERSHIP_MS);
@@ -437,8 +517,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       const r = launch.record();
       const name = id => (id ? q.user.get(id)?.username ?? null : null);
       return { on: r.on, at: r.on ? r.at ?? null : null, by: r.on ? name(r.by) : null, env: launch.env, enabled,
-        offAt: r.on ? null : r.offAt ?? null, testers: countTesters(), styles: (launch.kept() ?? [...Object.keys(PAID_STYLES),
-          ...Object.keys(seasonalStyles)]).length };
+        offAt: r.on ? null : r.offAt ?? null, testers: countTesters(), styles: launch.keptCount() };
     };
     app.get('/api/admin/shop-launch', auth, route(req => {
       admin(req);
@@ -466,5 +545,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     }));
   }
 
-  return { routes, launch, shown, standing, cardStyleAllowed, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  /** Whether [viewer] may see someone's card in this style (one using a style the owner hid shows them as plain). */
+  const cardStyleVisibleTo = (viewer, style) => hiddenAllowed(viewer, style);
+
+  return { routes, launch, catalog, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }

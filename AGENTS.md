@@ -122,6 +122,30 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   from before the launch stay testers and keep every style the shop had then (and 1440p); accounts made after get the
   7-day trial, then buy. The review accounts don't see the shop either way unless `review` is on (above).
 
+## The card catalog (the owner manages the cards in the app)
+- Which card styles are hidden, free, paid (price, shop window from/until), seasonal (free to claim until a date) or
+  not for sale, and the bundles (name, exact styles, price, window), live in the database (`server/card-catalog.mjs`,
+  server_keys `card_catalog`; seeded once from the old constants). The owner edits it in Settings → Admin → Cards
+  (changes owner only, `ADMIN_EMAILS`; the server refuses them for admins); it applies at once, with no build or
+  release. Destinova's admins see that page read-only, like Feature switches.
+- **Never change the catalog through the API, and don't change what's in it by editing the seed constants** (they
+  only seed a new database). Agents only change the code. If a change needs the catalog edited, tell the owner what to
+  set in Settings → Admin → Cards.
+- Every style in the app is in `allCardStyles` (app/lib/ui/card_styles.dart): `cardStyles` (out) plus every batch in
+  `upcomingCardBatches`. **A new batch of styles**: put them in `app/lib/ui/card_upcoming_<batch>.dart` (a `part` of
+  card_styles.dart) as `const upcoming<Batch>CardStyles = <CardStyle>[...]`, and add one line to `upcomingCardBatches`
+  (`'<batch>': upcoming<Batch>CardStyles,`; batch names: letters, digits, spaces, `-`, `_`). New effects a batch needs
+  stay out of the Customise menu's groups. Don't add a batch's styles to `cardStyles` or the Customise menu's
+  groups yourself. The owners' app tells the server which styles it has (PUT /api/admin/cards/registry, on sign-in
+  and when the Cards screen opens): a batch comes in **hidden**: only the owners and Destinova's admins see and use hidden
+  styles; the server refuses them for everyone else (testers, everyone, and the app review accounts even if made an
+  admin) until the owner makes them free, paid or seasonal. Ids are
+  for good: never reuse or rename one.
+- Whatever someone bought or claimed stays theirs whatever the owner changes (a bundle's styles are kept per version).
+- A paid style or bundle the owner makes can only be bought on the iPhone once a non-consumable with its product id
+  (`style_<id>` / `bundle_<id>`, `-` as `_`; shown on the Cards screen) exists in App Store Connect; the shop doesn't
+  offer it there until StoreKit finds it.
+
 ## Feature switches (new features live for some people first)
 A new feature can go out in a live release but only be on for the owners, the admins and people the owner picks;
 the owner then turns it on for everyone in the app, with no new build or release.

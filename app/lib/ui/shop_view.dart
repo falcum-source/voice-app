@@ -52,6 +52,10 @@ class _ShopScreenState extends State<ShopScreen> {
 
   /// The App Store's prices (iPhone), by product id.
   Map<String, String> applePrices = const {};
+
+  /// Whether the App Store was asked for them (then a product it doesn't have can't be bought on the iPhone yet: the
+  /// owner made it in the app, but it isn't set up in App Store Connect).
+  bool appleAsked = false;
   StreamSubscription<String>? _problems;
 
   @override
@@ -73,7 +77,12 @@ class _ShopScreenState extends State<ShopScreen> {
       };
       try {
         final found = await AppleStore.prices(ids);
-        if (mounted) setState(() => applePrices = found);
+        if (mounted) {
+          setState(() {
+            applePrices = found;
+            appleAsked = true;
+          });
+        }
       } catch (_) {}
     });
   }
@@ -84,8 +93,9 @@ class _ShopScreenState extends State<ShopScreen> {
     super.dispose();
   }
 
-  /// A price as the shop shows it: the App Store's on the iPhone, else ours.
-  String _price(String? apple, int cents) => applePrices[apple] ?? euros(cents);
+  /// A price as the shop shows it: the App Store's on the iPhone (or that it isn't there yet), else ours.
+  String _price(String? apple, int cents) =>
+      applePrices[apple] ?? (AppleStore.available && appleAsked ? 'Not on iPhone yet' : euros(cents));
 
   /// Runs a shop call and puts in what the shop says after it.
   Future<void> _do(Future<ShopInfo?> Function() call, {String? done}) async {
@@ -108,6 +118,10 @@ class _ShopScreenState extends State<ShopScreen> {
     if (AppleStore.available) {
       final account = AppScope.of(context).user?.id;
       if (apple == null || account == null) return;
+      if (appleAsked && !applePrices.containsKey(apple)) {
+        showMessage(context, 'This can\'t be bought on the iPhone yet.');
+        return;
+      }
       try {
         await AppleStore.buy(apple, account);
       } catch (e) {
@@ -194,15 +208,16 @@ class _ShopScreenState extends State<ShopScreen> {
               ),
             ),
           ]),
-          if (seasonal.isNotEmpty)
-            SettingsSection('${seasonal.first.seasonName} cards · free to claim until ${_date(seasonal.first.until!.subtract(const Duration(minutes: 1)))}', [
+          // One section per season (the owner sets them in Settings → Admin → Cards).
+          for (final season in {for (final s in seasonal) (s.seasonName, s.until)})
+            SettingsSection(_seasonTitle(season.$1, season.$2), [
               Padding(
                 padding: const EdgeInsets.all(14),
                 child: Wrap(
                   spacing: 10,
                   runSpacing: 12,
                   children: [
-                    for (final s in seasonal)
+                    for (final s in seasonal.where((s) => (s.seasonName, s.until) == season))
                       _item(
                         s.id,
                         s.state == 'claimed' ? 'Yours' : 'Claim',
@@ -212,7 +227,7 @@ class _ShopScreenState extends State<ShopScreen> {
                 ),
               ),
             ]),
-          SettingsSection('Bundles · 5 styles each', [
+          SettingsSection('Bundles', [
             for (final b in shop.bundles)
               Padding(
                 padding: const EdgeInsets.all(14),
@@ -233,13 +248,18 @@ class _ShopScreenState extends State<ShopScreen> {
                           ),
                       ],
                     ),
+                    if (b.shopUntil != null && !b.owned)
+                      Text(
+                        'In the shop until ${_date(b.shopUntil!)}',
+                        style: const TextStyle(color: mutedText, fontSize: 12),
+                      ),
                     const SizedBox(height: 10),
                     Wrap(spacing: 8, runSpacing: 8, children: [for (final id in b.styles) _sample(id)]),
                   ],
                 ),
               ),
           ]),
-          SettingsSection('Styles · ${euros(shop.stylePrice)} each', [
+          SettingsSection(_stylesTitle(shop, paid), [
             Padding(
               padding: const EdgeInsets.all(14),
               child: Wrap(
@@ -253,6 +273,7 @@ class _ShopScreenState extends State<ShopScreen> {
                       s.state == 'owned' || busy
                           ? null
                           : () => _buy(shop, cardStyleOf(s.id).name, s.price!, () => api.testBuy('style', s.id), s.apple),
+                      note: s.shopUntil != null && s.state != 'owned' ? 'Until ${_date(s.shopUntil!)}' : null,
                     ),
                 ],
               ),
@@ -378,11 +399,12 @@ class _ShopScreenState extends State<ShopScreen> {
   );
 
   /// A style with a button under it ([label]; [onTap] null: shown as done).
-  Widget _item(String id, String label, VoidCallback? onTap) => SizedBox(
+  Widget _item(String id, String label, VoidCallback? onTap, {String? note}) => SizedBox(
     width: 96,
     child: Column(
       children: [
         _sample(id),
+        if (note != null) Text(note, style: const TextStyle(color: mutedText, fontSize: 11)),
         const SizedBox(height: 4),
         SizedBox(
           height: 30,
@@ -397,6 +419,15 @@ class _ShopScreenState extends State<ShopScreen> {
       ],
     ),
   );
+
+  /// A season's heading: 'Winter cards · free to claim until 31 Jan'.
+  static String _seasonTitle(String? name, DateTime? until) => until == null
+      ? '$name cards · free to claim'
+      : '$name cards · free to claim until ${_date(until.subtract(const Duration(minutes: 1)))}';
+
+  /// 'Styles · €0.99 each' while every style costs the same.
+  static String _stylesTitle(ShopInfo shop, List<ShopStyle> paid) =>
+      paid.every((s) => s.price == shop.stylePrice) ? 'Styles · ${euros(shop.stylePrice)} each' : 'Styles';
 
   static String _date(DateTime at) {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
