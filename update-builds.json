@@ -6,9 +6,9 @@
   },
   "windows": {
     "id": "0.1.40-windows-story-editor-notifications",
-    "version": "0.1.41-test.2119",
+    "version": "0.1.41-test.2126",
     "text": "## Added\n- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.\n- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.\n- Undo account deletion by signing back in within seven days.\n- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.\n## Fixed\n- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis.\n- Reduced memory use during calls and improved how the app releases microphone resources.",
-    "build": 2119
+    "build": 2126
   },
   "android": {
     "id": "2026-12-15-translate-and-speed",
