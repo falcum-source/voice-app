@@ -58,7 +58,7 @@ export const UNLOCKED_BY = { inksmoke: 'smoke' };
 
 const STYLE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const BATCH = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
-const DECOR = /^[a-z][a-z0-9]{0,31}$/;
+const DECOR = /^[A-Za-z][A-Za-z0-9]{0,47}$/;
 const MAX_PRICE = 99_99;
 
 /** The catalog as it was before it could be edited (see the constants above). */

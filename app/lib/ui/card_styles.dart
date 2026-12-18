@@ -6,8 +6,9 @@
 // hidden, free, paid, seasonal or not for sale, and what's in which bundle; no build is needed for that.
 // A new batch of styles: put them in `card_upcoming_<batch>.dart` (starting `part of 'card_styles.dart';`) as
 // `const upcoming<Batch>CardStyles = <CardStyle>[...]`, add a `part` line for it below and one line to
-// [upcomingCardBatches] (`'<batch>': upcoming<Batch>CardStyles,`). The batch stays hidden from everyone but the owner (the server holds everyone else to it) until the owner makes its
-// styles available. Ids are for good: never reuse or rename one (cards are saved by them).
+// [upcomingCardBatches] (`'<batch>': upcoming<Batch>CardStyles,`). The batch stays hidden from everyone but the
+// owners and admins (the server holds everyone else to it) until the owner makes its styles available. Ids are for
+// good: never reuse or rename one (cards are saved by them).
 import 'dart:math';
 import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
@@ -15,11 +16,14 @@ import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, Pi
 import 'package:material_ui/material_ui.dart';
 
 import '../card_access.dart';
+import 'gpt1_ink.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
 part 'card_motifs.dart';
 part 'card_anime.dart';
+part 'card_upcoming_gpt1.dart';
+part 'card_upcoming_gpt2.dart';
 
 /// Stable names are also used in saved mixes.
 enum CardTint {
@@ -100,7 +104,116 @@ enum CardDecor {
   equalizer,
   planets,
   ripples,
-  pixels;
+  pixels,
+
+  // Excluded from both the picker and saved mixes, even for hand-written ids.
+  gpt1ThornOath.private('Thorn oath'),
+  gpt1RedRoost.private('Red roost'),
+  gpt1LastMass.private('Last mass'),
+  gpt1SoulTax.private('Soul tax'),
+  gpt1BlackGuard.private('Black guard'),
+  gpt1FlashBoil.private('Flash boil'),
+  gpt1HexTide.private('Hex tide'),
+  gpt1SplitSky.private('Split sky'),
+  gpt1DrawCut.private('Draw cut'),
+  gpt1LimitBreak.private('Limit break'),
+  gpt1PeachMail.private('Peach mail'),
+  gpt1LilacSpell.private('Lilac spell'),
+  gpt1PetalPark.private('Petal park'),
+  gpt1MilkBun.private('Milk bun'),
+  gpt1MoonRibbon.private('Moon ribbon'),
+  gpt1NightOps.private('Night ops'),
+  gpt1CoreLock.private('Core lock'),
+  gpt1GhostUnit.private('Ghost unit'),
+  gpt1DropPoint.private('Drop point'),
+  gpt1Overclock.private('Overclock'),
+  gpt1ColdBrass.private('Cold brass'),
+  gpt1LongSight.private('Long sight'),
+  gpt1RailShot.private('Rail shot'),
+  gpt1WildFinish.private('Wild finish'),
+  gpt1HotBore.private('Hot bore'),
+  gpt1VelvetPot.private('Velvet pot'),
+  gpt1AceHigh.private('Ace high'),
+  gpt1LuckyPair.private('Lucky pair'),
+  gpt1GoldRush.private('Gold rush'),
+  gpt1NightStrip.private('Night strip'),
+  gpt1InsertCoin.private('Insert coin'),
+  gpt1RedLine.private('Red line'),
+  gpt1DeepOrbit.private('Deep orbit'),
+  gpt1RainMarket.private('Rain market'),
+  gpt1FinalCup.private('Final cup'),
+  gpt1RuneFlask.private('Rune flask'),
+  gpt1Mimic.private('Mimic'),
+  gpt1DuskGate.private('Dusk gate'),
+  gpt1BlackSail.private('Black sail'),
+  gpt1AshBird.private('Ash bird'),
+  gpt1GraveShift.private('Grave shift'),
+  gpt1StormGod.private('Storm god'),
+  gpt1SerpentPeak.private('Serpent peak'),
+  gpt1NightMix.private('Night mix'),
+  gpt1OnAir.private('On air'),
+  gpt1PineRain.private('Pine rain'),
+  gpt1BlueHourBay.private('Blue hour bay'),
+  gpt1CafePaws.private('Cafe paws'),
+  gpt1StillPond.private('Still pond'),
+  gpt1FineTime.private('Fine time'),
+
+  gpt2Bloodwood.private('Bloodwood'),
+  gpt2WidowGlass.private('Widow glass'),
+  gpt2PaleRider.private('Pale rider'),
+  gpt2BlackOrchard.private('Black orchard'),
+  gpt2GrimTide.private('Grim tide'),
+  gpt2BlueRupture.private('Blue rupture'),
+  gpt2SunEater.private('Sun eater'),
+  gpt2Crosswind.private('Crosswind'),
+  gpt2RoseStrike.private('Rose strike'),
+  gpt2IceVein.private('Ice vein'),
+  gpt2CraneLake.private('Crane lake'),
+  gpt2PaperFestival.private('Paper festival'),
+  gpt2BambooRain.private('Bamboo rain'),
+  gpt2FoxShrine.private('Fox shrine'),
+  gpt2FallingSilk.private('Falling silk'),
+  gpt2SunTemple.private('Sun temple'),
+  gpt2WorldTree.private('World tree'),
+  gpt2SkyForge.private('Sky forge'),
+  gpt2Hydra.private('Hydra'),
+  gpt2Firebird.private('Firebird'),
+  gpt2CloudCandy.private('Cloud candy'),
+  gpt2ButterflyBall.private('Butterfly ball'),
+  gpt2StarKeeper.private('Star keeper'),
+  gpt2PearlPalace.private('Pearl palace'),
+  gpt2TeaParty.private('Tea party'),
+  gpt2WhaleSong.private('Whale song'),
+  gpt2CoralGlow.private('Coral glow'),
+  gpt2LastLight.private('Last light'),
+  gpt2KoiPond.private('Koi pond'),
+  gpt2SeaMonster.private('Sea monster'),
+  gpt2GravityWell.private('Gravity well'),
+  gpt2DustLanding.private('Dust landing'),
+  gpt2IceGiant.private('Ice giant'),
+  gpt2StarChart.private('Star chart'),
+  gpt2MoonBase.private('Moon base'),
+  gpt2Afterburn.private('Afterburn'),
+  gpt2SkyRail.private('Sky rail'),
+  gpt2ArcadeRush.private('Arcade rush'),
+  gpt2Amplifier.private('Amplifier'),
+  gpt2Lockdown.private('Lockdown'),
+  gpt2FireflyHollow.private('Firefly hollow'),
+  gpt2NorthernPass.private('Northern pass'),
+  gpt2GoldenFall.private('Golden fall'),
+  gpt2Glasshouse.private('Glasshouse'),
+  gpt2NightCamp.private('Night camp'),
+  gpt2Thunderhead.private('Thunderhead'),
+  gpt2Magma.private('Magma'),
+  gpt2TidalForce.private('Tidal force'),
+  gpt2PrismBreak.private('Prism break'),
+  gpt2Sandstorm.private('Sandstorm');
+
+  const CardDecor() : _privateLabel = null;
+  const CardDecor.private(this._privateLabel);
+  final String? _privateLabel;
+  bool get isPrivate => _privateLabel != null;
+  static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
   Duration? get opening => switch (this) {
@@ -112,7 +225,7 @@ enum CardDecor {
   };
 
   /// Drawn behind the card's text instead of over it (flames and waves fill the bottom, where the card has text).
-  bool get behind => const {
+  bool get behind => isPrivate || const {
     smoke, inksmoke, sadrain, fire, water, voidorb, blaze, dragon, glow, darkflame,
     aura, seal, wings, vortex, crescent, shards, fox, lotusbloom, eclipse, speedlines, feathers, wisps,
     koi, jellies, butterflies, leaves, lanterns, hearts, confetti, fireworks, skyline, equalizer, planets, ripples,
@@ -153,7 +266,7 @@ enum CardDecor {
   }
 
   static final _saved = {
-    for (final effect in values)
+    for (final effect in selectable)
       if (effect.defaultTint == null)
         effect.name: (effect, null)
       else
@@ -219,6 +332,7 @@ enum CardDecor {
     roulette => 'Roulette',
     bullets => 'Shootout',
     pixels => 'Pixels',
+    _ => _privateLabel!,
   };
 }
 
@@ -616,9 +730,12 @@ const cardStyles = [
 ];
 
 /// Batches of styles that aren't out yet, by the batch's name (letters, digits, spaces, - and _): hidden from
-/// everyone but the owner until the owner makes them available (see the top of this file). Add a batch here, e.g.
+/// everyone but the owners and admins until the owner makes them available (see the top of this file). Add a batch here, e.g.
 /// `'gpt-1': upcomingGpt1CardStyles,`.
-const Map<String, List<CardStyle>> upcomingCardBatches = {};
+const Map<String, List<CardStyle>> upcomingCardBatches = {
+  'gpt-1': upcomingGpt1CardStyles,
+  'gpt-2': upcomingGpt2CardStyles,
+};
 
 /// Every style in the app: those that are out, then every upcoming batch's.
 final allCardStyles = [...cardStyles, for (final batch in upcomingCardBatches.values) ...batch];
@@ -729,11 +846,11 @@ class CardParts {
   /// some of them ([colourGroups], [frameGroups]): the rest look the same as one that's listed.
   /// A style that's only a frame (no background of its own: [colors] null, not Plain) isn't a background.
   static final backgrounds = [
-    for (final s in allCardStyles)
+    for (final s in cardStyles)
       if (!s.custom && !(s.colors == null && !s.fromBanner && s.frame != null)) s,
   ];
   static final frames = [
-    for (final s in allCardStyles) if (s.frame != null) s,
+    for (final s in cardStyles) if (s.frame != null) s,
     for (final tint in CardTint.values) ...[
       if (!cardStyles.any((s) => s.id == 'glowedge-${tint.name}'))
         CardStyle('glowedge-${tint.name}', '${tint.label} glow frame',
@@ -998,8 +1115,12 @@ class CardParts {
   /// The card these parts make.
   CardStyle get style {
     final g = gradient ?? defaultCardGradient;
-    final bg = custom ? customCardStyle(g.$1, g.$2) : backgrounds.firstWhere((s) => s.id == colours, orElse: () => cardStyles.first);
-    final f = frames.where((s) => s.id == frame).firstOrNull;
+    // A style of a batch that isn't out (picked whole) isn't one of the menu's parts: its own colours and frame.
+    final bg = custom
+        ? customCardStyle(g.$1, g.$2)
+        : backgrounds.where((s) => s.id == colours).firstOrNull ??
+              allCardStyles.firstWhere((s) => s.id == colours, orElse: () => cardStyles.first);
+    final f = frames.where((s) => s.id == frame).firstOrNull ?? allCardStyles.where((s) => s.id == frame).firstOrNull;
     return CardStyle(
       id ?? 'plain',
       'Custom',
@@ -1603,6 +1724,8 @@ class _Frame extends CustomPainter {
         _nightlife(canvas, size);
       case CardDecor.none:
         break;
+      default:
+        _paintPrivate(canvas, size, decor, time);
     }
     canvas.restore();
     final colors = this.colors;

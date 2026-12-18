@@ -1,8 +1,13 @@
-<!-- id: 0.1.40-web-story-editor-notifications -->
+<!-- id: 0.1.41-web-stories-camera -->
 ## Added
-- Share vertical Stories up to 10 MB. See who watched yours, swipe between friends’ Stories, and reply privately with a message or emoji.
-- Server owners and admins can track membership trends, chat, voice, and moderation activity in the dashboard.
-- Undo account deletion by signing back in within seven days.
-- Story editor — Add text, clickable links, and stickers. Move, resize, and rotate elements, then preview your Story before sharing.
+- Stories got a new look
+  One bubble for your own story, with a + to add more
+  Stories you've watched stay in the row, greyed out, so you can watch them again
+  Pull a story down to close it
+  The editor looks like Instagram's, and pictures show whole with a blurred background
+- Take a photo for your story straight from the +
 ## Fixed
-- Notifications — DMs show the sender’s name above the message. Mentions show “Alex tagged you in Gaming” with a message preview. Long previews end with an ellipsis.
+- Removing all the text while editing a message now deletes it (it asks first)
+## To test
+- Posting, watching and rewatching stories
+- Taking a photo for your story

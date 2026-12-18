@@ -37,6 +37,7 @@ const registry = {
     { id: 'midnight', batch: null }, { id: 'eclipse', batch: null }, { id: 'holo', batch: null },
     { id: 'storm', batch: null, decor: 'lightning' },
     { id: 'nova', batch: 'Space', decor: 'planets' }, { id: 'comet', batch: 'Space', decor: 'meteors' },
+    { id: 'gpt1-thorn-oath', batch: 'gpt-1', decor: 'gpt1ThornOath' },
   ],
   effects: ['snow', 'lights', 'lightning', 'smoke', 'inksmoke', 'fire', 'water', 'dice', 'slots', 'cards', 'roulette',
     'bullets', 'pixels', 'meteors'],
@@ -134,6 +135,7 @@ test('hidden styles: only the owner and admins see and use them, the server hold
 
   for (const who of [ada, tess, rev]) {
     assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'nova' })).status, 403);
+    assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'gpt1-thorn-oath' })).status, 403);
     assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'mix_midnight_nova_none' })).status, 403);
     assert.equal((await call('PUT', '/api/me/card-style', who.token, { style: 'mix_midnight_none_planets' })).status, 403);
     // An effect the menu lists for everyone stays usable, even though a hidden style has it.

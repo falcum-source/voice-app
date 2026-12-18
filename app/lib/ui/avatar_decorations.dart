@@ -14,7 +14,10 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'gpt1_ink.dart';
 import 'window_active.dart';
+
+part 'avatar_upcoming_gpt1.dart';
 
 /// Paints part of a decoration. [canvas] is [size] (the whole decoration area); [picture] is where the profile picture
 /// is in it (a circle in that square); [t] is the animation's place, 0 to 1.
@@ -135,6 +138,21 @@ const upcomingAvatarDecors = <AvatarDecor>[
   AvatarDecor('example-glow-ring', 'Glow ring', behind: _glowRingBehind, front: _glowRingFront),
   AvatarDecor('example-halo', 'Halo', front: _halo, spread: 1.6, period: Duration(seconds: 3)),
   AvatarDecor('example-sparkles', 'Sparkles', front: _sparkles, period: Duration(seconds: 6)),
+  AvatarDecor('gpt1-hellfire', 'Hellfire', spread: 1.64, front: _Ornament.paintHellfire, period: Duration(seconds: 4)),
+  AvatarDecor('gpt1-grave-lord', 'Grave lord', spread: 1.64, front: _Ornament.paintGraveLord, period: Duration(seconds: 5)),
+  AvatarDecor('gpt1-night-flight', 'Night flight', spread: 1.64, front: _Ornament.paintNightFlight, period: Duration(seconds: 6)),
+  AvatarDecor('gpt1-sun-king', 'Sun king', spread: 1.64, front: _Ornament.paintSunKing, period: Duration(seconds: 4)),
+  AvatarDecor('gpt1-star-fall', 'Star fall', spread: 1.64, front: _Ornament.paintStarFall, period: Duration(seconds: 5)),
+  AvatarDecor('gpt1-cupid', 'Cupid', spread: 1.64, front: _Ornament.paintCupid, period: Duration(seconds: 6)),
+  AvatarDecor('gpt1-bloom-veil', 'Bloom veil', spread: 1.64, front: _Ornament.paintBloomVeil, period: Duration(seconds: 4)),
+  AvatarDecor('gpt1-dream-ears', 'Dream ears', spread: 1.64, front: _Ornament.paintDreamEars, period: Duration(seconds: 5)),
+  AvatarDecor('gpt1-fairy-dust', 'Fairy dust', spread: 1.64, front: _Ornament.paintFairyDust, period: Duration(seconds: 6)),
+  AvatarDecor('gpt1-tiny-nap', 'Tiny nap', spread: 1.64, front: _Ornament.paintTinyNap, period: Duration(seconds: 4)),
+  AvatarDecor('gpt1-target-lock', 'Target lock', spread: 1.64, front: _Ornament.paintTargetLock, period: Duration(seconds: 5)),
+  AvatarDecor('gpt1-gold-stack', 'Gold stack', spread: 1.64, front: _Ornament.paintGoldStack, period: Duration(seconds: 6)),
+  AvatarDecor('gpt1-jet-boost', 'Jet boost', spread: 1.64, front: _Ornament.paintJetBoost, period: Duration(seconds: 4)),
+  AvatarDecor('gpt1-high-rank', 'High rank', spread: 1.64, front: _Ornament.paintHighRank, period: Duration(seconds: 5)),
+  AvatarDecor('gpt1-bass-drop', 'Bass drop', spread: 1.64, front: _Ornament.paintBassDrop, period: Duration(seconds: 6)),
 ];
 
 // A soft glow behind the picture and a ring that turns round it.
