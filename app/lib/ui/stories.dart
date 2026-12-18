@@ -25,7 +25,7 @@ bool get _storyCamera {
 }
 
 /// The story row at the top of the DMs: your own bubble (your picture with a + to add a story, ringed once you have
-/// one), a camera button, friends who are live, then your friends' stories: the ones you haven't watched first with a
+/// one; it asks: take a photo or choose a picture), friends who are live, then your friends' stories: the ones you haven't watched first with a
 /// coloured ring, the watched ones after them with a grey ring, still there to watch again.
 class StoryRow extends StatefulWidget {
   const StoryRow(this.state, {super.key});
@@ -67,6 +67,37 @@ class _StoryRowState extends State<StoryRow> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  /// The + (and your bubble with no story): take a photo or choose a picture, then the editor. Where there's no camera
+  /// to open, it goes straight to choosing one.
+  Future<void> _addStory() async {
+    if (busy) return;
+    if (!_storyCamera) return _add();
+    final camera = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const ValueKey('story-pick-camera'),
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            ListTile(
+              key: const ValueKey('story-pick-gallery'),
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose a picture'),
+              onTap: () => Navigator.pop(context, false),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (camera != null && mounted) await _add(camera: camera);
   }
 
   /// The editor's camera button: another picture in place of the one being edited.
@@ -183,7 +214,7 @@ class _StoryRowState extends State<StoryRow> {
         child: InkResponse(
           key: const ValueKey('story-add'),
           radius: 18,
-          onTap: busy ? null : _add,
+          onTap: busy ? null : _addStory,
           child: Padding(
             padding: const EdgeInsets.all(6),
             child: Container(
@@ -217,25 +248,12 @@ class _StoryRowState extends State<StoryRow> {
             busy
                 ? null
                 : hasStory
-                ? () => _watch(context, state, [mine], 0, onAdd: _add)
-                : _add,
+                ? () => _watch(context, state, [mine], 0, onAdd: _addStory)
+                : _addStory,
             key: const ValueKey('story-mine'),
             ringColor: hasStory ? (mineWatched ? seenRing : accent) : null,
-            longPress: busy ? null : _add,
+            longPress: busy ? null : _addStory,
             badges: [plus],
-          ),
-          bubble(
-            'Camera',
-            Container(
-              width: picture,
-              height: picture,
-              decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withValues(alpha: .08)),
-              child: const Icon(Icons.photo_camera_outlined, size: 26),
-            ),
-            busy ? null : () => _add(camera: true),
-            key: const ValueKey('story-camera'),
-            ringColor: Colors.white.withValues(alpha: .14),
-            dim: true,
           ),
           for (final f in state.friends.friends)
             if (f.streaming != null || f.live.isNotEmpty)

@@ -157,6 +157,9 @@ void main() {
     await tester.tap(find.byTooltip('Add to your story').last);
     await tester.pumpAndSettle();
     expect(find.text('Viewers'), findsNothing);
+    // It asks: take a photo or choose a picture.
+    await tester.tap(find.text('Choose a picture'));
+    await tester.pumpAndSettle();
     expect(picks, [false]);
     // Your own stories stay with you: going on from them closes the viewer instead of running into your friends'.
     await tester.tap(find.text('Your story'));
@@ -284,9 +287,9 @@ void main() {
     double left(String author) => tester.getTopLeft(find.byKey(ValueKey('story-$author'))).dx;
     final seenRing = ring('bea');
 
-    // No story of your own: one bubble to add one, and the camera next to it.
+    // No story of your own: one bubble to add one (the camera is offered after tapping it, not as a bubble).
     expect(find.text('Your story'), findsOneWidget);
-    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('Camera'), findsNothing);
     expect(ring('mine'), isNull);
     expect(find.text('LIVE'), findsOneWidget);
     expect(find.text('Ari'), findsNWidgets(2));
@@ -306,8 +309,7 @@ void main() {
     expect(find.text('Replay story'), findsOneWidget);
     expect(api.views, ['first', 'second']);
 
-    // With no story of your own, your bubble goes straight to choosing a picture and the camera to taking one,
-    // rather than to a story.
+    // With no story of your own, your bubble asks: take a photo or choose a picture (rather than opening a story).
     final picks = <bool>[];
     storyPicturePicker = (_, {bool camera = false}) async {
       picks.add(camera);
@@ -316,7 +318,11 @@ void main() {
     addTearDown(() => storyPicturePicker = pickStoryPicture);
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Camera'));
+    await tester.tap(find.text('Choose a picture'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Your story'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take a photo'));
     await tester.pumpAndSettle();
     expect(picks, [false, true]);
     expect(find.text('Send message'), findsNothing);
