@@ -10,13 +10,15 @@ import 'package:flutter/services.dart';
 import 'api.dart';
 
 class Push {
-  Push(this.api) {
+  Push(this.api, {DateTime Function()? now}) : _now = now ?? DateTime.now {
     if (!available) return;
     _channel.setMethodCallHandler(_fromNative);
     if (_android) _launchTap = _takeOpened();
   }
 
   final Api api;
+  final DateTime Function() _now;
+  DateTime? _lastIosSave;
   static const _channel = MethodChannel('destinova/push');
 
   static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -69,7 +71,15 @@ class Push {
       }
       return;
     }
-    if (_token != null) {
+    // On resume, refresh Apple's token and renew the server registration.
+    // Avoid repeated saves on rapid app switches (30 requests per 10 minutes).
+    if (!_android && _sentFor != null) {
+      final last = _lastIosSave;
+      if (_sentFor == api.token && last != null &&
+          _now().difference(last).abs() < const Duration(minutes: 1)) return;
+      _sentFor = null;
+    }
+    if (_android && _token != null) {
       await _send();
       return;
     }
@@ -113,7 +123,9 @@ class Push {
         }
         _active = active;
         _sentFor = session;
+        if (!_android) _lastIosSave = _now();
       } catch (e) {
+        if (!_android && session == api.token && token == _token) _active = false;
         debugPrint('Push token not saved: $e');
       }
     }));
@@ -178,6 +190,7 @@ class Push {
         _token = token;
         await _send();
       case 'error':
+        if (!_android) _active = false;
         debugPrint('Push registration failed: ${call.arguments}');
       case 'opened':
         _tapped = true;

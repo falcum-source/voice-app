@@ -70,7 +70,14 @@ class MicChainProcessor : public libwebrtc::RTCAudioProcessing::CustomProcessing
 
   // The noise suppression's strength and noise removal (lib/audio_mode.dart, setAppMicCleanup).
   void SetCleanup(int strength, int engine, const std::string& model_dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
     cleanup_.Set(strength, engine, model_dir);
+    if (strength == 0 || engine == 1) cleanup_.ReleaseModel();
+  }
+
+  void ReleaseCleanup() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cleanup_.ReleaseModel();
   }
 
   void SetSettings(const MicChainSettings& settings) {
@@ -252,6 +259,11 @@ void StartMicChain(flutter::BinaryMessenger* messenger) {
       }
       g_processor->SetCleanup(strength, engine, model_dir);
       result->Success(flutter::EncodableValue(Attach()));
+      return;
+    }
+    if (call.method_name() == "releaseCleanup") {
+      g_processor->ReleaseCleanup();
+      result->Success();
       return;
     }
     if (call.method_name() == "timing") {

@@ -1256,7 +1256,6 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _storyExpiry?.cancel();
     _screenAdminRequest++;
-    _voiceHover?.cancel();
     _stopPolls();
     windowActive.removeListener(_backInFront);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
@@ -2484,31 +2483,6 @@ class AppState extends ChangeNotifier {
     group = null;
     closeChannel(notify: false);
     await refreshGroups(openFirst: true);
-  }
-
-  Timer? _voiceHover;
-  String? _hoveredRoom;
-
-  // Passing over a row while moving through the sidebar shouldn't load
-  // WebRTC. Recheck the selected server and permissions after the dwell.
-  void hoverVoice(String id, bool over, bool Function() mounted) {
-    if (!Desktop.available || (!over && id != _hoveredRoom)) return;
-    _voiceHover?.cancel();
-    _hoveredRoom = over ? id : null;
-    if (!over || voice.connected || voice.connecting || voice.windowsAudioPrepared) return;
-    final session = api.token;
-    _voiceHover = Timer(const Duration(milliseconds: 220), () {
-      if (!mounted() || !signedIn || session != api.token || showFriends || !windowActive.value ||
-          MemoryTrim.constrained || voice.connected || voice.connecting) {
-        return;
-      }
-      final room = group?.rooms.where((r) => r.id == id).firstOrNull;
-      if (room == null || !room.canJoin ||
-          (room.userLimit > 0 && room.inVoice.length >= room.userLimit)) {
-        return;
-      }
-      unawaited(voice.prepareWindowsAudio());
-    });
   }
 
   Future<void> joinVoice(VoiceRoom room) async {

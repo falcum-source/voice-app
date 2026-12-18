@@ -61,7 +61,7 @@ void main() {
       }
     }
     final project = File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
-    final listed = RegExp(r'ASSETCATALOG_COMPILER_ALTERNATE_APP_ICON_NAMES = "([^"]*)"').allMatches(project).toList();
+    final listed = RegExp(r'ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "([^"]*)"').allMatches(project).toList();
     expect(listed, hasLength(3)); // Debug, Release, Profile
     for (final match in listed) {
       expect(match.group(1)!.split(' '), alternates);

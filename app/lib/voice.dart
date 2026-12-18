@@ -1217,6 +1217,12 @@ class VoiceController extends ChangeNotifier {
         _micStopped = true;
         return;
       }
+      if (Desktop.available && micLive) {
+        // A listen-only join or a long mute never needs to hold a model.
+        // Push-to-talk keeps capture active between key presses.
+        await setAppMicCleanup(processing.noiseStrength, _noiseEngine);
+        if (_room != room || !micLive || want != sending) return;
+      }
       if (isPhone && !_micPermission && (want || (pushToTalk && micOn && !deafened))) {
         final allowed = await _phoneMicrophonePermission(request: true);
         if (_room != room) return;
@@ -1327,6 +1333,8 @@ class VoiceController extends ChangeNotifier {
         notifyListeners();
         onMicError?.call(microphoneProblem(e));
       }
+    } finally {
+      if (_room == room && !micLive) releaseWindowsMicCleanup(standby: true);
     }
   }
 
@@ -4129,12 +4137,10 @@ class VoiceController extends ChangeNotifier {
     ];
   }
 
-  bool get windowsAudioPrepared => VoiceLibrary.loaded && _playsRead != null;
-
-  // Load plugins and prime only already-installed processing resources.
-  // No voice pass, room connection, capture, or model download on hover.
+  // Start the plugins while the join dialog is open. The model and the
+  // microphone wait for a confirmed join with capture enabled.
   Future<void> prepareWindowsAudio() async {
-    if (!Desktop.available || connected || connecting || windowsAudioPrepared) return;
+    if (!Desktop.available || connected || connecting || (VoiceLibrary.loaded && _playsRead != null)) return;
     try {
       await VoiceLibrary.load();
       if (connected || connecting || !windowActive.value) return;
@@ -4142,7 +4148,6 @@ class VoiceController extends ChangeNotifier {
         _readPlays(),
         Desktop.dontDuckOtherSounds(),
         setMicChain(processing),
-        setAppMicCleanup(processing.noiseStrength, _noiseEngine, localOnly: true),
       ]);
     } catch (e) {
       debugPrint('Preparing voice: $e');
@@ -4330,7 +4335,7 @@ class VoiceController extends ChangeNotifier {
       final mode = applyAudioMode(gameAudio: gameAudio);
       final checkRoute = !windows || processing.echoCancellation != windowsEcho;
       final micReady = Future.wait([
-        setAppMicCleanup(processing.noiseStrength, _noiseEngine),
+        if (!windows || micLive) setAppMicCleanup(processing.noiseStrength, _noiseEngine),
         setMicChain(processing),
       ]).then((_) => timing.mark('microphone processing ready'));
       if (windows) micReady.ignore();
@@ -4692,7 +4697,7 @@ class VoiceController extends ChangeNotifier {
       _leftAt = DateTime.now();
     }
     connecting = false;
-    _cleanUp();
+    _cleanUp(switching: switching);
     if (room != null) {
       Sounds.instance.left();
       // Disconnecting unpublishes and stops your tracks too; the camera goes first, so its light goes off at once.
@@ -4715,7 +4720,7 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  void _cleanUp() {
+  void _cleanUp({bool switching = false}) {
     _stopAloneTimer();
     forgetTrackVolumes();
     _headphonesPoll?.cancel();
@@ -4745,6 +4750,7 @@ class VoiceController extends ChangeNotifier {
     _mediaPing = null;
     _micStartup.leave();
     _restartOnUnmute = false;
+    releaseWindowsMicCleanup(standby: switching);
     _talking = {};
     _micStopped = false;
     serverMuted = false;
@@ -5109,7 +5115,8 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
-    if (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine) {
+    if ((!Desktop.available || ((connected || connecting) && micLive)) &&
+        (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine)) {
       unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
