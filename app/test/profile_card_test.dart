@@ -134,8 +134,12 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    // One bubble for you: your story opens on a tap, and adding another is in reach on it and in the viewer.
+    expect(find.text('Add story'), findsNothing);
+    expect(find.byTooltip('Add to your story'), findsOneWidget);
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Add to your story'), findsNWidgets(2));
     await swipe(const Offset(0, -150));
     expect(api.viewerRequests, ['story-me']);
     expect(find.text('Seen by 1'), findsOneWidget);
@@ -143,11 +147,23 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    // "Add" in your story closes it and goes on to a new picture.
+    final picks = <bool>[];
+    storyPicturePicker = (_, {bool camera = false}) async {
+      picks.add(camera);
+      return null;
+    };
+    addTearDown(() => storyPicturePicker = pickStoryPicture);
+    await tester.tap(find.byTooltip('Add to your story').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Viewers'), findsNothing);
+    expect(picks, [false]);
+    // Your own stories stay with you: going on from them closes the viewer instead of running into your friends'.
+    await tester.tap(find.text('Your story'));
+    await tester.pumpAndSettle();
     await swipe(const Offset(-150, 0));
-    expect(find.text('Send message'), findsOneWidget);
-    await swipe(const Offset(150, 0));
-    expect(find.text('Viewers'), findsOneWidget);
-    await swipe(const Offset(0, 150));
+    expect(find.text('Send message'), findsNothing);
+    expect(find.text('Viewers'), findsNothing);
 
     await tester.tap(find.text('Ari'));
     await tester.pumpAndSettle();
@@ -224,18 +240,21 @@ void main() {
     state.dispose();
   });
 
-  testWidgets('watching stories leaves replay and live streams available', (tester) async {
+  testWidgets('watched stories stay in the row, greyed out after the unwatched ones, until a new one comes', (
+    tester,
+  ) async {
     mockDevices(tester);
     final api = _Api();
     final now = DateTime.now();
-    Story story(String id) => Story({
-      'author': friend.id, 'username': friend.username, 'id': id, 'seen': 0,
+    final bea = User('bea', 'Bea#0002');
+    Story story(User author, String id, {int seen = 0}) => Story({
+      'author': author.id, 'username': author.username, 'id': id, 'seen': seen,
       'expires': now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
     });
     final state = AppState(await SharedPreferences.getInstance(), api)
       ..user = User('me', 'me#0001')
-      ..friends = Friends([User(friend.id, friend.username, streaming: Streaming(now))], [], [])
-      ..stories = [story('first'), story('second')];
+      ..friends = Friends([User(friend.id, friend.username, streaming: Streaming(now)), bea], [], [])
+      ..stories = [story(friend, 'first'), story(bea, 'old', seen: 1), story(friend, 'second')];
     await tester.pumpWidget(AppScope(
       state: state,
       child: MaterialApp(
@@ -246,17 +265,91 @@ void main() {
         )),
       ),
     ));
+    Color? ring(String author) => tester
+        .widgetList<DecoratedBox>(
+          find.descendant(
+            of: find.descendant(
+              of: find.byKey(ValueKey('story-$author')),
+              matching: find.byKey(const ValueKey('story-ring')),
+            ),
+            matching: find.byType(DecoratedBox),
+          ),
+        )
+        .map((box) => box.decoration)
+        .whereType<BoxDecoration>()
+        .map((d) => d.border)
+        .whereType<Border>()
+        .map((b) => b.top.color)
+        .firstOrNull;
+    double left(String author) => tester.getTopLeft(find.byKey(ValueKey('story-$author'))).dx;
+    final seenRing = ring('bea');
+
+    // No story of your own: one bubble to add one, and the camera next to it.
+    expect(find.text('Your story'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    expect(ring('mine'), isNull);
     expect(find.text('LIVE'), findsOneWidget);
     expect(find.text('Ari'), findsNWidgets(2));
+    expect(ring('friend'), accent);
+    expect(seenRing, isNot(accent));
+    expect(left('friend'), lessThan(left('bea')));
+
     await state.markWatched(state.stories.first);
     await tester.pump();
-    expect(find.text('Ari'), findsNWidgets(2));
+    expect(ring('friend'), accent);
     await state.markWatched(state.stories.last);
     await tester.pump();
-    expect(find.text('Ari'), findsOneWidget);
+    // Watched all the way: still there to watch again, after the unwatched ones, with a grey ring.
+    expect(find.text('Ari'), findsNWidgets(2));
+    expect(ring('friend'), seenRing);
     expect(find.text('LIVE'), findsOneWidget);
     expect(find.text('Replay story'), findsOneWidget);
     expect(api.views, ['first', 'second']);
+
+    // With no story of your own, your bubble goes straight to choosing a picture and the camera to taking one,
+    // rather than to a story.
+    final picks = <bool>[];
+    storyPicturePicker = (_, {bool camera = false}) async {
+      picks.add(camera);
+      return null;
+    };
+    addTearDown(() => storyPicturePicker = pickStoryPicture);
+    await tester.tap(find.text('Your story'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Camera'));
+    await tester.pumpAndSettle();
+    expect(picks, [false, true]);
+    expect(find.text('Send message'), findsNothing);
+
+    // Your own story: a coloured ring until you've seen it yourself, then grey like the rest.
+    state.stories = [...state.stories, story(state.user!, 'mine')];
+    state.notifyListeners();
+    await tester.pump();
+    expect(ring('mine'), accent);
+    await state.markWatched(state.stories.last);
+    await tester.pump();
+    expect(ring('mine'), seenRing);
+    state.stories = state.stories.where((s) => s.id != 'mine').toList();
+
+    // Rewatching starts at the beginning.
+    await tester.tap(find.byKey(const ValueKey('story-friend')));
+    await tester.pumpAndSettle();
+    expect(find.text('Send message'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    // A new story makes the ring coloured again, and the viewer picks up at it.
+    state.stories = [...state.stories, story(friend, 'third')];
+    state.notifyListeners();
+    await tester.pump();
+    expect(ring('friend'), accent);
+    expect(find.text('Watch story'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('story-friend')));
+    await tester.pumpAndSettle();
+    final bars = tester.widgetList<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).toList();
+    expect(bars.map((b) => b.value == 1.0), [true, true, false]);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpWidget(const SizedBox.shrink());
     state.dispose();
