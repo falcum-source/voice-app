@@ -9,6 +9,7 @@
 // [upcomingCardBatches] (`'<batch>': upcoming<Batch>CardStyles,`). The batch stays hidden from everyone but the
 // owners and admins (the server holds everyone else to it) until the owner makes its styles available. Ids are for
 // good: never reuse or rename one (cards are saved by them).
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
@@ -213,6 +214,10 @@ enum CardDecor {
   const CardDecor.private(this._privateLabel);
   final String? _privateLabel;
   bool get isPrivate => _privateLabel != null;
+
+  /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
+  /// once when the card opens and then fades away, so it doesn't hide the person's banner.
+  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1');
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Played once each time the card opens (a roll, a spin, a deal), and how long it takes.
@@ -1467,32 +1472,81 @@ class _CardEffectScope extends InheritedWidget {
 /// A styled card's banner: the card's effect, which is drawn behind the card's text so it can be read, is drawn
 /// over this too, so a banner picture or GIF doesn't hide it. It's drawn right on top of [child] and under whatever
 /// comes after it (the profile picture, which overlaps the banner, stays in front of the flames).
-class CardEffectOver extends StatelessWidget {
+class CardEffectOver extends StatefulWidget {
   const CardEffectOver({super.key, required this.child});
   final Widget child;
+
+  /// How long a full scene (one that fills the top of the card) plays over the banner when the card opens, before it
+  /// fades away so the person's own banner shows.
+  static const sceneShown = Duration(milliseconds: 4500);
+  static const sceneFade = Duration(milliseconds: 1200);
+
+  @override
+  State<CardEffectOver> createState() => _CardEffectOverState();
+}
+
+class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(vsync: this, duration: CardEffectOver.sceneFade, value: 1);
+  Timer? _wait;
+  CardDecor? _scene;
+
+  void _play(CardDecor? scene, bool still) {
+    if (scene == _scene) return;
+    _scene = scene;
+    _wait?.cancel();
+    _fade.value = 1;
+    if (scene == null) return;
+    if (still) {
+      _fade.value = 0;
+      return;
+    }
+    _wait = Timer(CardEffectOver.sceneShown, () {
+      if (mounted) _fade.reverse();
+    });
+  }
+
+  @override
+  void dispose() {
+    _wait?.cancel();
+    _fade.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
+    final decor = scope?.decor.$1;
+    // A full scene (the private batches: a sky, a castle, a moon) would hide the banner for good: it plays once,
+    // then fades out. Lighter effects (flames, snow) stay over the banner as before.
+    _play(decor != null && decor.scene ? decor : null, MediaQuery.disableAnimationsOf(context));
+    Widget? over;
+    if (scope != null) {
+      over = _EffectOver(
+        decor: scope.decor,
+        area: scope.area,
+        radius: scope.radius,
+        clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
+            ? _StyledCardState._turn
+            : null,
+        // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
+        // whole card is in (that redrew the effect on every scroll step for nothing).
+        scroll: scroll == scope.outerScroll ? null : scroll,
+      );
+      if (_scene != null) {
+        over = AnimatedBuilder(
+          animation: _fade,
+          builder: (context, child) =>
+              _fade.value == 0 ? const SizedBox.shrink() : Opacity(opacity: _fade.value, child: child),
+          child: over,
+        );
+      }
+    }
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        child,
-        if (scope != null)
-          Positioned.fill(
-            child: _EffectOver(
-              decor: scope.decor,
-              area: scope.area,
-              radius: scope.radius,
-              clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
-                  ? _StyledCardState._turn
-                  : null,
-              // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
-              // whole card is in (that redrew the effect on every scroll step for nothing).
-              scroll: scroll == scope.outerScroll ? null : scroll,
-            ),
-          ),
+        widget.child,
+        if (over != null) Positioned.fill(child: IgnorePointer(child: over)),
       ],
     );
   }
