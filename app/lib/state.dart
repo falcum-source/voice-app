@@ -23,6 +23,7 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'desktop.dart';
+import 'card_access.dart';
 import 'features.dart';
 import 'device_secrets.dart';
 import 'picture_cache.dart';
@@ -38,6 +39,7 @@ import 'video_source.dart' show clearPlaybackVideos;
 import 'voice_files.dart' show clearPlaybackVoice;
 import 'voice.dart';
 import 'voice_messages.dart';
+import 'ui/card_styles.dart' show cardRegistry;
 import 'ui/link_card.dart' show LinkCards;
 import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/window_active.dart' show windowActive;
@@ -594,6 +596,9 @@ class AppState extends ChangeNotifier {
   /// A member (bought or given by an admin): no "Powered by Destinova" on what they stream and record (stream_out.dart).
   bool noWatermark = false;
 
+  /// The sign-in the app last sent its card styles for (see loadShop).
+  String? _cardsSent;
+
   /// Loads the shop again (after signing in, and when it's opened).
   Future<void> loadShop() async {
     final session = api.token;
@@ -602,9 +607,16 @@ class AppState extends ChangeNotifier {
       if (session != api.token) return;
       shop = ShopInfo.maybe(json);
       noWatermark = json['noWatermark'] == true;
+      CardAccess.take(json['cards']);
       notifyListeners();
     } catch (_) {
       return;
+    }
+    // The owners' app tells the server which card styles it has, so a new batch is held back from everyone else
+    // (server/card-catalog.mjs) as soon as the owner opens an app that has it. Once per sign-in.
+    if (CardAccess.now.value.owner && _cardsSent != session) {
+      _cardsSent = session;
+      unawaited(api.registerCards(cardRegistry()).then((_) {}, onError: (Object _) => _cardsSent = null));
     }
     // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
     if (shop != null) AppleStore.start(send: (proofs) async => setShop(await api.applePurchases(proofs)));
@@ -1439,6 +1451,8 @@ class AppState extends ChangeNotifier {
     admin = false;
     api.owner = false;
     Features.clear();
+    CardAccess.clear();
+    _cardsSent = null;
     voice.setScreenAdmin(admin);
     shop = null;
     noWatermark = false;

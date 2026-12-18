@@ -4,6 +4,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show ShopInfo;
+import '../card_access.dart';
 import '../main.dart' show AppScope;
 import 'card_styles.dart';
 import 'role_name.dart' show rolePresets;
@@ -160,6 +161,14 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   /// The shop as it stands for you; null when it doesn't show for you (nothing is locked).
   ShopInfo? get _shop => AppScope.of(context).shop;
 
+  /// Styles of batches that aren't out yet that you may pick: the ones the owner made available (every one, for the
+  /// owners). Each is picked whole (its colours, frame and effect).
+  List<CardStyle> get _newStyles => [
+    for (final batch in upcomingCardBatches.values)
+      for (final s in batch)
+        if (cardStyleShown(s.id)) s,
+  ];
+
   /// A choice as a small card: [style] is the card with it picked; [locked]: only in the shop for you.
   Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap, {bool locked = false}) {
     // Show just the part being compared. The full combination plays above.
@@ -293,7 +302,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
               for (final c in picks)
                 if (c.id == CardParts.customColours)
                   _option(c.name, CardParts(colours: c.id, gradient: g).style, parts.custom, () => gradient(g.$1, g.$2))
-                else
+                else if (cardStyleShown(c.id))
                   _option(
                     c.name,
                     CardParts(colours: c.id, gradient: g).style,
@@ -301,6 +310,23 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                     () => setState(() => parts = parts.copyWith(colours: c.id)),
                     locked: !(_shop?.usable(c.id) ?? true),
                   ),
+            ],
+          ),
+        if (_newStyles case final styles when styles.isNotEmpty)
+          (
+            'New',
+            [
+              for (final s in styles)
+                _option(
+                  // The owners see a batch before anyone else: marked until it's made available.
+                  CardAccess.now.value.owner && !CardAccess.now.value.added.contains(s.id)
+                      ? '${s.name} (only you)'
+                      : s.name,
+                  s,
+                  !parts.custom && parts.id == s.id,
+                  () => setState(() => parts = CardParts.of(s.id)),
+                  locked: !(_shop?.usable(s.id) ?? true),
+                ),
             ],
           ),
       ],
@@ -357,7 +383,14 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   }
 
   Widget _frames() => _sections([
-    for (final (title, picks) in CardParts.frameGroups) (title, [for (final pick in picks) _frameChoice(pick)]),
+    for (final (title, picks) in CardParts.frameGroups)
+      (
+        title,
+        [
+          for (final pick in picks)
+            if (pick.id == CardParts.noFrame || cardStyleShown(pick.id)) _frameChoice(pick),
+        ],
+      ),
   ]);
 
   Widget _effects() => _sections([

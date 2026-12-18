@@ -1,11 +1,20 @@
 // Styles people pick for their profile card (Settings > Profile): a background behind the card and, for some, a frame
 // around it that glows or slowly turns. Saved by name on the server; a style this app doesn't know shows as Plain.
+//
+// Every style in the app is in [allCardStyles]: the ones that are out ([cardStyles]) and every batch that isn't out yet
+// ([upcomingCardBatches]). The owner decides in the app (Settings → Admin → Cards, server/card-catalog.mjs) which are
+// hidden, free, paid, seasonal or not for sale, and what's in which bundle; no build is needed for that.
+// A new batch of styles: put them in `card_upcoming_<batch>.dart` (starting `part of 'card_styles.dart';`) as
+// `const upcoming<Batch>CardStyles = <CardStyle>[...]`, add a `part` line for it below and one line to
+// [upcomingCardBatches] (`'<batch>': upcoming<Batch>CardStyles,`). The batch stays hidden from everyone but the owner (the server holds everyone else to it) until the owner makes its
+// styles available. Ids are for good: never reuse or rename one (cards are saved by them).
 import 'dart:math';
 import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
+import '../card_access.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -606,6 +615,45 @@ const cardStyles = [
   CardStyle('inkedge', 'Ink frame', frame: [Color(0xFFF4EBDD), Color(0xFF16101E)], turning: true, edge: FrameKind.ink),
 ];
 
+/// Batches of styles that aren't out yet, by the batch's name (letters, digits, spaces, - and _): hidden from
+/// everyone but the owner until the owner makes them available (see the top of this file). Add a batch here, e.g.
+/// `'gpt-1': upcomingGpt1CardStyles,`.
+const Map<String, List<CardStyle>> upcomingCardBatches = {};
+
+/// Every style in the app: those that are out, then every upcoming batch's.
+final allCardStyles = [...cardStyles, for (final batch in upcomingCardBatches.values) ...batch];
+
+/// The upcoming batch a style is in; null for one that's out (or not in the app).
+String? cardBatchOf(String id) {
+  for (final MapEntry(:key, :value) in upcomingCardBatches.entries) {
+    if (value.any((s) => s.id == id)) return key;
+  }
+  return null;
+}
+
+/// Whether the pickers show you the style [id] (see [CardAccess]): one that's out unless the owner hid it, one from
+/// an upcoming batch once the owner made it available; the owners see them all.
+bool cardStyleShown(String id, [CardAccess? access]) {
+  final a = access ?? CardAccess.now.value;
+  if (a.owner) return true;
+  return cardBatchOf(id) == null ? !a.hidden.contains(id) : a.added.contains(id);
+}
+
+/// What the owners' app tells the server it has (PUT /api/admin/cards/registry): every style with its batch (null:
+/// out) and effect, and the effects the Customise menu lists for everyone.
+Map<String, dynamic> cardRegistry() => {
+  'styles': [
+    for (final s in allCardStyles)
+      if (!s.custom || s.id == 'custom')
+        {'id': s.id, 'batch': cardBatchOf(s.id), 'decor': s.decor == CardDecor.none ? null : s.decor.name},
+  ],
+  'effects': [
+    for (final (_, effects) in CardParts.effectGroups)
+      for (final d in effects)
+        if (d != CardDecor.none) d.name,
+  ],
+};
+
 const _roulette = [Color(0xFFC8202F), Color(0xFFC8202F), Color(0xFF16161A), Color(0xFF16161A)];
 
 const _candy = [Color(0xFFE8263A), Color(0xFFE8263A), Color(0xFFFFFFFF), Color(0xFFFFFFFF)];
@@ -615,7 +663,7 @@ CardStyle cardStyleOf(String? id) {
   if (id != null && id.startsWith('mix_')) return CardParts.of(id).style;
   final picked = customCardColors(id);
   if (picked != null) return customCardStyle(picked.$1, picked.$2);
-  return cardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
+  return allCardStyles.firstWhere((s) => s.id == id, orElse: () => cardStyles.first);
 }
 
 /// The gradient a custom card starts with: the first of the role gradients (Sunset).
@@ -681,11 +729,11 @@ class CardParts {
   /// some of them ([colourGroups], [frameGroups]): the rest look the same as one that's listed.
   /// A style that's only a frame (no background of its own: [colors] null, not Plain) isn't a background.
   static final backgrounds = [
-    for (final s in cardStyles)
+    for (final s in allCardStyles)
       if (!s.custom && !(s.colors == null && !s.fromBanner && s.frame != null)) s,
   ];
   static final frames = [
-    for (final s in cardStyles) if (s.frame != null) s,
+    for (final s in allCardStyles) if (s.frame != null) s,
     for (final tint in CardTint.values) ...[
       if (!cardStyles.any((s) => s.id == 'glowedge-${tint.name}'))
         CardStyle('glowedge-${tint.name}', '${tint.label} glow frame',
@@ -928,7 +976,7 @@ class CardParts {
       }
       return const CardParts();
     }
-    final s = cardStyles.firstWhere((s) => s.id == id && !s.custom, orElse: () => cardStyles.first);
+    final s = allCardStyles.firstWhere((s) => s.id == id && !s.custom, orElse: () => cardStyles.first);
     return CardParts(colours: s.id, frame: s.frame != null ? s.id : null, decor: s.decor);
   }
 
@@ -940,7 +988,7 @@ class CardParts {
       final pair = '${hex(g.$1)}-${hex(g.$2)}';
       return frame == null && decor == CardDecor.none ? 'custom-$pair' : 'mix_${pair}_${frame ?? 'none'}_${decor.savedName(tint)}';
     }
-    for (final s in cardStyles) {
+    for (final s in allCardStyles) {
       if (s.custom || s.id != colours) continue;
       if ((s.frame != null ? s.id : null) == frame && s.decor == decor) return s.plain ? null : s.id;
     }

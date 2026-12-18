@@ -35,6 +35,7 @@ import 'shop_view.dart';
 import 'card_styles.dart';
 import 'admins_view.dart';
 import 'crash_reports_view.dart';
+import 'card_catalog_view.dart';
 import 'feature_switches_view.dart';
 import 'releases_view.dart';
 import 'moderation_view.dart';
@@ -103,6 +104,9 @@ class SettingsScreen extends StatelessWidget {
                 title: 'Feature switches',
                 onTap: () => open(const FeatureSwitchesScreen()),
               ),
+            // Only the owners manage the cards: which are free, paid, seasonal or hidden, and the bundles (card_catalog_view.dart).
+            if (state.api.owner)
+              SettingsNavRow(icon: Icons.style_outlined, title: 'Cards', onTap: () => open(const CardCatalogScreen())),
           ]),
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),

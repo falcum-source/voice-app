@@ -3794,6 +3794,22 @@ class Api {
   Future<Map<String, dynamic>> giveMembership(String name, int days) =>
       _send('POST', '/api/admin/memberships', {'name': name, 'days': days});
   Future<Map<String, dynamic>> endMembership(String userId) => _send('DELETE', '/api/admin/memberships/$userId');
+  /// The owner's card catalog (server/card-catalog.mjs; Settings → Admin → Cards): every style with its status
+  /// ('hidden', 'free', 'paid', 'seasonal', 'off'), price, shop window and bundles, and every bundle. Owners only.
+  Future<Map<String, dynamic>> cardCatalog() => _send('GET', '/api/admin/cards');
+
+  /// Tells the server which card styles this app has (see cardRegistry); gives the catalog.
+  Future<Map<String, dynamic>> registerCards(Map<String, dynamic> registry) =>
+      _send('PUT', '/api/admin/cards/registry', registry);
+  Future<Map<String, dynamic>> setCard(String id, Map<String, dynamic> change) =>
+      _send('PUT', '/api/admin/cards/styles/${Uri.encodeComponent(id)}', change);
+  Future<Map<String, dynamic>> addCardBundle(Map<String, dynamic> bundle) =>
+      _send('POST', '/api/admin/cards/bundles', bundle);
+  Future<Map<String, dynamic>> setCardBundle(String id, Map<String, dynamic> change) =>
+      _send('PUT', '/api/admin/cards/bundles/${Uri.encodeComponent(id)}', change);
+  Future<Map<String, dynamic>> removeCardBundle(String id) =>
+      _send('DELETE', '/api/admin/cards/bundles/${Uri.encodeComponent(id)}');
+
   /// Admins: whether the shop is launched for everyone ({on, at, by, env: SHOP_EVERYONE=1 is set, enabled: the shop is
   /// on on this server, offAt, testers: accounts that keep their styles, styles: how many they keep}).
   Future<Map<String, dynamic>> shopLaunch() => _send('GET', '/api/admin/shop-launch');
@@ -4628,7 +4644,16 @@ class RemovedPicture {
 /// A style in the shop: 'free', 'owned', 'for-sale', a seasonal card's 'claimable', 'claimed' or 'gone' (its season is
 /// over), and whether you may use it now ([usable]: a trial or a membership opens paid ones too).
 class ShopStyle {
-  const ShopStyle({required this.id, required this.state, required this.usable, this.price, this.seasonName, this.until, this.apple});
+  const ShopStyle({
+    required this.id,
+    required this.state,
+    required this.usable,
+    this.price,
+    this.seasonName,
+    this.until,
+    this.apple,
+    this.shopUntil,
+  });
   final String id;
   final String? apple; // its App Store product id
   final String state;
@@ -4636,6 +4661,7 @@ class ShopStyle {
   final int? price; // euro cents
   final String? seasonName;
   final DateTime? until; // a seasonal card's last moment to claim
+  final DateTime? shopUntil; // when it leaves the shop (null: no end set)
 
   factory ShopStyle.fromJson(Map<String, dynamic> j) => ShopStyle(
     id: j['id'] as String,
@@ -4645,11 +4671,21 @@ class ShopStyle {
     seasonName: j['seasonName'] as String?,
     until: j['until'] is num ? DateTime.fromMillisecondsSinceEpoch((j['until'] as num).toInt()) : null,
     apple: j['apple'] as String?,
+    shopUntil: j['shopUntil'] is num ? DateTime.fromMillisecondsSinceEpoch((j['shopUntil'] as num).toInt()) : null,
   );
 }
 
 class ShopBundle {
-  const ShopBundle({required this.id, required this.name, required this.styles, required this.price, required this.owned, this.apple});
+  const ShopBundle({
+    required this.id,
+    required this.name,
+    required this.styles,
+    required this.price,
+    required this.owned,
+    this.apple,
+    this.shopUntil,
+  });
+  final DateTime? shopUntil; // when it leaves the shop (null: no end set)
   final String id;
   final String? apple; // its App Store product id
   final String name;
@@ -4664,6 +4700,7 @@ class ShopBundle {
     price: (j['price'] as num?)?.toInt() ?? 0,
     owned: j['owned'] == true,
     apple: j['apple'] as String?,
+    shopUntil: j['shopUntil'] is num ? DateTime.fromMillisecondsSinceEpoch((j['shopUntil'] as num).toInt()) : null,
   );
 }
 
