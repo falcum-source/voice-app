@@ -2,6 +2,10 @@
 
 Applies to all AI agents working on Destinova VC (including Claude, Codex/ChatGPT and local AI). Read this file before starting work. This repository is the voice-call app, not the separate local AI project.
 
+## Codex scope for Destinova VC
+
+Codex implements, reviews and tests requested changes, reconciles current main, pushes finished changes promptly to main and verifies the automatic main checks and test deployment. Stop there. Report the exact commit, automatic run and any failures or missing coverage. Codex must not manually initiate builds, dispatch workflows, rerun jobs, upload builds, publish releases or deploy to live. Existing production runs may be monitored read-only for feature inclusion and regressions. Do not retry or intervene. Claude handles future live builds at the owner's request. This Codex-only rule takes precedence over the release and manual dispatch instructions below for Codex. It does not restrict Claude or disable automatic main builds.
+
 ## Required delivery workflow
 
 - **Finished means integrated into main/test.** After a requested feature or fix is implemented, reviewed and tested, fetch current `main`, reconcile concurrent changes, run the relevant checks (including the server test suite as described below), and push the verified changes to `main` promptly. Do not wait for a separate instruction to push to main. Do not force-push main. An explicit user instruction to keep work isolated or test a separate branch overrides this default.
@@ -15,8 +19,8 @@ Applies to all AI agents working on Destinova VC (including Claude, Codex/ChatGP
 ## Phone builds
 Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard Android and iPhone checks, builds and releases. Do not create a candidate workflow, branch-only dispatch workflow or a replacement for Build. Keep the existing specialized diagnostics for their original purposes.
 - Run `node --test tests/phone-build.test.mjs` from the repository root before pushing workflow edits or submitting a build. Build runs this check before the phone jobs.
-- For a compile check, use `gh workflow run build.yml --ref <branch> -F phone_check=true` or select only **phone_check** in Build. This checks the selected source against the production URL with a debug-signed APK and unsigned iOS compile. It uses no distribution keys, TestFlight upload, deploy, paid Mac or installer publication. Leave release, apps and store options off.
-- For an authorized release use the normal release inputs below. Leave phone_check off. Queue macos-latest, macos-26, macos-15 and macos-15-intel together. Only the first successful claimant builds. Use intel_mac only when explicitly requested.
+- For operators authorized to dispatch builds, use `gh workflow run build.yml --ref <branch> -F phone_check=true` or select only **phone_check** in Build. This checks the selected source against the production URL with a debug-signed APK and unsigned iOS compile. It uses no distribution keys, TestFlight upload, deploy, paid Mac or installer publication. Leave release, apps and store options off.
+- For an authorized release Claude uses the normal release inputs below. Leave phone_check off. Queue macos-latest, macos-26, macos-15 and macos-15-intel together. Only the first successful claimant builds. Use intel_mac only when explicitly requested.
 - For local protection on branch pushes, set `git config --local core.hooksPath .githooks` in a trusted clone with no existing hooks path, or integrate the pre-push check with the existing hook. It checks each outgoing branch tip. Git does not enable hooks on clone. CI runs on main pushes, pull requests and Build dispatches. A push to a different branch without a hook can start its own workflow before CI sees it. The check looks for known workflow patterns and cannot enforce organization policy or inspect arbitrary helper scripts.
 
 ## Git
