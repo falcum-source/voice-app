@@ -16,16 +16,16 @@ const _c1CuteStyles = <CardStyle>[
 ];
 
 const _c1CuteEffects = <CardDecor, _C1Effect>{
-  CardDecor.magicalgirl: _C1Effect('Magical girl', _c1CuteMagicalgirl, _c1CuteMagicalgirlFront),
-  CardDecor.sakurabreeze: _C1Effect('Sakura breeze', _c1CuteSakurabreeze, _c1CuteSakurabreezeFront),
-  CardDecor.cottonsky: _C1Effect('Cotton candy sky', _c1CuteCottonsky, _c1CuteCottonskyFront),
-  CardDecor.crystalwings: _C1Effect('Crystal butterflies', _c1CuteCrystalwings, _c1CuteCrystalwingsFront),
-  CardDecor.sweetheart: _C1Effect('Sweetheart', _c1CuteSweetheart, _c1CuteSweetheartFront),
-  CardDecor.moonbunny: _C1Effect('Moon bunny', _c1CuteMoonbunny, _c1CuteMoonbunnyFront),
-  CardDecor.kitty: _C1Effect('Kitty', _c1CuteKitty, _c1CuteKittyFront),
-  CardDecor.lofi: _C1Effect('Lo-fi night', _c1CuteLofi, _c1CuteLofiFront),
-  CardDecor.deepocean: _C1Effect('Deep ocean', _c1CuteDeepocean, _c1CuteDeepoceanFront),
-  CardDecor.mistforest: _C1Effect('Misty forest', _c1CuteMistforest, _c1CuteMistforestFront),
+  CardDecor.magicalgirl: _C1Effect(_c1CuteMagicalgirl, _c1CuteMagicalgirlFront),
+  CardDecor.sakurabreeze: _C1Effect(_c1CuteSakurabreeze, _c1CuteSakurabreezeFront),
+  CardDecor.cottonsky: _C1Effect(_c1CuteCottonsky, _c1CuteCottonskyFront),
+  CardDecor.crystalwings: _C1Effect(_c1CuteCrystalwings, _c1CuteCrystalwingsFront),
+  CardDecor.sweetheart: _C1Effect(_c1CuteSweetheart, _c1CuteSweetheartFront),
+  CardDecor.moonbunny: _C1Effect(_c1CuteMoonbunny, _c1CuteMoonbunnyFront),
+  CardDecor.kitty: _C1Effect(_c1CuteKitty, _c1CuteKittyFront),
+  CardDecor.lofi: _C1Effect(_c1CuteLofi, _c1CuteLofiFront),
+  CardDecor.deepocean: _C1Effect(_c1CuteDeepocean, _c1CuteDeepoceanFront),
+  CardDecor.mistforest: _C1Effect(_c1CuteMistforest, _c1CuteMistforestFront),
 };
 
 // ---- Shared by the scenes of this group ----

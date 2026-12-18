@@ -7,7 +7,7 @@ part of 'card_styles.dart';
 // (or under one of their effects' names in a mix) shows as it would in an app that doesn't know them. Don't wire them
 // in without the owner's OK: the owner picks which go in the shop, a few at a time.
 //
-// Each style has an effect of its own ([CardDecor], private: see [CardDecor.private]) drawn in two layers: a scene
+// Each style has an effect of its own ([CardDecor], private: see [CardDecor.isPrivate]) drawn in two layers: a scene
 // behind the card's words (and over its banner), and for most a few things passing in front of the card for depth.
 // The scenes are drawn by theme in card_upcoming_claude1_*.dart with the shapes in [_C1] below.
 
@@ -32,8 +32,7 @@ const _claude1Effects = <CardDecor, _C1Effect>{
 };
 
 class _C1Effect {
-  const _C1Effect(this.label, this.back, [this.front]);
-  final String label;
+  const _C1Effect(this.back, [this.front]);
 
   /// The scene behind the card's words.
   final void Function(_C1 k) back;

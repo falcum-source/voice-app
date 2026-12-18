@@ -157,8 +157,7 @@ void main() {
         check(CardParts(colours: 'nebula', frame: choice.id == CardParts.noFrame ? null : choice.id, decor: CardDecor.stars));
       }
     }
-    // (Private effects aren't in the menu and can't be saved: see card_upcoming_claude1_test.dart.)
-    for (final decor in CardDecor.values.where((d) => !d.private)) {
+    for (final decor in CardDecor.selectable) {
       check(CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'darkedge-purple', decor: decor));
     }
   });
@@ -167,7 +166,7 @@ void main() {
     tester.view.physicalSize = const Size(1000, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final styles = [for (final decor in CardDecor.values) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
+    final styles = [for (final decor in CardDecor.selectable) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
     await tester.pumpWidget(
       MaterialApp(
         home: Material(
@@ -348,10 +347,8 @@ void main() {
       expect({for (final p in picks) p.id}.length, picks.length);
       expect({for (final p in picks) p.name}.length, picks.length);
     }
-    // Every effect but the private ones, which the menu must not offer.
-    final released = CardDecor.values.where((d) => !d.private);
-    expect(effects.toSet(), released.toSet());
-    expect(effects.length, released.length);
+    expect(effects.toSet(), CardDecor.selectable.toSet());
+    expect(effects.length, CardDecor.selectable.length);
     // Every listed one is a real background or frame, and every one left out opens on a listed one.
     final colourIds = {for (final p in colours) p.id}, frameIds = {for (final p in frames) p.id};
     expect(colourIds.difference({for (final s in CardParts.backgrounds) s.id, CardParts.customColours}), isEmpty);

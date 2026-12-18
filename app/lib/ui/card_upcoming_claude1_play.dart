@@ -16,16 +16,16 @@ const _c1PlayStyles = <CardStyle>[
 ];
 
 const _c1PlayEffects = <CardDecor, _C1Effect>{
-  CardDecor.highroller: _C1Effect('High roller', _c1PlayHighroller, _c1PlayHighrollerFront),
-  CardDecor.vegas: _C1Effect('Vegas nights', _c1PlayVegas, _c1PlayVegasFront),
-  CardDecor.goldrush: _C1Effect('Gold rush', _c1PlayGoldrush, _c1PlayGoldrushFront),
-  CardDecor.acehigh: _C1Effect('Ace high', _c1PlayAcehigh, _c1PlayAcehighFront),
-  CardDecor.arcade: _C1Effect('Arcade', _c1PlayArcade, _c1PlayArcadeFront),
-  CardDecor.turbo: _C1Effect('Turbo', _c1PlayTurbo, _c1PlayTurboFront),
-  CardDecor.champion: _C1Effect('Champion', _c1PlayChampion, _c1PlayChampionFront),
-  CardDecor.dropzone: _C1Effect('Drop zone', _c1PlayDropzone, _c1PlayDropzoneFront),
-  CardDecor.neoncity: _C1Effect('Neon city', _c1PlayNeoncity, _c1PlayNeoncityFront),
-  CardDecor.clubnight: _C1Effect('Club night', _c1PlayClubnight, _c1PlayClubnightFront),
+  CardDecor.highroller: _C1Effect(_c1PlayHighroller, _c1PlayHighrollerFront),
+  CardDecor.vegas: _C1Effect(_c1PlayVegas, _c1PlayVegasFront),
+  CardDecor.goldrush: _C1Effect(_c1PlayGoldrush, _c1PlayGoldrushFront),
+  CardDecor.acehigh: _C1Effect(_c1PlayAcehigh, _c1PlayAcehighFront),
+  CardDecor.arcade: _C1Effect(_c1PlayArcade, _c1PlayArcadeFront),
+  CardDecor.turbo: _C1Effect(_c1PlayTurbo, _c1PlayTurboFront),
+  CardDecor.champion: _C1Effect(_c1PlayChampion, _c1PlayChampionFront),
+  CardDecor.dropzone: _C1Effect(_c1PlayDropzone, _c1PlayDropzoneFront),
+  CardDecor.neoncity: _C1Effect(_c1PlayNeoncity, _c1PlayNeoncityFront),
+  CardDecor.clubnight: _C1Effect(_c1PlayClubnight, _c1PlayClubnightFront),
 };
 
 // ---- Shared by this group ----

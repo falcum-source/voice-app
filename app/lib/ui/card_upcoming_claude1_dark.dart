@@ -13,13 +13,13 @@ const _c1DarkStyles = <CardStyle>[
 ];
 
 const _c1DarkEffects = <CardDecor, _C1Effect>{
-  CardDecor.bloodmoon: _C1Effect('Blood moon', _c1DarkBloodmoon, _c1DarkBloodmoonFront),
-  CardDecor.cursedblade: _C1Effect('Cursed blade', _c1DarkCursedblade, _c1DarkCursedbladeFront),
-  CardDecor.ravencourt: _C1Effect('Raven court', _c1DarkRavencourt, _c1DarkRavencourtFront),
-  CardDecor.necromancer: _C1Effect('Necromancer', _c1DarkNecromancer, _c1DarkNecromancerFront),
-  CardDecor.demonsigil: _C1Effect('Demon sigil', _c1DarkDemonsigil, _c1DarkDemonsigilFront),
-  CardDecor.darkknight: _C1Effect('Dark knight', _c1DarkDarkknight, _c1DarkDarkknightFront),
-  CardDecor.outbreak: _C1Effect('Outbreak', _c1DarkOutbreak, _c1DarkOutbreakFront),
+  CardDecor.bloodmoon: _C1Effect(_c1DarkBloodmoon, _c1DarkBloodmoonFront),
+  CardDecor.cursedblade: _C1Effect(_c1DarkCursedblade, _c1DarkCursedbladeFront),
+  CardDecor.ravencourt: _C1Effect(_c1DarkRavencourt, _c1DarkRavencourtFront),
+  CardDecor.necromancer: _C1Effect(_c1DarkNecromancer, _c1DarkNecromancerFront),
+  CardDecor.demonsigil: _C1Effect(_c1DarkDemonsigil, _c1DarkDemonsigilFront),
+  CardDecor.darkknight: _C1Effect(_c1DarkDarkknight, _c1DarkDarkknightFront),
+  CardDecor.outbreak: _C1Effect(_c1DarkOutbreak, _c1DarkOutbreakFront),
 };
 
 // ---- Blood moon ----
@@ -1277,7 +1277,7 @@ void _c1DarkHorn(_C1 k, bool right, Path horn, Path lit, Path rim, Path ridges) 
 const _c1DarkSigilAt = Offset(61, 18);
 
 void _c1DarkDemonsigil(_C1 k) {
-  final u = k.u, c = k.canvas;
+  final u = k.u;
   const ember = Color(0xFFFF7A1A), hot = Color(0xFFFFD86B), white = Color(0xFFFFF4D0), blood = Color(0xFFB3121F);
   _c1DarkStage(k, const Color(0xEB0A0303), 56);
   final at = _c1DarkSigilAt * u, r = 13.2 * u * (1 + .02 * k.pulse(2));

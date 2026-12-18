@@ -15,15 +15,15 @@ const _c1AnimeStyles = <CardStyle>[
 ];
 
 const _c1AnimeEffects = <CardDecor, _C1Effect>{
-  CardDecor.cursedaura: _C1Effect('Cursed aura', _c1AnimeCursedaura, _c1AnimeCursedauraFront),
-  CardDecor.crimsonslash: _C1Effect('Crimson slash', _c1AnimeCrimsonslash, _c1AnimeCrimsonslashFront),
-  CardDecor.thunderbreak: _C1Effect('Thunder break', _c1AnimeThunderbreak, _c1AnimeThunderbreakFront),
-  CardDecor.impactframe: _C1Effect('Impact frame', _c1AnimeImpactframe, _c1AnimeImpactframeFront),
-  CardDecor.firewave: _C1Effect('Fire wave', _c1AnimeFirewave, _c1AnimeFirewaveFront),
-  CardDecor.voidshatter: _C1Effect('Void shatter', _c1AnimeVoidshatter, _c1AnimeVoidshatterFront),
-  CardDecor.spiritburst: _C1Effect('Spirit burst', _c1AnimeSpiritburst, _c1AnimeSpiritburstFront),
-  CardDecor.windcutter: _C1Effect('Wind cutter', _c1AnimeWindcutter, _c1AnimeWindcutterFront),
-  CardDecor.eventhorizon: _C1Effect('Event horizon', _c1AnimeEventhorizon, _c1AnimeEventhorizonFront),
+  CardDecor.cursedaura: _C1Effect(_c1AnimeCursedaura, _c1AnimeCursedauraFront),
+  CardDecor.crimsonslash: _C1Effect(_c1AnimeCrimsonslash, _c1AnimeCrimsonslashFront),
+  CardDecor.thunderbreak: _C1Effect(_c1AnimeThunderbreak, _c1AnimeThunderbreakFront),
+  CardDecor.impactframe: _C1Effect(_c1AnimeImpactframe, _c1AnimeImpactframeFront),
+  CardDecor.firewave: _C1Effect(_c1AnimeFirewave, _c1AnimeFirewaveFront),
+  CardDecor.voidshatter: _C1Effect(_c1AnimeVoidshatter, _c1AnimeVoidshatterFront),
+  CardDecor.spiritburst: _C1Effect(_c1AnimeSpiritburst, _c1AnimeSpiritburstFront),
+  CardDecor.windcutter: _C1Effect(_c1AnimeWindcutter, _c1AnimeWindcutterFront),
+  CardDecor.eventhorizon: _C1Effect(_c1AnimeEventhorizon, _c1AnimeEventhorizonFront),
 };
 
 // ---- Cursed aura ----

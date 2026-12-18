@@ -890,6 +890,11 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'build')) {
     db.exec('ALTER TABLE messages ADD COLUMN build INTEGER');
   }
+  // An update post that is held (a live release the owner hasn't greenlit yet, see releases.mjs): only the owners,
+  // admins and listed people see it.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'held')) {
+    db.exec('ALTER TABLE messages ADD COLUMN held INTEGER NOT NULL DEFAULT 0');
+  }
   // Whether someone wants a notification when an update is posted in an updates channel (no row: not asked yet).
   db.exec(`CREATE TABLE IF NOT EXISTS channel_follows (
       channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,

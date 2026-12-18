@@ -15,7 +15,7 @@ void main() {
     for (final s in styles) {
       expect(s.id, matches(valid));
       expect(s.id.length, lessThanOrEqualTo(64));
-      expect(s.decor.private, isTrue, reason: s.id);
+      expect(s.decor.isPrivate, isTrue, reason: s.id);
       expect(s.decor.behind, isTrue, reason: s.id);
       expect(s.colors, isNotNull, reason: s.id);
       expect(s.decor.label, isNot(s.decor.name), reason: s.id);
@@ -23,8 +23,16 @@ void main() {
     expect({for (final s in styles) s.id}.length, styles.length);
     expect({for (final s in styles) s.name}.length, styles.length);
     expect({for (final s in styles) s.decor}.length, styles.length);
-    // Every private effect belongs to one of them.
-    expect({for (final s in styles) s.decor}, CardDecor.values.where((d) => d.private).toSet());
+    // Every private effect belongs to a private style of one of the batches.
+    expect(
+      {for (final s in styles) s.decor, for (final s in upcomingGpt1CardStyles) s.decor},
+      CardDecor.values.where((d) => d.isPrivate).toSet(),
+    );
+    // No two private styles of the two batches share a name.
+    final others = {for (final s in upcomingGpt1CardStyles) s.name.toLowerCase()};
+    for (final s in styles) {
+      expect(others, isNot(contains(s.name.toLowerCase())), reason: s.id);
+    }
     // None shares an id or a name with a released style.
     final ids = {for (final s in cardStyles) s.id}, names = {for (final s in cardStyles) s.name};
     for (final s in styles) {
@@ -45,7 +53,7 @@ void main() {
     }
     for (final (_, effects) in CardParts.effectGroups) {
       for (final d in effects) {
-        expect(d.private, isFalse, reason: d.name);
+        expect(d.isPrivate, isFalse, reason: d.name);
       }
     }
     for (final (_, picks) in [...CardParts.colourGroups, ...CardParts.frameGroups]) {

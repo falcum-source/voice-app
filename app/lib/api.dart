@@ -3767,6 +3767,22 @@ class Api {
       _send('POST', '/api/admin/features/${Uri.encodeComponent(key)}/people', {'name': name});
   Future<Map<String, dynamic>> removeFeaturePerson(String key, String userId) =>
       _send('DELETE', '/api/admin/features/${Uri.encodeComponent(key)}/people/${Uri.encodeComponent(userId)}');
+  /// Held releases (see server/releases.mjs): each platform's newest live build and notes, `held` until an owner
+  /// greenlights them, its `people`, and `canManage` (only the owners greenlight). Any admin can look.
+  Future<Map<String, dynamic>> releases() => _send('GET', '/api/admin/releases');
+
+  /// Releases [platform]'s held build and notes to everyone; [build] and [notesId] are what the owner saw.
+  Future<Map<String, dynamic>> greenlightRelease(String platform, {int? build, String? notesId}) => _send(
+    'POST',
+    '/api/admin/releases/${Uri.encodeComponent(platform)}/greenlight',
+    {'build': build, 'notesId': notesId},
+  );
+  Future<Map<String, dynamic>> addReleasePerson(String platform, String name) =>
+      _send('POST', '/api/admin/releases/${Uri.encodeComponent(platform)}/people', {'name': name});
+  Future<Map<String, dynamic>> removeReleasePerson(String platform, String userId) => _send(
+    'DELETE',
+    '/api/admin/releases/${Uri.encodeComponent(platform)}/people/${Uri.encodeComponent(userId)}',
+  );
   /// The switches on for you now (also in GET /api/me); taken in at once.
   Future<void> refreshFeatures() async => Features.take((await _send('GET', '/api/features'))['features']);
   Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});

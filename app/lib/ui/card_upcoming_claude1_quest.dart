@@ -22,14 +22,14 @@ const _c1QuestStyles = <CardStyle>[
 ];
 
 const _c1QuestEffects = <CardDecor, _C1Effect>{
-  CardDecor.loot: _C1Effect('Legendary loot', _c1QuestLoot, _c1QuestLootFront),
-  CardDecor.nat20: _C1Effect('Natural 20', _c1QuestNat20, _c1QuestNat20Front),
-  CardDecor.dungeon: _C1Effect('Dungeon crawl', _c1QuestDungeon, _c1QuestDungeonFront),
-  CardDecor.spellbook: _C1Effect('Spellbook', _c1QuestSpellbook, _c1QuestSpellbookFront),
-  CardDecor.hoard: _C1Effect('Dragon hoard', _c1QuestHoard, _c1QuestHoardFront),
-  CardDecor.ronin: _C1Effect('Ronin', _c1QuestRonin, _c1QuestRoninFront),
-  CardDecor.corsair: _C1Effect('Corsair', _c1QuestCorsair, _c1QuestCorsairFront),
-  CardDecor.phoenix: _C1Effect('Phoenix', _c1QuestPhoenix, _c1QuestPhoenixFront),
+  CardDecor.loot: _C1Effect(_c1QuestLoot, _c1QuestLootFront),
+  CardDecor.nat20: _C1Effect(_c1QuestNat20, _c1QuestNat20Front),
+  CardDecor.dungeon: _C1Effect(_c1QuestDungeon, _c1QuestDungeonFront),
+  CardDecor.spellbook: _C1Effect(_c1QuestSpellbook, _c1QuestSpellbookFront),
+  CardDecor.hoard: _C1Effect(_c1QuestHoard, _c1QuestHoardFront),
+  CardDecor.ronin: _C1Effect(_c1QuestRonin, _c1QuestRoninFront),
+  CardDecor.corsair: _C1Effect(_c1QuestCorsair, _c1QuestCorsairFront),
+  CardDecor.phoenix: _C1Effect(_c1QuestPhoenix, _c1QuestPhoenixFront),
 };
 
 // ---- Shared by this group ----

@@ -301,12 +301,24 @@ class _MoveLayerState extends State<_MoveLayer> {
   );
 }
 
+/// What the editor shares: the picture (a new one if it was retaken) and its elements, encoded (empty for none).
+class StoryDraft {
+  const StoryDraft(this.bytes, this.layers);
+  final Uint8List bytes;
+  final String layers;
+}
+
+/// Makes a story out of a picture: text, stickers and links on top, a preview, then share. Pops with a [StoryDraft],
+/// or nothing when closed.
 class StoryEditor extends StatefulWidget {
-  const StoryEditor(this.bytes, {super.key, this.username});
+  const StoryEditor(this.bytes, {super.key, this.username, this.retake});
   final Uint8List bytes;
 
   /// Who is posting, for the small picture on the "Your story" button.
   final String? username;
+
+  /// Takes another picture in place of this one (the camera button); none hides the button.
+  final Future<Uint8List?> Function(BuildContext context)? retake;
   @override
   State<StoryEditor> createState() => _StoryEditorState();
 }
@@ -315,6 +327,7 @@ class _StoryEditorState extends State<StoryEditor> {
   final layers = <StoryLayer>[];
   StoryLayer? selected;
   bool preview = false;
+  late Uint8List bytes = widget.bytes;
 
   /// Whether the tool column shows each tool's name, like the chevron under it in other story apps.
   bool labels = false;
@@ -405,7 +418,13 @@ class _StoryEditorState extends State<StoryEditor> {
       showMessage(context, 'Shorten the text or remove an element before sharing.');
       return;
     }
-    Navigator.pop(context, data);
+    Navigator.pop(context, StoryDraft(bytes, data));
+  }
+
+  Future<void> _retake() async {
+    final next = await widget.retake?.call(context);
+    if (next == null || !mounted) return;
+    setState(() => bytes = next);
   }
 
   @override
@@ -441,6 +460,7 @@ class _StoryEditorState extends State<StoryEditor> {
       ('Sticker', const Icon(Icons.emoji_emotions_outlined), () => edit('sticker')),
       ('Link', const Icon(Icons.link), () => edit('link')),
       ('Preview', const Icon(Icons.visibility_outlined), () => setState(() => preview = true)),
+      if (widget.retake != null) ('Camera', const Icon(Icons.photo_camera_outlined), _retake),
     ];
 
     final canvas = Stack(
@@ -451,7 +471,7 @@ class _StoryEditorState extends State<StoryEditor> {
             onTap: preview || i == null ? null : () => setState(() => selected = null),
             child: StoryCanvas(
               radius: 20,
-              image: StoryPicture(widget.bytes),
+              image: StoryPicture(bytes),
               layers: layers,
               selected: preview ? null : i,
               onSelect: preview ? null : select,
@@ -657,16 +677,22 @@ class _StoryEditorState extends State<StoryEditor> {
             ),
           ),
           const SizedBox(width: 10),
-          IconButton.filled(
-            tooltip: 'Share story',
-            onPressed: share,
-            style: IconButton.styleFrom(
-              backgroundColor: accent,
-              foregroundColor: accentInk,
-              fixedSize: const Size.square(46),
-              shape: const CircleBorder(),
+          // Share, bottom right as in other story apps: one tap from a fresh picture to your story.
+          Tooltip(
+            message: 'Share story',
+            child: FilledButton.icon(
+              onPressed: share,
+              style: FilledButton.styleFrom(
+                backgroundColor: accent,
+                foregroundColor: accentInk,
+                minimumSize: const Size(46, 46),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                shape: const StadiumBorder(),
+              ),
+              iconAlignment: IconAlignment.end,
+              icon: const Icon(Icons.arrow_forward),
+              label: const Text('Share', style: TextStyle(fontWeight: FontWeight.w800)),
             ),
-            icon: const Icon(Icons.arrow_forward),
           ),
         ],
       ),

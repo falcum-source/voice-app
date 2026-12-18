@@ -120,7 +120,7 @@ export function bridgeSource(source, sha) {
 
 export function classify(names) {
   if (names.some(p => /^(?:db\.mjs|package(?:-lock)?\.json|picture-check\/|node_modules\/)/.test(p))) return 'review';
-  return names.some(p => !p.startsWith('web/') && !['README.md', 'version.json', 'update-builds.json'].includes(p))
+  return names.some(p => !p.startsWith('web/') && !['README.md', 'version.json', 'update-builds.json', 'held-apps.json'].includes(p))
     ? 'backend' : 'static';
 }
 function prepare(sha) {

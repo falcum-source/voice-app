@@ -16,16 +16,16 @@ const _c1GamerStyles = <CardStyle>[
 ];
 
 const _c1GamerEffects = <CardDecor, _C1Effect>{
-  CardDecor.carbon: _C1Effect('Carbon', _c1GamerCarbon, _c1GamerCarbonFront),
-  CardDecor.tactical: _C1Effect('Tactical', _c1GamerTactical, _c1GamerTacticalFront),
-  CardDecor.mechcore: _C1Effect('Mech core', _c1GamerMechcore, _c1GamerMechcoreFront),
-  CardDecor.neonskull: _C1Effect('Neon skull', _c1GamerNeonskull, _c1GamerNeonskullFront),
-  CardDecor.tracers: _C1Effect('Tracer fire', _c1GamerTracers, _c1GamerTracersFront),
-  CardDecor.marksman: _C1Effect('Marksman', _c1GamerMarksman, _c1GamerMarksmanFront),
-  CardDecor.camo: _C1Effect('Night camo', _c1GamerCamo, _c1GamerCamoFront),
-  CardDecor.engraved: _C1Effect('Engraved gold', _c1GamerEngraved, _c1GamerEngravedFront),
-  CardDecor.rgbroom: _C1Effect('RGB room', _c1GamerRgbroom, _c1GamerRgbroomFront),
-  CardDecor.obsidian: _C1Effect('Obsidian', _c1GamerObsidian, _c1GamerObsidianFront),
+  CardDecor.carbon: _C1Effect(_c1GamerCarbon, _c1GamerCarbonFront),
+  CardDecor.tactical: _C1Effect(_c1GamerTactical, _c1GamerTacticalFront),
+  CardDecor.mechcore: _C1Effect(_c1GamerMechcore, _c1GamerMechcoreFront),
+  CardDecor.neonskull: _C1Effect(_c1GamerNeonskull, _c1GamerNeonskullFront),
+  CardDecor.tracers: _C1Effect(_c1GamerTracers, _c1GamerTracersFront),
+  CardDecor.marksman: _C1Effect(_c1GamerMarksman, _c1GamerMarksmanFront),
+  CardDecor.camo: _C1Effect(_c1GamerCamo, _c1GamerCamoFront),
+  CardDecor.engraved: _C1Effect(_c1GamerEngraved, _c1GamerEngravedFront),
+  CardDecor.rgbroom: _C1Effect(_c1GamerRgbroom, _c1GamerRgbroomFront),
+  CardDecor.obsidian: _C1Effect(_c1GamerObsidian, _c1GamerObsidianFront),
 };
 
 // ---- Shapes and lights the gamer styles share ----
