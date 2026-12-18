@@ -807,6 +807,7 @@ const cardStyles = [
 const Map<String, List<CardStyle>> upcomingCardBatches = {
   'gpt-1': upcomingGpt1CardStyles,
   'gpt-2': upcomingGpt2CardStyles,
+  'claude-1': upcomingClaude1CardStyles,
 };
 
 /// Every style in the app: those that are out, then every upcoming batch's.

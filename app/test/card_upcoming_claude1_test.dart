@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:destinova/card_access.dart';
 import 'package:destinova/ui/card_styles.dart';
 
 void main() {
@@ -67,20 +68,22 @@ void main() {
         expect(p.id, isNot(startsWith('claude1-')));
       }
     }
-    // Not in the owner's card catalog either, until the owner has gone through them: registering the batch
-    // (a line in upcomingCardBatches) shows it to the owners and admins and makes its ids permanent.
-    expect(upcomingCardBatches.values.expand((b) => b).where((s) => s.id.startsWith('claude1-')), isEmpty);
-    expect(allCardStyles.where((s) => s.id.startsWith('claude1-')), isEmpty);
+    // In the app's card list as the batch 'claude-1', so the owners and admins can see and use them; the server keeps
+    // them hidden from everyone else until the owner makes them available.
+    expect(upcomingCardBatches['claude-1'], same(upcomingClaude1CardStyles));
+    expect(cardStyles.where((s) => s.id.startsWith('claude1-')), isEmpty);
     // The shop and its bundles and seasons don't know them.
     final shop = File('../server/shop.mjs').readAsStringSync();
     expect(shop, isNot(contains('claude1')));
   });
 
-  test('a card saved under a private id or effect shows without it', () {
+  test('a private style shows only to the owners and admins, whole, never in a mix', () {
     for (final s in styles) {
-      // By its id: the plain card, as in an app that doesn't know the style.
-      expect(cardStyleOf(s.id).plain, isTrue, reason: s.id);
-      expect(CardParts.of(s.id).id, isNull, reason: s.id);
+      // By its id: the style itself (the owners and admins use it), but the pickers show it to nobody else.
+      expect(cardStyleOf(s.id).id, s.id);
+      expect(cardBatchOf(s.id), 'claude-1');
+      expect(cardStyleShown(s.id, const CardAccess(known: true)), isFalse, reason: s.id);
+      expect(cardStyleShown(s.id, const CardAccess(all: true, known: true)), isTrue, reason: s.id);
       // In a mix: the colours and the frame, without the effect.
       for (final name in {s.decor.name, s.decor.savedName(null), '${s.decor.name}-purple'}) {
         final mixed = cardStyleOf('mix_midnight_gold_$name');
@@ -88,8 +91,8 @@ void main() {
         expect(mixed.colors, cardStyleOf('midnight').colors);
         expect(CardParts.of('mix_midnight_gold_$name').decor, CardDecor.none, reason: name);
       }
-      // And as colours or a frame.
-      expect(cardStyleOf('mix_${s.id}_${s.id}_none').plain, isTrue, reason: s.id);
+      // Not colours or a frame of a mix.
+      expect(CardParts.of('mix_${s.id}_${s.id}_none').id, isNull, reason: s.id);
     }
   });
 

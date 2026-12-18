@@ -2,10 +2,8 @@ part of 'card_styles.dart';
 
 // Card styles of the batch claude-1: PRIVATE, for the shop later.
 //
-// NOT SHOWN ANYWHERE: nothing that lists styles to people reads [upcomingClaude1CardStyles]. They aren't in
-// [cardStyles], the Customise menu, the shop (server/shop.mjs) or the website, and a card saved under one of their ids
-// (or under one of their effects' names in a mix) shows as it would in an app that doesn't know them. Don't wire them
-// in without the owner's OK: the owner picks which go in the shop, a few at a time.
+// Registered in [upcomingCardBatches] as 'claude-1': it comes in hidden, shown only to the owners and admins until the
+// owner makes styles available in Settings → Admin → Cards. Not in [cardStyles] or the Customise menu's groups.
 //
 // Each style has an effect of its own ([CardDecor], private: see [CardDecor.isPrivate]) drawn in two layers: a scene
 // behind the card's words (and over its banner), and for most a few things passing in front of the card for depth.
