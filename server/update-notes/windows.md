@@ -1,8 +1,5 @@
-<!-- id: 2026-12-18-story-replies-and-dashboard -->
-## Added
-- Share vertical Stories up to 10 MB.
-- See who watched your story and reply privately to friends’ stories.
-  Swipe up or select Viewers or Send message. You can also reply with an emoji.
-- Switch between people’s stories with a swipe.
-- Server owners and admins can see member trends, chat, voice and moderation activity in the dashboard.
-- Undo account deletion by signing back in within 7 days.
+<!-- id: 0.1.40-windows-voice -->
+## Fixed
+- Reduced memory usage when out of calls or muted.
+- Hovering over voice channels no longer loads voice components.
+- Improved microphone noise suppression resource management.
