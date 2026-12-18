@@ -1,6 +1,5 @@
 // A server's dashboard (Server settings → Dashboard): who joined and left and how, its members over time, messages,
-// voice, its busiest hours, channels, rooms and people, and what its moderators did. For the owner, admins and roles
-// with "View dashboard" (or "Manage server").
+// voice, its busiest hours, channels, rooms and people, and what its moderators did. Only for the server owner and admins.
 //
 // What can't be worked out afterwards is recorded from now on:
 // - server_events: every join, leave, kick, ban, unban, mute and unmute (delta +1 for someone joining, -1 for someone

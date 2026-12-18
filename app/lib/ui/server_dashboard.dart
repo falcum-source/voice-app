@@ -1,8 +1,7 @@
 // A server's dashboard (Server settings → Dashboard): how many are here, online and in voice now; who joined and left
 // over the last day, week, month, three months or year, compared with the stretch before; members over time; messages
 // and voice; the busiest hours and days; the most active people, channels and rooms; how people joined; moderation;
-// and the member log (every join, leave, kick, ban and mute, searchable). For the owner, admins and roles with View
-// dashboard or Manage server.
+// and the member log (every join, leave, kick, ban and mute, searchable). Only the server owner and admins can see it.
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -20,8 +19,7 @@ void openServerDashboard(BuildContext context) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ServerDashboard()));
 
 /// Whether you can see [group]'s dashboard.
-bool canSeeDashboard(Group group) =>
-    group.can(ServerPermission.viewDashboard) || group.can(ServerPermission.manageServer);
+bool canSeeDashboard(Group group) => group.can(ServerPermission.admin);
 
 class ServerDashboard extends StatelessWidget {
   const ServerDashboard({super.key});

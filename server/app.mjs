@@ -1237,7 +1237,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // role (the owner is above everyone): you can only kick, ban, disconnect or manage the roles of people below you, and
   // only make and edit roles below your own, with permissions you have yourself. Deleting the server stays the owner's.
   const PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban',
-    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode', 'view_dashboard'];
+    'disconnect', 'mute', 'move', 'manage_nicknames', 'mention_everyone', 'bypass_slow_mode'];
   // The permissions apps from before 'mute' know about. A role saved by one of them keeps the others as they were,
   // rather than losing them (newer apps say which they know, as knownPermissions).
   const OLD_APP_PERMISSIONS = ['admin', 'manage_server', 'manage_roles', 'manage_channels', 'manage_messages', 'kick', 'ban', 'disconnect'];
@@ -1253,7 +1253,6 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     move: 'You aren’t allowed to move people between voice rooms here.',
     manage_nicknames: 'You aren’t allowed to change other people’s nicknames here.',
     mention_everyone: 'You aren’t allowed to use @everyone, @here or mention every role here.',
-    view_dashboard: 'You aren’t allowed to see this server’s dashboard.',
   };
   const permsOf = role => (role.permissions ?? '').split(',').filter(p => PERMISSIONS.includes(p));
   // Only for a single synchronous list. An await can change membership.
@@ -3134,11 +3133,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   }));
 
   // ---------- The server's dashboard (Server settings → Dashboard; see dashboard.mjs) ----------
-  // For the owner, admins, and roles with View dashboard or Manage server.
+  // Only the server owner and admins can view the overview and member log.
   function dashboardGroup(req) {
     const group = memberGroup(req);
     const mine = powers(group, req.user.id);
-    if (!mine.perms.has('view_dashboard') && !mine.perms.has('manage_server')) fail(403, NOT_ALLOWED.view_dashboard);
+    if (!mine.owner && !mine.perms.has('admin')) fail(403, 'Only the server owner and admins can see the dashboard.');
     return group;
   }
   // The viewer's time zone, as minutes ahead of UTC (days and hours are theirs).
@@ -3171,6 +3170,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         inVoice = people.size;
       }
     } catch { /* LiveKit didn't answer: not shown */ }
+    dashboardGroup(req); // Roles may have changed while waiting for LiveKit.
     const live = { online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length, inVoice, roomsInUse };
     const data = dashboard.overview(group.id, range, { offsetMs, live });
     if (dashboardCache.size > 500) dashboardCache.clear();

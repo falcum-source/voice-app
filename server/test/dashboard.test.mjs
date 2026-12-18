@@ -1,6 +1,5 @@
 // A server's dashboard: joins (and how), leaves, kicks, bans and mutes in its member log, the member count over time,
-// messages and who wrote them, and voice time (from the once-a-minute look at voice). Only for the owner, admins and
-// roles with View dashboard or Manage server.
+// messages and who wrote them, and voice time (from the once-a-minute look at voice). Only for the server owner and admins.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
@@ -43,15 +42,23 @@ test('dashboard: member log, counts, messages and who may see it', async () => {
   await api('POST', `/api/groups/${group.id}/members/${cy.id}/mute`, { token: ana.token, body: { minutes: 10 } });
   await api('DELETE', `/api/groups/${group.id}/members/${cy.id}/mute`, { token: ana.token });
 
-  // Not for everyone: a member without the permission is told no; a role with View dashboard is enough.
   const dash = (who, query = '') => api('GET', `/api/groups/${group.id}/dashboard${query}`, { token: who.token });
-  assert.equal((await dash(ben)).status, 403);
+  async function checkAccess(who, status) {
+    for (const suffix of ['', '/log']) assert.equal((await dash(who, suffix)).status, status);
+  }
+  await checkAccess(ana, 200);
+  await checkAccess(eve, 404);
+  await checkAccess(ben, 403);
   const role = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token,
-    body: { name: 'Watcher', color: 1, permissions: ['view_dashboard'] } })).body.group.roles.at(-1);
-  assert.deepEqual(role.permissions, ['view_dashboard']);
+    body: { name: 'Manager', color: 1, permissions: ['manage_server', 'view_dashboard'] } })).body.group.roles.at(-1);
+  assert.deepEqual(role.permissions, ['manage_server']);
   await api('PUT', `/api/groups/${group.id}/members/${ben.id}/roles`, { token: ana.token, body: { roleIds: [role.id] } });
-  assert.equal((await dash(ben)).status, 200);
-  assert.equal((await dash(eve)).status, 404); // kicked: not in the server
+  await checkAccess(ben, 403);
+  const setRole = db.prepare('UPDATE roles SET permissions = ? WHERE id = ?');
+  setRole.run('view_dashboard', role.id); // A role saved by an earlier test build.
+  await checkAccess(ben, 403);
+  setRole.run('admin', role.id);
+  await checkAccess(ben, 200);
 
   const { dashboard: d } = (await dash(ana, '?range=7d&tz=60')).body;
   assert.equal(d.range, '7d');
@@ -107,6 +114,8 @@ test('dashboard: member log, counts, messages and who may see it', async () => {
   assert.equal(later.summary.now.bans, 1);
   assert.equal(later.summary.now.leaves, 3);
   assert.equal(later.now.members, 2);
+  setRole.run('manage_server', role.id);
+  await checkAccess(ben, 403); // A cached overview must still check access after demotion.
 });
 
 test('dashboard: voice time and the most at once, per room and person', () => {

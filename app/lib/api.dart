@@ -647,7 +647,6 @@ abstract final class ServerPermission {
   static const manageNicknames = 'manage_nicknames';
   static const mentionEveryone = 'mention_everyone';
   static const bypassSlowMode = 'bypass_slow_mode';
-  static const viewDashboard = 'view_dashboard';
 
   /// In the order the role editor lists them: (permission, name, what it lets someone do).
   static const all = [
@@ -672,11 +671,6 @@ abstract final class ServerPermission {
       'Ping everyone in the server, everyone online, and roles that don’t let just anyone mention them.',
     ),
     (bypassSlowMode, 'Ignore slow mode', 'Write in slow-mode channels without waiting between messages.'),
-    (
-      viewDashboard,
-      'View dashboard',
-      'See the server’s dashboard: who joined and left, members over time, messages, voice and moderation.',
-    ),
   ];
 
   /// What this app knows about, sent when saving a role: the server keeps any others the role has as they are.
