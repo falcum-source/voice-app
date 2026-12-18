@@ -326,35 +326,131 @@ void _c1CuteMagicalgirlFront(_C1 k) {
 }
 
 // ---- Sakura breeze ----
-// A cherry branch reaching in from the top right, heavy with blossom and swaying, a pale sun behind it, a twig in a
-// bottom corner, the breeze drawn as faint streaks, petals falling at three distances. In front: a few big petals
-// tumbling across.
+// A weeping cherry: long strands of blossom hanging like a curtain from the top edge, longest down the right side
+// and short over the picture, each swaying on its own; two paper lanterns glowing among them; the breeze drawn as
+// faint streaks, petals falling at two distances, a twig in a bottom corner. In front: a few big petals tumbling
+// across and one strand's tip swinging at the top right.
 
-/// A cherry blossom [r] to its petal tips, turned by [turn]: five notched petals, pinker towards the heart, over a
-/// darker copy of themselves (their shadow), with stamens if [detail].
-void _c1CuteBlossom(_C1 k, Offset c, double r, double turn, {bool detail = true}) {
-  final under = Path(), petals = Path(), inner = Path(), stamens = Path(), dots = Path();
+/// The paths a bunch of blossoms is gathered in, so that many are drawn at once: their shadows, petals, pinker
+/// hearts, middles, stamens and the stamens' tips.
+List<Path> _c1CuteBlooms() => [Path(), Path(), Path(), Path(), Path(), Path()];
+
+/// Adds a cherry blossom to [to]: [r] to its petal tips, turned by [turn], five notched petals over a darker copy of
+/// themselves, with stamens if [detail]; [plain]: only the petals and their shadow (all that is drawn far off).
+void _c1CuteBloomAdd(List<Path> to, Offset c, double r, double turn, {bool detail = true, bool plain = false}) {
   for (var i = 0; i < 5; i++) {
     final a = turn + i * 2 * pi / 5;
-    under.addPath(_C1.petalPath(c + Offset(r * .06, r * .11), a, r * 1.05, r * .68, notch: true), Offset.zero);
-    petals.addPath(_C1.petalPath(c, a, r, r * .62, notch: true), Offset.zero);
-    inner.addPath(_C1.petalPath(c, a, r * .5, r * .28), Offset.zero);
+    to[0].addPath(_C1.petalPath(c + Offset(r * .06, r * .11), a, r * 1.05, r * .68, notch: true), Offset.zero);
+    to[1].addPath(_C1.petalPath(c, a, r, r * .62, notch: true), Offset.zero);
+    if (plain) continue;
+    to[2].addPath(_C1.petalPath(c, a, r * .5, r * .28), Offset.zero);
     if (!detail) continue;
     for (final d in const [-.34, .0, .34]) {
       final tip = c + Offset.fromDirection(a + pi / 5 + d, r * (d == 0 ? .44 : .34));
-      stamens
+      to[4]
         ..moveTo(c.dx, c.dy)
         ..lineTo(tip.dx, tip.dy);
-      dots.addOval(Rect.fromCircle(center: tip, radius: r * .055));
+      to[5].addOval(Rect.fromCircle(center: tip, radius: r * .055));
     }
   }
-  k.fill(under, const Color(0xFFCF4F8A));
-  k.fill(petals, const Color(0xFFFFE0EE));
-  k.fill(inner, const Color(0xFFFF9CC4));
-  k.disc(c, r * .12, const Color(0xFFD63A78));
-  if (!detail) return;
-  k.stroke(stamens, const Color(0xFFE2457F), r * .035);
-  k.fill(dots, const Color(0xFFFFE08A));
+  if (!plain) to[3].addOval(Rect.fromCircle(center: c, radius: r * .12));
+}
+
+/// Draws the blossoms gathered in [from]; [far]: dimmer and plainer, for those further off.
+void _c1CuteBloomsDraw(_C1 k, List<Path> from, {bool far = false, double stamen = .12}) {
+  k.fill(from[0], far ? const Color(0xFF7E3C66) : const Color(0xFFCF4F8A));
+  k.fill(from[1], far ? const Color(0xFFB878A0) : const Color(0xFFFFE0EE));
+  if (far) return;
+  k.fill(from[2], const Color(0xFFFF9CC4));
+  k.fill(from[3], const Color(0xFFD63A78));
+  k.stroke(from[4], const Color(0xFFE2457F), k.u * stamen);
+  k.fill(from[5], const Color(0xFFFFE08A));
+}
+
+/// A cherry blossom on its own (see [_c1CuteBloomAdd]).
+void _c1CuteBlossom(_C1 k, Offset c, double r, double turn, {bool detail = true}) {
+  final one = _c1CuteBlooms();
+  _c1CuteBloomAdd(one, c, r, turn, detail: detail);
+  _c1CuteBloomsDraw(k, one, stamen: r / k.u * .035);
+}
+
+/// One hanging strand of a weeping cherry from the top edge at [x]: [length] long, swaying and rippling in its own
+/// time ([phase]), blossoms down both sides of it that get smaller towards its tip, where it ends in buds. Its
+/// stem goes to [stems], its blossoms to [blooms], its buds to [drops] and their cups to [cups].
+void _c1CuteWeepingStrand(_C1 k, List<Path> blooms, Path stems, Path drops, Path cups, double x, double length, double phase, double scale, {bool detail = true}) {
+  final u = k.u;
+  final n = max(2, (length / (5.1 * scale)).round()), seg = length * u / n;
+  final sway = .075 * k.wave(1, phase) + .03 * k.wave(2, phase * 2 + .3), lean = .1 * sin(phase * 9);
+  var p = Offset(x * u, -2 * u);
+  stems.moveTo(p.dx, p.dy);
+  for (var j = 1; j <= n; j++) {
+    final f = j / n;
+    final a = pi / 2 + lean * f + sway * (.35 + f) + .13 * sin(2 * pi * (f * .8 - k.t + phase)) * f;
+    final d = Offset.fromDirection(a), side = (j.isEven ? 1.0 : -1.0) * (phase > .5 ? 1 : -1);
+    p += d * seg;
+    stems.lineTo(p.dx, p.dy);
+    final across = Offset(-d.dy, d.dx) * side;
+    if (j > n - (n > 4 ? 2 : 1)) {
+      // The tip: buds, pink drops in dark cups.
+      final b = a + side * .5, tip = p + Offset.fromDirection(b, 1.3 * u * scale);
+      cups
+        ..moveTo(p.dx, p.dy)
+        ..lineTo(tip.dx, tip.dy);
+      drops.addPath(_C1.petalPath(tip, b, 2.6 * u * scale, 1.9 * u * scale), Offset.zero);
+      continue;
+    }
+    final r = (3.5 - 1.7 * f) * scale * u;
+    _c1CuteBloomAdd(blooms, p + across * (r * .5), r, phase * 7 + j * 1.3 + .16 * k.wave(1, phase + j * .13), detail: detail && r > 2.75 * u, plain: !detail);
+  }
+}
+
+/// The weeping cherry's strands numbered [from] and every second one after it (neighbours overlap, so they are
+/// drawn in two goes), each from the top edge: where, how long, its own time, how big its blossoms are.
+void _c1CuteWeeping(_C1 k, List<(double, double, double, double)> strands, int from, {bool far = false}) {
+  final blooms = _c1CuteBlooms(), stems = Path(), drops = Path(), cups = Path();
+  for (var i = from; i < strands.length; i += 2) {
+    final (x, length, phase, scale) = strands[i];
+    _c1CuteWeepingStrand(k, blooms, stems, drops, cups, x, length, phase, scale, detail: !far);
+  }
+  k.stroke(stems, far ? const Color(0xFF4A2444) : const Color(0xFF3A1626), k.u * (far ? .4 : .55));
+  k.fill(drops, far ? const Color(0xFFB06C94) : const Color(0xFFFF8FBC));
+  k.stroke(cups, far ? const Color(0xFF4A2444) : const Color(0xFF6A2238), k.u * (far ? .5 : .8));
+  _c1CuteBloomsDraw(k, blooms, far: far);
+}
+
+/// A paper lantern hung from the top edge at [x], [drop] down: ribbed, lit from inside, swinging a little.
+void _c1CuteLantern(_C1 k, double x, double drop, double size, double phase) {
+  final u = k.u, s = size * u;
+  final swing = .07 * k.wave(1, phase) + .02 * k.wave(2, phase + .4);
+  final top = Offset(x * u, -2 * u), at = top + Offset.fromDirection(pi / 2 + swing, drop * u);
+  k.line(top, at, const Color(0xFF3A1626), u * .35);
+  k.glow(at + Offset(0, s * .55), s * 2.6, Color.fromRGBO(255, 170, 90, .5 + .08 * k.wave(3, phase)));
+  k.canvas.save();
+  k.canvas.translate(at.dx, at.dy);
+  k.canvas.rotate(swing * 1.3);
+  final body = Rect.fromCenter(center: Offset(0, s * .58), width: s * .92, height: s);
+  // A tassel under it.
+  final tassel = Offset(s * .12 * k.wave(1, phase + .2), s * 1.62);
+  k.line(Offset(0, s * 1.1), tassel, const Color(0xFFE0457F), u * .5);
+  k.line(tassel, tassel + Offset(0, s * .22), const Color(0xFFFF8FB8), u * .9);
+  k.canvas.drawOval(body, k._fill..color = const Color(0xFFF08A3C));
+  k.canvas.drawOval(Rect.fromCenter(center: body.center + Offset(-s * .04, 0), width: s * .74, height: s * .94), k._fill..color = const Color(0xFFFFB45C));
+  k.canvas.drawOval(Rect.fromCenter(center: body.center + Offset(-s * .06, s * .04), width: s * .44, height: s * .66), k._fill..color = const Color(0xFFFFE6A8));
+  // Its ribs.
+  final ribs = Path();
+  for (final f in const [-.3, -.1, .1, .3]) {
+    final half = s * .46 * sqrt(1 - pow(f / .5, 2));
+    ribs
+      ..moveTo(-half, body.center.dy + f * s)
+      ..quadraticBezierTo(0, body.center.dy + f * s + s * .07, half, body.center.dy + f * s);
+  }
+  k.stroke(ribs, const Color(0x99D8662C), u * .28);
+  // Dark caps top and bottom.
+  for (final y in [s * .06, s * 1.06]) {
+    k.canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(0, y), width: s * .46, height: s * .15), Radius.circular(s * .04)), k._fill..color = const Color(0xFF3A1626));
+  }
+  k.line(Offset(-s * .2, s * .02), Offset(s * .2, s * .02), const Color(0xFFC06078), u * .25);
+  k.canvas.restore();
 }
 
 /// A cherry branch from [root] towards [angle], [length] long and bending by [bend] on the way, with [twigs] side
@@ -429,15 +525,26 @@ void _c1CutePetal(Path light, Path dark, Offset c, double size, double turn, dou
   dark.addPath(_C1.petalPath(base, turn, size * .55, wide * .5), Offset.zero);
 }
 
+const _c1CuteWeepingStrands = [
+  (97.0, 66.0, .0, 1.0),
+  (88.5, 53.0, .35, .95),
+  (80.0, 41.0, .62, 1.0),
+  (71.5, 33.0, .15, .9),
+  (62.5, 26.0, .8, .95),
+  (53.5, 20.0, .45, .85),
+  (45.0, 14.0, .25, .8),
+  (36.5, 9.5, .7, .7),
+  (27.0, 7.0, .52, .62),
+  (16.0, 6.0, .9, .6),
+  (6.0, 8.0, .1, .62),
+];
+
 void _c1CuteSakurabreeze(_C1 k) {
   final u = k.u, h = k.h;
-  _c1CuteSky(k, const [Color(0xA0C86A9A), Color(0x90F09AA8)]);
-  // A pale sun low behind the branch.
-  final sun = Offset(60 * u, 15 * u);
-  k.glow(sun, 52 * u, const Color(0x70FFB4A8));
-  k.glow(sun, 24 * u, const Color(0x80FFE2CC));
-  k.disc(sun, 9.5 * u, const Color(0x5CFFF2E0));
-  k.disc(sun, 8 * u, const Color(0x50FFFFFF));
+  _c1CuteSky(k, const [Color(0xA0B85A94), Color(0x90E88AA8)]);
+  // Rosy light behind the curtain of blossom, deepest down the right side.
+  k.glow(Offset(86 * u, 16 * u), 54 * u, const Color(0x66FF9CB8));
+  _c1CuteHaze(k, Offset(98 * u, 44 * u), 26 * u, 44 * u, const Color(0x40FF8FB0));
 
   // The breeze: thin streaks sliding across, curling at their ends.
   k.each(5, 9, (i, dice, life) {
@@ -458,11 +565,16 @@ void _c1CuteSakurabreeze(_C1 k) {
   });
   k.fill(far, const Color(0x80FFC4DC));
 
-  final sway = .045 * k.wave(1) + .015 * k.wave(2, .3);
   // A twig reaching up from the bottom right corner.
-  _c1CuteCherry(k, Offset(108 * u, h - 1 * u), pi + .32, 30 * u, .3, 8, -sway, thick: 2.2, twigs: 2, bloom: .86);
-  // The branch.
-  _c1CuteCherry(k, Offset(108 * u, 1 * u), pi - .2, 62 * u, -.22, 21, sway);
+  _c1CuteCherry(k, Offset(108 * u, h - 1 * u), pi + .32, 30 * u, .3, 8, -(.045 * k.wave(1) + .015 * k.wave(2, .3)), thick: 2.2, twigs: 2, bloom: .86);
+
+  // The weeping cherry: strands further off first, dim; then the near ones, and the lanterns hung among them.
+  _c1CuteWeeping(k, const [(92.5, 42.0, .55, .8), (76.0, 27.0, .05, .75), (58.0, 16.0, .3, .7), (41.0, 8.0, .85, .6), (84.0, 22.0, .75, .7)], 0, far: true);
+  _c1CuteWeeping(k, const [(92.5, 42.0, .55, .8), (76.0, 27.0, .05, .75), (58.0, 16.0, .3, .7), (41.0, 8.0, .85, .6), (84.0, 22.0, .75, .7)], 1, far: true);
+  _c1CuteWeeping(k, _c1CuteWeepingStrands, 0);
+  _c1CuteWeeping(k, _c1CuteWeepingStrands, 1);
+  _c1CuteLantern(k, 67, 16, 8.8, .2);
+  _c1CuteLantern(k, 84.5, 28, 7.6, .65);
 
   // Petals at a middle distance.
   final mid = Path(), midHeart = Path();
@@ -478,6 +590,8 @@ void _c1CuteSakurabreeze(_C1 k) {
 
 void _c1CuteSakurabreezeFront(_C1 k) {
   final u = k.u, h = k.h;
+  // One strand's tip hangs in front of the rest at the top right, swinging.
+  _c1CuteWeeping(k, const [(92.0, 21.0, .42, 1.3)], 0);
   // A few big petals close to the eye, tumbling across on the breeze.
   k.each(5, 27, (i, dice, life) {
     final light = Path(), dark = Path();
@@ -1400,6 +1514,30 @@ void _c1CuteKitty(_C1 k) {
     k.disc(look + Offset(1.2 * u, 1.5 * u), .55 * u, const Color(0xE6FFFFFF));
     k.canvas.restore();
   }
+  // A pale muzzle with a small pink nose, just over the edge.
+  final nose = head + Offset(0, -1.5 * u);
+  for (final side in const [-1.0, 1.0]) {
+    k.canvas.drawOval(Rect.fromCenter(center: nose + Offset(side * 2.3 * u, 2.2 * u), width: 5.4 * u, height: 4.4 * u), k._fill..color = const Color(0xFF6E5886));
+  }
+  k.fill(
+    Path()
+      ..moveTo(nose.dx - 1.3 * u, nose.dy - .5 * u)
+      ..quadraticBezierTo(nose.dx, nose.dy - .9 * u, nose.dx + 1.3 * u, nose.dy - .5 * u)
+      ..quadraticBezierTo(nose.dx + .5 * u, nose.dy + 1.1 * u, nose.dx, nose.dy + 1.1 * u)
+      ..quadraticBezierTo(nose.dx - .5 * u, nose.dy + 1.1 * u, nose.dx - 1.3 * u, nose.dy - .5 * u)
+      ..close(),
+    pink,
+  );
+  k.stroke(
+    Path()
+      ..moveTo(nose.dx, nose.dy + 1.1 * u)
+      ..lineTo(nose.dx, nose.dy + 1.9 * u)
+      ..moveTo(nose.dx - 1.9 * u, nose.dy + 2 * u)
+      ..quadraticBezierTo(nose.dx - .9 * u, nose.dy + 3.1 * u, nose.dx, nose.dy + 1.9 * u)
+      ..quadraticBezierTo(nose.dx + .9 * u, nose.dy + 3.1 * u, nose.dx + 1.9 * u, nose.dy + 2 * u),
+    ink,
+    u * .4,
+  );
   // Whiskers.
   final whiskers = Path();
   for (final side in const [-1.0, 1.0]) {
