@@ -662,7 +662,8 @@ class AppState extends ChangeNotifier {
   bool watched(Story story) => story.seen || _watched.contains(story.id);
 
   Future<void> markWatched(Story story) async {
-    if (watched(story) || story.author == user?.id) return;
+    // Your own count too, so your bubble's ring goes grey once you've seen them (the viewers list leaves you out).
+    if (watched(story)) return;
     final session = api.token;
     await api.viewStory(story.id);
     if (_disposed || session != api.token) return;
