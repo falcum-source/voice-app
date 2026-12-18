@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/rendering.dart' show RenderStack;
 import 'package:material_ui/material_ui.dart';
@@ -70,8 +71,7 @@ class StoryLayer {
     'style': style,
     'color': color,
   };
-  static String encode(List<StoryLayer> items) =>
-      base64Url.encode(utf8.encode(jsonEncode(items)));
+  static String encode(List<StoryLayer> items) => base64Url.encode(utf8.encode(jsonEncode(items)));
   static List<StoryLayer> decode(String? raw) {
     if (raw == null || raw.length > 6000) return [];
     try {
@@ -103,18 +103,10 @@ Future<void> openStoryLink(BuildContext context, String value) async {
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text('Open external link?'),
-      content: SingleChildScrollView(
-        child: Text(url.toString(), textDirection: TextDirection.ltr),
-      ),
+      content: SingleChildScrollView(child: Text(url.toString(), textDirection: TextDirection.ltr)),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Open'),
-        ),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open')),
       ],
     ),
   );
@@ -123,6 +115,49 @@ Future<void> openStoryLink(BuildContext context, String value) async {
     if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
   } catch (_) {}
   if (context.mounted) showMessage(context, 'Couldn’t open this link.');
+}
+
+/// A story's picture on its 9:16 canvas: the whole picture in the middle, and the space around it filled with a
+/// blurred, darkened copy of it (never flat black). The same in the editor and the viewer, so what you make is what
+/// your friends see.
+class StoryPicture extends StatelessWidget {
+  const StoryPicture(this.bytes, {super.key, this.onDisplayed});
+  final Uint8List bytes;
+  final VoidCallback? onDisplayed;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Colors.black,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        // Decoded tiny, so the blur is cheap and smooth.
+        ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14, tileMode: TileMode.clamp),
+          child: Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            cacheWidth: 48,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+        ),
+        const ColoredBox(color: Color(0x73000000)),
+        Image.memory(
+          bytes,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const Center(
+            child: Text('Story unavailable', style: TextStyle(color: Colors.white)),
+          ),
+          frameBuilder: (_, child, frame, _) {
+            if (frame != null) onDisplayed?.call();
+            return child;
+          },
+        ),
+      ],
+    ),
+  );
 }
 
 // Keep a single 360 × 640 design space across editor, preview and viewer.
@@ -135,8 +170,12 @@ class StoryCanvas extends StatelessWidget {
     this.onSelect,
     this.onEdit,
     this.onLink,
+    this.radius = 0,
   });
   final Widget image;
+
+  /// How round the canvas's corners are, in screen pixels.
+  final double radius;
   final List<StoryLayer> layers;
   final StoryLayer? selected;
   final ValueChanged<StoryLayer>? onSelect, onEdit;
@@ -144,7 +183,8 @@ class StoryCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AspectRatio(
     aspectRatio: 9 / 16,
-    child: ClipRect(
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
       child: FittedBox(
         fit: BoxFit.contain,
         child: SizedBox(
@@ -164,10 +204,7 @@ class StoryCanvas extends StatelessWidget {
                   child: Center(
                     child: Transform.rotate(
                       angle: item.angle,
-                      child: Transform.scale(
-                        scale: item.scale,
-                        child: _handle(item),
-                      ),
+                      child: Transform.scale(scale: item.scale, child: _handle(item)),
                     ),
                   ),
                 ),
@@ -190,10 +227,7 @@ class StoryCanvas extends StatelessWidget {
             ? Colors.black87
             : null,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          width: 1.5,
-          color: item == selected ? accent : Colors.transparent,
-        ),
+        border: Border.all(width: 1.5, color: item == selected ? accent : Colors.transparent),
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
@@ -209,19 +243,10 @@ class StoryCanvas extends StatelessWidget {
                   : link
                   ? 18
                   : 28,
-              fontWeight: item.style % 3 == 1
-                  ? FontWeight.w400
-                  : FontWeight.w800,
-              fontStyle: item.style % 3 == 2
-                  ? FontStyle.italic
-                  : FontStyle.normal,
+              fontWeight: item.style % 3 == 1 ? FontWeight.w400 : FontWeight.w800,
+              fontStyle: item.style % 3 == 2 ? FontStyle.italic : FontStyle.normal,
               color: link ? Colors.white : ink,
-              shadows: [
-                Shadow(
-                  color: ink == Colors.black ? Colors.white70 : Colors.black87,
-                  blurRadius: 5,
-                ),
-              ],
+              shadows: [Shadow(color: ink == Colors.black ? Colors.white70 : Colors.black87, blurRadius: 5)],
             ),
           ),
         ),
@@ -229,29 +254,15 @@ class StoryCanvas extends StatelessWidget {
     );
     if (onSelect == null) {
       return link
-          ? GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => onLink?.call(item.text),
-              child: child,
-            )
+          ? GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => onLink?.call(item.text), child: child)
           : IgnorePointer(child: child);
     }
-    return _MoveLayer(
-      item: item,
-      select: onSelect!,
-      edit: onEdit!,
-      child: child,
-    );
+    return _MoveLayer(item: item, select: onSelect!, edit: onEdit!, child: child);
   }
 }
 
 class _MoveLayer extends StatefulWidget {
-  const _MoveLayer({
-    required this.item,
-    required this.select,
-    required this.edit,
-    required this.child,
-  });
+  const _MoveLayer({required this.item, required this.select, required this.edit, required this.child});
   final StoryLayer item;
   final ValueChanged<StoryLayer> select, edit;
   final Widget child;
@@ -279,8 +290,7 @@ class _MoveLayerState extends State<_MoveLayer> {
       final i = widget.item;
       final canvas = context.findAncestorRenderObjectOfType<RenderStack>();
       if (canvas == null) return;
-      final delta =
-          canvas.globalToLocal(d.focalPoint) - canvas.globalToLocal(start);
+      final delta = canvas.globalToLocal(d.focalPoint) - canvas.globalToLocal(start);
       i.x = (origin.dx + delta.dx / 360).clamp(.04, .96);
       i.y = (origin.dy + delta.dy / 640).clamp(.03, .97);
       i.scale = (base * d.scale).clamp(.4, 3.0);
@@ -292,8 +302,11 @@ class _MoveLayerState extends State<_MoveLayer> {
 }
 
 class StoryEditor extends StatefulWidget {
-  const StoryEditor(this.bytes, {super.key});
+  const StoryEditor(this.bytes, {super.key, this.username});
   final Uint8List bytes;
+
+  /// Who is posting, for the small picture on the "Your story" button.
+  final String? username;
   @override
   State<StoryEditor> createState() => _StoryEditorState();
 }
@@ -302,6 +315,9 @@ class _StoryEditorState extends State<StoryEditor> {
   final layers = <StoryLayer>[];
   StoryLayer? selected;
   bool preview = false;
+
+  /// Whether the tool column shows each tool's name, like the chevron under it in other story apps.
+  bool labels = false;
   void select(StoryLayer i) => setState(() => selected = i);
   Future<void> edit(String kind, [StoryLayer? existing]) async {
     if (existing == null && layers.length >= 16) {
@@ -345,9 +361,7 @@ class _StoryEditorState extends State<StoryEditor> {
                 autofocus: true,
                 maxLines: link ? 1 : 5,
                 maxLength: link ? 512 : 160,
-                keyboardType: link
-                    ? TextInputType.url
-                    : TextInputType.multiline,
+                keyboardType: link ? TextInputType.url : TextInputType.multiline,
                 decoration: InputDecoration(
                   hintText: link ? 'https://example.com' : 'Write something',
                   errorText: error,
@@ -356,19 +370,12 @@ class _StoryEditorState extends State<StoryEditor> {
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               FilledButton(
                 onPressed: () {
                   final v = value.trim();
                   if (v.isEmpty || link && storyUrl(v) == null) {
-                    refresh(
-                      () => error = link
-                          ? 'Enter an http or https address'
-                          : 'Enter some text',
-                    );
+                    refresh(() => error = link ? 'Enter an http or https address' : 'Enter some text');
                     return;
                   }
                   Navigator.pop(ctx, v);
@@ -395,10 +402,7 @@ class _StoryEditorState extends State<StoryEditor> {
   void share() {
     final data = layers.isEmpty ? '' : StoryLayer.encode(layers);
     if (data.length > 6000) {
-      showMessage(
-        context,
-        'Shorten the text or remove an element before sharing.',
-      );
+      showMessage(context, 'Shorten the text or remove an element before sharing.');
       return;
     }
     Navigator.pop(context, data);
@@ -407,180 +411,285 @@ class _StoryEditorState extends State<StoryEditor> {
   @override
   Widget build(BuildContext context) {
     final i = selected;
-    Widget tool(String name, IconData icon, VoidCallback action) =>
-        IconButton(tooltip: name, icon: Icon(icon), onPressed: action);
+    final translucent = Colors.black.withValues(alpha: .4);
+    // A round button on a see-through dark circle, as on the canvas of other story apps.
+    Widget round(String name, Widget icon, VoidCallback action, {double size = 44}) => IconButton(
+      tooltip: name,
+      onPressed: action,
+      icon: icon,
+      style: IconButton.styleFrom(
+        backgroundColor: translucent,
+        foregroundColor: Colors.white,
+        fixedSize: Size.square(size),
+        minimumSize: Size.square(size),
+        padding: EdgeInsets.zero,
+        shape: const CircleBorder(),
+      ),
+    );
+    Widget tool(String name, IconData icon, VoidCallback action) => round(name, Icon(icon, size: 22), action, size: 40);
+    const shadow = [Shadow(color: Colors.black54, blurRadius: 6)];
+
+    final tools = <(String, Widget, VoidCallback)>[
+      (
+        'Text',
+        const Text(
+          'Aa',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white),
+        ),
+        () => edit('text'),
+      ),
+      ('Sticker', const Icon(Icons.emoji_emotions_outlined), () => edit('sticker')),
+      ('Link', const Icon(Icons.link), () => edit('link')),
+      ('Preview', const Icon(Icons.visibility_outlined), () => setState(() => preview = true)),
+    ];
+
+    final canvas = Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            // A tap on the picture (not on an element) puts the element tools away.
+            onTap: preview || i == null ? null : () => setState(() => selected = null),
+            child: StoryCanvas(
+              radius: 20,
+              image: StoryPicture(widget.bytes),
+              layers: layers,
+              selected: preview ? null : i,
+              onSelect: preview ? null : select,
+              onEdit: (item) => edit(item.kind, item),
+              onLink: (url) => openStoryLink(context, url),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 10,
+          top: 10,
+          child: round(preview ? 'Back to editing' : 'Close', Icon(preview ? Icons.arrow_back : Icons.close), () {
+            if (preview) {
+              setState(() => preview = false);
+            } else {
+              Navigator.pop(context);
+            }
+          }),
+        ),
+        if (preview)
+          Positioned(
+            top: 20,
+            left: 60,
+            right: 60,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(color: translucent, borderRadius: BorderRadius.circular(20)),
+                child: const Text(
+                  'Preview · 24 hours',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          )
+        else
+          Positioned(
+            right: 10,
+            top: 10,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (final (name, icon, action) in tools)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (labels)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Text(
+                              name,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, shadows: shadow),
+                            ),
+                          ),
+                        round(name, icon, action),
+                      ],
+                    ),
+                  ),
+                IconButton(
+                  tooltip: labels ? 'Hide tool names' : 'Show tool names',
+                  onPressed: () => setState(() => labels = !labels),
+                  icon: Icon(
+                    labels ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                    color: Colors.white,
+                    shadows: shadow,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (!preview)
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 12,
+            child: i == null
+                ? layers.isEmpty
+                      ? const SizedBox.shrink()
+                      : const Center(
+                          child: Text(
+                            'Drag to move · Pinch to resize and rotate',
+                            style: TextStyle(color: Colors.white70, fontSize: 13, shadows: shadow),
+                          ),
+                        )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (i.kind == 'text')
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              tool(
+                                'Text style',
+                                Icons.format_bold,
+                                () => setState(() => i.style = (i.style + 1) % 3 + i.style ~/ 3 * 3),
+                              ),
+                              const SizedBox(width: 6),
+                              tool(
+                                'Text background',
+                                Icons.format_color_fill,
+                                () => setState(() => i.style = (i.style + 3) % 6),
+                              ),
+                              for (var c = 0; c < _palette.length; c++)
+                                IconButton(
+                                  tooltip: 'Color ${c + 1}',
+                                  onPressed: () => setState(() => i.color = c),
+                                  icon: Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: _palette[c],
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: i.color == c ? accent : Colors.white, width: 2),
+                                    ),
+                                    child: i.color == c
+                                        ? Icon(Icons.check, size: 15, color: c == 1 ? Colors.white : Colors.black)
+                                        : null,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 6),
+                      // Wraps onto a second line on narrow screens, so every tool stays in reach.
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (name, icon, action) in <(String, IconData, VoidCallback)>[
+                            ('Edit element', Icons.edit_outlined, () => edit(i.kind, i)),
+                            ('Smaller', Icons.remove, () => setState(() => i.scale = (i.scale - .15).clamp(.4, 3.0))),
+                            ('Larger', Icons.add, () => setState(() => i.scale = (i.scale + .15).clamp(.4, 3.0))),
+                            (
+                              'Rotate left',
+                              Icons.rotate_left,
+                              () => setState(() => i.angle = (i.angle - math.pi / 12).remainder(2 * math.pi)),
+                            ),
+                            (
+                              'Rotate right',
+                              Icons.rotate_right,
+                              () => setState(() => i.angle = (i.angle + math.pi / 12).remainder(2 * math.pi)),
+                            ),
+                            (
+                              'Bring to front',
+                              Icons.flip_to_front,
+                              () => setState(() {
+                                layers.remove(i);
+                                layers.add(i);
+                              }),
+                            ),
+                            (
+                              'Delete element',
+                              Icons.delete_outline,
+                              () => setState(() {
+                                layers.remove(i);
+                                selected = null;
+                              }),
+                            ),
+                          ])
+                            tool(name, icon, action),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
+      ],
+    );
+
+    final me = widget.username;
+    final bottom = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: FilledButton(
+              onPressed: share,
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: .14),
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(46),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: const StadiumBorder(),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (me != null) ...[Avatar(me, size: 30), const SizedBox(width: 6)],
+                  const Flexible(
+                    child: Text(
+                      'Your story',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          IconButton.filled(
+            tooltip: 'Share story',
+            onPressed: share,
+            style: IconButton.styleFrom(
+              backgroundColor: accent,
+              foregroundColor: accentInk,
+              fixedSize: const Size.square(46),
+            ),
+            icon: const Icon(Icons.arrow_forward),
+          ),
+        ],
+      ),
+    );
+
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Column(
-          children: [
-            Row(
-              children: [
-                tool(
-                  preview ? 'Back to editing' : 'Close',
-                  preview ? Icons.arrow_back : Icons.close,
-                  () {
-                    if (preview) {
-                      setState(() => preview = false);
-                    } else {
-                      Navigator.pop(context);
-                    }
-                  },
-                ),
-                Expanded(
-                  child: Text(
-                    preview ? 'Preview · 24 hours' : 'Edit Story',
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                FilledButton(
-                  onPressed: preview
-                      ? share
-                      : () => setState(() => preview = true),
-                  child: Text(preview ? 'Share story' : 'Preview'),
-                ),
-                const SizedBox(width: 10),
-              ],
-            ),
-            Expanded(
-              child: Center(
-                child: StoryCanvas(
-                  image: Image.memory(widget.bytes, fit: BoxFit.cover),
-                  layers: layers,
-                  selected: preview ? null : i,
-                  onSelect: preview ? null : select,
-                  onEdit: (item) => edit(item.kind, item),
-                  onLink: (url) => openStoryLink(context, url),
-                ),
-              ),
-            ),
-            if (!preview) ...[
-              if (i != null)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      tool(
-                        'Edit element',
-                        Icons.edit_outlined,
-                        () => edit(i.kind, i),
-                      ),
-                      tool(
-                        'Smaller',
-                        Icons.remove,
-                        () => setState(
-                          () => i.scale = (i.scale - .15).clamp(.4, 3.0),
-                        ),
-                      ),
-                      tool(
-                        'Larger',
-                        Icons.add,
-                        () => setState(
-                          () => i.scale = (i.scale + .15).clamp(.4, 3.0),
-                        ),
-                      ),
-                      tool(
-                        'Rotate left',
-                        Icons.rotate_left,
-                        () => setState(
-                          () => i.angle = (i.angle - math.pi / 12).remainder(
-                            2 * math.pi,
-                          ),
-                        ),
-                      ),
-                      tool(
-                        'Rotate right',
-                        Icons.rotate_right,
-                        () => setState(
-                          () => i.angle = (i.angle + math.pi / 12).remainder(
-                            2 * math.pi,
-                          ),
-                        ),
-                      ),
-                      tool(
-                        'Bring to front',
-                        Icons.flip_to_front,
-                        () => setState(() {
-                          layers.remove(i);
-                          layers.add(i);
-                        }),
-                      ),
-                      tool(
-                        'Delete element',
-                        Icons.delete_outline,
-                        () => setState(() {
-                          layers.remove(i);
-                          selected = null;
-                        }),
-                      ),
-                    ],
-                  ),
-                ),
-              if (i?.kind == 'text')
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      tool(
-                        'Text style',
-                        Icons.format_bold,
-                        () => setState(
-                          () => i!.style = (i.style + 1) % 3 + i.style ~/ 3 * 3,
-                        ),
-                      ),
-                      tool(
-                        'Text background',
-                        Icons.format_color_fill,
-                        () => setState(() => i!.style = (i.style + 3) % 6),
-                      ),
-                      for (var c = 0; c < _palette.length; c++)
-                        IconButton(
-                          tooltip: 'Color ${c + 1}',
-                          onPressed: () => setState(() => i.color = c),
-                          icon: CircleAvatar(
-                            radius: 12,
-                            backgroundColor: _palette[c],
-                            child: i!.color == c
-                                ? Icon(
-                                    Icons.check,
-                                    size: 16,
-                                    color: c == 1 ? Colors.white : Colors.black,
-                                  )
-                                : null,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (i == null)
-                const Text(
-                  'Drag to move · Pinch to resize and rotate',
-                  style: TextStyle(color: mutedText),
-                ),
-              Wrap(
-                alignment: WrapAlignment.center,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+              child: Column(
                 children: [
-                  for (final entry in [
-                    ('text', 'Text', Icons.title),
-                    ('link', 'Link', Icons.link),
-                    ('sticker', 'Sticker', Icons.emoji_emotions_outlined),
-                  ])
-                    TextButton.icon(
-                      onPressed: () => edit(entry.$1),
-                      icon: Icon(entry.$3),
-                      label: Text(entry.$2),
+                  Expanded(
+                    child: Center(
+                      child: AspectRatio(aspectRatio: 9 / 16, child: canvas),
                     ),
+                  ),
+                  bottom,
                 ],
               ),
-            ] else
-              TextButton(
-                onPressed: () => setState(() => preview = false),
-                child: const Text('Edit Story'),
-              ),
-          ],
+            ),
+          ),
         ),
       ),
     );

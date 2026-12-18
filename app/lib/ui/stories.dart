@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
@@ -10,24 +11,6 @@ import '../state.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'story_editor.dart';
-
-Widget _storyImage(Uint8List bytes, {VoidCallback? onDisplayed}) => AspectRatio(
-  aspectRatio: 9 / 16,
-  child: ColoredBox(
-    color: Colors.black,
-    child: Image.memory(
-      bytes,
-      fit: BoxFit.cover,
-      errorBuilder: (_, _, _) => const Center(
-        child: Text('Story unavailable', style: TextStyle(color: Colors.white)),
-      ),
-      frameBuilder: (_, child, frame, _) {
-        if (frame != null) onDisplayed?.call();
-        return child;
-      },
-    ),
-  ),
-);
 
 class StoryRow extends StatefulWidget {
   const StoryRow(this.state, {super.key});
@@ -50,7 +33,10 @@ class _StoryRowState extends State<StoryRow> {
       final picture = await preparePicture(await file.readAsBytes());
       if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
       if (!mounted || session != state.api.token) return;
-      final layers = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => StoryEditor(picture.bytes)));
+      final layers = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(builder: (_) => StoryEditor(picture.bytes, username: state.user?.username)),
+      );
       if (layers == null || !mounted || session != state.api.token) return;
       await state.api.postStory(picture, layers: layers.isEmpty ? null : layers);
       if (mounted) showMessage(context, 'Story shared with friends');
@@ -73,7 +59,11 @@ class _StoryRowState extends State<StoryRow> {
     }
     final authors = groups.values.toList();
     const pink = Color(0xFFFF2860);
-    Widget bubble(String label, Widget child, VoidCallback? tap, {bool live = false}) => SizedBox(
+    // Every bubble is the same size: a thin ring hugging the picture with a small gap, like other story apps.
+    // Avatar keeps a 4.5 px clear margin for its speaking ring, so it is drawn larger than the ring's inside and the
+    // picture itself ends 3 px inside the ring.
+    const ring = 62.0, line = 2.5, picture = ring - 2 * (line + 3);
+    Widget bubble(String label, Widget child, VoidCallback? tap, {bool live = false, bool ringed = true}) => SizedBox(
       width: 76,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
@@ -81,54 +71,93 @@ class _StoryRowState extends State<StoryRow> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Stack(
-              alignment: Alignment.bottomCenter,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: live ? pink : accent, width: 2.5),
-                  ),
-                  child: child,
-                ),
-                if (live)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(color: pink, borderRadius: BorderRadius.circular(5)),
-                    child: const Text(
-                      'LIVE',
-                      style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900),
+            SizedBox.square(
+              dimension: ring,
+              child: Stack(
+                alignment: Alignment.center,
+                clipBehavior: Clip.none,
+                children: [
+                  child,
+                  if (ringed)
+                    IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: live ? pink : accent, width: line),
+                        ),
+                        child: const SizedBox.expand(),
+                      ),
                     ),
-                  ),
-              ],
+                  if (live)
+                    Positioned(
+                      bottom: -4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: pink,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: panelColor.withValues(alpha: 1), width: 1.5),
+                        ),
+                        child: const Text(
+                          'LIVE',
+                          style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 5),
             Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
           ],
         ),
       ),
     );
+    Widget face(String name) => Avatar(name, size: picture + 9);
+    final me = state.user?.username;
     return SizedBox(
-      height: 92,
+      height: 96,
       child: ListView(
         scrollDirection: Axis.horizontal,
         children: [
           bubble(
             'Add story',
-            SizedBox.square(
-              dimension: 44,
-              child: Center(child: busy ? const CircularProgressIndicator() : Icon(Icons.add, color: accent)),
+            Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                if (me != null) face(me) else CircleAvatar(radius: picture / 2, backgroundColor: Colors.white12),
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: panelColor.withValues(alpha: 1), width: 2),
+                    ),
+                    child: busy
+                        ? Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: accentInk),
+                          )
+                        : Icon(Icons.add, size: 16, color: accentInk),
+                  ),
+                ),
+              ],
             ),
             busy ? null : _add,
+            ringed: false,
           ),
           for (final f in state.friends.friends)
             if (f.streaming != null || f.live.isNotEmpty)
-              bubble(f.name, Avatar(f.username, size: 44), () => showProfile(context, state, f), live: true),
+              bubble(f.name, face(f.username), () => showProfile(context, state, f), live: true),
           for (final (i, list) in authors.indexed)
             bubble(
               list.first.author == state.user?.id ? 'Your story' : shownName(list.first.username),
-              Avatar(list.first.username, size: 44),
+              face(list.first.username),
               () => _watch(context, state, authors, i),
             ),
         ],
@@ -158,7 +187,25 @@ class StoryReplay extends StatelessWidget {
 }
 
 void _watch(BuildContext context, AppState state, List<List<Story>> authors, int start) {
-  Navigator.push(context, MaterialPageRoute<void>(builder: (_) => _Viewer(state, authors, start)));
+  Navigator.push(
+    context,
+    PageRouteBuilder<void>(
+      // See-through, so what's behind shows as a story is pulled down to close it.
+      opaque: false,
+      transitionDuration: const Duration(milliseconds: 220),
+      // The viewer animates its own way out (see _ViewerState._close).
+      reverseTransitionDuration: Duration.zero,
+      pageBuilder: (_, _, _) => _Viewer(state, authors, start),
+      transitionsBuilder: (context, animation, _, child) {
+        if (MediaQuery.disableAnimationsOf(context)) return child;
+        final eased = animation.drive(CurveTween(curve: surfaceCurve));
+        return FadeTransition(
+          opacity: eased,
+          child: ScaleTransition(scale: eased.drive(Tween(begin: .92, end: 1)), child: child),
+        );
+      },
+    ),
+  );
 }
 
 class _Viewer extends StatefulWidget {
@@ -171,7 +218,7 @@ class _Viewer extends StatefulWidget {
   State<_Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
+class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   int index = 0;
   late int author;
   List<Story> get stories => widget.authors[author];
@@ -179,6 +226,14 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   late Future<Uint8List?> image;
   List<StoryLayer> layers = [];
   late final progress = AnimationController(vsync: this, duration: const Duration(seconds: 6));
+
+  /// How far the story has been pulled down to close it, and the animation that springs it back or sends it away.
+  final pull = ValueNotifier(Offset.zero);
+  late final settle = AnimationController(vsync: this);
+  Offset settleFrom = Offset.zero, settleTo = Offset.zero;
+
+  /// Set once the story is pulled down (rather than sideways or up) during a drag.
+  bool pulling = false, closing = false;
   Timer? expiry;
   bool shown = false;
 
@@ -201,9 +256,12 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
     expiry = Timer(current.expires.difference(DateTime.now()), () => _move(1));
     layers = [];
     final story = current;
-    image = widget.state.api.storyImage(story.id, readLayers: (raw) {
-      if (mounted && current == story) layers = StoryLayer.decode(raw);
-    });
+    image = widget.state.api.storyImage(
+      story.id,
+      readLayers: (raw) {
+        if (mounted && current == story) layers = StoryLayer.decode(raw);
+      },
+    );
   }
 
   bool get own => current.author == widget.state.user?.id;
@@ -213,6 +271,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   late final String? session;
 
   void _resume() {
+    if (closing) return;
     paused = false;
     if (!current.active) {
       _move(1);
@@ -222,17 +281,70 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   }
 
   void _resumeDrag() {
+    if (closing) return;
+    if (pulling) _animatePull(Offset.zero, 260, Curves.easeOutBack);
+    pulling = false;
     if (paused && !sheetOpen) _resume();
   }
 
   void _startDrag(DragStartDetails details) {
+    if (closing) return;
     drag = Offset.zero;
+    pulling = false;
+    settle.stop();
     paused = true;
     progress.stop();
   }
 
+  void _updateDrag(DragUpdateDetails details) {
+    if (closing) return;
+    drag += details.delta;
+    // Decide once the finger has moved a little: a mostly downward drag pulls the story along with it.
+    if (!pulling && drag.distance > 8 && drag.dy > 0 && drag.dy > drag.dx.abs()) pulling = true;
+    if (pulling) pull.value = Offset(drag.dx * .6, math.max(0, drag.dy));
+  }
+
+  void _animatePull(Offset to, int milliseconds, Curve curve, {VoidCallback? then}) {
+    settleFrom = pull.value;
+    settleTo = to;
+    settle.duration = Motion.time(context, milliseconds);
+    final run = settle.forward(from: 0).orCancel;
+    void step() => pull.value = Offset.lerp(settleFrom, settleTo, curve.transform(settle.value))!;
+    settle.addListener(step);
+    run.then((_) => then?.call(), onError: (Object _) {}).whenComplete(() => settle.removeListener(step));
+    if (settle.duration == Duration.zero) step();
+  }
+
+  /// Slides the story down and fades it out, then closes the viewer.
+  void _close() {
+    if (closing || !mounted) return;
+    closing = true;
+    paused = true;
+    progress.stop();
+    expiry?.cancel();
+    final height = MediaQuery.sizeOf(context).height;
+    _animatePull(
+      Offset(pull.value.dx, height),
+      200,
+      Curves.easeIn,
+      then: () {
+        if (mounted) Navigator.pop(context);
+      },
+    );
+  }
+
   void _endDrag(DragEndDetails details) {
+    if (closing) return;
     final velocity = details.velocity.pixelsPerSecond;
+    if (pulling) {
+      if (drag.dy > 110 || (velocity.dy > 600 && drag.dy > 20)) {
+        _close();
+      } else {
+        _animatePull(Offset.zero, 260, Curves.easeOutBack);
+        _resume();
+      }
+      return;
+    }
     if (drag.distance < 42 && velocity.distance < 350) {
       _resume();
       return;
@@ -244,7 +356,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
       if (forward) {
         _actions();
       } else {
-        Navigator.pop(context);
+        _close();
       }
     } else {
       _move(forward ? 1 : -1, skipAuthor: widget.authors.length > 1);
@@ -254,7 +366,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   Future<void> _actions() async {
     if (sheetOpen) return;
     if (!current.active || session != widget.state.api.token) {
-      Navigator.pop(context);
+      _close();
       return;
     }
     sheetOpen = true;
@@ -297,7 +409,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
       }
     }
     if (step > 0) {
-      Navigator.pop(context);
+      _close();
     } else {
       _resume();
     }
@@ -321,17 +433,47 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   void dispose() {
     expiry?.cancel();
     progress.dispose();
+    settle.dispose();
+    pull.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
+  Widget build(BuildContext context) => PopScope(
+    // Back closes the story the same way as pulling it down.
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _close();
+    },
+    child: ValueListenableBuilder(
+      valueListenable: pull,
+      builder: (context, offset, child) {
+        final height = MediaQuery.sizeOf(context).height;
+        // 0 at rest, 1 once pulled half the screen down: the story shrinks to 85% and what's behind shows through.
+        final t = (offset.dy / (height * .5)).clamp(0.0, 1.0);
+        final away = closing ? settle.value : 0.0;
+        return ColoredBox(
+          color: Colors.black.withValues(alpha: (1 - .85 * t) * (1 - away)),
+          child: Opacity(
+            opacity: 1 - away,
+            child: Transform.translate(
+              offset: offset,
+              child: Transform.scale(scale: 1 - .15 * t, child: child),
+            ),
+          ),
+        );
+      },
+      child: _story(context),
+    ),
+  );
+
+  Widget _story(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     body: SafeArea(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onPanStart: _startDrag,
-        onPanUpdate: (details) => drag += details.delta,
+        onPanUpdate: _updateDrag,
         onPanEnd: _endDrag,
         onPanCancel: _resumeDrag,
         child: Column(
@@ -361,7 +503,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
               trailing: IconButton(
                 tooltip: 'Close',
                 icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
+                onPressed: _close,
               ),
             ),
             Expanded(
@@ -382,7 +524,8 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
                       final bytes = result.data;
                       if (bytes == null) return const Text('Story unavailable', style: TextStyle(color: Colors.white));
                       return StoryCanvas(
-                        image: _storyImage(bytes, onDisplayed: () => _displayed(current)),
+                        radius: 14,
+                        image: StoryPicture(bytes, onDisplayed: () => _displayed(current)),
                         layers: layers,
                         onLink: (url) async {
                           paused = sheetOpen = true;

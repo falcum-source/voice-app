@@ -60,7 +60,7 @@ void main() {
     }
 
     Future<void> add(String kind, String value) async {
-      await tap(find.text(kind));
+      await tap(find.byTooltip(kind));
       await tester.enterText(find.byType(TextFormField), value);
       await tap(find.text('Done'));
     }
@@ -73,17 +73,20 @@ void main() {
     await tester.drag(find.text('First'), const Offset(24, 22));
     await tester.pumpAndSettle();
     await add('Link', 'https://example.org/story');
-    await tap(find.text('Sticker'));
+    await tap(find.byTooltip('Sticker'));
     await tap(find.text('🔥'));
-    await tap(find.text('Preview'));
+    await tap(find.byTooltip('Show tool names'));
+    expect(find.text('Sticker'), findsOneWidget);
+    await tap(find.byTooltip('Preview'));
     expect(find.byTooltip('Delete element'), findsNothing);
-    await tap(find.text('Edit Story'));
+    expect(find.text('Preview · 24 hours'), findsOneWidget);
+    await tap(find.byTooltip('Back to editing'));
     await tap(find.byTooltip('Delete element'));
-    await tap(find.text('Preview'));
+    await tap(find.byTooltip('Preview'));
     await tap(find.text('↗  example.org'));
     expect(find.text('Open external link?'), findsOneWidget);
     await tap(find.text('Cancel'));
-    await tap(find.text('Share story'));
+    await tap(find.byTooltip('Share story'));
     final layers = StoryLayer.decode(posted);
     expect(layers.length, 2);
     expect(layers.first.scale, greaterThan(1));
