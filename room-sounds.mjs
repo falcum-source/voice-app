@@ -56,6 +56,8 @@ export function createRoomSounds({ now = () => Date.now() } = {}) {
       plays.set(roomId, [...recentPlays(roomId), { ...play, at: now() }].slice(-20));
       changed(roomId);
     },
+    // Answers every waiting app now (the server is about to stop for an update).
+    wakeAll: () => lives.wakeAll(),
     clear(roomId) {
       if (plays.delete(roomId)) changed(roomId);
     },
