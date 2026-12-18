@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'e2ee.dart';
+import 'features.dart';
 import 'guess.dart';
 import 'message_outbox.dart';
 import 'perf_context.dart';
@@ -3129,10 +3130,20 @@ class Api {
     );
   }
 
-  /// Who you are and whether you're an admin, in one request.
+  /// Who you are and whether you're an admin, in one request (it also takes in your feature switches and [owner]).
   Future<(User, bool)> meAndAdmin() async {
-    final json = await _send('GET', '/api/me');
+    final json = _noteMe(await _send('GET', '/api/me'));
     return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
+  }
+
+  /// Whether you're one of Destinova's owners (ADMIN_EMAILS on the server): only they change feature switches.
+  bool owner = false;
+
+  /// Takes in what GET /api/me says about you besides who you are: the owner flag and your feature switches.
+  Map<String, dynamic> _noteMe(Map<String, dynamic> json) {
+    owner = json['owner'] == true;
+    Features.take(json['features']);
+    return json;
   }
 
   /// Whether only friends can message you (and call you in a DM).
@@ -3680,7 +3691,7 @@ class Api {
   Future<void> appeal(String id, String reason) => _send('POST', '/api/appeals/$id', {'reason': reason});
 
   /// Whether you're one of Destinova's admins (who see the moderation queue).
-  Future<bool> isAdmin() async => (await _send('GET', '/api/me'))['admin'] == true;
+  Future<bool> isAdmin() async => _noteMe(await _send('GET', '/api/me'))['admin'] == true;
 
   /// The admins' moderation queue: open reports, or with [all] the handled ones too.
   Future<List<Map<String, dynamic>>> moderationQueue({bool all = false}) async => [
@@ -3740,6 +3751,18 @@ class Api {
   /// Destinova's admins: `owners` (names), `admins` ({id, username}) and `canManage` (you're an owner, who adds and
   /// removes admins).
   Future<Map<String, dynamic>> siteAdmins() => _send('GET', '/api/admin/admins');
+
+  /// Feature switches (see features.dart): every switch with its state ('off', 'testers', 'everyone') and people, and
+  /// `canManage` (only the owners change them). Any admin can look.
+  Future<Map<String, dynamic>> featureSwitches() => _send('GET', '/api/admin/features');
+  Future<Map<String, dynamic>> setFeatureState(String key, String state) =>
+      _send('PUT', '/api/admin/features/${Uri.encodeComponent(key)}', {'state': state});
+  Future<Map<String, dynamic>> addFeaturePerson(String key, String name) =>
+      _send('POST', '/api/admin/features/${Uri.encodeComponent(key)}/people', {'name': name});
+  Future<Map<String, dynamic>> removeFeaturePerson(String key, String userId) =>
+      _send('DELETE', '/api/admin/features/${Uri.encodeComponent(key)}/people/${Uri.encodeComponent(userId)}');
+  /// The switches on for you now (also in GET /api/me); taken in at once.
+  Future<void> refreshFeatures() async => Features.take((await _send('GET', '/api/features'))['features']);
   Future<Map<String, dynamic>> addSiteAdmin(String name) => _send('POST', '/api/admin/admins', {'name': name});
   Future<Map<String, dynamic>> removeSiteAdmin(String userId) => _send('DELETE', '/api/admin/admins/$userId');
   Future<Map<String, dynamic>> addTester(String name) => _send('POST', '/api/admin/testers', {'name': name});
