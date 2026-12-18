@@ -267,6 +267,13 @@ fi
 # Old copies of the site add up: keep only this one.
 git reflog expire --expire=now --all && git -c pack.threads=1 gc -q --prune=now || true
 if echo "$changed" | grep -qE '^(all|.*\.mjs|package(-lock)?\.json)$' || ! systemctl is-active --quiet "destinova@$site"; then
+  # Tells the apps a server update is starting ("Updating Destinova…"), only if the running server says it handles
+  # SIGUSR2 (an older one would die of it; see vps/README.md).
+  port=$([ "$site" = live ] && echo 8080 || echo 8081)
+  if curl -q --noproxy '*' -fsSI --max-time 4 "http://127.0.0.1:$port/api/health" 2>/dev/null \
+      | grep -qi '^x-destinova-update-notice: 1'; then
+    systemctl kill --kill-whom=main -s SIGUSR2 "destinova@$site" && sleep 2 || true
+  fi
   systemctl restart "destinova@$site"
   echo "destinova $site: updated to $(git rev-parse --short HEAD) and restarted"
 else

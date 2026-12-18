@@ -30,6 +30,7 @@ import 'push.dart';
 import 'pending_logout.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
+import 'server_update.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
 import 'video_source.dart' show clearPlaybackVideos;
@@ -60,6 +61,7 @@ class AppState extends ChangeNotifier {
     // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
+    api.onServerUpdating = serverUpdate.started;
     api.onSignedOut = () {
       signInNote = 'Your session expired. Sign in again to continue.';
       unawaited(_forget());
@@ -1260,6 +1262,7 @@ class AppState extends ChangeNotifier {
     windowActive.removeListener(_backInFront);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
+    serverUpdate.dispose();
     super.dispose();
   }
 
@@ -1912,6 +1915,9 @@ class AppState extends ChangeNotifier {
 
   /// One waiting request for everything open (see live.dart).
   late final live = LiveWatch(api);
+
+  /// "Updating Destinova…" while the server restarts for an update (see server_update.dart).
+  late final serverUpdate = ServerUpdateNotice(api.ping);
   String? _watchedGroup;
   String? _groupRaw; // the open server as last applied
 

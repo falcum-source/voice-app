@@ -34,6 +34,7 @@ import 'ui/app_links.dart' show OpenInAppBar, offerStartLinkInApp;
 import 'ui/auth_screen.dart';
 import 'ui/call_banner.dart';
 import 'ui/screen_share.dart' show FullScreenControls;
+import 'ui/server_update_banner.dart';
 import 'ui/message_search.dart' show DoubleTapReply;
 import 'ui/download_screen.dart';
 import 'ui/game_overlay.dart';
@@ -505,7 +506,12 @@ class DestinovaApp extends StatelessWidget {
 
   // Over every page: the stream you watch while you're away from the call (draggable), and "… is calling".
   Widget _withCalls(Widget page) =>
-      Stack(children: [page, MiniPlayer(state, onOpen: _openCall), IncomingCallBanner(state)]);
+      Stack(children: [
+        page,
+        MiniPlayer(state, onOpen: _openCall),
+        IncomingCallBanner(state),
+        ServerUpdateBanner(state.serverUpdate),
+      ]);
 
   /// Back to the call from anywhere: pages opened on top close first.
   void _openCall() {

@@ -140,6 +140,12 @@ for (const name of ['app.mjs', 'chat.mjs', 'media.mjs', 'scanner.mjs']) {
   backend.update(readFileSync(new URL(name, import.meta.url)));
 }
 app.locals.backendId = backend.digest('hex').slice(0, 16);
+// The live updater (vps/rolling-live.mjs) sends SIGUSR2 just before this copy stops for an update: the apps are told,
+// and show "Updating Destinova…" until they reach the new copy.
+process.on('SIGUSR2', () => {
+  console.log('Server update starting: telling the apps.');
+  app.locals.serverUpdating?.();
+});
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
   // Wait for the primary to settle. The rollout bridge must never rewrite
