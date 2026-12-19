@@ -232,3 +232,23 @@ test('a look that finds voice changed without anyone having been told tells the 
     plain.close();
   }
 });
+
+test('someone sharing their screen who leaves the call isn’t shown live any more, even if their app said nothing', async () => {
+  const [ana, ben] = [await person('liveana'), await person('liveben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Live left' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const room = group.rooms.find(r => r.kind !== 'text') ?? group.rooms[0];
+  put('room_' + room.id, ana.id);
+  assert.equal((await api('PUT', '/api/me/streaming', { token: ana.token, body: { room: room.id } })).status, 200);
+  const card = async () => (await api('GET', `/api/users/${ana.id}`, { token: ben.token })).body.user.streaming;
+  assert.ok(await card());
+  // Someone else leaving changes nothing for her.
+  await push({ event: 'participant_left', room: { name: 'room_' + room.id }, participant: { identity: ben.id } });
+  await wait(150);
+  assert.ok(await card());
+  // She leaves (her app crashed and said nothing).
+  put('room_' + room.id);
+  await push({ event: 'participant_left', room: { name: 'room_' + room.id }, participant: { identity: ana.id } });
+  await wait(150);
+  assert.equal(await card(), undefined);
+});
