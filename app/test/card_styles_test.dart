@@ -86,7 +86,13 @@ void main() {
 
     for (final effect in CardDecor.values.where((d) => d.defaultTint != null)) {
       for (final tint in CardTint.values) {
-        final parts = CardParts(colours: 'custom', gradient: (0x123456, 0xabcdef), frame: 'glowedge-purple', decor: effect, tint: tint);
+        final parts = CardParts(
+          colours: 'custom',
+          gradient: (0x123456, 0xabcdef),
+          frame: 'glowedge-purple',
+          decor: effect,
+          tint: tint,
+        );
         expect(parts.id, matches(RegExp(r'^[a-z0-9_-]{1,64}$')));
         final back = cardStyleOf(parts.id);
         expect((back.decor, back.tint), (effect, tint), reason: parts.id);
@@ -112,7 +118,8 @@ void main() {
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
-              onPressed: () async => saved = await customiseCard(context, start: saved, banner: const Color(0xFF336699)),
+              onPressed: () async =>
+                  saved = await customiseCard(context, start: saved, banner: const Color(0xFF336699)),
               child: const Text('open'),
             ),
           ),
@@ -137,7 +144,9 @@ void main() {
     expect(saved, 'mix_midnight_darkedge-mint_glowrose');
   });
 
-  testWidgets('owners and admins see every new batch at the top of Customise and can pick one', (tester) async {
+  testWidgets('owners and admins find every new batch under Full cards, after the parts, and can pick one', (
+    tester,
+  ) async {
     CardAccess.take({'all': true});
     addTearDown(CardAccess.clear);
     String? saved;
@@ -155,8 +164,13 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pump(const Duration(seconds: 1));
-    for (final batch in upcomingCardBatches.keys) {
-      expect(find.text('NEW: ${batch.toUpperCase()} (HIDDEN FROM OTHERS)'), findsOneWidget, reason: batch);
+    // Not first: the colours step has none of them, and no batch is named after whoever made it.
+    expect(find.textContaining('UNRELEASED'), findsNothing);
+    await tester.tap(find.text('4. Full cards'));
+    await tester.pump(const Duration(seconds: 1));
+    for (final (i, batch) in upcomingCardBatches.keys.indexed) {
+      expect(find.text('UNRELEASED SET ${i + 1} (HIDDEN FROM OTHERS)'), findsOneWidget, reason: batch);
+      expect(find.textContaining(batch.toUpperCase()), findsNothing);
     }
     final first = upcomingCardBatches.values.first.first;
     await tester.tap(find.text(first.name).first);
@@ -184,7 +198,13 @@ void main() {
     }
     for (final (_, choices) in CardParts.frameGroups) {
       for (final choice in choices) {
-        check(CardParts(colours: 'nebula', frame: choice.id == CardParts.noFrame ? null : choice.id, decor: CardDecor.stars));
+        check(
+          CardParts(
+            colours: 'nebula',
+            frame: choice.id == CardParts.noFrame ? null : choice.id,
+            decor: CardDecor.stars,
+          ),
+        );
       }
     }
     for (final decor in CardDecor.selectable) {
@@ -196,13 +216,17 @@ void main() {
     tester.view.physicalSize = const Size(1000, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final styles = [for (final decor in CardDecor.selectable) CardParts(colours: 'midnight', decor: decor).style, ...CardParts.frames];
+    final styles = [
+      for (final decor in CardDecor.selectable) CardParts(colours: 'midnight', decor: decor).style,
+      ...CardParts.frames,
+    ];
     await tester.pumpWidget(
       MaterialApp(
         home: Material(
           child: Wrap(
             children: [
-              for (final style in styles) CardStyleSample(still: true, style: style, banner: Colors.blue, selected: false, onTap: () {}),
+              for (final style in styles)
+                CardStyleSample(still: true, style: style, banner: Colors.blue, selected: false, onTap: () {}),
             ],
           ),
         ),
@@ -226,7 +250,8 @@ void main() {
                   const SizedBox(height: 3000),
                   Wrap(
                     children: [
-                      for (final s in cardStyles) CardStyleSample(style: s, banner: const Color(0xFF336699), selected: false, onTap: () {}),
+                      for (final s in cardStyles)
+                        CardStyleSample(style: s, banner: const Color(0xFF336699), selected: false, onTap: () {}),
                     ],
                   ),
                 ],
@@ -273,7 +298,11 @@ void main() {
                           child: Container(height: 150, color: const Color(0xFF336699)),
                         ),
                       ),
-                      Positioned(left: 10, top: 110, child: Container(width: 80, height: 80, color: const Color(0xFFFF0000))),
+                      Positioned(
+                        left: 10,
+                        top: 110,
+                        child: Container(width: 80, height: 80, color: const Color(0xFFFF0000)),
+                      ),
                     ],
                   ),
                 ),
@@ -297,7 +326,11 @@ void main() {
       // The picture, where it's over the banner and where it's under it: as it is, nothing drawn on top.
       for (final at in const [Offset(50, 120), Offset(20, 140), Offset(80, 145), Offset(50, 180)]) {
         final i = (at.dy.toInt() * 300 + at.dx.toInt()) * 4;
-        expect([pixels!.getUint8(i), pixels.getUint8(i + 1), pixels.getUint8(i + 2)], [255, 0, 0], reason: '${decor.name} at $at');
+        expect(
+          [pixels!.getUint8(i), pixels.getUint8(i + 1), pixels.getUint8(i + 2)],
+          [255, 0, 0],
+          reason: '${decor.name} at $at',
+        );
       }
     }
   });
@@ -318,7 +351,9 @@ void main() {
                 style: CardParts(colours: 'midnight', decor: CardDecor.gpt1ThornOath).style,
                 banner: const Color(0xFF336699),
                 blur: false,
-                child: Stack(children: [CardEffectOver(child: Container(height: 150, color: const Color(0xFF336699)))]),
+                child: Stack(
+                  children: [CardEffectOver(child: Container(height: 150, color: const Color(0xFF336699)))],
+                ),
               ),
             ),
           ),
@@ -348,7 +383,8 @@ void main() {
     final styles = [
       // Opening animations settle, and Shootout has pauses between shots.
       for (final d in CardDecor.values)
-        if (d != CardDecor.none && d != CardDecor.bullets && d.opening == null) CardParts(colours: 'midnight', decor: d),
+        if (d != CardDecor.none && d != CardDecor.bullets && d.opening == null)
+          CardParts(colours: 'midnight', decor: d),
       for (final frame in CardParts.frames)
         if (frame.turning) CardParts(colours: 'midnight', frame: frame.id),
     ];
@@ -359,7 +395,12 @@ void main() {
           home: Center(
             child: RepaintBoundary(
               key: key,
-              child: StyledCard(style: parts.style, banner: Colors.blue, blur: false, child: const SizedBox(width: 160, height: 190)),
+              child: StyledCard(
+                style: parts.style,
+                banner: Colors.blue,
+                blur: false,
+                child: const SizedBox(width: 160, height: 190),
+              ),
             ),
           ),
         ),
@@ -399,10 +440,14 @@ void main() {
     expect(CardParts.of(null).id, null);
     expect(CardParts.of('custom-ff5f6d-ffc371').id, 'custom-ff5f6d-ffc371');
     expect(const CardParts(colours: 'midnight').id, 'midnight');
-    final mixed = CardParts.of('neon').copyWith(colours: 'custom', gradient: (0x112233, 0x445566), decor: CardDecor.snow);
+    final mixed = CardParts.of('neon')
+        .copyWith(colours: 'custom', gradient: (0x112233, 0x445566), decor: CardDecor.snow);
     expect(mixed.id, 'mix_112233-445566_neon_snow');
     final back = CardParts.of(mixed.id);
-    expect((back.colours, back.gradient, back.frame, back.decor), ('custom', (0x112233, 0x445566), 'neon', CardDecor.snow));
+    expect(
+      (back.colours, back.gradient, back.frame, back.decor),
+      ('custom', (0x112233, 0x445566), 'neon', CardDecor.snow),
+    );
     final style = cardStyleOf('mix_candy-cane_royal-flush_lightning');
     expect(style.colors, cardStyleOf('candy-cane').colors);
     expect(style.frame, cardStyleOf('royal-flush').frame);
@@ -446,7 +491,8 @@ void main() {
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
-              onPressed: () async => saved = await customiseCard(context, start: 'christmas', banner: const Color(0xFF336699)),
+              onPressed: () async =>
+                  saved = await customiseCard(context, start: 'christmas', banner: const Color(0xFF336699)),
               child: const Text('open'),
             ),
           ),
@@ -479,7 +525,8 @@ void main() {
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
-              onPressed: () async => saved = await customiseCard(context, start: 'neon', banner: const Color(0xFF336699)),
+              onPressed: () async =>
+                  saved = await customiseCard(context, start: 'neon', banner: const Color(0xFF336699)),
               child: const Text('open'),
             ),
           ),

@@ -40,10 +40,12 @@ class _CardCustomiser extends StatefulWidget {
 class _CardCustomiserState extends State<_CardCustomiser> {
   late var parts = widget.start;
 
-  /// Which step is open: 0 colours, 1 frame, 2 effect.
-  var step = 0;
+  /// Which step is open: 0 colours, 1 frame, 2 effect, 3 full cards (only when there are any). A full card saved
+  /// before opens on its own step.
+  late var step = _newStyles.any((b) => b.$2.any((s) => s.id == widget.start.id && !widget.start.custom)) ? 3 : 0;
 
-  static const _steps = ['Colours', 'Frame', 'Effect'];
+  /// The steps: the full cards (whole designs from batches not in the menu's groups) come last, after the parts.
+  List<String> get _steps => ['Colours', 'Frame', 'Effect', if (_newStyles.isNotEmpty) 'Full cards'];
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +95,8 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   child: switch (step) {
                     0 => _colours(),
                     1 => _frames(),
-                    _ => _effects(),
+                    2 => _effects(),
+                    _ => _fullCards(),
                   },
                 ),
               ),
@@ -124,7 +127,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 icon: const Icon(Icons.arrow_back_rounded),
               )
             : TextButton(onPressed: () => setState(() => step--), child: const Text('Back')),
-      if (step < 2) ...[
+      if (step < _steps.length - 1) ...[
         const SizedBox(width: 6),
         OutlinedButton(style: compact, onPressed: () => setState(() => step++), child: const Text('Next')),
       ],
@@ -168,13 +171,25 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   /// for the owners and admins). Each is picked whole (its colours, frame and effect).
   List<(String, List<CardStyle>)> get _newStyles => [
     for (final MapEntry(:key, :value) in upcomingCardBatches.entries)
-      if ([for (final s in value) if (cardStyleShown(s.id)) s] case final shown when shown.isNotEmpty) (key, shown),
+      if ([
+            for (final s in value)
+              if (cardStyleShown(s.id)) s,
+          ]
+          case final shown when shown.isNotEmpty)
+        (key, shown),
   ];
 
   /// A choice as a small card: [style] is the card with it picked; [locked]: only in the shop for you.
   Widget _option(String label, CardStyle style, bool selected, VoidCallback onTap, {bool locked = false}) {
     // Show just the part being compared. The full combination plays above.
-    final sample = CardStyleSample(still: true, style: style, label: label, banner: widget.banner, selected: selected, onTap: onTap);
+    final sample = CardStyleSample(
+      still: true,
+      style: style,
+      label: label,
+      banner: widget.banner,
+      selected: selected,
+      onTap: onTap,
+    );
     if (!locked) return sample;
     return Stack(
       children: [
@@ -281,7 +296,9 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: colors.first,
-                  gradient: colors.length < 2 ? null : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+                  gradient: colors.length < 2
+                      ? null
+                      : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
                 ),
                 child: selected ? Icon(Icons.check_rounded, size: 17, color: ink) : null,
               ),
@@ -294,26 +311,10 @@ class _CardCustomiserState extends State<_CardCustomiser> {
 
   Widget _colours() {
     final g = parts.gradient ?? defaultCardGradient;
-    void gradient(int top, int bottom) => setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
+    void gradient(int top, int bottom) =>
+        setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
     return _sections(
       [
-        // New cards first, one section per batch: the owners and admins test hidden ones here.
-        for (final (batch, styles) in _newStyles)
-          (
-            CardAccess.now.value.all && styles.any((s) => !CardAccess.now.value.added.contains(s.id))
-                ? 'New: $batch (hidden from others)'
-                : 'New',
-            [
-              for (final s in styles)
-                _option(
-                  s.name,
-                  s,
-                  !parts.custom && parts.id == s.id,
-                  () => setState(() => parts = CardParts.of(s.id)),
-                  locked: !(_shop?.usable(s.id) ?? true),
-                ),
-            ],
-          ),
         for (final (title, picks) in CardParts.colourGroups)
           (
             title,
@@ -332,8 +333,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
             ],
           ),
       ],
-      // Your own gradient's colours, right under the section its sample is in (after the new cards' sections).
-      underAt: _newStyles.length,
+      // Your own gradient's colours, right under the section its sample is in.
       under: !parts.custom
           ? null
           : Column(
@@ -351,7 +351,13 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   children: [
                     // White as well: a white card with dark words (the role gradients are all colours).
                     for (final (label, a, b) in [...rolePresets, ('White', 0xFFFFFF, 0xEEF0F4)])
-                      GradientSwatch(label: label, color: a, color2: b, selected: g.$1 == a && g.$2 == b, onTap: () => gradient(a, b)),
+                      GradientSwatch(
+                        label: label,
+                        color: a,
+                        color2: b,
+                        selected: g.$1 == a && g.$2 == b,
+                        onTap: () => gradient(a, b),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 10),
@@ -360,7 +366,11 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                     Expanded(
                       child: GradientEnd(label: 'Top', color: g.$1, onPicked: (c) => gradient(c, g.$2)),
                     ),
-                    IconButton(tooltip: 'Swap', onPressed: () => gradient(g.$2, g.$1), icon: const Icon(Icons.swap_vert)),
+                    IconButton(
+                      tooltip: 'Swap',
+                      onPressed: () => gradient(g.$2, g.$1),
+                      icon: const Icon(Icons.swap_vert),
+                    ),
                     Expanded(
                       child: GradientEnd(label: 'Bottom', color: g.$2, onPicked: (c) => gradient(g.$1, c)),
                     ),
@@ -392,6 +402,29 @@ class _CardCustomiserState extends State<_CardCustomiser> {
         [
           for (final pick in picks)
             if (pick.id == CardParts.noFrame || cardStyleShown(pick.id)) _frameChoice(pick),
+        ],
+      ),
+  ]);
+
+  /// Whole designs, each picked as it is (its colours, frame and effect): one section per batch, numbered, not named
+  /// after the batch. The owners and admins see the hidden ones here to test them.
+  Widget _fullCards() => _sections([
+    for (final (i, (_, styles)) in _newStyles.indexed)
+      (
+        CardAccess.now.value.all && styles.any((s) => !CardAccess.now.value.added.contains(s.id))
+            ? 'Unreleased set ${i + 1} (hidden from others)'
+            : _newStyles.length > 1
+            ? 'Set ${i + 1}'
+            : 'Full cards',
+        [
+          for (final s in styles)
+            _option(
+              s.name,
+              s,
+              !parts.custom && parts.id == s.id,
+              () => setState(() => parts = CardParts.of(s.id)),
+              locked: !(_shop?.usable(s.id) ?? true),
+            ),
         ],
       ),
   ]);
