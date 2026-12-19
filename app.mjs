@@ -44,7 +44,7 @@ import { createPush } from './push.mjs';
 import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
-import { createShop, createShopLaunch } from './shop.mjs';
+import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
 import { createFeatures, FEATURES } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
@@ -148,10 +148,11 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
   };
 }
 
-// When Destinova goes public on the App Store: everyone with an account from before then counts as one of the app's
-// testers (and can show the Tester badge). Null until then, so every new account is a tester too. At launch, set it
-// to that moment, e.g. Date.parse('2027-02-01T00:00:00+01:00') (or TESTERS_BEFORE in the server's env, see server.mjs).
-export const PUBLIC_LAUNCH = null;
+// When Destinova went public on the App Store (accepted Dec 18, 2026; the owner's call that evening): everyone with an
+// account from before then is one of the app's testers (the Tester badge, every style kept when the shop opens, the beta
+// testers' free cards). Accounts made after it, on any platform, are not, unless an admin adds them (Settings → Admins).
+// TESTERS_BEFORE in the server's env sets another moment (see server.mjs).
+export const PUBLIC_LAUNCH = Date.parse('2026-12-18T21:30:00+01:00');
 export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
 
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
@@ -1231,7 +1232,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const isReviewer = user => /@review\.invalid$/i.test(String(user?.email ?? ''));
   // The shop (see shop.mjs): hidden from all but Destinova's admins until it's launched; never for the app review accounts.
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner, isTester: moderation.isTester,
-    isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters });
+    isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
+    // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
+    betaOn: user => features.on(user).includes(BETA_FEATURE) });
   shop.routes(app, { auth, route, limiter });
 
   // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
@@ -2719,7 +2722,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const badges = shownBadges(row);
     // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
     const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style)
-      && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style)) ? row.card_style : null;
+      && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(badges.length && { badges }) };

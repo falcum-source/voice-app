@@ -6,15 +6,25 @@
 // trial is over). Nobody else is held to it: everyone keeps every style as before.
 //
 // Launching it for everyone: an admin's switch (Settings → Admins → Shop; stored on the server, see createShopLaunch)
-// or SHOP_EVERYONE=1, either one. The launch time is recorded: every account from before it is one of the testers
-// (unless TESTERS_BEFORE is earlier; see isTester in moderation.mjs) and keeps every style the shop had then, and 1440p;
-// accounts made after it get the 7-day trial and then buy. Styles added after the launch are for sale to testers too.
+// or SHOP_EVERYONE=1, either one. The launch time is recorded. The testers (every account from before Destinova went
+// public on the App Store, PUBLIC_LAUNCH in app.mjs, or before the launch if that's earlier; see isTester in
+// moderation.mjs) keep every style the shop had at the launch, and 1440p; everyone else gets the 7-day trial (from when
+// their account was made, or from the launch if they joined before it) and then buys. Styles added after the launch are
+// for sale to testers too.
 // The app review accounts never see the shop, launched or not, unless `review` is on.
 //
 // Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
 // appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
 // given, no money changes hands). Stripe (Windows, Android, website) comes next and records its purchases the same
 // way, with its own `source`.
+//
+// Beta testers' thank-you (the 'beta-claims' feature switch, features.mjs; betaOn): each of the app's testers (isTester:
+// accounts from before Destinova went public; never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
+// they like, one card of their choice each, kept for good: any card they can't use yet, out or paid or not out yet
+// (hidden, from batches not released, added later too). They see every card for it, unreleased ones included; nobody
+// else does. Cards the owner marks 'beta' (card-catalog.mjs) are for them only, free to claim without a claim. A claimed
+// card is a shop_items 'style' row with source 'beta-claim' (one of the free cards) or 'beta-free' (a beta-only card),
+// so it's owned like a bought one. The owners and admins get the claims too, to try it. Off: nothing changes.
 //
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
@@ -32,6 +42,10 @@ export const MEMBERSHIP_MS = 30 * 864e5;
 export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
 export const GIFT_DAYS = [30, 90, 365, 0];
+/** How many free cards each beta tester claims (see the top of this file). */
+export const BETA_CLAIMS = 10;
+/** The feature switch (features.mjs) the beta testers' free cards are behind. */
+export const BETA_FEATURE = 'beta-claims';
 
 // The catalog (which styles are free, paid, seasonal, hidden, in which bundles, for how long) is in the database and
 // the owner edits it in the app: see card-catalog.mjs. Its seed is what the shop had before that.
@@ -67,7 +81,7 @@ export function styleAllowed(style, allowed, view = SEED_VIEW) {
  * Read from the database each time, so every server process on the same data agrees.
  */
 /** The styles testers keep at the launch: every style the shop holds back then that anyone may see (not free, not hidden). */
-const launchStyles = view => view.ids.filter(id => !view.free(id) && !view.hidden(id));
+const launchStyles = view => view.ids.filter(id => !view.free(id) && !view.hidden(id) && !view.beta?.(id));
 
 export function createShopLaunch({ db, now, envEveryone = false, catalog = createCatalog({ db, now }) }) {
   db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -111,7 +125,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
 }
 
 export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false,
-  isReviewer = () => false, review = false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
+  isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
@@ -155,6 +169,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     gifts: db.prepare(`SELECT s.user_id AS id, u.username, max(s.until) AS until FROM shop_items s JOIN users u ON u.id = s.user_id
       WHERE s.kind = 'membership' AND s.source = 'gift' AND s.until > ? GROUP BY s.user_id ORDER BY u.username`),
     endGift: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND source = 'gift' AND until > ?"),
+    betaRows: db.prepare("SELECT item, source FROM shop_items WHERE user_id = ? AND kind = 'style' AND source IN ('beta-claim', 'beta-free')"),
   };
 
   /** Whether they have a membership now (bought or given), whether the shop shows for them or not. */
@@ -190,18 +205,36 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return { owned, claimed, bundles };
   }
 
-  /** Whether they may see and use a style the owner keeps hidden: the owners and admins, and whoever got it before it
-   * was hidden. */
-  function hiddenAllowed(user, style) {
+  /** The cards they got as a beta tester: with one of their free cards ('beta-claim') or beta-only ones ('beta-free'). */
+  function betaHeld(userId) {
+    const claimed = new Set();
+    const free = new Set();
+    for (const r of q.betaRows.all(userId)) (r.source === 'beta-claim' ? claimed : free).add(r.item);
+    return { claimed, free, all: new Set([...claimed, ...free]) };
+  }
+
+  /**
+   * Whether they may see and use a style the owner keeps hidden (and, with [beta], one for beta testers only): the
+   * owners and admins, and whoever got it (before it was hidden, or claimed it). [wearerId]: whose card it is, when
+   * [user] only looks at it: a card a beta tester claimed shows to everyone who sees them.
+   */
+  function hiddenAllowed(user, style, { beta = true, wearerId = null } = {}) {
     if (seesAll(user)) return true;
     const v = catalog.view();
     let mine = null;
+    let theirs = null;
     return styleAllowed(style, id => {
-      if (!v.hidden(id)) return true;
+      if (!v.hidden(id) && !(beta && v.beta(id))) return true;
       mine ??= user ? holdings(user) : { owned: new Set(), claimed: new Set() };
-      return mine.owned.has(id) || mine.claimed.has(id);
+      if (mine.owned.has(id) || mine.claimed.has(id)) return true;
+      theirs ??= wearerId ? betaHeld(wearerId).all : new Set();
+      return theirs.has(id);
     }, v);
   }
+
+  /** Whether the beta testers' free cards are on for them: a tester (or an owner or admin, to try it) with the switch on;
+   * never an app review account. */
+  const betaTester = user => Boolean(user) && !isReviewer(user) && Boolean(betaOn(user)) && (isTester(user) || seesAll(user));
 
   /**
    * Where this person stands: null when the shop doesn't hold them to anything (every style, 1440p: as before);
@@ -216,7 +249,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const tester = !preview && isTester(user);
     const everyone = launch.on();
     if (!tester && !preview && !everyone && !reviewing(user)) return null;
-    const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity : user.created_at;
+    // The 7 days start when their account was made, or when the shop opened if that was later: someone who joined
+    // between Destinova going public and the shop opening still gets their week.
+    const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity
+      : tester ? user.created_at : Math.max(user.created_at, launch.at() ?? 0);
     const { owned, claimed, bundles } = holdings(user);
     const memberUntil = q.member.get(user.id)?.until ?? null;
     const kept = launch.kept();
@@ -261,9 +297,11 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const added = [];
     for (const id of v.ids) {
       const e = v.entry(id);
+      // Beta testers' cards show in the pickers only for whoever has them (the owners and admins see them all).
+      const held = e.status === 'hidden' || e.status === 'beta';
       if (e.batch == null) {
-        if (e.status === 'hidden' && (owner || !has(id))) hidden.push(id);
-      } else if (e.status !== 'hidden' || (!owner && has(id))) {
+        if (held && (owner || !has(id))) hidden.push(id);
+      } else if (!held || (!owner && has(id))) {
         // Seasonal cards before their window are kept back like hidden ones.
         if (e.status === 'seasonal' && e.from != null && e.from > now() && !has(id)) continue;
         added.push(id);
@@ -285,8 +323,12 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       const usable = mayUse(s, id);
       if (e.status === 'free') {
         if (id !== 'custom') styles.push({ id, state: 'free', usable: true });
-      } else if (e.status === 'hidden') {
+      } else if (e.status === 'hidden' || e.status === 'beta') {
         // Not in the shop. Listed (locked) for others only when it's a style their app has out, so apps hide it.
+        if (e.status === 'beta' && has(id)) {
+          styles.push({ id, state: 'owned', usable: true });
+          continue;
+        }
         if (owner || e.batch != null) continue;
         styles.push(has(id) ? { id, state: 'owned', usable } : { id, state: 'hidden', usable: false });
       } else if (e.status === 'seasonal') {
@@ -332,7 +374,62 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         'No "Powered by Destinova" on your streams and replays'],
         apple: appleProductId('membership') },
       cards: cards(user),
+      ...beta(user),
     };
+  }
+
+  /**
+   * The beta testers' free cards (`beta` in GET /api/shop, for them only): { claims (how many each gets), left,
+   * claimed (got with a free card), betaOnly (cards for beta testers only: free to claim), unreleased (cards that aren't
+   * out: hidden ones and those of batches not out yet), claimable (cards a free card gets them now: any they can't use
+   * yet) }. Nothing for anyone else.
+   */
+  function beta(user) {
+    if (!betaTester(user)) return {};
+    const v = catalog.view();
+    const mine = holdings(user);
+    const got = betaHeld(user.id);
+    const has = id => mine.owned.has(id) || mine.claimed.has(id);
+    const admin = seesAll(user);
+    const s = standing(user);
+    // Whether they can use it now (hidden and beta cards only if they have them; the shop's say).
+    const usableNow = id => !v.hidden(id) && (!s || mayUse(s, id));
+    const betaOnly = [];
+    const unreleased = [];
+    const claimable = [];
+    for (const id of v.ids) {
+      const status = v.status(id);
+      if (status === 'beta') {
+        betaOnly.push(id);
+        continue;
+      }
+      if (status === 'free') continue;
+      if (status === 'hidden') unreleased.push(id);
+      // A seasonal card in its season is free to claim in the shop anyway.
+      if (v.claimable(id, now())) continue;
+      // The owners and admins can use everything: to try the claims, anything they don't have counts.
+      if (!has(id) && (admin || !usableNow(id))) claimable.push(id);
+    }
+    return { beta: { claims: BETA_CLAIMS, left: Math.max(0, BETA_CLAIMS - got.claimed.size), claimed: [...got.claimed],
+      betaOnly, owned: betaOnly.filter(has), unreleased, claimable } };
+  }
+
+  /** Claims [id] for a beta tester: a beta-only card for free, any other they can't use yet with one of their free cards. */
+  function betaClaim(user, id) {
+    if (!betaTester(user)) fail(403, 'Only Destinova\'s beta testers can claim free cards.');
+    const v = catalog.view();
+    if (!v.known(id)) fail(400, 'No such card.');
+    if (v.free(id)) fail(400, 'That card is free for everyone.');
+    const mine = holdings(user);
+    if (mine.owned.has(id) || mine.claimed.has(id)) fail(409, 'That card is already yours.');
+    if (v.beta(id)) {
+      q.add.run(user.id, 'style', id, 'beta-free', now(), null);
+      return;
+    }
+    if (!beta(user).beta.claimable.includes(id)) fail(409, 'You can already use that card.');
+    // One query and one insert, with nothing between them that waits: two claims at once can't both take the last one.
+    if (betaHeld(user.id).claimed.size >= BETA_CLAIMS) fail(409, 'You\'ve used all your free cards.');
+    q.add.run(user.id, 'style', id, 'beta-claim', now(), null);
   }
 
   // ---------- Apple ----------
@@ -404,8 +501,13 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       return req.user;
     };
     const limit = limiter(120, 3600e3, req => req.user.id);
-    app.get('/api/shop', auth, route(req => (shown(req.user) ? shape(req.user)
-      : { shown: false, noWatermark: noWatermark(req.user), cards: cards(req.user) })));
+    const shopNow = user => (shown(user) ? shape(user) : { shown: false, noWatermark: noWatermark(user), cards: cards(user), ...beta(user) });
+    app.get('/api/shop', auth, route(req => shopNow(req.user)));
+    // Beta testers: claims a card ({ style }; see beta). Shop or not. Gives what GET /api/shop gives.
+    app.post('/api/cards/beta-claim', auth, limit, route(req => {
+      betaClaim(req.user, String(req.body?.style ?? ''));
+      return shopNow(req.user);
+    }));
     // The owner's card catalog (Settings → Admin → Cards; see card-catalog.mjs).
     catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
       const styles = new Map();
@@ -448,12 +550,13 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       q.endMember.run(now(), user.id, now());
       return shape(user);
     }));
-    // Test mode: forgets your test purchases and claims, to start over.
+    // Test mode: forgets your test purchases and claims (beta testers' ones too), to start over.
     app.post('/api/shop/test-reset', auth, limit, route(req => {
       const user = shopUser(req);
       if (!testMode) fail(403, 'Only on the test site.');
       q.clearTest.run(user.id);
       db.prepare("DELETE FROM shop_items WHERE user_id = ? AND kind = 'claim'").run(user.id);
+      db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source IN ('beta-claim', 'beta-free')").run(user.id);
       return shape(user);
     }));
     // Purchases (and restored ones) from the iPhone app: the JWS StoreKit gave for each.
@@ -546,7 +649,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   }
 
   /** Whether [viewer] may see someone's card in this style (one using a style the owner hid shows them as plain). */
-  const cardStyleVisibleTo = (viewer, style) => hiddenAllowed(viewer, style);
+  // Beta testers' cards show on their cards to everyone (only the pickers and the shop keep them for testers); a card
+  // a beta tester claimed before it's out shows on their card too ([wearerId]: whose card it is).
+  const cardStyleVisibleTo = (viewer, style, wearerId = null) => hiddenAllowed(viewer, style, { beta: false, wearerId });
 
-  return { routes, launch, catalog, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, catalog, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }

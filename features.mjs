@@ -20,6 +20,9 @@
  * @type {{ key: string, name: string, description: string }[]}
  */
 export const FEATURES = [
+  { key: 'beta-claims', name: 'Beta tester free cards',
+    description: 'Testers (accounts from before Destinova went public) get 10 free cards of their choice, can look through every '
+      + 'card including unreleased ones, and can claim the cards marked "Beta testers only" in Admin → Cards.' },
 ];
 
 export const FEATURE_STATES = ['off', 'testers', 'everyone'];
