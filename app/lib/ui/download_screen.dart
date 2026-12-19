@@ -12,12 +12,6 @@ import 'theme.dart';
 /// Public TestFlight link for the iPhone beta.
 const testFlightUrl = 'https://testflight.apple.com/join/WqpY9mzN';
 
-/// Destinova on the App Store: the live site's iOS button opens it (the test site keeps the TestFlight beta).
-const appStoreUrl = 'https://apps.apple.com/app/destinova/id6844237112';
-
-/// The live website (destinovacall.com), not the test site or a self-hosted one.
-bool get onLiveSite => const {'destinovacall.com', 'www.destinovacall.com'}.contains(Uri.base.host);
-
 /// Destinova's Microsoft Store page. The Store copy gets new versions later than the download (each one goes
 /// through Microsoft's review first).
 const microsoftStoreUrl = 'https://apps.microsoft.com/detail/9MZLQPJ8DD1Z';
@@ -180,32 +174,20 @@ class _DownloadScreenState extends State<DownloadScreen> {
       moreButton: 'Open the Google Play test page',
       onMore: () => launchUrl(Uri.parse(playTestOptInUrl)),
     );
-    final ios = onLiveSite
-        ? _PlatformCard(
-            icon: Icons.phone_iphone,
-            name: 'iOS',
-            detail: 'iPhone and iPad, from the App Store.',
-            button: 'Get it on the App Store',
-            onDownload: () => launchUrl(Uri.parse(appStoreUrl)),
-            steps: const [
-              'Open this page on your iPhone or iPad and tap Get it on the App Store.',
-              'Tap Get, then open Destinova from your home screen and sign in.',
-            ],
-          )
-        : _PlatformCard(
-            icon: Icons.phone_iphone,
-            name: 'iOS',
-            detail: 'Beta, through Apple’s TestFlight app.',
-            button: 'Join the iOS beta',
-            onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
-            steps: const [
-              'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
-              'Open this page on your iPhone and tap Join the iOS beta.',
-              'In TestFlight, tap Accept, then Install.',
-              'Open Destinova from your home screen and sign in.',
-              'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
-            ],
-          );
+    final ios = _PlatformCard(
+      icon: Icons.phone_iphone,
+      name: 'iOS',
+      detail: 'Beta, through Apple’s TestFlight app.',
+      button: 'Join the iOS beta',
+      onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
+      steps: const [
+        'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
+        'Open this page on your iPhone and tap Join the iOS beta.',
+        'In TestFlight, tap Accept, then Install.',
+        'Open Destinova from your home screen and sign in.',
+        'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
+      ],
+    );
     final mine = switch (defaultTargetPlatform) {
       TargetPlatform.windows => windows,
       TargetPlatform.android => android,
