@@ -1,5 +1,9 @@
 import 'dart:convert';
 
+import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:destinova/alerts.dart';
+import 'package:destinova/ui/theme.dart' show Appearance;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:destinova/api.dart';
@@ -16,6 +20,7 @@ class FakeApi extends Api {
   FakeApi(this.account) : super('http://test', token: 't');
   final Account account;
   bool offline = false;
+  Map<String, dynamic>? lastSent;
 
   @override
   Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async {
@@ -26,6 +31,7 @@ class FakeApi extends Api {
   @override
   Future<void> saveSettings(Map<String, dynamic> settings, {Set<String>? changed}) async {
     if (offline) throw ApiException(0, 'offline');
+    lastSent = settings;
     if (changed != null) settings = {...account.settings, for (final k in changed) k: settings[k]};
     final json = jsonEncode(settings);
     if (json != jsonEncode(account.settings)) account.mark++;
@@ -40,8 +46,6 @@ class Device {
     sync =
         SettingsSync.bare(
             api,
-            look: () => look,
-            applyLook: (json) => look = {...json},
             notifications: () => const {'muted': <String>[]},
             applyNotifications: (_) {},
           )
@@ -55,7 +59,6 @@ class Device {
 
   final FakeApi api;
   late final SettingsSync sync;
-  Map<String, dynamic> look = {'accent': 1};
   List<Object> servers = [];
   List<String> hidden = [];
   List<String> pins = [];
@@ -100,12 +103,12 @@ void main() {
       async.elapse(second);
       expect(account.settings['serverFolders'], ['b', 'a']);
 
-      // The phone hasn't heard of it yet, and changes its accent colour.
-      phone.look = {'accent': 2};
-      phone.sync.lookChanged();
+      // The phone hasn't heard of it yet, and pins a chat.
+      phone.pins = ['dm'];
+      phone.sync.pinnedDmsChanged();
       async.elapse(second);
       expect(account.settings['serverFolders'], ['b', 'a']);
-      expect(account.settings['appearance'], {'accent': 2});
+      expect(account.settings['pinnedDms'], ['dm']);
       expect(phone.servers, ['b', 'a']);
     });
   });
@@ -169,17 +172,17 @@ void main() {
       pc.seen();
       phone.seen();
 
-      pc.look = {'accent': 5};
-      pc.sync.lookChanged();
+      pc.pins = ['dm'];
+      pc.sync.pinnedDmsChanged();
       async.elapse(second);
       phone.move(['c', 'b', 'a']); // not saved yet
       phone.seen();
       async.flushMicrotasks();
       expect(phone.servers, ['c', 'b', 'a']);
-      expect(phone.look, {'accent': 5});
+      expect(phone.pins, ['dm']);
       async.elapse(second);
       expect(account.settings['serverFolders'], ['c', 'b', 'a']);
-      expect(account.settings['appearance'], {'accent': 5});
+      expect(account.settings['pinnedDms'], ['dm']);
     });
   });
 
@@ -199,26 +202,53 @@ void main() {
     });
   });
 
-  test('a new account gets this device\'s look; one changed before the account\'s arrive is kept', () {
+  testWidgets('appearance stays local through account updates, sign-out and reload', (tester) async {
+    const local = Color(0xff123456);
+    SharedPreferences.setMockInitialValues({'appearance.accent': local.toARGB32()});
+    final look = Appearance.instance;
+    await look.load();
+    final account = Account()..settings['appearance'] = {'accent': 9};
+    final api = FakeApi(account);
+    final sync = SettingsSync(api, Alerts(await SharedPreferences.getInstance()));
+    await sync.start();
+    expect(look.accentColor, local);
+    expect(api.lastSent, isNotNull);
+    expect(api.lastSent!.containsKey('appearance'), isFalse);
+    sync.seen('1');
+    account.settings['appearance'] = {'accent': 10};
+    sync.seen('2');
+    await tester.pump();
+    expect(look.accentColor, local);
+
+    final saves = account.saves;
+    const updated = Color(0xffabcdef);
+    look.setAccent(updated);
+    await tester.pump(second);
+    expect(account.saves, saves);
+    sync.stop();
+    expect(look.accentColor, updated);
+    await look.load();
+    expect(look.accentColor, updated);
+  });
+
+  test('a new account gets no appearance and keeps changes made before settings arrive', () {
     fakeAsync((async) {
       final account = Account();
       final pc = Device(account);
       pc.sync.start();
       async.flushMicrotasks();
-      expect(account.settings['appearance'], {'accent': 1});
+      expect(account.settings.containsKey('appearance'), isFalse);
       expect(account.settings.containsKey('serverFolders'), false);
 
       account.settings = {
         ...account.settings,
         'serverFolders': ['a', 'b'],
-        'appearance': {'accent': 9, 'other': true},
       };
       final phone = Device(account);
       phone.sync.start();
       phone.move(['b', 'a']); // before the account's settings arrived
       async.flushMicrotasks();
       expect(account.settings['serverFolders'], ['b', 'a']);
-      expect(phone.look, {'accent': 9, 'other': true});
     });
   });
 }

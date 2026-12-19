@@ -220,7 +220,7 @@ class Appearance extends ChangeNotifier {
   void setHighlight(String choice) {
     highlight = _knownHighlight(choice);
     unawaited(_prefs?.setString('appearance.highlight', highlight));
-    _changed(byUser: true);
+    _changed();
   }
 
   /// The custom highlight's two colours (RGB, no alpha); picking one also picks the custom highlight.
@@ -231,7 +231,7 @@ class Appearance extends ChangeNotifier {
     unawaited(_prefs?.setInt('appearance.highlightFrom', highlightFrom));
     unawaited(_prefs?.setInt('appearance.highlightTo', highlightTo));
     unawaited(_prefs?.setString('appearance.highlight', highlight));
-    _changed(byUser: true);
+    _changed();
   }
 
   /// The snow's quality choices: id, name and what it does.
@@ -326,7 +326,7 @@ class Appearance extends ChangeNotifier {
     final family = bytes == null ? null : await loadOwnFontFamily(bytes);
     if (family == null || appFont != 'file') return;
     _ownFamily = family;
-    _changed(byUser: false);
+    _changed();
   }
 
   /// Picks the app's font: 'inter', 'system', or 'installed' / 'file' once one is given (see [setInstalledFont] and
@@ -335,7 +335,7 @@ class Appearance extends ChangeNotifier {
     appFont = _knownFont(choice);
     unawaited(_prefs?.setString('appearance.font', appFont));
     if (appFont == 'file' && _ownFamily == null && ownFontName.isNotEmpty) unawaited(_loadOwnFont());
-    _changed(byUser: false); // kept on this device only
+    _changed();
   }
 
   /// The app in a font installed on this computer, by its name ("Segoe UI", "Comic Sans MS").
@@ -370,14 +370,10 @@ class Appearance extends ChangeNotifier {
     _ => 'Inter',
   };
 
-  /// Called after each change the user makes here (not after [applyJson] or [resetLocal]), so it can be saved to
-  /// their account.
-  VoidCallback? onUserChange;
-
   void setAccent(Color color) {
     accentColor = color;
     unawaited(_prefs?.setInt('appearance.accent', color.toARGB32()));
-    _changed(byUser: true);
+    _changed();
   }
 
   /// Picks a seasonal theme ([id] null for none). It brings its own accent colour, which can still be changed after.
@@ -391,7 +387,7 @@ class Appearance extends ChangeNotifier {
     } else {
       unawaited(_prefs?.setString('appearance.season', season!));
     }
-    _changed(byUser: true);
+    _changed();
   }
 
   /// Snow on or off: with a seasonal theme for it, without one on its own (see [snowing]).
@@ -403,69 +399,69 @@ class Appearance extends ChangeNotifier {
       snowAlone = on;
       unawaited(_prefs?.setBool('appearance.snowAlone', on));
     }
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSeasonSounds(String choice) {
     seasonSounds = _knownSounds(choice);
     unawaited(_prefs?.setString('appearance.seasonSounds', seasonSounds));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowPile(bool on) {
     snowPile = on;
     unawaited(_prefs?.setBool('appearance.snowPile', on));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowSweep(bool on) {
     snowSweep = on;
     unawaited(_prefs?.setBool('appearance.snowSweep', on));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowSpeed(double v) {
     snowSpeed = _snowValue(v);
     unawaited(_prefs?.setDouble('appearance.snowSpeed', snowSpeed));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowAmount(double v) {
     snowAmount = _snowValue(v);
     unawaited(_prefs?.setDouble('appearance.snowAmount', snowAmount));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowSize(double v) {
     snowSize = _snowValue(v);
     unawaited(_prefs?.setDouble('appearance.snowSize', snowSize));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSnowQuality(String quality) {
     snowQuality = _knownQuality(quality);
     unawaited(_prefs?.setString('appearance.snowQuality', snowQuality));
-    _changed(byUser: false); // kept on this device only
+    _changed();
   }
 
   void setSnowPauseSharing(bool on) {
     snowPauseSharing = on;
     unawaited(_prefs?.setBool('appearance.snowPauseSharing', on));
-    _changed(byUser: false); // kept on this device only
+    _changed();
   }
 
   void setEffectsOnlyInFront(bool on) {
     effectsOnlyInFront = on;
     unawaited(_prefs?.setBool('appearance.effectsOnlyInFront', on));
     _syncMoving();
-    _changed(byUser: false); // kept on this device only
+    _changed();
   }
 
   void setAlwaysAnimate(bool on) {
     alwaysAnimate = on;
     unawaited(_prefs?.setBool('appearance.alwaysAnimate', on));
     _syncMoving();
-    _changed(byUser: false); // kept on this device only
+    _changed();
   }
 
   /// Whether pictures that move should keep moving now that the app isn't the window you're using: only with
@@ -475,27 +471,27 @@ class Appearance extends ChangeNotifier {
   void setTextScale(double scale) {
     textScale = scale.clamp(minTextScale, maxTextScale);
     unawaited(_prefs?.setDouble('appearance.textScale', textScale));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setFrosted(bool on) {
     frosted = on;
     unawaited(_prefs?.setBool('appearance.frosted', on));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setSeeThroughWindow(bool on) {
     seeThrough = on && canSeeThrough;
     unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
     unawaited(setSeeThrough(seeThrough, style: glassStyle));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setGlassStyle(String style) {
     glassStyle = _knownStyle(style);
     unawaited(_prefs?.setString('appearance.glassStyle', glassStyle));
     unawaited(setSeeThrough(seeThrough, style: glassStyle));
-    _changed(byUser: true);
+    _changed();
   }
 
   // [style] if this PC has it, else the default (Windows acrylic where Windows has it, else clear).
@@ -505,22 +501,16 @@ class Appearance extends ChangeNotifier {
   void setGlassLevel(double level) {
     glassLevel = level.clamp(0, 1);
     unawaited(_prefs?.setDouble('appearance.glassLevel', glassLevel));
-    _changed(byUser: true);
+    _changed();
   }
 
   void setGlassDarkness(double darkness) {
     glassDarkness = darkness.clamp(0, 1);
     unawaited(_prefs?.setDouble('appearance.glassDarkness', glassDarkness));
-    _changed(byUser: true);
+    _changed();
   }
 
-  /// The user's "reset" button: back to the defaults, saved to their account too.
-  void reset() => _reset(byUser: true);
-
-  /// Back to the defaults on this device only (on signing out, so the next account starts clean).
-  void resetLocal() => _reset(byUser: false);
-
-  void _reset({required bool byUser}) {
+  void reset() {
     glassLevel = .5;
     glassDarkness = 0;
     if (seeThrough) unawaited(setSeeThrough(false));
@@ -546,94 +536,16 @@ class Appearance extends ChangeNotifier {
     highlight = 'classic';
     highlightFrom = 0xFF5F6D;
     highlightTo = 0xFFC371;
-    if (byUser) appFont = 'inter'; // (kept on signing out: it's this device's, not the account's)
-    for (final key in [if (byUser) 'appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    appFont = 'inter';
+    for (final key in ['appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
-    _changed(byUser: byUser);
+    _changed();
   }
 
-  /// The look as saved on the account. The see-through window is only included where it can be used (the Windows
-  /// app), so the website and phones don't overwrite it.
-  Map<String, dynamic> toJson() => {
-    'accent': accentColor.toARGB32(),
-    'frosted': frosted,
-    'glassLevel': glassLevel,
-    'season': season ?? 'none',
-    'snow': snow,
-    'snowAlone': snowAlone,
-    'seasonSounds': seasonSounds,
-    'snowPile': snowPile,
-    'snowSweep': snowSweep,
-    'snowSpeed': snowSpeed,
-    'snowAmount': snowAmount,
-    'snowSize': snowSize,
-    'highlight': highlight,
-    'highlightFrom': highlightFrom,
-    'highlightTo': highlightTo,
-    if (canSeeThrough) 'seeThrough': seeThrough,
-    if (canSeeThrough) 'glassStyle': glassStyle,
-    if (canSeeThrough) 'glassDarkness': glassDarkness,
-  };
-
-  /// Takes on a look saved on the account (see [toJson]). Missing or odd values leave that choice as it is.
-  void applyJson(Map<String, dynamic> json) {
-    // The text size isn't taken from the account: each device keeps its own (a size picked on a PC made phones tiny).
-    final accent = json['accent'], level = json['glassLevel'];
-    if (accent is int) accentColor = Color(accent);
-    if (json['frosted'] is bool) frosted = json['frosted'] as bool;
-    if (level is num) glassLevel = level.toDouble().clamp(0, 1);
-    if (json['season'] is String) season = seasonalTheme(json['season'] as String)?.id;
-    if (json['snow'] is bool) snow = json['snow'] as bool;
-    if (json['snowAlone'] is bool) snowAlone = json['snowAlone'] as bool;
-    if (json['seasonSounds'] is String) seasonSounds = _knownSounds(json['seasonSounds']);
-    if (json['snowPile'] is bool) snowPile = json['snowPile'] as bool;
-    if (json['snowSweep'] is bool) snowSweep = json['snowSweep'] as bool;
-    if (json['snowSpeed'] is num) snowSpeed = _snowValue(json['snowSpeed']);
-    if (json['snowAmount'] is num) snowAmount = _snowValue(json['snowAmount']);
-    if (json['snowSize'] is num) snowSize = _snowValue(json['snowSize']);
-    if (json['highlight'] is String) highlight = _knownHighlight(json['highlight']);
-    if (json['highlightFrom'] is int) highlightFrom = (json['highlightFrom'] as int) & 0xFFFFFF;
-    if (json['highlightTo'] is int) highlightTo = (json['highlightTo'] as int) & 0xFFFFFF;
-    final darkness = json['glassDarkness'];
-    if (canSeeThrough && darkness is num) glassDarkness = darkness.toDouble().clamp(0, 1);
-    if (canSeeThrough) {
-      final wasSeeThrough = seeThrough, wasStyle = glassStyle;
-      if (json['seeThrough'] is bool) seeThrough = json['seeThrough'] as bool;
-      if (json['glassStyle'] is String) glassStyle = _knownStyle(json['glassStyle'] as String);
-      if (seeThrough != wasSeeThrough || glassStyle != wasStyle) {
-        unawaited(setSeeThrough(seeThrough, style: glassStyle));
-      }
-    }
-    // Kept on the device too, so the app opens with this look next time.
-    final prefs = _prefs;
-    if (prefs != null) {
-      unawaited(prefs.setInt('appearance.accent', accentColor.toARGB32()));
-      unawaited(prefs.setBool('appearance.frosted', frosted));
-      unawaited(prefs.setDouble('appearance.glassLevel', glassLevel));
-      unawaited(prefs.setDouble('appearance.glassDarkness', glassDarkness));
-      unawaited(prefs.setBool('appearance.seeThrough', seeThrough));
-      unawaited(prefs.setString('appearance.glassStyle', glassStyle));
-      unawaited(prefs.setBool('appearance.snow', snow));
-      unawaited(prefs.setBool('appearance.snowAlone', snowAlone));
-      unawaited(prefs.setString('appearance.seasonSounds', seasonSounds));
-      unawaited(prefs.setBool('appearance.snowPile', snowPile));
-      unawaited(prefs.setBool('appearance.snowSweep', snowSweep));
-      unawaited(prefs.setDouble('appearance.snowSpeed', snowSpeed));
-      unawaited(prefs.setDouble('appearance.snowAmount', snowAmount));
-      unawaited(prefs.setDouble('appearance.snowSize', snowSize));
-      unawaited(prefs.setString('appearance.highlight', highlight));
-      unawaited(prefs.setInt('appearance.highlightFrom', highlightFrom));
-      unawaited(prefs.setInt('appearance.highlightTo', highlightTo));
-      unawaited(season == null ? prefs.remove('appearance.season') : prefs.setString('appearance.season', season!));
-    }
-    _changed(byUser: false);
-  }
-
-  void _changed({required bool byUser}) {
+  void _changed() {
     _apply();
     notifyListeners();
-    if (byUser) onUserChange?.call();
   }
 
   // Sets the colour variables above from the choices.

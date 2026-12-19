@@ -474,7 +474,7 @@ class AppState extends ChangeNotifier {
       user = me;
       admin = isAdmin;
       voice.setScreenAdmin(admin);
-      unawaited(settingsSync.start()); // your look and notification choices, from your account
+      unawaited(settingsSync.start());
       unawaited(loadShop());
       if (starting) notifyListeners();
       await unlocking;
@@ -1152,7 +1152,7 @@ class AppState extends ChangeNotifier {
     if (token != api.token) return;
     await DeviceSecrets.save('token', token);
     if (token != api.token) return;
-    unawaited(settingsSync.start()); // your look and notification choices, from your account
+    unawaited(settingsSync.start());
     await api.e2ee.start(password: password).catchError((Object _) {});
     if (token != api.token) return;
     final confirmed = await api.isAdmin().catchError((Object _) => false);
@@ -2211,7 +2211,7 @@ class AppState extends ChangeNotifier {
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
       if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
       _followMove(api.lastMove);
-      settingsSync.seen(api.lastSettings); // another device moved a server or changed the look: taken on at once
+      settingsSync.seen(api.lastSettings);
       final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;
       if (friendsChanged) {
         unawaited(loadFriends(poll: true).catchError((Object _) {}));

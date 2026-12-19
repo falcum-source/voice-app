@@ -84,8 +84,11 @@ test('settings follow the account', async () => {
   const ana = await person('sana');
   assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, {});
   assert.equal((await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: [] } })).status, 400);
-  await api('PUT', '/api/me/settings', { token: ana.token, body: { settings: { accent: 123, textScale: 1.2 } } });
-  assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, { accent: 123, textScale: 1.2 });
+  const shared = { pinnedDms: ['dm'] };
+  const save = (settings, changed) => api('PUT', '/api/me/settings', { token: ana.token, body: { settings, changed } });
+  assert.deepEqual((await save({ ...shared, appearance: { accent: 123 } })).body.settings, shared);
+  assert.deepEqual((await save({ appearance: { accent: 456 } }, ['appearance'])).body.settings, shared);
+  assert.deepEqual((await api('GET', '/api/me', { token: ana.token })).body.settings, shared);
 });
 
 test('saving settings wakes the account\'s other open apps', async () => {
