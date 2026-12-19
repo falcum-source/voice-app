@@ -1,3 +1,4 @@
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -64,14 +65,50 @@ Future<String> downloadTo(File file, Uri url, String sha256Expected, void Functi
 
 /// Windows: runs a downloaded installer silently and closes this copy so it can be replaced. The installer reopens
 /// Destinova when it's done.
+/// A silent install that fails (a file still in use) shows nothing and reopens nothing, and the next start finds the
+/// same update again: that time the installer runs with its window, so it can finish or say what's wrong. Its log is
+/// kept beside it (DestinovaSetup-update.log) either way.
 /// Android: opens Android's "update this app?" screen. Android closes the app when the update is installed.
 Future<void> run(String path) async {
   if (Platform.isAndroid) {
     await _android.invokeMethod<void>('install', {'path': path});
     return;
   }
-  await Process.start(path, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'],
-      mode: ProcessStartMode.detached);
+  final installer = File(path);
+  final attempt = File('$path.attempt');
+  final stamp = '${await installer.length()}:${(await installer.lastModified()).millisecondsSinceEpoch}';
+  var tried = false;
+  try {
+    tried = await attempt.exists() && (await attempt.readAsString()).trim() == stamp;
+  } catch (_) {}
+  try {
+    await attempt.writeAsString(stamp, flush: true);
+  } catch (_) {}
+  final log = '/LOG=${path.replaceAll(RegExp(r'\.exe$', caseSensitive: false), '')}.log';
+  await Process.start(
+    path,
+    [
+      if (tried) '/SP-' else ...['/VERYSILENT', '/SUPPRESSMSGBOXES'],
+      '/NORESTART',
+      '/CLOSEAPPLICATIONS',
+      '/FORCECLOSEAPPLICATIONS',
+      log,
+    ],
+    mode: ProcessStartMode.detached,
+  );
+  _endNow();
+}
+
+/// Ends this copy at once. exit() runs every library's shutdown first (the voice libraries' threads among them),
+/// which can hang with no window left, keeping the app's files in use so the installer can't replace them.
+Never _endNow() {
+  try {
+    final kernel = DynamicLibrary.open('kernel32.dll');
+    final current = kernel.lookupFunction<IntPtr Function(), int Function()>('GetCurrentProcess');
+    final terminate =
+        kernel.lookupFunction<Int32 Function(IntPtr, Uint32), int Function(int, int)>('TerminateProcess');
+    terminate(current(), 0);
+  } catch (_) {}
   exit(0);
 }
 

@@ -40,7 +40,9 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+; An update starts this while the old copy is closing: force closes a copy that doesn't answer (it would otherwise keep
+; files in use, and a silent install stops without a word).
+CloseApplications=force
 ; Tells Windows icons changed, so a new logo shows instead of the one Windows kept from before.
 ChangesAssociations=yes
 
