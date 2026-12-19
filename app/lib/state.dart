@@ -65,6 +65,7 @@ class AppState extends ChangeNotifier {
     // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
+    Features.keys.addListener(_thankBetaTester);
     api.onServerUpdating = serverUpdate.started;
     api.onSignedOut = () {
       signInNote = 'Your session expired. Sign in again to continue.';
@@ -627,6 +628,32 @@ class AppState extends ChangeNotifier {
     CardAccess.take(json['cards']);
     BetaClaims.take(json['beta']);
     notifyListeners();
+    _thankBetaTester();
+  }
+
+  /// Shows "Thanks for testing" (the app sets it: ui/beta_cards_view.dart's showBetaThanks); gives whether it showed.
+  bool Function()? onBetaThanks;
+
+  /// Whether to thank them for testing now: a tester with the free cards on (the 'beta-claims' switch) who hasn't
+  /// used any yet and wasn't told on this device.
+  bool get betaThanksDue {
+    final me = user;
+    final beta = BetaClaims.now.value;
+    return me != null &&
+        beta != null &&
+        Features.on(betaClaimsFeature) &&
+        beta.claims > 0 &&
+        beta.left >= beta.claims &&
+        beta.claimed.isEmpty &&
+        _prefs.getBool('betaThanks.${me.id}') != true;
+  }
+
+  /// Once per account on this device, when the free cards first come on for them (after the shop loads, or when the
+  /// switch is turned on while the app is open).
+  void _thankBetaTester() {
+    if (!betaThanksDue) return;
+    final id = user!.id;
+    if (onBetaThanks?.call() == true) unawaited(_prefs.setBool('betaThanks.$id', true));
   }
 
   /// Beta testers: claims a card for good (see beta_claims.dart): free for a beta-only one, else one of your free cards.
@@ -1288,6 +1315,7 @@ class AppState extends ChangeNotifier {
     _screenAdminRequest++;
     _stopPolls();
     windowActive.removeListener(_backInFront);
+    Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
     serverUpdate.dispose();

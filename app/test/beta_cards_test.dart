@@ -1,5 +1,8 @@
 // Beta testers' free cards (beta_claims.dart, ui/beta_cards_view.dart; server/shop.mjs): the banner only for testers
 // with the switch on, the page with beta-only, unreleased and out cards, and claiming one.
+import 'dart:async';
+
+import 'package:destinova/api.dart' show User;
 import 'package:destinova/beta_claims.dart';
 import 'package:destinova/features.dart';
 import 'package:destinova/main.dart' show AppScope;
@@ -13,6 +16,10 @@ class _State extends Fake implements AppState {
   final claimed = <String>[];
   @override
   Future<void> loadShop() async {}
+
+  // Nobody signed in: a card is shown on a made-up profile.
+  @override
+  User? get user => null;
 
   @override
   Future<void> betaClaim(String style) async {
@@ -32,6 +39,13 @@ class _State extends Fake implements AppState {
 }
 
 final _unreleased = upcomingCardBatches.values.first.first;
+// The claim question shows the card on your profile, which keeps moving: wait for the dialog instead of for stillness.
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+Finder _card(String id) => find.byWidgetPredicate((w) => w is CardStyleSample && w.style.id == id);
 String _name(String id) => allCardStyles.firstWhere((s) => s.id == id).name;
 
 Map<String, dynamic> _beta({int left = 7}) => {
@@ -102,25 +116,25 @@ void main() {
 
     // An unreleased card: one free card, after saying so.
     await tester.tap(find.text('Claim free').at(1));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.text('Use 1 of your 7 free cards on ${_name(_unreleased.id)}? It\'s yours for good.'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(state.claimed, isEmpty);
     await tester.tap(find.text('Claim free').at(1));
-    await tester.pumpAndSettle();
+    await settle(tester);
     await tester.tap(find.text('Claim'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(state.claimed, [_unreleased.id]);
     expect(find.text('6 of 10 free cards left'), findsOneWidget);
     expect(find.text('Yours'), findsNWidgets(2));
 
     // A beta-only card: free.
     await tester.tap(find.text('Claim free').first);
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.textContaining('doesn\'t use one of your free cards'), findsOneWidget);
     await tester.tap(find.text('Claim'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(state.claimed, [_unreleased.id, 'neon']);
     expect(find.text('6 of 10 free cards left'), findsOneWidget);
 
@@ -128,6 +142,84 @@ void main() {
     BetaClaims.take(_beta(left: 0));
     await tester.pump();
     expect(find.text('None left'), findsNWidgets(2));
+  });
+
+  testWidgets('tapping a card shows it on your profile first, with a button to claim it', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final state = _State();
+    Features.take([betaClaimsFeature]);
+    BetaClaims.take(_beta());
+    await tester.pumpWidget(_app(state, const BetaCardsScreen()));
+    await tester.pump();
+    final wait = const Duration(milliseconds: 400);
+    expect(find.byType(CardOnMyProfile), findsNothing);
+    // Holo, one they can claim: its picture opens it on the profile.
+    await tester.tap(_card('holo'));
+    await tester.pump(wait);
+    expect(find.byType(CardOnMyProfile), findsOneWidget);
+    expect(find.text('Your name'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pump(wait);
+    await tester.pump(wait);
+    expect(find.byType(CardOnMyProfile), findsNothing);
+    expect(state.claimed, isEmpty);
+    // "Claim free" there goes on to the usual question (which shows the card too).
+    await tester.tap(_card('holo'));
+    await tester.pump(wait);
+    await tester.tap(find.text('Claim free').last);
+    await tester.pump(wait);
+    await tester.pump(wait);
+    expect(find.text('Use 1 of your 7 free cards on ${_name('holo')}? It\'s yours for good.'), findsOneWidget);
+    expect(find.byType(CardOnMyProfile), findsOneWidget);
+    await tester.tap(find.text('Claim'));
+    await tester.pump(wait);
+    await tester.pump(wait);
+    expect(state.claimed, ['holo']);
+    // Gold is theirs already: it can be looked at, with nothing to claim.
+    await tester.tap(_card('gold'));
+    await tester.pump(wait);
+    expect(find.byType(CardOnMyProfile), findsOneWidget);
+    expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('Claim free')), findsNothing);
+  });
+
+  testWidgets('the thank-you popup: says how many free cards and opens the page with every card', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    late BuildContext page;
+    final home = Builder(
+      builder: (context) {
+        page = context;
+        return const Scaffold(body: SizedBox());
+      },
+    );
+    await tester.pumpWidget(_app(_State(), home));
+    final wait = const Duration(milliseconds: 400);
+    // Not a tester with free cards: nothing shows.
+    unawaited(showBetaThanks(page));
+    await tester.pump(wait);
+    expect(find.text('Thanks for testing Destinova'), findsNothing);
+
+    Features.take([betaClaimsFeature]);
+    BetaClaims.take(_beta(left: 10));
+    unawaited(showBetaThanks(page));
+    await tester.pump(wait);
+    expect(find.text('Thanks for testing Destinova'), findsOneWidget);
+    expect(find.textContaining('10 free cards are yours'), findsOneWidget);
+    await tester.tap(find.text('Later'));
+    await tester.pump(wait);
+    await tester.pump(wait);
+    expect(find.byType(BetaCardsScreen), findsNothing);
+
+    unawaited(showBetaThanks(page));
+    await tester.pump(wait);
+    await tester.tap(find.text('See all the cards'));
+    await tester.pump(wait);
+    await tester.pump(wait);
+    expect(find.byType(BetaCardsScreen), findsOneWidget);
+    expect(find.text('Unreleased'), findsOneWidget);
   });
 
   testWidgets('without free cards the page says so', (tester) async {
