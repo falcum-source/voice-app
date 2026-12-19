@@ -1,4 +1,4 @@
-// Beta testers' thank-you (shop.mjs, the 'beta-claims' feature switch): 10 free cards each, kept for good, on any card
+// Beta testers' thank-you (shop.mjs, the 'beta-claims' feature switch): 5 free cards each, kept for good, on any card
 // they can't use yet (unreleased ones too); cards the owner marks 'beta' are theirs only, free. Nobody else sees or gets
 // any of it; the app review accounts never do.
 import { test, after } from 'node:test';
@@ -66,7 +66,7 @@ test('switch off for them: nothing changes (no claims, nothing unreleased shown)
   assert.equal((await claim(boss, 'nova-0')).status, 403);
 });
 
-test('a tester: 10 free cards, any card they can\'t use yet (unreleased ones too), kept for good', async () => {
+test('a tester: 5 free cards, any card they can\'t use yet (unreleased ones too), kept for good', async () => {
   const { tess, newbie, rev, boss, shop, claim, switchTo, call } = await start();
   await switchTo('everyone');
   let body = await shop(tess);

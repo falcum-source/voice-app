@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
-import { styleAllowed } from '../shop.mjs';
+import { BETA_CLAIMS, styleAllowed } from '../shop.mjs';
 
 const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
@@ -70,7 +70,7 @@ test('the shop is hidden from everyone but admins, and nothing changes for anyon
   // (The owner also gets the beta testers' free cards to try: the 'beta-claims' switch starts on for the owners.)
   const { beta, ...offShop } = (await off.call('GET', '/api/shop', offBoss.token)).body;
   assert.deepEqual(offShop, { shown: false, noWatermark: false, cards: { all: true, manage: true, hidden: [], added: [] } });
-  assert.equal(beta.left, 10);
+  assert.equal(beta.left, BETA_CLAIMS);
 });
 
 test('an admin looking as a new account: trial, then basic, claims, test purchases and a membership', async () => {

@@ -40,7 +40,7 @@ class _C1Effect {
 }
 
 extension _Claude1 on _Frame {
-  void _claude1(Canvas canvas, Size size) {
+  void _claude1(Canvas canvas, Size size, Rect? banner) {
     final effect = _claude1Effects[decor];
     if (effect == null || size.isEmpty) return;
     final k = _C1(canvas, size, time, banner);

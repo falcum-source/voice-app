@@ -43,7 +43,7 @@ export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
 export const GIFT_DAYS = [30, 90, 365, 0];
 /** How many free cards each beta tester claims (see the top of this file). */
-export const BETA_CLAIMS = 10;
+export const BETA_CLAIMS = 5;
 /** The feature switch (features.mjs) the beta testers' free cards are behind. */
 export const BETA_FEATURE = 'beta-claims';
 

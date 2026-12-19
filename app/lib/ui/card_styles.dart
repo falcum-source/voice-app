@@ -1469,13 +1469,22 @@ class _EffectArea {
   Picture? _picture;
   (Size, _Effect, double, double, Rect?)? _last;
 
-  /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. A scene that fills the card
-  /// ([CardDecor.front], batch claude-1) leaves its backdrop out there, so the banner picture shows behind what
-  /// the scene has over it. No other effect looks at it.
+  /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. The batches' scenes
+  /// ([CardDecor.isPrivate]) are laid out for a short banner, as in the pickers: on a card with a taller one (a
+  /// profile) they're moved down to its bottom edge, and claude-1's leave their backdrop out of the banner.
   Rect? banner;
 
+  /// [banner], told to what's drawn behind the card's words (painted before the banner is known) after the frame.
+  final bannerAt = ValueNotifier<Rect?>(null);
+
+  void setBanner(Rect at) {
+    if (banner == at) return;
+    banner = at;
+    WidgetsBinding.instance.addPostFrameCallback((_) => bannerAt.value = banner);
+  }
+
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1.front ? banner : null);
+    final next = (size, decor, radius, time, decor.$1.isPrivate ? banner : null);
     if (_last != next) {
       final recorder = PictureRecorder();
       _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5)
@@ -1495,7 +1504,8 @@ class _EffectArea {
 }
 
 class _BehindPainter extends CustomPainter {
-  _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock) : super(repaint: clock);
+  _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock)
+      : super(repaint: Listenable.merge([clock, area.bannerAt]));
   final _EffectArea area;
   final _Effect decor;
   final double radius;
@@ -1726,12 +1736,17 @@ class _RenderEffectOver extends RenderBox {
     final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
-    canvas.clipRect(at & size);
-    _area.banner = at & size;
+    // Not smoothed: a half-drawn row at the banner's edge showed as a line across the scene.
+    canvas.clipRect(at & size, doAntiAlias: false);
+    _area.setBanner(at & size);
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
 }
+
+/// How tall the banner is, as a share of the card's width, on the cards the batches' scenes were made on (the
+/// pickers' samples and the Customise preview).
+const privateBannerShare = .2;
 
 enum _DragonKind { water, fire, lightning }
 
@@ -1870,11 +1885,42 @@ class _Frame extends CustomPainter {
         break;
       default:
         // The private effects (see [CardDecor.isPrivate]), each batch with its own painter.
+        // Made for the pickers' short banner (a fifth of the card's width): on a card whose banner is taller (a
+        // profile), the scene is moved down to the banner's bottom edge so what's meant to sit under the banner does.
+        final b = banner;
+        final down = b == null ? 0.0 : b.bottom - size.width * privateBannerShare;
+        final at = down > 1 && down < size.height / 2 ? down : 0.0;
+        canvas.save();
+        canvas.translate(0, at);
+        final area = Size(size.width, size.height - at);
+        // Moved, the scene's top edge would cut a line across the banner: it fades in there instead.
+        final fade = min(at, size.width * .05);
+        if (at > 0) canvas.saveLayer(Rect.fromLTRB(0, -at, area.width, area.height), Paint());
         if (_claude1Effects.containsKey(decor)) {
-          _claude1(canvas, size);
+          _claude1(
+            canvas,
+            area,
+            // The part of the banner on the moved scene (and just above it, so no seam shows at its top).
+            b == null ? null : Rect.fromLTRB(b.left, at > 0 ? -2 : b.top, b.right, b.bottom - at),
+          );
         } else {
-          _paintPrivate(canvas, size, decor, time);
+          _paintPrivate(canvas, area, decor, time);
         }
+        if (at > 0) {
+          canvas.drawRect(
+            Rect.fromLTRB(0, -at, area.width, fade),
+            Paint()
+              ..blendMode = BlendMode.dstIn
+              ..shader = LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const [Color(0x00000000), Color(0x00000000), Color(0xFF000000)],
+                stops: [0, at / (at + fade), 1],
+              ).createShader(Rect.fromLTRB(0, -at, area.width, fade)),
+          );
+          canvas.restore();
+        }
+        canvas.restore();
     }
     canvas.restore();
     final colors = this.colors;

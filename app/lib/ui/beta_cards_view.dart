@@ -18,7 +18,7 @@ import 'theme.dart';
 /// Your free cards now: null unless you get them (the switch on for you and the server said so).
 BetaClaims? get betaClaimsNow => Features.on(betaClaimsFeature) ? BetaClaims.now.value : null;
 
-/// "Beta tester: 7 of 10 free cards left", with a button to the page; nothing for anyone who doesn't get them.
+/// "Beta tester: 2 of 5 free cards left", with a button to the page; nothing for anyone who doesn't get them.
 class BetaCardsBanner extends StatelessWidget {
   const BetaCardsBanner({super.key, this.onOpen, this.padding = EdgeInsets.zero});
 

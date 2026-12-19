@@ -149,7 +149,7 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
   for good: never reuse or rename one.
 - Whatever someone bought or claimed stays theirs whatever the owner changes (a bundle's styles are kept per version).
 - **Beta testers' free cards** (feature switch `beta-claims`, server/shop.mjs): each tester (isTester; never the app
-  review accounts) gets `BETA_CLAIMS` (10) free cards, kept for good, on any card they can't use yet, unreleased
+  review accounts) gets `BETA_CLAIMS` (5) free cards, kept for good, on any card they can't use yet, unreleased
   (hidden) ones included, and only they see unreleased cards for it. The catalog status `beta` ("Beta testers only",
   set by the owner in Admin → Cards) is free for them, never sold or shown to anyone else in the pickers or the shop;
   others see it on a tester's card. Claimed cards are `shop_items` 'style' rows with source `beta-claim` / `beta-free`.
