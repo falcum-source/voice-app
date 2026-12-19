@@ -5037,8 +5037,32 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         alone.reset(name);
       }
       voicePushed(name).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
+      if (event.event === 'participant_left' || event.event === 'participant_connection_aborted' || event.event === 'room_finished') {
+        streamsLeft(name).catch(error => console.error('Stream ended with the call:', error?.message ?? error));
+      }
     }
   }));
+  // Someone sharing their screen who leaves that call (or loses it) isn't live any more, even when their app didn't
+  // say so (it crashed, or closed): their "Live" ring and "Streaming now" go at once, not when it lapses.
+  async function streamsLeft(name) {
+    const sharing = [...streams].filter(([, s]) => (s.roomId ? voiceRoom(s.roomId) : callRoom(s.chatId)) === name);
+    if (!sharing.length) return;
+    liveKit.forget?.(name);
+    const there = new Set((await liveKit.occupants([name])).get(name) ?? []);
+    for (const [userId, s] of sharing) {
+      if (there.has(userId) || streams.get(userId) !== s) continue;
+      streams.delete(userId);
+      presenceChanged(userId);
+    }
+  }
+  // One whose app stopped saying it's still sharing lapses after STREAM_MS: told then too, not only when asked.
+  setInterval(() => {
+    for (const [userId, s] of streams) {
+      if (now() - s.at <= STREAM_MS) continue;
+      streams.delete(userId);
+      presenceChanged(userId);
+    }
+  }, Math.min(60e3, STREAM_MS)).unref();
 
   // Alone in a room’s voice for 5 minutes (looked at once a minute, see alone.mjs): taken out by the server, for
   // apps that don't do it themselves. "Stay" in the app's "Still there?" popup starts the time again.
