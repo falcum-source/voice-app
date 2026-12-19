@@ -108462,8 +108462,8 @@ a9=b4.r
 a9.m(0,"content-type","application/json")
 a9.m(0,"x-e2ee","1")
 a9.m(0,"x-platform","web")
-a9.m(0,"x-app-build","2142")
-a9.m(0,"x-app-version","0.1.42-test.2142")
+a9.m(0,"x-app-build","2143")
+a9.m(0,"x-app-version","0.1.42-test.2143")
 a9.m(0,"x-app-store","none")
 b0=t.N
 a2=A.G(b0,b0)
@@ -115270,7 +115270,7 @@ case 8:k=a1
 if(!l.$0()){n=[1]
 s=5
 break}s=9
-return A.e(e.Up(c,k,a,"0.1.42-test.2142"),$async$wh)
+return A.e(e.Up(c,k,a,"0.1.42-test.2143"),$async$wh)
 case 9:if(m.ay!==c){n=[1]
 s=5
 break}m.cx=new A.ay(Date.now(),0,!1)
@@ -115830,7 +115830,7 @@ h=p.r
 if(h==null)h=o.length===0?new A.ay(Date.now(),0,!1):B.d.gaT(o).c
 g=h.cC(i)
 j.a="Destinova performance report\n"
-g9="Destinova performance report\n"+("App: 0.1.42-test.2142 on the website ("+B.f.aF("Browser")+")\n")
+g9="Destinova performance report\n"+("App: 0.1.42-test.2143 on the website ("+B.f.aF("Browser")+")\n")
 j.a=g9
 f=g.a
 e=o.length
@@ -161115,7 +161115,7 @@ if(p.Q.z)s.push(new A.hO(B.b2a,"Feature switches",new A.bqF(o),q))
 s.push(new A.hO(B.b26,"Cards",new A.bqt(o),q))
 m.push(new A.bJ("Admin",s,q))}m.push(new A.bJ("App settings",A.a([new A.hO(B.vK,"Appearance",new A.bqu(o),q),new A.hO(B.W8,"Notifications",new A.bqv(o),q),new A.hO(B.b30,"Performance",new A.bqw(o),q)],n),q))
 m.push(B.ay)
-m.push(A.c7(A.mO("Destinova 0.1.42-test.2142 \xb7 website",q,B.aa,q),q,q))
+m.push(A.c7(A.mO("Destinova 0.1.42-test.2143 \xb7 website",q,B.aa,q),q,q))
 r=A.al(p.z.a.h(0,"lastCrashReport"))
 o={}
 o.a=null
@@ -167739,7 +167739,7 @@ r.push(A.dx(m,B.N,!1,m,!0,B.y,m,A.dB(),j,m,m,m,m,m,2,A.iq(!0,m,m,m,m,m,m,m,!0,m,
 if(h.length!==0){k=A.a([new A.a4Q(i,g.Q,!0,m)],s)
 k.push(B.bM1)
 k.push(B.b1)
-B.d.H(r,k)}if(b&&e.d)r.push(A.x("Sent with it: Destinova 0.1.42-test.2142 on Website.",m,m,m,m,B.aa,m,m,m))
+B.d.H(r,k)}if(b&&e.d)r.push(A.x("Sent with it: Destinova 0.1.42-test.2143 on Website.",m,m,m,m,B.aa,m,m,m))
 k=A.e2(A.ad(r,B.D,m,B.j,B.u),m,B.t,m,m,m,m,!1,B.Q)
 j=A.bs(!1,B.bA,m,m,!0,m,m,new A.cJU(a0),m,m)
 l=l.b?m:d
@@ -167792,7 +167792,7 @@ break
 case 13:j=B.f.aF(j.a)
 i=B.f.aF(i.a)
 h=n.z.d
-if(h)d="0.1.42-test.2142"
+if(h)d="0.1.42-test.2143"
 else d=null
 h=h?"Website":null
 c=m
@@ -170948,7 +170948,7 @@ o.hp=j==null?o.hp:j
 m=A.al(n.a.h(0,"screenAv1None"))
 if(m!=null){j=A.cS5()
 if(j==null)j="usual"
-j=m==="2142 "+j}else j=!1
+j=m==="2143 "+j}else j=!1
 if(j){$.asz.N(0,"av1")
 $.L8.N(0,"av1")
 $.L9.m(0,"av1","this graphics card has no AV1 encoder")}if(n.a.az("screenKbps"))J.kb(n,"screenKbps")
@@ -174236,7 +174236,7 @@ return A.e(A.jW(),$async$$0)
 case 6:n=b
 m=A.cS5()
 s=7
-return A.e(n.bm("String","screenAv1None","2142 "+(m==null?"usual":m)),$async$$0)
+return A.e(n.bm("String","screenAv1None","2143 "+(m==null?"usual":m)),$async$$0)
 case 7:q=1
 s=5
 break
