@@ -72,7 +72,9 @@ class ChannelChat extends ChangeNotifier {
 
   List<ChatMessage> messages = [];
   List<ReadMark> reads = [];
-  // Typing alone should never rebuild media players, messages or the composer.
+  // Typing and read receipts can change without touching the message list.
+  final _receipts = ValueNotifier<int>(0);
+  Listenable get receiptChanges => _receipts;
   final _typing = ValueNotifier<List<String>>(const []);
   ValueListenable<List<String>> get typingChanges => _typing;
   List<String> get typing => _typing.value;
@@ -211,7 +213,7 @@ class ChannelChat extends ChangeNotifier {
   }
 
   String? _mark;
-  String? _lastPage; // the newest page from the server as last applied
+  ({String content, String receipts})? _lastPage;
   bool _closed = false;
   Timer? _retry;
   int _readSent = 0;
@@ -374,25 +376,36 @@ class ChannelChat extends ChangeNotifier {
     // Reconnect or reopen only after the server confirms the user can still read this chat.
     if (!fromCache && page.raw?['retrySafe'] == true) unawaited(_replay());
     if (!listEquals(typing, page.typing)) _typing.value = page.typing;
+    // A cached mark can't be used to wait for the first live page.
+    _mark = fromCache ? null : page.mark;
+    if (!fromCache && (page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
+    final previous = _lastPage;
+    _lastPage = null;
     if (!fromCache && page.raw != null) {
       final content = {...page.raw!}
         ..remove('mark')
-        ..remove('typing');
-      final text = jsonEncode(content);
-      if (loaded && text == _lastPage) {
-        _mark = page.mark;
+        ..remove('typing')
+        ..remove('reads')
+        ..remove('members')
+        ..remove('readSeq');
+      final next = (content: jsonEncode(content), receipts: jsonEncode([page.raw!['reads'], page.members, page.readSeq]));
+      _lastPage = next;
+      final opening = openedReadSeq == null && page.readSeq != null;
+      if (loaded && !opening && previous != null && previous.content == next.content) {
+        if (previous.receipts != next.receipts) {
+          reads = page.reads;
+          members = page.members;
+          ChatCache.write(channelId, page.raw!);
+          _receipts.value++;
+        }
         markRead();
         return;
       }
-      _lastPage = text;
+      ChatCache.write(channelId, page.raw!);
     }
     channelName = page.name;
     kind = page.kind;
     chatId = page.chatId ?? chatId;
-    // Kept messages may be out of date: the first request to the server answers at once instead of waiting for a
-    // change.
-    _mark = fromCache ? null : page.mark;
-    if (!fromCache && page.raw != null) ChatCache.write(channelId, page.raw!);
     // The first page from the server (not the one kept on the device, which may be out of date) says how far you had
     // read; taken before markRead below moves it on.
     if (!fromCache && openedReadSeq == null && page.readSeq != null) {
@@ -404,7 +417,6 @@ class ChannelChat extends ChangeNotifier {
     members = page.members;
     // A kept page's wait is old news; only the server's newest says how long is left.
     if (!fromCache) {
-      if ((page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
       slowMode = page.slowMode;
       slowModeExempt = page.slowModeExempt;
       linksOnly = page.linksOnly;
@@ -1079,6 +1091,7 @@ class ChannelChat extends ChangeNotifier {
     _retry?.cancel();
     _sendRetry?.cancel();
     _focusTimer?.cancel();
+    _receipts.dispose();
     _typing.dispose();
     live?.unfollow('channel:$channelId');
     if (_typingSent.millisecondsSinceEpoch != 0 && api.token == _session) {

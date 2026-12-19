@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
@@ -18,6 +19,24 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _Members extends ListBase<User> {
+  _Members(this.users);
+  final List<User> users;
+  int reads = 0;
+  @override
+  int get length => users.length;
+  @override
+  set length(int value) => users.length = value;
+  @override
+  User operator [](int index) {
+    reads++;
+    return users[index];
+  }
+
+  @override
+  void operator []=(int index, User value) => users[index] = value;
+}
 
 void main() {
   test('list polls reuse response text and DM previews stay within their session', () async {
@@ -169,7 +188,14 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
     final state = AppState(await SharedPreferences.getInstance(), Api('http://localhost:1'));
-    final group = Group(
+    final people = _Members([
+      User('other', 'Other', roleIds: ['hidden']),
+      User('both', 'Both', roleIds: ['b', 'a']),
+      User('second', 'Second', roleIds: ['b']),
+      User('owner', 'Owner', roleIds: ['a']),
+      for (var i = 0; i < 1000; i++) User('off$i', 'Offline$i', status: 'offline', roleIds: ['a']),
+    ]);
+    Group snapshot(List<User> members) => Group(
       id: 'group',
       name: 'Group',
       isOwner: false,
@@ -181,31 +207,52 @@ void main() {
         Role('a', 'First', 1),
         Role('b', 'Second', 2, icon: 'x'),
       ],
-      members: [
-        User('other', 'Other', roleIds: ['hidden']),
-        User('both', 'Both', roleIds: ['b', 'a']),
-        User('second', 'Second', roleIds: ['b']),
-        User('owner', 'Owner', roleIds: ['a']),
-        for (var i = 0; i < 1000; i++) User('off$i', 'Offline$i', status: 'offline', roleIds: ['a']),
-      ],
+      members: members,
     );
+    final group = snapshot(people);
     expect(group.topRoleOf('both')?.id, 'a');
     expect(group.iconRoleOf('both')?.id, 'b');
     expect(group.memberById('unknown'), isNull);
-    await tester.pumpWidget(
-      AppScope(
-        state: state,
-        child: MaterialApp(
-          theme: buildTheme(),
-          home: Scaffold(body: MembersView(state, group, showHeader: false)),
-        ),
+    Widget view(Group group) => AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: MembersView(state, group, showHeader: false)),
       ),
     );
+    await tester.pumpWidget(view(group));
     final names = tester.widgetList<MemberName>(find.byType(MemberName)).map((m) => m.userId);
     expect(names.take(5), ['owner', 'both', 'second', 'other', 'off0']);
     expect(names.length, lessThan(50));
     expect(find.text('First — 2'), findsOneWidget);
     expect(find.text('Offline — 1000'), findsOneWidget);
+    expect(find.text('1004 members · 4 online'), findsOneWidget);
+    people.reads = 0;
+    await tester.pumpWidget(view(group));
+    expect(people.reads, lessThan(50));
+    expect(find.text('Offline — 1000'), findsOneWidget);
+    await tester.pumpWidget(view(snapshot([people.last.withStatus('online')])));
+    expect(find.text('1 member · 1 online'), findsOneWidget);
+    expect(find.text('Offline — 1000'), findsNothing);
+    expect(find.text('First — 1'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  test('mentions keep the first matching handle and replies use the exact username', () {
+    final people = _Members([
+      User('1', 'Alice#1234', nickname: 'One'),
+      User('2', 'alice#5678', nickname: 'Two'),
+      for (var i = 0; i < 2000; i++) User('u$i', 'other$i#3333'),
+    ]);
+    final group = Group(id: 'g', name: 'Group', isOwner: false, inviteCode: '', rooms: [], members: people);
+    expect(group.memberByHandle('ALICE')?.id, '1');
+    expect(group.memberByUsername('alice#5678')?.id, '2');
+    people.reads = 0;
+    expect(group.memberByUsername(null), isNull);
+    expect(group.memberByHandle('unknown'), isNull);
+    expect(group.memberByHandle('other1999')?.id, 'u1999');
+    expect(group.nameOf('Alice#1234'), 'One');
+    expect(group.nameOf('alice#5678'), 'Two');
+    expect(people.reads, 0);
   });
 }

@@ -1,6 +1,9 @@
 // Pinned messages: moderators pin in a server, anyone in a DM; the pin list; deleted ones drop off.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
@@ -57,6 +60,35 @@ test('pinning in a server: moderators only, listed newest first, gone when delet
   assert.ok(lines.some(m => m.text === 'pana unpinned a message.'));
   await api('DELETE', `/api/messages/${one.id}`, { token: ben.token });
   assert.deepEqual((await api('GET', `/api/channels/${general}/pins`, { token: ana.token })).body.messages, []);
+});
+
+test('opening an existing database indexes active pins without changing messages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pins-'));
+  let db;
+  try {
+    db = openDatabase(dir);
+    db.exec(`
+      DROP INDEX messages_by_pin;
+      INSERT INTO users (id, username, email, password, created_at) VALUES ('a','user','user@example.com','x',1);
+      INSERT INTO groups (id, name, owner_id, invite_code, created_at) VALUES ('g','group','a','code',1);
+      INSERT INTO channels (id, group_id, name, created_at) VALUES ('c','g','room',1);
+      INSERT INTO messages (id, channel_id, user_id, text, created_at, pinned_at, deleted) VALUES
+        ('a','c','a','ordinary',1,NULL,0), ('b','c','a','pinned',2,5,0),
+        ('c','c','a','',3,6,1), ('d','c','a','also pinned',4,8,0);
+    `);
+    const all = () => db.prepare('SELECT * FROM messages ORDER BY seq').all();
+    const original = all();
+    db.close();
+    db = openDatabase(dir);
+    assert.deepEqual(all(), original);
+    const pins = 'SELECT id FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0 ORDER BY pinned_at DESC';
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + pins).all('c');
+    assert.ok(plan.some(row => row.detail.includes('messages_by_pin')));
+    assert.deepEqual(db.prepare(pins).all('c').map(row => row.id), ['d', 'b']);
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('anyone in a DM can pin', async () => {

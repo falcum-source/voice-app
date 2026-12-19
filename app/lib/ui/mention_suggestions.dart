@@ -1,5 +1,48 @@
 import '../api.dart';
 
+// ChannelChat replaces its list whenever messages arrive, are removed or
+// paged in. Keep just the distinct authors, newest first, for that list.
+final _authors = Expando<Set<String>>();
+
+Map<String, int> mentionRanks(List<ChatMessage> messages, List<String> typing, String? self) {
+  final authors = _authors[messages] ??= {for (final m in messages.reversed) m.username.toLowerCase()};
+  final rank = <String, int>{};
+  for (final name in typing) {
+    rank.putIfAbsent(name.toLowerCase(), () => rank.length);
+  }
+  for (final name in authors) {
+    rank.putIfAbsent(name, () => rank.length);
+  }
+  if (self != null) rank.remove(self.toLowerCase());
+  return rank;
+}
+
+// Normalize names once while typing in the same server. Display names can
+// change through other requests even when the member list stays the same.
+typedef _Names = ({User user, String username, String handle, String name, String? nickname, String order});
+final _members = Expando<({int turn, List<_Names> names})>();
+
+Iterable<_Names> _names(Iterable<User> people, Group? group) {
+  _Names prepare(User user) {
+    final nickname = group?.nicknameOf(user.username)?.toLowerCase();
+    return (
+      user: user,
+      username: user.username.toLowerCase(),
+      handle: user.handle.toLowerCase(),
+      name: user.name.toLowerCase(),
+      nickname: nickname,
+      order: nickname ?? shownName(user.username).toLowerCase(),
+    );
+  }
+
+  if (group == null || !identical(people, group.members)) return people.map(prepare);
+  final cached = _members[group];
+  if (cached != null && cached.turn == namesTurn) return cached.names;
+  final names = people.map(prepare).toList(growable: false);
+  _members[group] = (turn: namesTurn, names: names);
+  return names;
+}
+
 typedef _Match = ({User user, bool prefix, int? rank, String name});
 
 int _compare(_Match a, _Match b) {
@@ -20,16 +63,14 @@ List<Object> mentionSuggestions({
 }) {
   const limit = 6;
   final best = <_Match>[];
-  for (final user in people) {
-    final rank = recent[user.username.toLowerCase()];
+  for (final person in _names(people, group)) {
+    final rank = recent[person.username];
     if (rank == null && best.length == limit && best.last.rank != null) {
       continue;
     }
-    final nickname = group?.nicknameOf(user.username)?.toLowerCase();
     var prefix = true;
     if (typed.isNotEmpty) {
-      final handle = user.handle.toLowerCase();
-      final name = user.name.toLowerCase();
+      final handle = person.handle, name = person.name, nickname = person.nickname;
       prefix =
           handle.startsWith(typed) ||
           name.startsWith(typed) ||
@@ -42,10 +83,10 @@ List<Object> mentionSuggestions({
       }
     }
     final candidate = (
-      user: user,
+      user: person.user,
       prefix: prefix,
       rank: rank,
-      name: nickname ?? shownName(user.username).toLowerCase(),
+      name: person.order,
     );
     var at = best.length;
     while (at > 0 && _compare(candidate, best[at - 1]) < 0) {

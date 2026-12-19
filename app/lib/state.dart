@@ -1876,6 +1876,7 @@ class AppState extends ChangeNotifier {
   static int get _groupLimit => MemoryTrim.constrained ? 3 : (onPhone ? 8 : 24);
 
   void _trimInactive() {
+    api.trimPolls();
     _seen.removeWhere((id, _) => id != group?.id && id != voice.groupId);
     profileCards.invalidate();
   }

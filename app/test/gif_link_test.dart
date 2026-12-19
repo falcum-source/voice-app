@@ -8,6 +8,8 @@ import 'package:destinova/ui/link_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'pump_preview.dart';
+
 class _State extends Fake implements AppState {}
 
 class _Api extends Api {
@@ -43,9 +45,7 @@ Future<void> _show(WidgetTester tester, Uint8List? bytes) async {
   if (find.byType(Image).evaluate().isNotEmpty) {
     final image = find.byType(Image);
     final provider = tester.widget<Image>(image).image;
-    await tester.runAsync(
-      () => precacheImage(provider, tester.element(image), onError: (_, _) {}),
-    );
+    await pumpPreview(tester, provider, allowFailure: true);
     await tester.pumpAndSettle();
   }
 }

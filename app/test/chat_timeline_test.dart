@@ -17,6 +17,18 @@ ChatMessage message(int id, {int? minute, bool hidden = false}) => ChatMessage(
   deleted: hidden,
 );
 
+class _TimedMessage extends ChatMessage {
+  _TimedMessage(int i)
+    : super(id: 'm$i', seq: i, userId: 'u', username: 'name', mine: false, text: 'message', at: DateTime(2026, 1, 1, 0, i));
+
+  int reads = 0;
+  @override
+  DateTime get at {
+    reads++;
+    return super.at;
+  }
+}
+
 class _History extends ListBase<ChatMessage> {
   _History(this.items);
   final List<ChatMessage> items;
@@ -104,6 +116,41 @@ void main() {
       controller.jumpTo(2400);
       await tester.pump();
       expect(builds.any((i) => i < 1970), isTrue);
+    },
+  );
+
+  testWidgets(
+    'refreshing the newest page keeps older timestamps and mounted row identities',
+    (tester) async {
+      final older = List.generate(2000, (i) => _TimedMessage(i + 1));
+      final last = message(2001, minute: 2040);
+      final hidden = message(2002, hidden: true);
+      await tester.pumpWidget(timeline([...older, last, hidden], first: older.last));
+      final row = find.byKey(const ValueKey('row:m2001'));
+      final time = find.byKey(const ValueKey('time:m2001'));
+      final state = tester.state(row);
+      final line = tester.element(find.byKey(divider));
+      expect(time, findsOneWidget);
+      expect(find.byKey(const ValueKey('row:m2002')), findsNothing);
+      for (final m in older) {
+        m.reads = 0;
+      }
+      final replacement = message(2001);
+      final confirmed = message(2003, minute: 2040)..localId = 'sending';
+      await tester.pumpWidget(timeline([...older, replacement, confirmed], first: older.last));
+      expect(tester.state(row), same(state));
+      expect(time, findsNothing);
+      expect(tester.element(find.byKey(divider)), same(line));
+      expect(find.byKey(const ValueKey('row:sending')), findsOneWidget);
+      expect(find.byKey(const ValueKey('time:sending')), findsOneWidget);
+      expect(older.take(1900).any((m) => m.reads > 0), isFalse);
+      hidden.deleted = false;
+      await tester.pumpWidget(timeline([...older, replacement], first: older.last));
+      expect(find.byKey(const ValueKey('row:sending')), findsNothing);
+      expect(tester.state(row), same(state));
+      expect(older.take(1900).any((m) => m.reads > 0), isFalse);
+      await tester.pumpWidget(timeline([...older, replacement, hidden], first: older.last));
+      expect(find.byKey(const ValueKey('row:m2002')), findsOneWidget);
     },
   );
 

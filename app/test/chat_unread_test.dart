@@ -9,8 +9,10 @@ import 'package:destinova/message_matches.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/video_view.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/chat_timeline.dart';
 import 'package:destinova/ui/chat_view.dart';
+import 'package:destinova/ui/role_name.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +21,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Api {
   _Api() : super('http://test');
+  @override
+  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async => (null, null);
+
   late ChannelPage messagePage;
   final marks = <int>[];
   final posts = <({String tag, Completer<ChatMessage> result})>[];
@@ -132,6 +137,13 @@ ChannelPage _page(List<ChatMessage> messages, {int? read, bool more = false}) =>
     );
 
 void main() {
+  const layouts = TargetPlatformVariant({
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+  });
   late _Api api;
   late _Watch watch;
   late ChannelChat chat;
@@ -414,6 +426,37 @@ void main() {
     21,
   );
 
+  testWidgets('a picture resizes with the chat pane and keeps its mounted preview', (tester) async {
+    await mount(tester);
+    final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+    addTearDown(Pictures.instance.forget);
+    Pictures.instance.put('wide', photo().bytes);
+    api.messagePage = _page([saved(2, '')..picture = ChatPicture('wide', 800, 450)], read: 2);
+    await watch.refresh();
+    final preview = find.byType(PreviewBytes);
+    Element? mounted;
+    for (final width in [380.0, 520.0, 720.0, 380.0]) {
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: buildTheme(),
+            home: Scaffold(
+              body: SizedBox(width: width, child: ChatView(state, chat, showHeader: false, showCall: false)),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      mounted ??= tester.element(preview);
+      expect(tester.element(preview), same(mounted));
+      expect(tester.getSize(preview).width, closeTo((width * .7).clamp(0, 400), .01));
+    }
+    expect(api.downloads, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: layouts);
+
   testWidgets(
     'scrolling a mixed media history reuses previews and keeps the composer fixed',
     (tester) async {
@@ -662,6 +705,108 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('a plain message picks up links, tags, edits and a corrected timestamp in place', (tester) async {
+    await mount(tester);
+    final at = DateTime(2026, 1, 1, 9);
+    Future<void> refresh(String words, {bool edited = false, bool append = false}) async {
+      api.messagePage = _page([
+        ChatMessage(
+          id: 'plain',
+          seq: 2,
+          userId: 'me',
+          username: 'me',
+          mine: true,
+          text: words,
+          at: edited ? at.add(const Duration(minutes: 5)) : at,
+          editedAt: edited ? at.add(const Duration(minutes: 6)) : null,
+          noEmbeds: true,
+        ),
+        if (append) saved(3, 'Next message'),
+      ]);
+      await watch.refresh();
+      await tester.pump();
+    }
+
+    Text label(String words) =>
+        tester.widgetList<Text>(find.byType(Text)).firstWhere((w) => w.textSpan?.toPlainText() == words);
+    await refresh('Good morning');
+    final row = find.byKey(const ValueKey('row:plain'));
+    final original = tester.element(row);
+    await refresh('Good morning', append: true);
+    expect(tester.element(row), same(original));
+    expect(label('Good morning').textSpan!.toPlainText(), 'Good morning');
+    await refresh('Hello @Me');
+    List<String> taps(String words) {
+      final result = <String>[];
+      label(words).textSpan!.visitChildren((span) {
+        if (span is TextSpan && span.recognizer != null) result.add(span.text!);
+        return true;
+      });
+      return result;
+    }
+
+    expect(taps('Hello @Me'), ['@Me']);
+    const link = 'Visit https://example.com';
+    await refresh(link, edited: true);
+    expect(taps(link), ['https://example.com']);
+    expect(find.text('09:05'), findsWidgets);
+    await refresh('Edited again', edited: true);
+    expect(find.text('Good morning', findRichText: true), findsNothing);
+    expect(taps('Edited again'), isEmpty);
+    expect(tester.element(row), same(original));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: layouts);
+
+  testWidgets('tags need a chat participant or role and replies identify the exact member', (tester) async {
+    await mount(tester);
+    final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+    state.friends = Friends([User('outside', 'Outside#9999')], [], []);
+    state.group = Group(
+      id: 'g',
+      name: 'Group',
+      isOwner: false,
+      inviteCode: '',
+      rooms: [],
+      members: [
+        User('a', 'Alice#1234'),
+        User('b', 'Alice#5678'),
+        User('me', 'Me#0001', roleIds: ['p']),
+      ],
+      roles: [Role('p', 'Android', 0, platform: 'android')],
+    );
+    const text = '@ALICE @Me @here @everyone @Android @Outside';
+    api.messagePage = _page([
+      ChatMessage(
+        id: 'r',
+        seq: 2,
+        userId: 'a',
+        username: 'Alice#1234',
+        mine: false,
+        text: text,
+        at: DateTime(2026),
+        replyTo: ReplyPreview(username: 'Alice#5678', text: 'Original'),
+      ),
+    ]);
+    await watch.refresh();
+    await tester.pump();
+    final reply = tester.widgetList<MemberName>(find.byType(MemberName)).firstWhere((w) => w.fontOf == 'Alice#5678');
+    expect(reply.userId, 'b');
+    final rich = tester.widgetList<RichText>(find.byType(RichText)).firstWhere((w) => w.text.toPlainText() == text);
+    final highlighted = <String>[], tappable = <String>[];
+    rich.text.visitChildren((span) {
+      if (span is TextSpan && span.text != null) {
+        if (span.style?.background != null) highlighted.add(span.text!);
+        if (span.recognizer != null) tappable.add(span.text!);
+      }
+      return true;
+    });
+    expect(highlighted, ['@ALICE', '@Me', '@here', '@everyone', '@Android']);
+    expect(tappable, ['@ALICE', '@Me']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: layouts);
+
   testWidgets('remote typing updates leave mounted history untouched and advance the live mark', (tester) async {
     await mount(tester);
     ChannelPage page(String mark, List<String> typing, String text) => ChannelPage.fromJson({
@@ -694,6 +839,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('receipts update the label, cache and mark while keeping history and manual unread', (tester) async {
+    await mount(tester);
+    ChatCache.prefs = await SharedPreferences.getInstance();
+    addTearDown(() {
+      ChatCache.forget('id');
+      ChatCache.prefs = null;
+    });
+    ChannelPage page(String mark, {int read = 1, int members = 2, int seen = 0, String text = 'hi'}) =>
+        ChannelPage.fromJson({
+          'channel': {'name': 'Chat', 'kind': 'server'},
+          'messages': [
+            {'id': 's1', 'seq': 1, 'userId': 'me', 'username': 'Me', 'mine': true, 'text': text, 'at': 1},
+          ],
+          'mark': mark,
+          'readSeq': read,
+          'members': members,
+          'reads': [
+            if (seen > 0) {'userId': 'f', 'username': 'Lee', 'seq': seen},
+          ],
+        });
+    api.messagePage = page('1');
+    await watch.refresh();
+    await tester.pump();
+    await chat.markUnread(chat.messages.single);
+    await tester.pump();
+    expect(find.text('Sent'), findsOneWidget);
+    final history = tester.widget<ChatTimeline>(find.byType(ChatTimeline));
+    final messages = chat.messages;
+    api.messagePage = page('2', read: 0, seen: 1);
+    expect(await watch.refresh(), '2');
+    await tester.pump();
+    expect(find.text('Read'), findsOneWidget);
+    expect(chat.seenBy(messages.single).single.username, 'Lee');
+    expect(ChannelPage.fromJson(ChatCache.read('id')!).reads.single.seq, 1);
+    expect(chat.markedUnread, isTrue);
+    expect(chat.openedReadSeq, 0);
+    expect(api.marks, isEmpty);
+    api.messagePage = page('3', read: 0, members: 3, seen: 1);
+    await watch.refresh();
+    await tester.pump();
+    expect(find.text('Seen by Lee'), findsOneWidget);
+    expect(tester.widget<ChatTimeline>(find.byType(ChatTimeline)), same(history));
+    expect(chat.messages, same(messages));
+    api.messagePage = page('4', read: 0, members: 3, text: 'edited');
+    await watch.refresh();
+    await tester.pump();
+    expect(chat.messages.single.text, 'edited');
+    expect(chat.reads, isEmpty);
+    expect(find.text('Sent'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 4));
+  }, variant: layouts);
 
   testWidgets('typing updates Send without rebuilding history', (tester) async {
     await mount(tester);

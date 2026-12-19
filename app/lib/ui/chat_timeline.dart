@@ -44,11 +44,12 @@ class _ChatTimelineState extends State<ChatTimeline> {
   @override
   void didUpdateWidget(ChatTimeline old) {
     super.didUpdateWidget(old);
-    if (!identical(widget.messages, old.messages) ||
-        widget.messages.length != _index.length ||
+    if (old.messages.length != _index.length ||
         _index.noticeChanged ||
         !identical(widget.firstUnread, old.firstUnread)) {
       _index = _HistoryIndex(widget.messages, widget.firstUnread);
+    } else if (!identical(widget.messages, old.messages)) {
+      _index = _index.replaceTail(old.messages, widget.messages, widget.firstUnread);
     }
   }
 
@@ -56,7 +57,6 @@ class _ChatTimelineState extends State<ChatTimeline> {
   Widget build(BuildContext context) {
     final indexData = _index;
     final rows = indexData.rows;
-    final positions = indexData.positions;
     final messages = widget.messages;
     final divider = widget.divider;
     return ListView.builder(
@@ -67,7 +67,7 @@ class _ChatTimelineState extends State<ChatTimeline> {
       itemBuilder: (context, index) {
         if (index == 0) return widget.typing;
         if (index == rows.length + 1) return widget.oldest;
-        final (kind, i) = rows[index - 1];
+        final (kind, i) = rows[rows.length - index];
         final m = messages[i];
         return switch (kind) {
           _Row.message => widget.messageBuilder(i, ValueKey('row:${m.rowId}')),
@@ -80,43 +80,72 @@ class _ChatTimelineState extends State<ChatTimeline> {
         if (key == divider.key) return indexData.dividerIndex;
         if (key is! ValueKey<String>) return null;
         final value = key.value;
-        if (value.startsWith('row:')) return positions[value.substring(4)];
-        if (!value.startsWith('time:')) return null;
-        final position = positions[value.substring(5)];
-        if (position == null ||
-            position >= rows.length ||
-            rows[position].$1 != _Row.time) {
-          return null;
-        }
-        return position + 1;
+        if (value.startsWith('row:')) return indexData.indexOf(value.substring(4));
+        if (value.startsWith('time:')) return indexData.indexOf(value.substring(5), time: true);
+        return null;
       },
     );
   }
 }
 
 class _HistoryIndex {
+  // Store rows oldest first. A new message shifts every reversed list index,
+  // but leaves the positions and timestamps of older messages intact.
   final rows = <(_Row, int)>[];
-  final positions = <String, int>{};
-  final int length;
-  int? dividerIndex;
+  final _positions = <String, int>{};
+  int length = 0;
+  int? _divider;
+  int? get dividerIndex => _divider == null ? null : rows.length - _divider!;
+
+  int? indexOf(String id, {bool time = false}) {
+    final position = _positions[id];
+    if (position == null) return null;
+    // Index zero in the reversed list belongs to the typing indicator.
+    if (!time) return rows.length - position;
+    if (position == 0 || rows[position - 1].$1 != _Row.time) return null;
+    return rows.length - position + 1;
+  }
 
   // Deleted notices disappear completely, unlike deleted chat bubbles.
-  final _notices = <(ChatMessage, bool)>[];
+  final _notices = <(ChatMessage, bool, int)>[];
   bool get noticeChanged =>
       _notices.any((entry) => entry.$1.deleted != entry.$2);
 
-  _HistoryIndex(List<ChatMessage> messages, ChatMessage? firstUnread)
-    : length = messages.length {
-    // Index zero belongs to the typing indicator. A timestamp, when present,
-    // immediately follows its message in reverse order.
-    for (var i = messages.length - 1; i >= 0; i--) {
+  _HistoryIndex(List<ChatMessage> messages, ChatMessage? firstUnread) {
+    _append(messages, firstUnread);
+  }
+
+  _HistoryIndex replaceTail(List<ChatMessage> old, List<ChatMessage> messages, ChatMessage? firstUnread) {
+    var keep = 0;
+    while (keep < length && keep < messages.length && identical(old[keep], messages[keep])) {
+      keep++;
+    }
+    // Pagination, a jump or a replacement of most of the history.
+    if (keep == 0 || keep < length ~/ 2) return _HistoryIndex(messages, firstUnread);
+    while (rows.isNotEmpty && rows.last.$2 >= keep) {
+      final (kind, i) = rows.removeLast();
+      if (kind == _Row.message) _positions.remove(old[i].rowId);
+      if (kind == _Row.unread) _divider = null;
+    }
+    while (_notices.isNotEmpty && _notices.last.$3 >= keep) {
+      _notices.removeLast();
+    }
+    length = keep;
+    _append(messages, firstUnread);
+    return this;
+  }
+
+  void _append(List<ChatMessage> messages, ChatMessage? firstUnread) {
+    for (var i = length; i < messages.length; i++) {
       final m = messages[i];
       if (m.kind != null) {
-        _notices.add((m, m.deleted));
+        _notices.add((m, m.deleted, i));
         if (m.deleted) continue;
       }
-      positions[m.rowId] = rows.length + 1;
-      rows.add((_Row.message, i));
+      if (identical(m, firstUnread)) {
+        _divider = rows.length;
+        rows.add((_Row.unread, i));
+      }
       final before = i == 0 ? null : messages[i - 1].at;
       final at = m.at;
       if (before == null ||
@@ -126,10 +155,9 @@ class _HistoryIndex {
           before.year != at.year) {
         rows.add((_Row.time, i));
       }
-      if (identical(m, firstUnread)) {
-        dividerIndex = rows.length + 1;
-        rows.add((_Row.unread, i));
-      }
+      _positions[m.rowId] = rows.length;
+      rows.add((_Row.message, i));
     }
+    length = messages.length;
   }
 }

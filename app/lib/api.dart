@@ -1659,18 +1659,20 @@ class Group {
   late final _membersById = {for (final member in members) member.id: member};
   User? memberById(String id) => _membersById[id];
 
-  /// Nicknames by username, for members who set one.
-  late final Map<String, String> _nicknames = {
-    for (final m in members)
-      if (m.nickname != null) m.username: m.nickname!,
-  };
+  // Replies carry the full username. A typed @handle omits the discriminator,
+  // so two people can match it. Preserve the first one in server order.
+  late final _byUsername = {for (final m in members) m.username: m};
+  late final _byHandle = {for (final m in members.reversed) m.handle.toLowerCase(): m};
+  User? memberByUsername(String? username) => _byUsername[username];
+  User? memberByHandle(String handle) => _byHandle[handle.toLowerCase()];
+  late final onlineCount = members.where((m) => m.status != 'offline').length;
 
   /// The nickname someone goes by in this server, if they set one.
-  String? nicknameOf(String username) => _nicknames[username];
+  String? nicknameOf(String username) => _byUsername[username]?.nickname;
 
   /// The name someone shows as in this server: their nickname here, else their display name ([shownName]). Use it
   /// wherever a person is shown inside the server; outside it (DMs, friends) [shownName] stays.
-  String nameOf(String username) => _nicknames[username] ?? shownName(username);
+  String nameOf(String username) => nicknameOf(username) ?? shownName(username);
 
   /// Someone's roles here, highest first.
   List<Role> rolesOf(User member) => roles.where((r) => member.roleIds.contains(r.id)).toList();
@@ -1708,13 +1710,18 @@ class Group {
 
   /// Who created the server: its owner, the only one who can manage it.
   final String ownerId;
-  factory Group.fromJson(Map<String, dynamic> json) => Group(
+  static List<User> _members(Map<String, dynamic> json) =>
+      [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)];
+
+  factory Group.fromJson(Map<String, dynamic> json) => Group._fromJson(json, _members(json));
+
+  factory Group._fromJson(Map<String, dynamic> json, List<User> members) => Group(
     id: json['id'] as String,
     name: json['name'] as String,
     isOwner: json['isOwner'] == true,
     inviteCode: json['inviteCode'] as String,
     rooms: [for (final r in json['rooms'] as List) VoiceRoom.fromJson(r as Map<String, dynamic>)],
-    members: [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)],
+    members: members,
     channels: [for (final c in json['channels'] as List? ?? []) TextChannel.fromJson(c as Map<String, dynamic>)],
     ownerId: json['ownerId'] as String? ?? '',
     roles: [for (final r in json['roles'] as List? ?? []) Role.fromJson(r as Map<String, dynamic>)],
@@ -2408,6 +2415,40 @@ class Story {
   bool get active => expires.isAfter(DateTime.now());
 }
 
+// One authenticated response per list. The request keeps its own
+// snapshot so overlapping polls cannot pair a 304 with a different result.
+class _Poll<T> {
+  _Poll({this.maxBytes = 512 * 1024});
+  final int? maxBytes;
+  ({String server, String path, String? etag, String body, int names, T result})? last;
+  int turn = 0;
+  void clear() {
+    turn++;
+    last = null;
+  }
+
+  // Only accept a single quoted entity tag. A wildcard would match any response.
+  static final _tag = RegExp(r'^(?:W/)?"[^"\r\n]*"$');
+  static String? validator(String? tag) => tag != null && _tag.hasMatch(tag) ? tag : null;
+  static bool matches(String tag, String? other) =>
+      other == null || tag == other || 'W/$tag' == other || tag == 'W/$other';
+}
+
+// Channel read markers and voice room occupants are updated optimistically.
+// Recreate those from the authoritative response, sharing only member models.
+class _GroupPage {
+  _GroupPage(this.group, this.mark) : raw = jsonEncode(group), members = Group._members(group) {
+    group.remove('members');
+  }
+  final Map<String, dynamic> group;
+  final String mark, raw;
+  final List<User> members;
+
+  (Group, String, String) open() => (Group._fromJson(group, List.of(members)), mark, raw);
+}
+
+typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
+
 class Api {
   Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs})
       : e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
@@ -2431,17 +2472,26 @@ class Api {
     _token = value;
     if (signedIn) e2ee.forget();
     _retryServer = null;
-    _lastDms = null;
-    _pollCache.clear();
+    trimPolls();
   }
 
   void _checkSession(String? expected) {
     if (expected != token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
   }
 
-  // At most the sidebar and one recent group. Always ask the server again,
-  // even when we can reuse the bytes. A 403/404 must never serve cached data.
-  final _pollCache = <bool, ({Uri uri, String etag, String body})>{};
+  final _sidebar = _Poll<(List<GroupSummary>, String)>();
+  final _server = _Poll<_GroupPage>();
+  final _friends = _Poll<(Friends, String)>();
+  // The inbox already retains its raw response alongside the opened previews.
+  // Keep the existing reuse for large inboxes too, until a trim or sign-out.
+  final _inbox = _Poll<DmInbox>(maxBytes: null);
+
+  void trimPolls() {
+    _sidebar.clear();
+    _server.clear();
+    _friends.clear();
+    _inbox.clear();
+  }
 
   /// Called when the server says the sign-in is no longer valid.
   VoidCallback? onSignedOut;
@@ -2455,9 +2505,19 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
-    void Function(String)? onText,
+  ]) => _request(method, path, (response) => _decode(_text(response), response.statusCode),
+      body: body, timeout: timeout, client: client);
+
+  Future<T> _request<T>(
+    String method,
+    String path,
+    FutureOr<T> Function(http.Response) read, {
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 15),
+    http.Client? client,
+    String? etag,
     bool closeGiven = false,
-  ]) async {
+  }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token, server = baseUrl;
     void current() {
@@ -2479,12 +2539,12 @@ class Api {
       // the App Store's, or the site's installer / APK ('none').
       ..headers['x-app-store'] = _appStore
       ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
-    final sidebar = path == '/api/groups';
-    final poll = sentWith != null && method == 'GET' &&
-        (sidebar || (path.startsWith('/api/groups/') && path.endsWith('?mark=')));
-    final cached = poll ? _pollCache[sidebar] : null;
-    final validate = cached != null && cached.uri == uri;
-    if (validate) request.headers['if-none-match'] = cached.etag;
+    if (etag != null) {
+      request.headers['if-none-match'] = etag;
+      // Fetch otherwise adds no-cache to a conditional request, which forces
+      // Express to return the entire body even for a matching validator.
+      request.headers['cache-control'] = 'max-age=0';
+    }
     if (body != null) request.body = jsonEncode(body);
     late http.Response response;
     // A client of its own unless one is given, closed when the request ends, also when it timed out: a request that
@@ -2506,7 +2566,8 @@ class Api {
         if (identical(_kept, kept)) _kept = null;
         if (e is! TimeoutException && kept.usedBefore) {
           current();
-          return _send(method, path, body, timeout, http.Client(), onText, true);
+          return _request(method, path, read, body: body, timeout: timeout,
+              client: http.Client(), etag: etag, closeGiven: true);
         }
       }
       throw ApiException.unreachable();
@@ -2516,26 +2577,11 @@ class Api {
       kept?.done();
     }
     current();
-    Map<String, dynamic> json = {};
-    try {
-      final text = validate && response.statusCode == 304 ? cached.body : response.body;
-      json = jsonDecode(text) as Map<String, dynamic>;
-      onText?.call(text);
-      if (poll && token == sentWith && response.statusCode == 200) {
-        final etag = response.headers['etag'];
-        if (etag != null && response.bodyBytes.length <= 512 * 1024) {
-          _pollCache[sidebar] = (uri: uri, etag: etag, body: text);
-        } else {
-          _pollCache.remove(sidebar);
-        }
-      }
-    } catch (_) {
-      // A captive portal can return its own HTML with status 200.
-      if (response.statusCode < 400 && response.statusCode != 204) {
-        throw ApiException(0, 'Unexpected server response. Check your connection and server address.', connectionFailed: true);
-      }
-    }
     if (response.statusCode >= 400) {
+      Map<String, dynamic> json = {};
+      try {
+        json = jsonDecode(response.body) as Map<String, dynamic>;
+      } catch (_) {}
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
       // another account) mustn't sign out the one now in use.
       if (response.statusCode == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
@@ -2546,6 +2592,26 @@ class Api {
         json['error'] is String ? json['error'] as String : 'Something went wrong (${response.statusCode}).',
         appeal: json['appeal'] is String ? json['appeal'] as String : null,
       );
+    }
+    return read(response);
+  }
+
+  String _text(http.Response response) {
+    try {
+      return response.body;
+    } on FormatException {
+      throw ApiException.unreachable();
+    }
+  }
+
+  Map<String, dynamic> _decode(String text, int status) {
+    final Map<String, dynamic> json;
+    try {
+      json = jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {
+      if (status == 204) return {};
+      // A captive portal can return its own HTML with status 200.
+      throw ApiException(0, 'Unexpected server response. Check your connection and server address.', connectionFailed: true);
     }
     learnNames(json);
     return json;
@@ -3182,18 +3248,54 @@ class Api {
   Future<void> disableTwoFactor(String password, String factor) =>
       _send('POST', '/api/me/2fa/disable', {'password': password, 'factor': factor});
 
-  // These polls compare the entire response. Preserve the decoded JSON for
-  // name updates and model construction, and reuse its original text.
-  Future<(Map<String, dynamic>, String)> _pollList(String path) async {
-    String? text;
-    final json = await _send('GET', path, null, const Duration(seconds: 15), null, (body) => text = body);
-    return (json, text ?? '{}');
+  // Always revalidate with the server. On a match, skip JSON parsing and name
+  // traversal too, unless another response has changed a name or font since.
+  Future<T> _poll<T>(
+    _Poll<T> cache,
+    String path,
+    FutureOr<T> Function(Map<String, dynamic>, String) parse, {
+    bool Function(T)? reusable,
+  }) {
+    final session = token, server = baseUrl;
+    final turn = ++cache.turn;
+    final last = cache.last;
+    final previous = session != null && last?.server == server && last?.path == path ? last : null;
+    return _request('GET', path, (response) async {
+      final validated = response.statusCode == 304;
+      final responseTag = response.headers['etag'];
+      final sent = previous?.etag;
+      if (validated && (sent == null || !_Poll.matches(sent, responseTag))) {
+        if (turn == cache.turn) cache.clear();
+        throw ApiException.unreachable();
+      }
+      final text = validated ? previous!.body : _text(response);
+      final tag = validated ? sent : _Poll.validator(responseTag);
+      // Some proxies send a full 200 even when the response is identical.
+      final same = previous != null && previous.body == text;
+      if (same && previous.names == namesTurn && previous.etag == tag) return previous.result;
+      final json = _decode(text, response.statusCode);
+      final names = namesTurn;
+      // A newer name elsewhere only requires relearning names. In particular,
+      // don't reopen an entire inbox just because someone's font changed.
+      final result = same ? previous.result : await parse(json, text);
+      _checkSession(session);
+      if (baseUrl != server) throw ApiException.unreachable();
+      if (session != null && turn == cache.turn) {
+        final limit = cache.maxBytes;
+        final keep = validated || (response.statusCode == 200 && (limit == null || response.bodyBytes.length <= limit));
+        cache.last = keep && (reusable == null || reusable(result))
+            ? (server: server, path: path, etag: tag, body: text, names: names, result: result)
+            : null;
+      }
+      return result;
+    }, etag: previous?.etag);
   }
 
   /// Your servers, and the answer as text (for the poll to tell whether anything changed).
   Future<(List<GroupSummary>, String)> groups() async {
-    final (json, raw) = await _pollList('/api/groups');
-    return ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw);
+    final (groups, raw) = await _poll(_sidebar, '/api/groups', (json, raw) =>
+        ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw));
+    return (List.of(groups), raw);
   }
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
@@ -3202,12 +3304,13 @@ class Api {
   /// mark to wait on next. An empty mark answers at once.
   /// The server, its mark, and the server as the answer gave it (to tell whether anything changed since last time).
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
-    final json = await _send(
-      'GET',
-      '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}',
-      null,
-      Duration(seconds: mark.isEmpty ? 15 : 40),
-    );
+    final path = '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}';
+    if (mark.isEmpty) {
+      final page = await _poll(_server, path, (json, _) =>
+          _GroupPage(json['group'] as Map<String, dynamic>, json['mark'] as String? ?? ''));
+      return page.open();
+    }
+    final json = await _send('GET', path, null, const Duration(seconds: 40));
     final group = json['group'] as Map<String, dynamic>;
     return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
   }
@@ -3618,8 +3721,8 @@ class Api {
 
   /// Your friends and requests, and the answer as text (as for [groups]).
   Future<(Friends, String)> friends() async {
-    final (json, raw) = await _pollList('/api/friends');
-    return (Friends.fromJson(json), raw);
+    final (friends, raw) = await _poll(_friends, '/api/friends', (json, raw) => (Friends.fromJson(json), raw));
+    return (Friends(List.of(friends.friends), List.of(friends.incoming), List.of(friends.outgoing)), raw);
   }
 
   /// Sends a friend request; returns the updated lists and what happened, to show the user.
@@ -4538,38 +4641,28 @@ class Api {
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
   /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
-  Future<(List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>)> dms() async {
+  Future<DmInbox> dms() => _poll(_inbox, '/api/dms', _openInbox, reusable: (made) {
+    // Retry an unreadable preview when its key arrives, even if the server's
+    // encrypted response hasn't changed.
+    bool unreadable(DmChat dm) => dm.lastText == unreadableText;
+    return !made.$1.any(unreadable) && !made.$2.any(unreadable) && !made.$4.any(unreadable);
+  });
+
+  Future<DmInbox> _openInbox(Map<String, dynamic> json, String raw) async {
     final session = token;
-    final (json, raw) = await _pollList('/api/dms');
-    // The same answer as last time (most of the checks every 8 seconds): what it made then, without opening each
-    // conversation's last message again.
-    final last = _lastDms;
-    _checkSession(session);
-    if (last != null && last.$3 == raw) return last;
     Future<DmChat> open(Object? dm) {
       _checkSession(session);
       return _dm(dm as Map<String, dynamic>);
     }
 
-    final made = (
+    return (
       [for (final d in json['dms'] as List) await open(d)],
       [for (final d in json['requests'] as List? ?? []) await open(d)],
       raw,
       [for (final d in json['restricted'] as List? ?? []) await open(d)],
       [for (final s in json['stories'] as List? ?? []) Story(s as Map<String, dynamic>)],
     );
-    _checkSession(session);
-    // One that couldn't be opened yet (its key comes later) is opened again next time.
-    if (session == token) {
-      final unreadable = made.$1.any((d) => d.lastText == unreadableText) ||
-          made.$2.any((d) => d.lastText == unreadableText) ||
-          made.$4.any((d) => d.lastText == unreadableText);
-      _lastDms = unreadable ? null : made;
-    }
-    return made;
   }
-
-  (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>)? _lastDms;
 
   /// Accepts a message request (it becomes an ordinary DM) or declines it (it's hidden, and they can't write there).
   Future<void> answerDmRequest(String id, {required bool accept}) =>

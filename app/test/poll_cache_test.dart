@@ -1,9 +1,37 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:destinova/api.dart';
+import 'package:destinova/e2ee.dart' show unreadableText;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  const person = {'id': 'u', 'username': 'person#4821', 'displayName': 'One', 'nameFont': 'serif'};
+  http.Response ok(Object json, [String tag = '"one"']) =>
+      http.Response(jsonEncode(json), 200, headers: {'etag': tag, 'content-type': 'application/json'});
+  http.Response unchanged() => http.Response('', 304);
+  http.Response group(String id, {int read = 2}) => ok({
+    'group': {
+      'id': id,
+      'name': 'Friends',
+      'inviteCode': 'code',
+      'members': [person],
+      'rooms': [
+        {
+          'id': 'r',
+          'name': 'Voice',
+          'inVoice': [person],
+        },
+      ],
+      'channels': [
+        {'id': 'c', 'name': 'Chat', 'unread': read},
+      ],
+    },
+    'mark': '$id.$read',
+  }, '"$id.$read"');
+
   test('only an authenticated 304 can reuse the matching sidebar', () async {
     final api = Api('https://test.invalid', token: 'first');
     final validators = <String?>[];
@@ -25,5 +53,210 @@ void main() {
       await api.groups();
     }, () => client);
     expect(validators, [null, '"v1"', '"v1"', null, null]);
+  });
+
+  test('a validated server reuses members but restores local moves and read markers', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final validators = <String?>[];
+    final client = MockClient((req) async {
+      validators.add(req.headers['if-none-match']);
+      return switch (validators.length) {
+        1 || 3 => group('a'),
+        4 => group('a', read: 4),
+        5 => group('b'),
+        6 => group('b', read: 3),
+        7 => http.Response('{}', 404),
+        _ => unchanged(),
+      };
+    });
+    await http.runWithClient(() async {
+      final (first, mark, raw) = await api.groupWhenChanged('a', '');
+      first.rooms.single.inVoice.clear();
+      first.channels[0] = first.channels.single.read();
+      for (var i = 0; i < 2; i++) {
+        final (next, nextMark, nextRaw) = await api.groupWhenChanged('a', '');
+        expect(next.members.single, same(first.members.single));
+        expect(next.rooms.single.inVoice.single.id, 'u');
+        expect(next.channels.single.unread, 2);
+        expect((nextMark, nextRaw), (mark, raw));
+      }
+      final (changed, nextMark, nextRaw) = await api.groupWhenChanged('a', '');
+      expect(changed.channels.single.unread, 4);
+      expect(nextMark, isNot(mark));
+      expect(nextRaw, isNot(raw));
+      expect((await api.groupWhenChanged('b', '')).$1.id, 'b');
+      expect((await api.groupWhenChanged('b', 'b.2')).$2, 'b.3');
+      await expectLater(
+        api.groupWhenChanged('b', ''),
+        throwsA(isA<ApiException>().having((e) => e.status, 'status', 404)),
+      );
+      api.trimPolls();
+      await expectLater(api.groupWhenChanged('b', ''), throwsA(isA<ApiException>()));
+    }, () => client);
+    expect(validators, [null, '"a.2"', '"a.2"', '"a.2"', null, null, '"b.2"', null]);
+  });
+
+  test('a late 304 uses its own snapshot without replacing a newer response', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final waiting = Completer<void>(), release = Completer<void>();
+    var sent = 0;
+    final client = MockClient((req) async {
+      switch (++sent) {
+        case 1:
+          return group('a');
+        case 2:
+          waiting.complete();
+          await release.future;
+          return unchanged();
+        case 3:
+          return group('a', read: 5);
+        default:
+          expect(req.headers['if-none-match'], '"a.5"');
+          return unchanged();
+      }
+    });
+    await http.runWithClient(() async {
+      await api.groupWhenChanged('a', '');
+      final slow = api.groupWhenChanged('a', '');
+      await waiting.future;
+      expect((await api.groupWhenChanged('a', '')).$2, 'a.5');
+      release.complete();
+      expect((await slow).$2, 'a.2');
+      expect((await api.groupWhenChanged('a', '')).$2, 'a.5');
+    }, () => client);
+  });
+
+  test('a trim also retires a first poll that has not finished yet', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final waiting = Completer<void>(), release = Completer<void>();
+    var sent = 0;
+    final client = MockClient((req) async {
+      expect(req.headers['if-none-match'], isNull);
+      if (++sent == 1) {
+        waiting.complete();
+        await release.future;
+      }
+      return group('a');
+    });
+    await http.runWithClient(() async {
+      final slow = api.groupWhenChanged('a', '');
+      await waiting.future;
+      api.trimPolls();
+      release.complete();
+      await slow;
+      await api.groupWhenChanged('a', '');
+    }, () => client);
+  });
+
+  test('friend polls restore names and fonts after another response, and isolate the inbox', () async {
+    final api = Api('https://test.invalid', token: 'user');
+    final validators = <String?>[];
+    final client = MockClient((req) async {
+      validators.add(req.headers['if-none-match']);
+      if (validators.last != null) return unchanged();
+      if (req.url.path == '/api/friends') {
+        return ok({
+          'friends': [person],
+        }, '"friends"');
+      }
+      return ok({'dms': []}, '"dms"');
+    });
+    await http.runWithClient(() async {
+      final first = (await api.friends()).$1;
+      final initial = await api.dms();
+      expect((await api.friends()).$1.friends.single, same(first.friends.single));
+      expect((await api.dms()).$1, same(initial.$1));
+      learnNames({'username': 'person#4821', 'displayName': 'Another'});
+      expect((await api.dms()).$1, same(initial.$1));
+      await api.friends();
+      expect(shownName('person#4821'), 'One');
+      expect(nameFontOf('person#4821'), 'serif');
+      api.token = 'second';
+      await api.dms();
+      api.baseUrl = 'https://other.invalid';
+      await api.dms();
+    }, () => client);
+    expect(validators, [null, null, '"friends"', '"dms"', '"dms"', '"friends"', null, null]);
+  });
+
+  test('an unreadable message request can be opened again when its key arrives', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final body = {
+      'dms': [],
+      'requests': [
+        {
+          'id': 'd',
+          'ownerId': 'me',
+          'title': 'DM',
+          'members': [person],
+          'channelId': 'c',
+          'last': {'text': unreadableText},
+        },
+      ],
+    };
+    await http.runWithClient(
+      () async {
+        final first = await api.dms();
+        expect((await api.dms()).$2.single, isNot(same(first.$2.single)));
+      },
+      () => MockClient((req) async {
+        expect(req.headers['if-none-match'], isNull);
+        return ok(body);
+      }),
+    );
+  });
+
+  test('large responses and unauthenticated requests do not seed a validator', () async {
+    final api = Api('https://test.invalid');
+    var n = 0;
+    await http.runWithClient(
+      () async {
+        await api.groups();
+        await api.groups();
+        api.token = 'first';
+        await api.groups();
+        await api.groups();
+      },
+      () => MockClient((req) async {
+        expect(req.headers['if-none-match'], isNull);
+        return ok({'groups': [], if (++n == 3) 'pad': 'x' * (512 * 1024)});
+      }),
+    );
+  });
+
+  test('a mismatched validator is dropped and a wildcard is never sent', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final validators = <String?>[];
+    final client = MockClient((req) async {
+      validators.add(req.headers['if-none-match']);
+      if (validators.last != null) expect(req.headers['cache-control'], 'max-age=0');
+      return switch (validators.length) {
+        1 => ok({'groups': []}, 'W/"one"'),
+        2 => http.Response('', 304, headers: {'etag': '"one"'}),
+        3 => http.Response('', 304, headers: {'etag': '"two"'}),
+        4 => ok({'groups': []}, '*'),
+        _ => ok({'groups': []}),
+      };
+    });
+    await http.runWithClient(() async {
+      await api.groups();
+      await api.groups();
+      await expectLater(api.groups(), throwsA(isA<ApiException>()));
+      await api.groups();
+      await api.groups();
+    }, () => client);
+    expect(validators, [null, 'W/"one"', 'W/"one"', null, null]);
+  });
+
+  test('a large inbox keeps its opened previews only until memory is trimmed', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final body = {'dms': [], 'pad': 'x' * (512 * 1024)};
+    final client = MockClient((req) async => req.headers['if-none-match'] == null ? ok(body) : unchanged());
+    await http.runWithClient(() async {
+      final opened = await api.dms();
+      expect((await api.dms()).$1, same(opened.$1));
+      api.trimPolls();
+      expect((await api.dms()).$1, isNot(same(opened.$1)));
+    }, () => client);
   });
 }

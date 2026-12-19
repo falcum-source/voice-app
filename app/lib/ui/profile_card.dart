@@ -425,9 +425,9 @@ typedef MemberAction = ({String action, IconData icon, String label, bool red});
 /// What you ([me]) can do to [personId] in [server]: mute or unmute, nickname, move, disconnect, kick and ban. Each
 /// needs its permission, and (but your own nickname) that they're below you in the server's roles.
 List<MemberAction> memberActions(Group server, String me, String personId) {
-  final inServer = server.members.any((m) => m.id == personId);
-  final above = inServer && personId != me && server.outranks(me, personId);
-  final muted = inServer && server.members.any((m) => m.id == personId && m.muted);
+  final member = server.memberById(personId);
+  final above = member != null && personId != me && server.outranks(me, personId);
+  final muted = member?.muted ?? false;
   final canMute = above && server.can(ServerPermission.mute);
   final inVoice = server.rooms.any((r) => r.inVoice.any((u) => u.id == personId));
   return [
@@ -488,7 +488,7 @@ Future<void> changeNickname(BuildContext context, AppState state, Group server, 
 /// Whether you can change [personId]'s nickname in [server]: your own always, someone else's with Manage nicknames
 /// when you're above them.
 bool canNickname(Group server, String me, String personId) =>
-    server.members.any((m) => m.id == personId) &&
+    server.memberById(personId) != null &&
     (personId == me || (server.can(ServerPermission.manageNicknames) && server.outranks(me, personId)));
 
 /// Whether you can move [personId] to another of [server]'s voice rooms: they're in one, there's another, you have
@@ -498,7 +498,7 @@ bool canMoveIn(Group server, String me, String personId) =>
     server.rooms.length > 1 &&
     server.can(ServerPermission.move) &&
     server.rooms.any((r) => r.inVoice.any((u) => u.id == personId)) &&
-    server.members.any((m) => m.id == personId) &&
+    server.memberById(personId) != null &&
     server.outranks(me, personId);
 
 class _ProfileCard extends StatefulWidget {
@@ -556,7 +556,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   void _updateRoles(Group? server) {
     if (identical(server, _roleServer)) return;
     _roleServer = server;
-    final member = server?.members.where((m) => m.id == widget.person.id).firstOrNull;
+    final member = server?.memberById(widget.person.id);
     final roles = member == null ? const <Role>[] : server!.rolesOf(member);
     _nameRole = roles.where((r) => !r.plain).firstOrNull;
     _visibleRoles = roles.where((r) => !r.hidden).toList();

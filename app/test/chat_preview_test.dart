@@ -10,6 +10,8 @@ import 'package:destinova/ui/window_active.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'pump_preview.dart';
+
 class _Physics extends ScrollPhysics {
   const _Physics(this.fast, {super.parent});
   final bool Function() fast;
@@ -174,12 +176,7 @@ void main() {
       TickerMode.valuesOf(tester.element(find.byType(Image))).enabled,
       isFalse,
     );
-    await tester.runAsync(() async {
-      await precacheImage(
-        previewProvider(bytes, 120, animated: true),
-        tester.element(find.byType(Image)),
-      );
-    });
+    await pumpPreview(tester, previewProvider(bytes, 120, animated: true));
     await tester.pump();
     expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
     await tester.pump(const Duration(milliseconds: 260));

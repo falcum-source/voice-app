@@ -48,6 +48,35 @@ List<Object> _reference(
 }
 
 void main() {
+  test('typing takes precedence over recent authors, including after a page replacement', () {
+    ChatMessage message(String who, int i) => ChatMessage(
+      id: '$i', seq: i, userId: who, username: who, mine: false, text: '', at: DateTime(2026),
+    );
+    final messages = [message('Alex', 1), message('Sam', 2), message('Alex', 3), message('Me', 4)];
+    expect(mentionRanks(messages, ['SAM'], 'me').keys, ['sam', 'alex']);
+    expect(mentionRanks(messages, [], 'Me').keys, ['alex', 'sam']);
+    expect(mentionRanks([...messages, message('Lee', 5)], ['Max', 'max'], 'me').keys, ['max', 'lee', 'alex', 'sam']);
+    expect(mentionRanks([messages.first], [], null).keys, ['alex']);
+  });
+
+  test('cached suggestions follow renames and do not leak across groups or subsets', () {
+    final user = User('a', 'mentionlookup#2026');
+    Group server(User member) => Group(id: 'g', name: 'Group', isOwner: false, inviteCode: '', rooms: [], members: [member]);
+    final group = server(user);
+    List<Object> matches(Group group, String query, {List<User>? people}) => mentionSuggestions(
+      people: people ?? group.members, typed: query, recent: {}, group: group, pings: const [],
+    );
+    expect(matches(group, 'sun'), isEmpty);
+    learnNames({'username': user.username, 'displayName': 'Sunday'});
+    expect(matches(group, 'sun'), [user]);
+    expect(matches(group, 'sun', people: []), isEmpty);
+    final changed = server(User('a', user.username, nickname: 'Monday'));
+    expect(matches(changed, 'mon'), [changed.members.single]);
+    expect(matches(group, 'mon'), isEmpty);
+    learnNames({'username': user.username});
+    expect(matches(group, 'sun'), isEmpty);
+  });
+
   test('six suggestions preserve recent speakers, prefix matches, roles and server nicknames', () {
     const size = int.fromEnvironment('MENTION_MEMBERS', defaultValue: 150);
     final people = [

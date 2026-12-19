@@ -1845,19 +1845,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       suggestions = [];
       return;
     }
-    final rank = <String, int>{};
-    for (final name in chat.typing) {
-      rank.putIfAbsent(name.toLowerCase(), () => rank.length);
-    }
-    for (final m in chat.messages.reversed) {
-      rank.putIfAbsent(m.username.toLowerCase(), () => rank.length);
-    }
     // You're listed too, but don't jump to the top just because you talked here last.
-    final me = _people.where((p) => p.id == chat.myId).firstOrNull;
-    if (me != null) rank.remove(me.username.toLowerCase());
+    final group = _group;
+    final people = _people;
+    final me = group != null ? group.memberById(chat.myId) : people.where((p) => p.id == chat.myId).firstOrNull;
+    final rank = mentionRanks(chat.messages, chat.typing, me?.username);
     // Roles anyone can @mention (all of them for those who can mention everyone), and @everyone / @here for those
     // allowed. A site admin can also @mention the platform roles (only theirs ping anyone).
-    final group = _group;
     final all = group?.canMentionEveryone ?? false;
     final roles = (group?.roles ?? const <Role>[]).where(
       (r) =>
@@ -1871,7 +1865,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           ]
         : const <_PingAll>[];
     suggestions = mentionSuggestions(
-      people: _people,
+      people: people,
       typed: typed,
       recent: rank,
       group: group,
@@ -3246,7 +3240,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   else if (!chat.loaded)
                     const ChannelLoading()
                   else
-                    _history(unread.first),
+                    _history(unread.first, space.maxWidth),
                   // Keep connection status out of the list layout, so a
                   // brief outage never resizes the viewport or moves messages.
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
@@ -3361,8 +3355,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _isGuess =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'guess') == true;
 
-  Widget _history(ChatMessage? firstUnread) {
-    final timeline = _messageList(firstUnread);
+  Widget _history(ChatMessage? firstUnread, double chatWidth) {
+    final timeline = _messageList(firstUnread, chatWidth);
     final body = _touchDevice
         ? GestureDetector(behavior: HitTestBehavior.translucent, onTap: () => focus.unfocus(), child: timeline)
         : timeline;
@@ -3370,7 +3364,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     return widget.showHeader ? PanelEntrance(key: ValueKey(chat.channelId), history: true, child: body) : body;
   }
 
-  Widget _messageList(ChatMessage? firstUnread) {
+  Widget _messageList(ChatMessage? firstUnread, double chatWidth) {
     final messages = chat.messages;
     final previous = _newestSeq;
     final pending = _lastPending;
@@ -3431,6 +3425,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         _MessageRow(
           key: ValueKey(m.rowId),
           message: m,
+          chatWidth: chatWidth,
           chat: chat,
           state: widget.state,
           arriving: atBottom && previous != null && identical(m, latest) &&
@@ -3455,7 +3450,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               next.at.difference(m.at) <= chatTimeGap &&
               sameChatDay(m.at, next.at),
           onPick: () => _pick(m),
-          receipt: identical(m, myNewest) || m.failed ? chat.receiptFor(m) : null,
+          showReceipt: identical(m, myNewest),
           onHold: _hold,
           onReply: () {
             _reply(m);
@@ -5156,6 +5151,7 @@ class _MessageRow extends StatefulWidget {
   const _MessageRow({
     super.key,
     required this.message,
+    required this.chatWidth,
     required this.chat,
     required this.state,
     required this.arriving,
@@ -5168,7 +5164,7 @@ class _MessageRow extends StatefulWidget {
     this.pickedAbove = false,
     this.pickedBelow = false,
     required this.onPick,
-    required this.receipt,
+    required this.showReceipt,
     required this.onHold,
     required this.onReply,
     this.onEdit,
@@ -5179,6 +5175,9 @@ class _MessageRow extends StatefulWidget {
     required this.onReport,
   });
   final ChatMessage message;
+  // The list fills the conversation and has no horizontal padding. Measure it
+  // once there instead of running a LayoutBuilder in every message row.
+  final double chatWidth;
   final ChannelChat chat;
   final AppState state;
   final bool arriving;
@@ -5199,7 +5198,7 @@ class _MessageRow extends StatefulWidget {
   final bool pickedAbove;
   final bool pickedBelow;
   final VoidCallback onPick;
-  final String? receipt;
+  final bool showReceipt;
   final Future<void> Function(ChatMessage, GlobalKey, {bool reactOnly}) onHold;
   final VoidCallback onReply;
 
@@ -5364,7 +5363,7 @@ class _MessageRowState extends State<_MessageRow> {
 
   @override
   Widget build(BuildContext context) {
-    final row = LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+    final row = _build(context, widget.chatWidth);
     return _animateEntry ? MotionIn(rise: widget.message.mine ? 0 : 8, child: row) : row;
   }
 
@@ -5409,7 +5408,7 @@ class _MessageRowState extends State<_MessageRow> {
           duration: Motion.time(context, 260),
           curve: Curves.easeOut,
           child: Opacity(
-            opacity: _hidden ? 0 : (m.pending && widget.receipt == null ? .6 : 1),
+            opacity: _hidden ? 0 : (m.pending && !widget.showReceipt ? .6 : 1),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxBubble),
               child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
@@ -5421,7 +5420,7 @@ class _MessageRowState extends State<_MessageRow> {
 
     // The bar sits in the overlay, outside the chat's list, so a wheel or touchpad scroll over it reached nothing and
     // the chat stopped scrolling while the pointer was on the bar. Pass those on to the list.
-    final tools = Listener(
+    Widget tools() => Listener(
       onPointerSignal: (e) => _scrollList(context, e),
       onPointerPanZoomUpdate: (e) => _panList(context, e),
       child: MouseRegion(
@@ -5490,7 +5489,7 @@ class _MessageRowState extends State<_MessageRow> {
             offset: _named
                 ? Offset(10, below ? -3 : 3)
                 : Offset(mine ? 0 : 36, below ? -4 : 4),
-            child: MotionIn(child: tools),
+            child: MotionIn(child: tools()),
           ),
         );
         if (area == null) return bar;
@@ -5648,7 +5647,7 @@ class _MessageRowState extends State<_MessageRow> {
                   ),
                 ],
               ),
-              if (widget.receipt != null || m.failed)
+              if (widget.showReceipt || m.failed)
                 Padding(
                   padding: const EdgeInsets.only(top: 3, right: 4),
                   child: m.failed
@@ -5663,7 +5662,13 @@ class _MessageRowState extends State<_MessageRow> {
                             style: const TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
                           ),
                         )
-                      : _DeliveryLabel(widget.receipt!, pending: m.pending),
+                      : ListenableBuilder(
+                          listenable: widget.chat.receiptChanges,
+                          builder: (context, _) {
+                            final label = widget.chat.receiptFor(m);
+                            return label == null ? const SizedBox.shrink() : _DeliveryLabel(label, pending: m.pending);
+                          },
+                        ),
                 ),
             ],
           ),
@@ -5845,21 +5850,23 @@ class _Bubble extends StatelessWidget {
     final others = rest.trim().isEmpty ? 0 : _emojiCount(rest.trim());
     final emoji = m.deleted || (others == 0 && rest.trim().isNotEmpty) ? 0 : custom + others;
     final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
+    final hasLink = m.text.contains('://');
+    final gif = hasLink && isLoneGifLink(m.text);
     // A message that @mentions you, or replies to one of yours, stands out.
     final me = AppScope.of(context).user?.id;
-    final myPlatformRoles = group == null || me == null
-        ? const <Role>[]
-        : group.roles.where(
-            (r) => r.platform != null && group.members.any((u) => u.id == me && u.roleIds.contains(r.id)),
-          );
+    bool mentionsPlatform() {
+      if (group == null || me == null) return false;
+      final roles = group.memberById(me)?.roleIds;
+      return roles != null && group.roles.any(
+        (r) => r.platform != null && roles.contains(r.id) && _mentions(m.text, r.name),
+      );
+    }
     final mentionsMe =
         !mine &&
         !m.deleted &&
         (m.pingedMe ||
             m.replyTo?.mine == true ||
-            _mentions(m.text, handleName(chat.myName)) ||
-            myPlatformRoles.any((r) => _mentions(m.text, r.name)));
-    final tags = _tagsIn(chat, AppScope.of(context), group);
+            m.text.contains('@') && (_mentions(m.text, handleName(chat.myName)) || mentionsPlatform()));
     const ink = Colors.white;
     const r = Radius.circular(14);
 
@@ -5915,8 +5922,8 @@ class _Bubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
-                  if (m.text.isNotEmpty && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
+                  if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, chat: chat),
+                  if (hasLink && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
                   if (m.editedAt != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -5986,7 +5993,7 @@ class _Bubble extends StatelessWidget {
           child: body,
         );
       }
-    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && isLoneGifLink(m.text)) {
+    } else if (gif && !m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
       final decoration = _bubbleDecoration(mentionsMe: mentionsMe, mine: mine);
@@ -6001,7 +6008,7 @@ class _Bubble extends StatelessWidget {
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
-              child: _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
+              child: _LinkText(m.text, color: ink, group: group, chat: chat),
             ),
           ),
           if (m.editedAt != null)
@@ -6072,18 +6079,16 @@ class _Bubble extends StatelessWidget {
                         children: [
                           // A GIF link (from the picker or pasted) shows as the GIF, without its link; the link
                           // shows only if the GIF can't be loaded.
-                          if (m.text.isNotEmpty && !isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
-                          if (m.text.isNotEmpty && !m.pending && (!m.noEmbeds || isLoneGifLink(m.text)))
+                          if (m.text.isNotEmpty && !gif)
+                            _LinkText(m.text, color: ink, group: group, chat: chat),
+                          if (hasLink && !m.pending && (!m.noEmbeds || gif))
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
-                              orElse: isLoneGifLink(m.text)
-                                  ? _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat)
-                                  : null,
+                              orElse: gif ? _LinkText(m.text, color: ink, group: group, chat: chat) : null,
                             )
-                          else if (isLoneGifLink(m.text))
-                            _LinkText(m.text, color: ink, group: group, tags: tags, chat: chat),
+                          else if (gif)
+                            _LinkText(m.text, color: ink, group: group, chat: chat),
                           if (m.editedAt != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
@@ -6291,7 +6296,7 @@ class _ReplyQuote extends StatelessWidget {
             reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
             fontOf: reply.username,
             group: group,
-            userId: group?.members.where((u) => u.username == reply.username).firstOrNull?.id ?? '',
+            userId: group?.memberByUsername(reply.username)?.id ?? '',
             fallback: ink.withValues(alpha: .85),
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
@@ -6317,15 +6322,12 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Words with web addresses that open when tapped.
 class _LinkText extends StatefulWidget {
-  const _LinkText(this.text, {required this.color, this.group, this.tags = const {}, this.chat});
+  const _LinkText(this.text, {required this.color, this.group, required this.chat});
   final String text;
   final Color color;
 
-  /// The names an @ can tag here (lowercase): only those show as tags, not any word after an @.
-  final Set<String> tags;
-
   /// The chat it's in: tapping an @mention of someone opens their profile card.
-  final ChannelChat? chat;
+  final ChannelChat chat;
 
   /// Whose own emojis show as pictures.
   final Group? group;
@@ -6599,16 +6601,15 @@ class _LinkTextState extends State<_LinkText> {
         continue;
       }
       if (url.startsWith('@')) {
-        if (!widget.tags.contains(url.substring(1).toLowerCase())) {
+        final (known, person) = _tagTarget(AppScope.of(context), widget.chat, url.substring(1));
+        if (!known) {
           spans.addAll(_words(url));
           at = match.end;
           continue;
         }
-        final chat = widget.chat;
-        final person = chat == null ? null : _mentioned(AppScope.of(context), chat, url.substring(1));
         TapGestureRecognizer? tap;
         if (person != null) {
-          tap = _tap('tag:$url', () => _openMentioned(context, chat!, person));
+          tap = _tap('tag:$url', () => _openMentioned(context, widget.chat, person));
         }
         spans.add(
           TextSpan(
@@ -6655,7 +6656,7 @@ class _LinkTextState extends State<_LinkText> {
   TextChannel? _channelIn(String after) {
     final chat = widget.chat;
     final group = widget.group;
-    if (group == null || chat == null || !chat.isServer) return null;
+    if (group == null || !chat.isServer) return null;
     final lower = after.toLowerCase();
     TextChannel? best;
     for (final c in group.channels) {
@@ -6674,19 +6675,21 @@ class _LinkTextState extends State<_LinkText> {
   }
 }
 
-/// Who an @mention in [chat] names: someone in this server or group chat, in the DM, a friend, or you (by the
-/// username without its #tag, as mentions are written); null for a role, @everyone / @here or someone unknown.
-User? _mentioned(AppState state, ChannelChat chat, String handle) {
+/// Resolve only actual @mentions. A role or group ping can be highlighted
+/// without a profile to open. Only chat participants and roles make a tag valid.
+(bool, User?) _tagTarget(AppState state, ChannelChat chat, String handle) {
   final h = handle.toLowerCase();
   bool named(User u) => u.handle.toLowerCase() == h;
-  final dm = chat.isServer ? null : state.listedDm(chat.channelId);
+  final group = chat.isServer ? state.group : null;
+  final member = chat.isServer
+      ? group?.memberByHandle(h)
+      : state.listedDm(chat.channelId)?.members.where(named).firstOrNull;
+  if (member != null) return (true, member);
+  final known = h == handleName(chat.myName).toLowerCase() ||
+      (chat.isServer && (h == 'everyone' || h == 'here' || (group?.roles.any((r) => r.name.toLowerCase() == h) ?? false)));
+  if (!known) return (false, null);
   final me = state.user;
-  return [
-    if (chat.isServer) ...?state.group?.members,
-    ...?dm?.members,
-    ...state.friends.friends,
-    ?me,
-  ].where(named).firstOrNull;
+  return (true, state.friends.friends.where(named).firstOrNull ?? (me != null && named(me) ? me : null));
 }
 
 /// The card of someone @mentioned in [chat], with that server (or group chat) so its owner can remove them there.
@@ -7150,7 +7153,7 @@ class _SeenSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: chat,
+      listenable: Listenable.merge([chat, chat.receiptChanges]),
       builder: (context, _) {
         final readers = chat.seenBy(message);
         return SafeArea(
@@ -7480,34 +7483,6 @@ class _QuickEmojisState extends State<_QuickEmojis> {
     );
   }
 }
-
-/// The names an @ can tag in [chat] (lowercase): its people, the server's roles, @everyone and @here. Kept while
-/// the member list and roles stay the same, as every bubble asks.
-Set<String> _tagsIn(ChannelChat chat, AppState state, Group? group) {
-  final members = chat.isServer
-      ? state.group?.members ?? const <User>[]
-      : state.listedDm(chat.channelId)?.members ?? const <User>[];
-  final roles = group?.roles ?? const <Role>[];
-  final key = (members, roles, '${chat.myName} ${members.length} ${roles.length}', chat.isServer);
-  final cached = _tagCache;
-  if (cached != null &&
-      identical(cached.$1.$1, members) &&
-      identical(cached.$1.$2, roles) &&
-      cached.$1.$3 == key.$3 &&
-      cached.$1.$4 == chat.isServer) {
-    return cached.$2;
-  }
-  final tags = <String>{
-    handleName(chat.myName).toLowerCase(),
-    for (final p in members) ...[p.handle.toLowerCase(), p.username.toLowerCase()],
-    for (final r in roles) r.name.toLowerCase(),
-    if (chat.isServer) ...['everyone', 'here'],
-  };
-  _tagCache = (key, tags);
-  return tags;
-}
-
-((List<User>, List<Role>, String, bool), Set<String>)? _tagCache;
 
 /// Whether [text] @mentions [username].
 bool _mentions(String text, String username) => RegExp(

@@ -90,6 +90,40 @@ test('searching a channel and a server: words, person, dates, paging', async () 
   assert.equal(next.more, false);
 });
 
+test('search spans recent and older ranges without lost or duplicated hits across channels', async () => {
+  const owner = await person('windowsearch');
+  const { token } = owner;
+  const { group } = (await api('POST', '/api/groups', { token, body: { name: 'History' } })).body;
+  const first = group.channels[0].id;
+  const second = (await api('POST', `/api/groups/${group.id}/channels`, { token, body: { name: 'other' } })).body.channel.id;
+  // Distances from newest include the exact ends of both bounded ranges.
+  const distances = [0, 1023, 1024, 16383, 16384, ...Array.from({ length: 60 }, (_, i) => 16400 + i)];
+  db.prepare(`WITH RECURSIVE n(i) AS (SELECT 16500 UNION ALL SELECT i - 1 FROM n WHERE i > 0)
+    INSERT INTO messages(id, channel_id, user_id, text, created_at)
+    SELECT 'window-' || i, CASE WHEN i % 2 = 0 THEN ? ELSE ? END, ?,
+      CASE WHEN i IN (SELECT value FROM json_each(?)) THEN 'rare https://example.com' ELSE 'ordinary' END, 17000 - i
+    FROM n`).run(first, second, owner.id, JSON.stringify(distances));
+  db.prepare("INSERT INTO hidden_messages(user_id, message_id) VALUES (?, 'window-16401')").run(owner.id);
+  db.exec("UPDATE messages SET deleted = 1 WHERE id = 'window-16402'");
+  const ids = distances.filter(i => ![16401, 16402].includes(i)).map(i => 'window-' + i);
+  const find = async params => {
+    const result = await api('GET', `/api/groups/${group.id}/search?${query(params)}`, { token });
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+  for (const params of [{ q: 'rare' }, { from: owner.username, has: 'link' }]) {
+    const page = await find(params);
+    assert.equal(page.more, true);
+    assert.deepEqual(page.messages.map(m => m.id), ids.slice(0, 50));
+    const next = await find({ ...params, beforeSeq: page.messages.at(-1).seq });
+    assert.equal(next.more, false);
+    assert.deepEqual(next.messages.map(m => m.id), ids.slice(50));
+  }
+  const none = await find({ q: 'missing' });
+  assert.deepEqual(none.messages, []);
+  assert.equal(none.more, false);
+});
+
 test('search leaves out what you can’t see: hidden channels, deleted, hidden-for-me, blocked, notices', async () => {
   const [ana, ben, cy] = [await person('tana'), await person('tben'), await person('tcy')];
   let group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Private' } })).body.group;

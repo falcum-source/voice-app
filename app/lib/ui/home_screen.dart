@@ -4030,8 +4030,7 @@ class MembersView extends StatelessWidget {
   Widget build(BuildContext context) {
     // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
     final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
-    // Keep references to people, building their avatar, activity and menu only near the viewport.
-    final rows = <Object>[
+    final header = <Widget>[
       if (showHeader) ...[
         Text(group.name, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
         const SizedBox(height: 4),
@@ -4063,48 +4062,52 @@ class MembersView extends StatelessWidget {
         memberCount(group),
         style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
       ),
-      // The owner first, then online people under their highest role (in the roles' order, highest first), then
-      // those without one, then everyone offline; each in name order, as the server lists them.
+    ];
+    // The ordering belongs to this server snapshot. Keep only the data so
+    // theme, status expiry and menu actions still reflect the current view.
+    final rows = _ordered[group] ??= [
       for (final (title, color, people, role) in _sections())
-        if (people.isNotEmpty) ...[
-          SizedBox(height: compact ? 12 : 16),
-          // Like Discord: the role's icon (a crown for the owner, a dot in its colour otherwise), its name and how
-          // many are in it.
-          Padding(
-            padding: const EdgeInsets.only(left: 4),
-            child: Row(
-              children: [
-                if (role != null && role.hasIcon)
-                  RoleIcon(role, size: 14)
-                else if (title == 'Owner' && role == null)
-                  Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
-                else if (color != null)
-                  Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-                if (role?.hasIcon == true || color != null || (title == 'Owner' && role == null)) const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    '$title — ${people.length}',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 4),
-          ...people,
-        ],
+        if (people.isNotEmpty) ...[(title, color, people.length, role), ...people],
     ];
     return ListView.builder(
       padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
-      itemCount: rows.length,
+      itemCount: header.length + rows.length,
       itemBuilder: (_, index) {
-        final row = rows[index];
-        if (row is Widget) return row;
+        if (index < header.length) return header[index];
+        final row = rows[index - header.length];
+        if (row is (String, Color?, int, Role?)) return _heading(row);
         final person = row as User;
         final tile = _member(context, person);
         return person.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
       },
+    );
+  }
+
+  static final _ordered = Expando<List<Object>>();
+
+  Widget _heading((String, Color?, int, Role?) section) {
+    final (title, color, count, role) = section;
+    final owner = title == 'Owner' && role == null;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(4, compact ? 12 : 16, 0, 4),
+      child: Row(
+        children: [
+          if (role != null && role.hasIcon)
+            RoleIcon(role, size: 14)
+          else if (owner)
+            Icon(Icons.workspace_premium_rounded, size: 15, color: accent)
+          else if (color != null)
+            Container(width: 9, height: 9, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+          if (role?.hasIcon == true || color != null || owner) const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '$title — $count',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -4217,7 +4220,7 @@ class MembersView extends StatelessWidget {
 /// "12 members · 5 online".
 String memberCount(Group group) {
   final n = group.members.length;
-  final online = group.members.where((m) => m.status != 'offline').length;
+  final online = group.onlineCount;
   return '$n member${n == 1 ? '' : 's'} · $online online';
 }
 
