@@ -4,6 +4,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/card_access.dart';
 import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/state.dart' show AppState;
+import 'package:destinova/ui/beta_cards_view.dart' show CardOnMyProfile;
 import 'package:destinova/ui/card_catalog_view.dart';
 import 'package:destinova/ui/card_styles.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +49,8 @@ class _State extends Fake implements AppState {
   _State(this.api);
   @override
   final Api api;
+  @override
+  User? get user => null;
   @override
   Future<void> loadShop() async {}
 }
@@ -137,6 +140,8 @@ void main() {
     await tester.tap(find.text('Hidden (1)'));
     await tester.pump();
     expect(find.text('Midnight'), findsNothing);
+    await tester.ensureVisible(find.text('Eclipse'));
+    await tester.pump();
 
     await tester.tap(find.text('Eclipse'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -149,6 +154,61 @@ void main() {
     expect(api.changes.single.$1, 'eclipse');
     expect(api.changes.single.$2, {'status': 'paid', 'price': 149, 'from': null, 'until': null});
     await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('private previews browse hidden cards or the filtered grid without saving', (tester) async {
+    final api = _Api({
+      'canManage': false,
+      'styles': [
+        _style('midnight', 'free'),
+        _style('eclipse', 'hidden'),
+        _style('unknown-card', 'hidden'),
+        _style('ocean', 'hidden', batch: 'Waves'),
+      ],
+      'bundles': <Map<String, dynamic>>[],
+    }, owner: false);
+    await tester.pumpWidget(
+      AppScope(
+        state: _State(api),
+        child: const MaterialApp(home: CardCatalogScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final preview = find.byType(CardOnMyProfile);
+    String current() => tester.widget<CardOnMyProfile>(preview).style.id;
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    expect(find.text('Hidden (3)'), findsOneWidget);
+    await tap(find.text('Preview all hidden cards (2)'));
+    expect(current(), 'eclipse');
+    await tap(find.byTooltip('Next card'));
+    expect(current(), 'ocean');
+    final before = tester.element(preview);
+    await tap(find.byTooltip('Replay animation'));
+    expect(tester.element(preview), isNot(same(before)));
+    expect(current(), 'ocean');
+    await tester.fling(preview, const Offset(-160, 0), 800);
+    await tester.pump();
+    expect(current(), 'eclipse');
+    await tap(find.byTooltip('Previous card'));
+    expect(current(), 'ocean');
+    await tap(find.byTooltip('Close'));
+
+    await tester.enterText(find.byType(TextField), 'WAVES');
+    await tester.pump();
+    await tap(find.text('Preview'));
+    expect(current(), 'ocean');
+    expect(find.text('1 of 1'), findsOneWidget);
+    await tap(find.byTooltip('Close'));
+    expect(api.worn, isEmpty);
+    expect(api.changes, isEmpty);
   });
 
   testWidgets('an admin sees every card, hidden ones too, but can\'t change anything', (tester) async {

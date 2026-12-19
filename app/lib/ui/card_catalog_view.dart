@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../apple_store.dart';
 import '../main.dart' show AppScope;
+import 'beta_cards_view.dart' show CardOnMyProfile;
 import 'card_styles.dart';
 import 'dialogs.dart';
 import 'shop_view.dart' show euros;
@@ -39,7 +40,8 @@ const _statusDetails = {
   'paid': 'For sale in the shop, while its shop window lasts.',
   'seasonal': 'Free to claim until a date, kept for good once claimed.',
   'off': 'Not for sale. Whoever has it keeps it.',
-  'beta': 'A thank-you for testers: free for them to claim (with the "Beta tester free cards" switch on for them), '
+  'beta':
+      'A thank-you for testers: free for them to claim (with the "Beta tester free cards" switch on for them), '
       'never sold or shown to anyone else. Others see it on a tester\'s card. Whoever claimed it keeps it.',
 };
 
@@ -138,9 +140,10 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     }
   }
 
-  CardStyle _look(String id) => allCardStyles.where((s) => s.id == id).firstOrNull ?? cardStyleOf(id);
-  String _name(String id) => allCardStyles.where((s) => s.id == id).firstOrNull?.name ?? id;
-  bool _inApp(String id) => allCardStyles.any((s) => s.id == id);
+  static final _byId = {for (final style in allCardStyles) style.id: style};
+  CardStyle _look(String id) => _byId[id] ?? cardStyleOf(id);
+  String _name(String id) => _byId[id]?.name ?? id;
+  bool _inApp(String id) => _byId.containsKey(id);
 
   /// One line on how a style is offered: '€0.99 · until 3 Jan 2027', 'Winter · claim until 31 Jan 2027'...
   String _summary(Map<String, dynamic> s) {
@@ -208,23 +211,59 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     final pick = filters.where((f) => f.$1 == filter).firstOrNull ?? filters.first;
     final words = search.trim().toLowerCase();
     bool found(Map<String, dynamic> s) =>
-        words.isEmpty || _name(s['id'] as String).toLowerCase().contains(words) || (s['id'] as String).contains(words);
+        words.isEmpty ||
+        _name(s['id'] as String).toLowerCase().contains(words) ||
+        (s['id'] as String).contains(words) ||
+        (s['batch'] as String? ?? '').toLowerCase().contains(words);
     final shown = styles.where((s) => pick.$3(s) && found(s)).toList();
     // In sections: the cards that are out, then each new batch, so a batch is easy to find.
     final groups = <(String, List<Map<String, dynamic>>)>[
-      ('Out now', [for (final s in shown) if (s['batch'] == null) s]),
-      for (final b in batches) ('New batch: $b', [for (final s in shown) if (s['batch'] == b) s]),
+      (
+        'Main collection',
+        [
+          for (final s in shown)
+            if (s['batch'] == null) s,
+        ],
+      ),
+      for (final b in batches)
+        (
+          'New batch: $b',
+          [
+            for (final s in shown)
+              if (s['batch'] == b) s,
+          ],
+        ),
     ].where((g) => g.$2.isNotEmpty).toList();
+    // Keep the preview order identical to the grid, even when batches arrive interleaved.
+    final previews = [
+      for (final (_, cards) in groups)
+        for (final card in cards) ?_byId[card['id']],
+    ];
+    final hidden = [
+      for (final card in styles)
+        if (card['status'] == 'hidden') ?_byId[card['id']],
+    ];
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text(
-            'Every card in the app. Tap one to choose whether it\'s hidden, free, paid, seasonal or not for sale, its '
-            'price, how long it\'s in the shop and its bundles. Changes are live at once. What people already have stays '
-            'theirs.',
-            style: TextStyle(color: mutedText, fontSize: 13),
+          if (hidden.isNotEmpty) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.icon(
+                onPressed: () => _preview(hidden),
+                icon: const Icon(Icons.visibility_outlined, size: 18),
+                label: Text('Preview all hidden cards (${hidden.length})'),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Text(
+            _canManage
+                ? 'Tap a card to edit it. Saves apply immediately. Previews are private.'
+                : 'Tap a card for details or preview it privately.',
+            style: const TextStyle(color: mutedText, fontSize: 13),
           ),
           if (!_canManage)
             const Padding(
@@ -238,7 +277,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
           TextField(
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search_rounded),
-              hintText: 'Find a card by name',
+              hintText: 'Search by card name, ID or batch',
               isDense: true,
             ),
             onChanged: (value) => setState(() => search = value),
@@ -272,7 +311,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: .6),
               ),
             ),
-            Wrap(spacing: 10, runSpacing: 14, children: [for (final s in cards) _tile(s)]),
+            Wrap(spacing: 10, runSpacing: 14, children: [for (final s in cards) _tile(s, previews)]),
             const SizedBox(height: 18),
           ],
         ],
@@ -280,7 +319,68 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     );
   }
 
-  Widget _tile(Map<String, dynamic> s) {
+  Future<void> _preview(List<CardStyle> cards, {int start = 0}) async {
+    var index = start;
+    var replay = 0;
+    void move(int delta) => index = (index + delta) % cards.length;
+
+    await showAppDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, set) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          title: Row(
+            children: [
+              const Expanded(child: Text('Profile preview')),
+              IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+            ],
+          ),
+          content: SizedBox(
+            width: 320,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onHorizontalDragEnd: (details) {
+                      final velocity = details.primaryVelocity ?? 0;
+                      if (velocity.abs() > 100) set(() => move(velocity < 0 ? 1 : -1));
+                    },
+                    child: CardOnMyProfile(cards[index], key: ValueKey(replay)),
+                  ),
+                  const SizedBox(height: 12),
+                  Text('${index + 1} of ${cards.length}', style: const TextStyle(color: mutedText)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      IconButton(
+                        tooltip: 'Previous card',
+                        onPressed: cards.length == 1 ? null : () => set(() => move(-1)),
+                        icon: const Icon(Icons.chevron_left_rounded),
+                      ),
+                      IconButton(
+                        tooltip: 'Replay animation',
+                        onPressed: () => set(() => replay++),
+                        icon: const Icon(Icons.replay_rounded),
+                      ),
+                      IconButton(
+                        tooltip: 'Next card',
+                        onPressed: cards.length == 1 ? null : () => set(() => move(1)),
+                        icon: const Icon(Icons.chevron_right_rounded),
+                      ),
+                    ],
+                  ),
+                  const Text('Only you can see this preview.', style: TextStyle(color: mutedText, fontSize: 13)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(Map<String, dynamic> s, List<CardStyle> previews) {
     final id = s['id'] as String;
     final status = s['status'] as String? ?? 'free';
     return SizedBox(
@@ -310,6 +410,13 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
               style: TextStyle(color: _statusColors[status] ?? mutedText, fontSize: 11, fontWeight: FontWeight.w600),
             ),
           ),
+          if (_byId[id] case final style?)
+            TextButton(
+              onPressed: () => _preview(previews, start: previews.indexOf(style)),
+              child: const Text('Preview'),
+            )
+          else
+            const Text('Not in this app', style: TextStyle(color: mutedText, fontSize: 11)),
         ],
       ),
     );
