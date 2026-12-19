@@ -1736,8 +1736,9 @@ class _RenderEffectOver extends RenderBox {
     final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
-    // Not smoothed: a half-drawn row at the banner's edge showed as a line across the scene.
-    canvas.clipRect(at & size, doAntiAlias: false);
+    // Not smoothed, and a pixel past the banner's bottom: the banner's own half-drawn edge row showed as a line
+    // across the scene.
+    canvas.clipRect(Rect.fromLTWH(at.dx, at.dy, size.width, size.height + 1), doAntiAlias: false);
     _area.setBanner(at & size);
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
@@ -1888,15 +1889,14 @@ class _Frame extends CustomPainter {
         // Made for the pickers' short banner (a fifth of the card's width): on a card whose banner is taller (a
         // profile), the scene is moved down to the banner's bottom edge so what's meant to sit under the banner does.
         final b = banner;
-        // Only gpt-2's, which stay over the banner: the full scenes (gpt-1, claude-1) play once and fade from it. And
-        // never so far that the scene has less than its own height left ([gpt2MinHeight]): it would be squashed.
-        final down = b == null || !decor.name.startsWith('gpt2')
-            ? 0.0
-            : min(b.bottom - size.width * privateBannerShare, size.height - size.width / 340 * gpt2MinHeight);
+        // Only gpt-2's, which stay over the banner: the full scenes (gpt-1, claude-1) play once and fade from it.
+        final down = b == null || !decor.name.startsWith('gpt2') ? 0.0 : b.bottom - size.width * privateBannerShare;
         final at = down > 1 ? down : 0.0;
         canvas.save();
         canvas.translate(0, at);
-        final area = Size(size.width, size.height - at);
+        // Never less than the scene's own height ([gpt2MinHeight]), which would squash it: its bottom runs off the
+        // card instead.
+        final area = Size(size.width, max(size.height - at, size.width / 340 * gpt2MinHeight));
         // Moved, the scene's top edge would cut a line across the banner: it fades in there instead.
         final fade = min(at, size.width * .05);
         if (at > 0) canvas.saveLayer(Rect.fromLTRB(0, -at, area.width, area.height), Paint());
