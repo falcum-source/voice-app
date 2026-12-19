@@ -180,6 +180,42 @@ void main() {
     expect(saved, first.id);
   });
 
+  testWidgets('a frame or effect picked after a full card starts from the plain card, so it saves', (tester) async {
+    CardAccess.take({'all': true});
+    addTearDown(CardAccess.clear);
+    final full = upcomingCardBatches.values.first.first;
+    final frame = [
+      for (final (_, picks) in CardParts.frameGroups)
+        for (final p in picks)
+          if (p.id != CardParts.noFrame && cardStyleShown(p.id)) p,
+    ].first;
+    String? saved;
+    await tester.pumpWidget(
+      profileScope(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async =>
+                  saved = await customiseCard(context, start: full.id, banner: const Color(0xFF336699)),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('2. Frame'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text(frame.name).first);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Save'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(saved, isNotNull);
+    expect(saved, matches(RegExp(r'^[a-z0-9_-]{1,64}$')));
+    expect(saved, isNot(contains(full.id)));
+  });
+
   test('each menu choice survives saving within the server style limit', () {
     final ids = cardStyles.map((style) => style.id).toSet();
     expect(ids.length, cardStyles.length);

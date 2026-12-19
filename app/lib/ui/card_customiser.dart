@@ -44,6 +44,12 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   /// before opens on its own step.
   late var step = _newStyles.any((b) => b.$2.any((s) => s.id == widget.start.id && !widget.start.custom)) ? 3 : 0;
 
+  /// What a colour, frame or effect is picked onto: a full card is a whole design, never part of a mix (the server
+  /// refuses one made from it), so picking a part after one starts from the plain card.
+  CardParts get _base => !parts.custom && upcomingCardBatches.values.any((b) => b.any((s) => s.id == parts.colours))
+      ? const CardParts()
+      : parts;
+
   /// The steps: the full cards (whole designs from batches not in the menu's groups) come last, after the parts.
   List<String> get _steps => ['Colours', 'Frame', 'Effect', if (_newStyles.isNotEmpty) 'Full cards'];
 
@@ -253,7 +259,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   tint.label,
                   [parts.decor == CardDecor.darkflame ? tint.flame : tint.color],
                   selected == tint,
-                  () => setState(() => parts = parts.copyWith(tint: tint)),
+                  () => setState(() => parts = _base.copyWith(tint: tint)),
                 )
             else
               for (final (i, frame) in frames.indexed)
@@ -261,7 +267,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                   parts.frameFamily == 'copper' ? frame.name : CardTint.values[i].label,
                   frame.frame!,
                   parts.frame == frame.id,
-                  () => setState(() => parts = parts.copyWith(frame: frame.id)),
+                  () => setState(() => parts = _base.copyWith(frame: frame.id)),
                 ),
           ],
         ),
@@ -312,7 +318,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
   Widget _colours() {
     final g = parts.gradient ?? defaultCardGradient;
     void gradient(int top, int bottom) =>
-        setState(() => parts = parts.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
+        setState(() => parts = _base.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
     return _sections(
       [
         for (final (title, picks) in CardParts.colourGroups)
@@ -327,7 +333,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
                     c.name,
                     CardParts(colours: c.id, gradient: g).style,
                     !parts.custom && parts.colours == c.id,
-                    () => setState(() => parts = parts.copyWith(colours: c.id)),
+                    () => setState(() => parts = _base.copyWith(colours: c.id)),
                     locked: !(_shop?.usable(c.id) ?? true),
                   ),
             ],
@@ -385,7 +391,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     final none = pick.id == CardParts.noFrame;
     final selected = none ? parts.frame == null : parts.frameFamily == pick.id;
     final id = selected ? parts.frame : pick.id;
-    final next = parts.copyWith(frame: id, noFrame: none);
+    final next = _base.copyWith(frame: id, noFrame: none);
     return _option(
       pick.name,
       next.copyWith(decor: CardDecor.none).style,
@@ -437,9 +443,9 @@ class _CardCustomiserState extends State<_CardCustomiser> {
           for (final d in effects)
             _option(
               d.label,
-              parts.copyWith(noFrame: true, decor: d).style,
+              _base.copyWith(noFrame: true, decor: d).style,
               parts.decor == d,
-              () => setState(() => parts = parts.copyWith(decor: d)),
+              () => setState(() => parts = _base.copyWith(decor: d)),
               locked: !shopAllowsEffect(_shop, d),
             ),
         ],
