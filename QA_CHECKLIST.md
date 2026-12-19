@@ -16,12 +16,13 @@
 - [ ] B5. With optional dependencies installed, check LiveKit occupancy, both invite cards and agreement between Rust and TensorFlow image checks.
 - [x] B6. Four simultaneous uploads received distinct IDs. Range reads worked before and after queued compression. The test now checks size without repeatedly downloading each video.
 - [x] B7. Failed and rejected voice removals return a retryable error. A successful retry returns success.
+- [ ] B8. Play a game in a two-person call on iPhone and Android. Switch from headphones to speaker and back. Check that the other person hears only your voice. Share your screen with Share sound on. They should hear the game without hearing themselves. Muting your mic should leave the game audible. Turning Share sound off should silence the game. Turn it back on and stop sharing from the system controls. Check that the game stops immediately. Try leaving during share startup and check for stray sound in the next room.
 - [ ] F9. Server settings → Onboarding. Managers set the welcome (title, text, colour, last button), rules, questions whose answers give roles (no roles with permissions), and up to three public "Start here" channels, preview and save. Someone joining goes through it and can't write until they finish; members can change their answers from the server menu. Servers that had the old welcome screen get onboarding with its greeting and rules.
 
 ## Running the checks
 
 - From the repository root, start a local LiveKit development instance with `livekit-server --dev --bind 127.0.0.1`, then run `bash tests/voice-reconnect.sh` with Chrome available.
-- From `app/`, run `flutter test test/game_audio_test.dart test/welcome_screen_test.dart`.
+- From `app/`, run `flutter test test/game_audio_test.dart test/iphone_voice_route_test.dart test/phone_screen_sound_test.dart test/voice_listening_test.dart test/welcome_screen_test.dart`.
 - From `server/`, run `npm test`. The image checks require optional npm packages and the release build of `picture-check`. The video checks require FFmpeg.
 
 ## Suggested additions in priority order

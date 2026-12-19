@@ -775,7 +775,9 @@ class VoiceController extends ChangeNotifier {
     // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
     if (isAndroid) {
       _screenService.setMethodCallHandler((call) async {
-        if (call.method == 'stopped' && sharingScreen) await setScreenShare(false);
+        // The notification appears before the video has finished publishing.
+        // Stop also cancels that pending share.
+        if (call.method == 'stopped') await setScreenShare(false);
       });
     }
     watchIphoneHeadset(_headsetChanged);
@@ -841,7 +843,14 @@ class VoiceController extends ChangeNotifier {
       do {
         _headphonesAgain = false;
         if (Desktop.available && _headphonesPoll != null) await _followWindowsDefaults();
+        final attempt = _joins;
         final now = await usingHeadphones(outputId: outputId, inputId: inputId);
+        if (isIOS && attempt != _joins) continue;
+        // An iOS route notification can be missed while a game is in
+        // front. Software echo control alone can't restore Apple's path.
+        if (isIOS && _room != null && now != iphoneGameAudio.value && (!now || now != headphones)) {
+          _headsetChanged(now);
+        }
         if (now != headphones) {
           headphones = now;
           notifyListeners();
@@ -866,23 +875,28 @@ class VoiceController extends ChangeNotifier {
 
   void _headsetChanged(bool headset) {
     if ((_room == null && !connecting) || !_gameAudioAsked || iphoneFix('callMode') || iphoneFix('speakerGame')) return;
-    if (headset == iphoneGameAudio.value) return;
-    // Routes change several times while Bluetooth connects (and while the mode itself is switched): wait for it to
-    // settle, then look again.
-    _headsetTimer?.cancel();
+    if (headset == iphoneGameAudio.value) {
+      _headsetTimer?.cancel();
+      _headsetTimer = null;
+      return;
+    }
+    // Repeated reports of the same change mustn't keep delaying it.
+    if (_headsetTimer?.isActive == true) return;
     final attempt = _joins;
-    _headsetTimer = Timer(const Duration(milliseconds: 800), () async {
-      if ((_room == null && !connecting) || !_gameAudioAsked) return;
-      final headset = await iphoneHeadset();
-      if (headset == iphoneGameAudio.value) return;
-      // A headset that game audio mode can't play on stays a call (audio_mode.dart, iphoneGameLostHeadset).
-      if (headset && await iphoneHeadsetCallOnly()) return;
-      if (_joins != attempt || (_room == null && !connecting)) return;
-      if (!headset) iphoneGameLostHeadset();
-      await applyAudioMode(gameAudio: true);
-      if (_joins != attempt || (_room == null && !connecting)) return;
+    bool inCall() => attempt == _joins && (_room != null || connecting);
+    late final Timer timer;
+    _headsetTimer = timer = Timer(iphoneRouteDelay(headset), () async {
+      if (!inCall()) return;
+      final before = iphoneGameAudio.value;
+      await applyAudioMode(
+        gameAudio: true,
+        routeChange: true,
+        current: () => inCall() && _headsetTimer == timer,
+      );
+      if (!inCall() || before == iphoneGameAudio.value) return;
       // The microphone picked in the app (phone_audio.dart) is set again in the new mode.
       await PhoneAudio.instance.modeChanged();
+      if (!inCall()) return;
       // The voice engine's own noise suppression is on in game audio and off in call mode.
       await _applyEngineProcessing();
       if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
@@ -2333,6 +2347,7 @@ class VoiceController extends ChangeNotifier {
   /// the checks above (about 2.5 s), which only wait out a switch that turns it straight back on.
   void _endOwnStreamNow() {
     _ownStreamStopped = true;
+    _syncScreenSound();
     final me = _room?.localParticipant?.identity;
     final live = _live;
     if (me == null || live == null || !live.contains(me)) return;
@@ -2738,10 +2753,14 @@ class VoiceController extends ChangeNotifier {
     return null;
   }
 
-  /// Phones: your shared screen's sound is going out, mixed into the microphone's stream (a phone's voice engine
-  /// sends one recorded stream; see setScreenSound). The microphone then stays on while you share (see [_applyMic]).
-  bool _screenSoundOn = false;
-  Future<void> _screenSoundChange = Future.value();
+  /// Phones share the screen's sound over the microphone track. The voice
+  /// mute is applied before the mixer, so the two controls stay independent.
+  late final _phoneScreenSound = PhoneScreenSound(() {
+    if (_room == null) return;
+    _syncScreenSpeaker();
+    unawaited(_applyMic());
+  });
+  bool get _screenSoundOn => isPhone && _phoneScreenSound.active;
 
   void _syncScreenSpeaker() {
     final room = _room;
@@ -2750,23 +2769,10 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// Starts or stops the phone's screen sound with the shared screen, one change at a time.
   void _syncScreenSound() {
     if (!isPhone) return;
-    _screenSoundChange = _screenSoundChange.then((_) async {
-      final local = _room?.localParticipant;
-      final sharing = shareScreenSound && local?.getTrackPublicationBySource(TrackSource.screenShareVideo) != null;
-      if (sharing == _screenSoundOn) return;
-      if (sharing) {
-        _screenSoundOn = await setScreenSound(true);
-        if (!_screenSoundOn) return;
-        _syncScreenSpeaker();
-      } else {
-        _screenSoundOn = false;
-        await setScreenSound(false);
-      }
-      await _applyMic();
-    }).catchError((Object e) => debugPrint('Screen sound: $e'));
+    final allowed = shareScreenSound && !_ownStreamStopped && !serverMuted;
+    unawaited(_phoneScreenSound.sync(allowed ? _room?.localParticipant : null));
   }
 
   /// How your shared screen goes out (Settings → Voice & audio); saved on this device. Used from the next share.
@@ -3766,10 +3772,12 @@ class VoiceController extends ChangeNotifier {
     final previous = _screenShareChange;
     final done = Completer<void>();
     _screenShareChange = done.future;
+    // Android may still be negotiating the video. Stop the mixer now.
+    if (isAndroid && !on) _endOwnStreamNow();
     await previous;
     try {
       if (_room?.localParticipant != local || (on && !current())) return;
-      if (!on) _endOwnStreamNow();
+      if (!isAndroid && !on) _endOwnStreamNow();
       await _unpublishOwnScreens(local);
       if (_room?.localParticipant != local || (on && !current())) return;
       if (!on) {
@@ -3839,6 +3847,8 @@ class VoiceController extends ChangeNotifier {
           _liveQuality = _capturedQuality = q;
           _liveSource = (sourceId: sourceId, cameraId: cameraId, label: label, window: window);
         }
+        // A Stop during publish must win over the later published event.
+        if (isAndroid) _ownStreamStopped = false;
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
@@ -4332,7 +4342,7 @@ class VoiceController extends ChangeNotifier {
       // Keep capture behind both the handshake and processing setup.
       final windows = Desktop.available;
       final permission = isPhone ? _phoneMicrophonePermission(request: micOn && !deafened) : null;
-      final mode = applyAudioMode(gameAudio: gameAudio);
+      final mode = applyAudioMode(gameAudio: gameAudio, current: () => attempt == _joins);
       final checkRoute = !windows || processing.echoCancellation != windowsEcho;
       final micReady = Future.wait([
         if (!windows || micLive) setAppMicCleanup(processing.noiseStrength, _noiseEngine),
@@ -4407,6 +4417,7 @@ class VoiceController extends ChangeNotifier {
           restore: () {
             // A full reconnect may have no ParticipantConnectedEvent.
             _forgetStoppedScreens();
+            _syncScreenSound();
             _applyListening();
             _checkWatchedPlays();
             _checkScreenCodec();
@@ -4420,7 +4431,20 @@ class VoiceController extends ChangeNotifier {
         // A shared screen arriving shows its Watch offer right away (it waited for the next unrelated redraw, up to
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((e) {
-          if (attempt == _joins && e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
+          if (attempt != _joins) return;
+          if (e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
+          final audio = e.publication;
+          if (audio is RemoteTrackPublication<RemoteAudioTrack>) {
+            // LiveKit can subscribe during connect(), before _applyListening
+            // has a room to iterate. Silence an unwatched stream immediately.
+            if (_room != room) applyAudioPlayback(audio);
+            // On the web LiveKit creates the audio element after this event.
+            if (kIsWeb) {
+              unawaited(Future<void>.delayed(Duration.zero, () {
+                if (attempt == _joins && audio.track == e.track) applyAudioPlayback(audio);
+              }));
+            }
+          }
           _checkWatchedPlays();
           _applyListening();
           notifyListeners();
@@ -4461,7 +4485,12 @@ class VoiceController extends ChangeNotifier {
           speakers.ping();
           if (_room == room) _syncScreenSpeaker();
         })
-        ..on<TrackMutedEvent>((_) => notifyListeners())
+        ..on<TrackMutedEvent>((e) {
+          if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
+            _syncScreenSound();
+          }
+          notifyListeners();
+        })
         ..on<TrackStreamStateUpdatedEvent>((e) {
           if (e.streamState == StreamState.paused) {
             _heldBack.add(e.publication.sid);
@@ -4478,13 +4507,21 @@ class VoiceController extends ChangeNotifier {
           _heldBack.remove(e.publication.sid);
           _checkStreams(room);
           _forgetStoppedScreens();
+          // Keep the viewer's choice during a quality switch, but silence
+          // any sound left behind until a screen is published again.
+          if (_room == room && e.publication.source == TrackSource.screenShareVideo) {
+            for (final sound in e.participant.audioTrackPublications.where(_isScreenSound)) {
+              applyAudioPlayback(sound);
+            }
+          }
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
         ..on<LocalTrackPublishedEvent>((e) {
-          if (e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
+          if (_room != room) return;
+          if (!isAndroid && e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
           _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
@@ -4494,9 +4531,11 @@ class VoiceController extends ChangeNotifier {
           if (_room != room) return;
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
           final local = room.localParticipant;
-          final sound = local?.getTrackPublicationBySource(TrackSource.screenShareAudio);
-          if (local != null && sound != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
-            unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
+          // A fallback lookup by source can also return an unknown microphone.
+          if (local != null && !local.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo)) {
+            for (final sound in local.audioTrackPublications.where(_isScreenSound)) {
+              unawaited(local.removePublishedTrack(sound.sid).catchError((Object _) {}));
+            }
           }
           // Stopped from iOS itself (the red recording pill or Control Center): the iPhone never switches a stream
           // off and back on, so it ended.
@@ -4508,11 +4547,17 @@ class VoiceController extends ChangeNotifier {
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
-        ..on<TrackUnmutedEvent>((_) => notifyListeners())
+        ..on<TrackUnmutedEvent>((e) {
+          if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
+            _syncScreenSound();
+          }
+          notifyListeners();
+        })
         // Muted or unmuted by a moderator while in the room.
         ..on<ParticipantPermissionsUpdatedEvent>((e) {
           if (_room != room || e.participant is! LocalParticipant) return;
           serverMuted = !e.permissions.canPublish;
+          _syncScreenSound();
           notifyListeners();
           unawaited(_applyMic());
           // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
@@ -4573,6 +4618,8 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _room = room;
+      if (isIOS) BroadcastManager().addListener(_syncScreenSound);
+      _syncScreenSound();
       _micPermission = !isPhone || results.first == true;
       final denied = !_micPermission && micOn && !deafened && !serverMuted;
       if (!_micPermission) micOn = false;
@@ -4632,9 +4679,8 @@ class VoiceController extends ChangeNotifier {
       if (_room != room || attempt != _joins) return;
       // Phones: the speaker, earpiece or headset and microphone picked in the app (phone_audio.dart).
       unawaited(PhoneAudio.instance.joined());
-      // Windows defaults and Android's media output can move without
-      // connecting or disconnecting anything. Only poll during the call.
-      if ((Desktop.available || (isAndroid && gameAudioAtStart)) && _room == room) {
+      // Check for missed changes to the active output only during a call.
+      if ((Desktop.available || (isAndroid && gameAudioAtStart) || (isIOS && gameAudio)) && _room == room) {
         _headphonesPoll?.cancel();
         _headphonesPoll = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(checkHeadphones()));
       }
@@ -4729,6 +4775,7 @@ class VoiceController extends ChangeNotifier {
     _encoderCheck?.cancel();
     _encoderCheck = null;
     PhoneAudio.instance.left();
+    if (isIOS) BroadcastManager().removeListener(_syncScreenSound);
     _headsetTimer?.cancel();
     _headsetTimer = null;
     iphoneGameAudio.value = false;
@@ -4789,10 +4836,7 @@ class VoiceController extends ChangeNotifier {
     if (isAndroid) unawaited(_androidSession.stop());
     if (isAndroid) unawaited(_stopScreenService());
     _watchSharedWindow(null);
-    if (_screenSoundOn) {
-      _screenSoundOn = false;
-      unawaited(setScreenSound(false));
-    }
+    if (isPhone) unawaited(_phoneScreenSound.sync(null));
     unawaited(setVoiceGoesOut(false));
     notifyListeners();
   }
@@ -5175,17 +5219,21 @@ class VoiceController extends ChangeNotifier {
     }).catchError((Object error) => debugPrint('Mic change: $error'));
   }
 
+  // Older servers can omit the source. Our desktop and web shares also
+  // have an explicit audio name. Never infer a share from audio alone.
+  static bool _isScreenSound(TrackPublication publication) =>
+      publication.source == TrackSource.screenShareAudio ||
+      (publication.source == TrackSource.unknown && publication.name == _screenSoundOptions.name);
+
   /// Someone's microphone (not their shared screen's sound).
   static RemoteAudioTrack? _remoteMic(RemoteParticipant person) =>
-      person.audioTrackPublications
-          .where((p) => p.source != TrackSource.screenShareAudio && !p.muted && p.enabled)
-          .firstOrNull?.track;
+      person.audioTrackPublications.where((p) => !_isScreenSound(p) && !p.muted && p.enabled).firstOrNull?.track;
 
   Timer? _volumeRetry;
 
   /// Your microphone (not your shared screen's sound).
   static LocalAudioTrack? _localMic(LocalParticipant? local) =>
-      local?.audioTrackPublications.where((p) => p.source != TrackSource.screenShareAudio).firstOrNull?.track;
+      local?.audioTrackPublications.where((p) => !_isScreenSound(p)).firstOrNull?.track;
 
   /// Turns each person's audio on or off: off for everyone while deafened, and always off for people you blocked or
   /// muted for yourself.
@@ -5194,20 +5242,8 @@ class VoiceController extends ChangeNotifier {
     final room = _room;
     if (room == null) return;
     for (final person in room.remoteParticipants.values) {
-      final listen = !deafened && !_blocked.contains(person.identity) && !mutedForMe.contains(person.identity);
       for (final publication in person.audioTrackPublications) {
-        final stream = publication.source == TrackSource.screenShareAudio;
-        final watched = !stream || (_watching.contains(person.identity) && !streamMuted(person.identity));
-        // The voice service sends a stream's sound from the moment you join until it hears it's turned off, which
-        // played half a second of it before you chose to watch: silence it here right away too (and by its volume,
-        // see [_applyVolumes]). Not on the iPhone: there a stream's sound switched off this way stayed silent once
-        // you watched, though it played on Windows; it stays on and only its volume silences it.
-        if (stream) publication.track?.mediaStreamTrack.enabled = _iPhone || (listen && watched);
-        if (listen && watched) {
-          publication.enable();
-        } else {
-          publication.disable();
-        }
+        applyAudioPlayback(publication);
       }
       // The copy of their shared screen you get: the highest is still chosen by the tile's size.
       final view = _iPhone && DeviceHeat.hot ? StreamView.low : streamViewOf(person.identity);
@@ -5215,7 +5251,6 @@ class VoiceController extends ChangeNotifier {
         if (publication.source == TrackSource.screenShareVideo) unawaited(publication.setVideoQuality(view.quality));
       }
     }
-    _applyVolumes();
     // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
@@ -5352,24 +5387,44 @@ class VoiceController extends ChangeNotifier {
     onVoiceVolumeChanged?.call(voiceVolume);
   }
 
-  void _applyVolumes() {
+  /// Use the same rule for the server and local playback. The server
+  /// takes time to stop packets, including on join and reconnect.
+  @visibleForTesting
+  void applyAudioPlayback(RemoteTrackPublication<RemoteAudioTrack> publication, {bool volumeOnly = false}) {
+    final person = publication.participant;
+    final id = person.identity;
+    final stream = _isScreenSound(publication);
+    final hearPerson = !deafened && !_blocked.contains(id) && !mutedForMe.contains(id);
+    // Use the publication here. Putting the video in the background can
+    // pause its frames while the viewer still wants to hear its sound.
+    final listen = hearPerson &&
+        (!stream ||
+            (isWatching(id) &&
+                !streamMuted(id) &&
+                person.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo)));
+    final track = publication.track;
+    if (!volumeOnly) {
+      // On iPhone disabling the media track left it silent even after
+      // pressing Watch. Keep it enabled there and use zero volume.
+      if (stream) track?.mediaStreamTrack.enabled = _iPhone || listen;
+      if (listen) {
+        publication.enable();
+      } else {
+        publication.disable();
+      }
+    }
+    if (track == null) return;
     final all = kIsWeb ? 1.0 : voiceVolume;
+    // Game audio is already at full level. Boosting it with voice volume
+    // clips the loud parts, so only its own slider can turn it up.
+    final level = stream ? streamVolumeOf(id) * min(all, 1.0) : volumeOf(id) * all;
+    unawaited(setTrackVolume(track, listen ? level : 0).catchError((Object e) => debugPrint('Volume: $e')));
+  }
+
+  void _applyVolumes() {
     for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
       for (final publication in person.audioTrackPublications) {
-        final track = publication.track;
-        if (track == null) continue;
-        // A stream's sound plays only while you watch it (see [_applyListening]).
-        final stream = publication.source == TrackSource.screenShareAudio;
-        final own = stream
-            ? (streamMuted(person.identity) || !_watching.contains(person.identity)
-                  ? 0.0
-                  : streamVolumeOf(person.identity))
-            : volumeOf(person.identity);
-        // "Voice volume" above 100% (160% to start with on a phone) is for voices. A stream's sound is a game or
-        // music already at full level: boosted, its loud parts were cut off flat (distortion). It still follows the
-        // slider down, and has its own slider.
-        final overall = stream ? min(all, 1.0) : all;
-        unawaited(setTrackVolume(track, own * overall).catchError((Object e) => debugPrint('Volume: $e')));
+        applyAudioPlayback(publication, volumeOnly: true);
       }
     }
   }

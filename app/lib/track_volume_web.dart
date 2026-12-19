@@ -17,14 +17,24 @@ Future<void> setTrackVolume(RemoteAudioTrack track, double volume) async {
   final id = 'livekit_audio_${track.getCid()}';
   final element = document.callMethod<JSObject?>('getElementById'.toJS, id.toJS);
   _forgetGone(document);
+  _starting.remove(id);
   if (element == null) return;
-  if (volume > 1 && await _boost(id, element, volume)) return;
+  if (volume > 1) {
+    // Resuming Web Audio can take seconds. A later mute, deafen or level
+    // change wins, even if the browser eventually refuses to resume.
+    final request = _starting[id] = Object();
+    final boosted = await _boost(id, element, volume, request);
+    if (_starting[id] != request) return;
+    _starting.remove(id);
+    if (boosted) return;
+  }
   _unboost(id, element);
   element['volume'] = volume.clamp(0.0, 1.0).toJS;
 }
 
 /// The call ended: nothing is turned up any more.
 void forgetTrackVolumes() {
+  _starting.clear();
   for (final boost in _boosts.values) {
     boost.close();
   }
@@ -68,6 +78,7 @@ class _Boost {
 
 /// Who's turned up, by their audio element's id.
 final _boosts = <String, _Boost>{};
+final _starting = <String, Object>{};
 JSObject? _context;
 
 String? _idOf(JSObject? stream) => (stream?['id'] as JSString?)?.toDart;
@@ -106,7 +117,7 @@ void _rest() {
 void _setParam(JSObject node, String name, double value) => (node[name] as JSObject)['value'] = value.toJS;
 
 /// Plays [element]'s person at [volume] (above 1). False if it couldn't be done; they then play as they come.
-Future<bool> _boost(String id, JSObject element, double volume) async {
+Future<bool> _boost(String id, JSObject element, double volume, Object request) async {
   try {
     var boost = _boosts[id];
     // LiveKit gave the element their sound again (or made a new element): what was set up no longer plays.
@@ -119,7 +130,7 @@ Future<bool> _boost(String id, JSObject element, double volume) async {
       final originalId = _idOf(original);
       if (original == null || originalId == null) return false;
       final context = await _running();
-      if (context == null) return false;
+      if (context == null || _starting[id] != request) return false;
       // Meanwhile another call may have set it up, or the element may have got another sound or left the page.
       boost = _boosts[id];
       if (boost == null) {

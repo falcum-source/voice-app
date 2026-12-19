@@ -514,15 +514,17 @@ static void pickMic(void) {
 // Headphones in use (wired, Bluetooth, USB): then voice can play as media (game audio). Without them the call goes
 // through Apple's call processing (echo and noise removal), or friends would hear the speaker. A car or AirPlay
 // counts as no headphones.
-static BOOL headsetInUse(void) {
+static BOOL headsetInUse(NSArray<AVAudioSessionPortDescription *> *outputs) {
   NSArray<NSString *> *headsets = @[
     AVAudioSessionPortHeadphones, AVAudioSessionPortBluetoothA2DP, AVAudioSessionPortBluetoothHFP,
     AVAudioSessionPortBluetoothLE, AVAudioSessionPortUSBAudio
   ];
-  for (AVAudioSessionPortDescription *port in AVAudioSession.sharedInstance.currentRoute.outputs) {
-    if ([headsets containsObject:port.portType]) return YES;
+  // A second output can still play into the microphone. Keep echo
+  // protection until every active output is a headset.
+  for (AVAudioSessionPortDescription *port in outputs) {
+    if (![headsets containsObject:port.portType]) return NO;
   }
-  return NO;
+  return outputs.count > 0;
 }
 
 // Choosing where sound plays and which microphone is used (lib/phone_audio.dart). The speaker or earpiece is chosen
@@ -534,13 +536,15 @@ static NSDictionary *portInfo(AVAudioSessionPortDescription *port) {
 
 static NSDictionary *routesNow(void) {
   AVAudioSession *session = AVAudioSession.sharedInstance;
+  AVAudioSessionRouteDescription *route = session.currentRoute;
   NSMutableArray *outputs = [NSMutableArray array];
-  for (AVAudioSessionPortDescription *port in session.currentRoute.outputs) [outputs addObject:portInfo(port)];
+  for (AVAudioSessionPortDescription *port in route.outputs) [outputs addObject:portInfo(port)];
   NSMutableArray *inputs = [NSMutableArray array];
   for (AVAudioSessionPortDescription *port in session.availableInputs ?: @[]) [inputs addObject:portInfo(port)];
-  AVAudioSessionPortDescription *input = session.currentRoute.inputs.firstObject;
+  AVAudioSessionPortDescription *input = route.inputs.firstObject;
   return @{
     @"outputs" : outputs,
+    @"headset" : @(headsetInUse(route.outputs)),
     @"inputs" : inputs,
     @"input" : input.UID ?: (id)[NSNull null],
     @"preferred" : session.preferredInput.UID ?: (id)[NSNull null],
@@ -1041,11 +1045,9 @@ static void askForDfn(int engine) {
       pickMicSoon();
       result(nil);
     } else if ([call.method isEqualToString:@"headset"]) {
-      result(@(headsetInUse()));
+      result(@(headsetInUse(AVAudioSession.sharedInstance.currentRoute.outputs)));
     } else if ([call.method isEqualToString:@"routes"]) {
-      NSMutableDictionary *routes = [routesNow() mutableCopy];
-      routes[@"headset"] = @(headsetInUse());
-      result(routes);
+      result(routesNow());
     } else if ([call.method isEqualToString:@"setInput"]) {
       result(@(setInput(call.arguments)));
     } else if ([call.method isEqualToString:@"keepInput"]) {
@@ -1076,7 +1078,7 @@ static void askForDfn(int engine) {
                                                 // Headphones in or out: Dart switches between game audio and call mode.
                                                 dispatch_async(dispatch_get_main_queue(), ^{
                                                   updatePlayBoost();
-                                                  [channel invokeMethod:@"headset" arguments:@(headsetInUse())];
+                                                  [channel invokeMethod:@"headset" arguments:@(headsetInUse(AVAudioSession.sharedInstance.currentRoute.outputs))];
                                                   // And refreshes the list of devices to choose from.
                                                   [channel invokeMethod:@"routes" arguments:@(newDevice)];
                                                 });

@@ -190,53 +190,62 @@ final _callOnlyHeadsets = <String>{};
 String? _gameHeadset;
 DateTime? _gameSince;
 
-/// iPhone: the name of what sound plays on now.
-Future<String?> _outputName() async {
+/// Read the route and the headset name together. During a Bluetooth switch
+/// two separate queries can describe different outputs.
+Future<String?> _headsetName() async {
   try {
     final routes = await _mic.invokeMapMethod<String, Object?>('routes');
+    if (routes?['headset'] != true) return null;
     final outputs = routes?['outputs'];
-    if (outputs is List && outputs.isNotEmpty && outputs.first is Map) return (outputs.first as Map)['name'] as String?;
+    if (outputs is List && outputs.isNotEmpty && outputs.first is Map) return (outputs.first as Map)['name'] as String? ?? '';
   } catch (error) {
     debugPrint('Sound route: $error');
   }
   return null;
 }
 
-/// iPhone: headphones stopped being what sound plays on, in game audio mode. If that came straight after game audio
-/// mode was set, it was game audio mode that took the sound off them: that headset is kept in call mode from now on
-/// ([_callOnlyHeadsets]).
-void iphoneGameLostHeadset() {
+/// Allow time for temporary route changes when connecting a headset or
+/// switching Bluetooth profiles. An established headset falling back to
+/// the speaker needs call processing right away.
+bool get _headsetSettling {
   final since = _gameSince;
+  return since != null && DateTime.now().difference(since) <= const Duration(seconds: 6);
+}
+
+Duration iphoneRouteDelay(bool headset) =>
+    headset || _headsetSettling || iphoneBluetoothMic ? const Duration(milliseconds: 800) : Duration.zero;
+
+void _iphoneGameLostHeadset() {
+  final settling = _headsetSettling;
   final name = _gameHeadset;
   _gameSince = null;
-  if (since == null || name == null || name.isEmpty) return;
-  if (DateTime.now().difference(since) > const Duration(seconds: 6)) return;
+  if (!settling || name == null || name.isEmpty) return;
   _callOnlyHeadsets.add(name);
   debugPrint('Game audio mode lost $name: kept in call mode');
 }
-
-/// iPhone: sound plays on a headset kept in call mode ([iphoneGameLostHeadset]).
-Future<bool> iphoneHeadsetCallOnly() async =>
-    _callOnlyHeadsets.isNotEmpty && _callOnlyHeadsets.contains(await _outputName());
 
 /// iPhone: called when the sound's route changes, with whether a device was just connected (see [watchIphoneHeadset]).
 void Function(bool newDevice)? onIphoneRoutes;
 
 /// Called just before joining voice (after microphone permission is granted), and on an iPhone again when
 /// headphones go in or out. On an iPhone game audio is only used with headphones.
-Future<void> applyAudioMode({required bool gameAudio}) async {
+Future<void> applyAudioMode({required bool gameAudio, required bool Function() current, bool routeChange = false}) async {
   if (!isIOS) return;
   try {
-    await sendIphoneFixes();
+    if (!routeChange) await sendIphoneFixes();
     var game = gameAudio && !iphoneFix('callMode');
     if (game && !iphoneFix('speakerGame')) {
-      final name = await _outputName();
-      game = await iphoneHeadset() && !_callOnlyHeadsets.contains(name);
+      final name = await _headsetName();
+      if (!current()) return;
+      game = name != null && !_callOnlyHeadsets.contains(name);
+      if (routeChange && game == iphoneGameAudio.value) return;
+      if (!game && iphoneGameAudio.value) _iphoneGameLostHeadset();
       if (game && !iphoneGameAudio.value) {
         _gameHeadset = name;
         _gameSince = DateTime.now();
       }
     }
+    if (!current()) return;
     iphoneGameAudio.value = game;
     // In call mode Apple handles echo and rumble. Keep the startup gate, noise removal,
     // speech levelling and limiter. Leave out the ongoing gate, EQ and compressor

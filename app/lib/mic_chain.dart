@@ -5,9 +5,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:livekit_client/livekit_client.dart' show AudioCaptureOptions, LocalAudioTrack;
+import 'package:livekit_client/livekit_client.dart'
+    show AudioCaptureOptions, LocalAudioTrack, LocalParticipant, LocalVideoTrack, TrackSource;
+// LiveKit doesn't export iOS broadcast state from its public library.
+// ignore: implementation_imports
+import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
 
-import 'audio_mode.dart' show appMicrophone, isIOS, isPhone;
+import 'audio_mode.dart' show appMicrophone, isIOS;
 import 'mic_level_stub.dart' if (dart.library.ffi) 'mic_level_io.dart';
 import 'voice.dart' show MicProcessing;
 
@@ -238,15 +242,72 @@ Future<int?> micLoudAgo() async {
   }
 }
 
-/// Phones: starts (or stops) mixing your shared screen's sound into the microphone's stream (ScreenSound.java on
-/// Android 10 and newer, ScreenSoundMixer in MicCleanup.m on the iPhone). True if it's going.
-Future<bool> setScreenSound(bool on) async {
-  if (!isPhone) return false;
-  try {
-    return await _mic.invokeMethod<bool>('screenSound', on) ?? false;
-  } catch (error) {
-    debugPrint('Screen sound: $error');
-    return false;
+/// The phone's mixer belongs to the audio engine, which outlives a call.
+/// Only an active screen video can own it. LiveKit's lookup by source also
+/// matches unknown video tracks, including cameras on older servers.
+class PhoneScreenSound {
+  PhoneScreenSound(this.changed);
+
+  final VoidCallback changed;
+  LocalVideoTrack? _screen;
+  int _revision = 0;
+  bool _active = false;
+  bool get active => _active;
+
+  static LocalVideoTrack? _playing(LocalParticipant? local) {
+    if (local == null) return null;
+    // Control Center can stop ReplayKit before the video is unpublished.
+    if (isIOS && !BroadcastManager().isBroadcasting) return null;
+    for (final publication in local.videoTrackPublications) {
+      final track = publication.track;
+      if (track == null || !track.isActive || publication.muted) continue;
+      final source = publication.source == TrackSource.unknown ? track.source : publication.source;
+      if (source == TrackSource.screenShareVideo) return track;
+    }
+    return null;
+  }
+
+  /// Pass null on Stop, hangup or when Share sound is switched off.
+  Future<void> sync(LocalParticipant? local) async {
+    final next = _playing(local);
+    if (identical(next, _screen)) return;
+    final revision = ++_revision;
+    final previous = _screen;
+    _screen = next;
+    if (previous != null) {
+      // Flutter delivers calls on this channel in order. Send Stop even
+      // when Start hasn't replied, without waiting for mic negotiation.
+      final stopping = _mix(false);
+      if (_active) {
+        _active = false;
+        changed();
+      }
+      await stopping;
+      if (revision != _revision) return;
+    }
+    if (next == null) return;
+    if (previous != null && !identical(next, _playing(local))) {
+      _screen = null;
+      return;
+    }
+    final started = await _mix(true);
+    if (revision != _revision) return;
+    if (!started || !identical(next, _playing(local))) {
+      _screen = null;
+      await _mix(false);
+      return;
+    }
+    _active = true;
+    changed();
+  }
+
+  static Future<bool> _mix(bool on) async {
+    try {
+      return await _mic.invokeMethod<bool>('screenSound', on) ?? false;
+    } catch (error) {
+      debugPrint('Screen sound: $error');
+      return false;
+    }
   }
 }
 

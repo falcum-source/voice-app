@@ -8,4 +8,4 @@ console.log(liveKit({ url: 'ws://127.0.0.1:7880', apiKey: 'devkey', apiSecret: '
   .joinToken('qa', 'browser-' + Date.now(), 'tester', 'qa'))")
 cd app
 flutter test --platform chrome --dart-define="LIVEKIT_TEST_TOKEN=$token" \
-  test/voice_reconnect_browser_test.dart test/noise_filter_browser_test.dart
+  test/voice_reconnect_browser_test.dart test/noise_filter_browser_test.dart test/track_volume_browser_test.dart
