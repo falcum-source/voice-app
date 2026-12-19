@@ -1109,6 +1109,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // finding). End-to-end encrypted messages can't be searched here (the server can't read them): `encrypted` says some
   // were skipped, and the app searches the ones it has opened itself.
   const SEARCH_PAGE = 50;
+  const searchEnd = db.prepare(`SELECT MAX((SELECT MAX(seq) FROM messages WHERE channel_id = c.value AND seq < ?)) AS seq
+    FROM json_each(?) c`);
   const likeWord = word => `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;
   function searchTime(value, name) {
     if (value == null || value === '') return null;
@@ -1128,10 +1130,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!words.length && !from && !has) fail(400, 'Type some words to search for, or whose messages.');
     const beforeSeq = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
     const ids = JSON.stringify(channels.map(c => c.id));
-    const params = [ids, beforeSeq, req.user.id, req.user.id];
+    // Let SQLite reject nonmatching text before the more expensive per-row
+    // visibility checks. The final limit still applies only to visible hits.
+    const terms = words.map(() => " AND m.text LIKE ? ESCAPE '\\'").join('');
+    const params = [...words.map(likeWord), req.user.id, req.user.id];
     let where = '';
     if (has === 'link') {
-      where += ' AND message_has_link(m.text)';
+      // Avoid calling the JS matcher for every line of plain text.
+      where += " AND instr(m.text, '://') > 0 AND message_has_link(m.text)";
     } else if (has === 'file' || has === 'voice') {
       where += ' AND EXISTS (SELECT 1 FROM pictures p WHERE p.id = m.picture_id AND p.kind = ?)';
       params.push(has);
@@ -1143,10 +1149,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       )`;
       params.push(has === 'video' ? 1 : 0);
     }
-    for (const word of words) {
-      where += " AND m.text LIKE ? ESCAPE '\\'";
-      params.push(likeWord(word));
-    }
     if (from) {
       // A name matches with any #tag after it (or none, for older accounts and the exact handle).
       // Resolve handles once, including former members whose messages remain.
@@ -1157,21 +1159,34 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }
     if (after != null) { where += ' AND m.created_at >= ?'; params.push(after); }
     if (before != null) { where += ' AND m.created_at < ?'; params.push(before); }
-    const rows = db.prepare(`SELECT m.*, u.username FROM messages m ${from ? 'INDEXED BY messages_by_sender' : ''}
-      JOIN users u ON u.id = m.user_id WHERE m.channel_id IN (SELECT value FROM json_each(?)) AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL
+    // Look in a bounded window first. SQLite walks the channel index forwards
+    // and sorts only the matches. A full reverse scan is costly for rare terms.
+    const end = searchEnd.get(beforeSeq, ids).seq ?? 0;
+    const find = db.prepare(`SELECT m.*, u.username FROM messages m INDEXED BY ${from ? 'messages_by_sender' : 'messages_by_channel'}
+      JOIN users u ON u.id = m.user_id WHERE m.channel_id IN (SELECT value FROM json_each(?))
+        AND m.seq >= ? AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL${terms}
         AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
-      ORDER BY m.seq DESC LIMIT ${SEARCH_PAGE + 1}`).all(...params);
+      ORDER BY m.seq DESC LIMIT ?`);
+    // Disjoint ranges, newest first. Apply all visibility rules before
+    // limiting, and include one extra hit to decide whether to offer a next page.
+    const rows = [];
+    let until = beforeSeq;
+    for (const start of [Math.max(0, end - 1023), Math.max(0, end - 16383), 0]) {
+      rows.push(...find.all(ids, start, until, ...params, SEARCH_PAGE + 1 - rows.length));
+      if (rows.length > SEARCH_PAGE || start === 0) break;
+      until = start;
+    }
     const more = rows.length > SEARCH_PAGE;
     const page = rows.slice(0, SEARCH_PAGE);
     const byId = new Map(channels.map(c => [c.id, c]));
-    const nameOf = channel => (group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id));
+    const title = page.length && group.kind !== 'server' && titleOf ? titleOf(group, req.user.id) : null;
     const shaped = shape(page, req.user.id, readsEncrypted(req));
     const encrypted = group.kind !== 'server' && Boolean(db.prepare(`SELECT 1 FROM messages
       WHERE channel_id IN (SELECT value FROM json_each(?)) AND enc IS NOT NULL AND deleted = 0 LIMIT 1`).get(ids));
     return {
-      messages: shaped.map((m, i) => ({ ...m, channelId: page[i].channel_id, channelName: nameOf(byId.get(page[i].channel_id)),
+      messages: shaped.map((m, i) => ({ ...m, channelId: page[i].channel_id, channelName: title ?? byId.get(page[i].channel_id).name,
         groupId: group.id })),
       more, encrypted,
     };
