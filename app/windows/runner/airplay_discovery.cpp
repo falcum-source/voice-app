@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "airplay_controls.h"
 #define API extern "C" __declspec(dllexport)
 namespace {
 struct Text {
@@ -48,12 +49,18 @@ struct Registration {
 // Handle only that window, once per connection, without polling or copying frames.
 void CALLBACK OnVideoShown(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
   if (!hwnd || object != OBJID_WINDOW || child != 0 ||
-      GetAncestor(hwnd, GA_ROOT) != hwnd || IsIconic(hwnd) || IsZoomed(hwnd)) return;
+      GetAncestor(hwnd, GA_ROOT) != hwnd) return;
   wchar_t name[64]{};
   if (!GetClassNameW(hwnd, name, 64) || lstrcmpW(name, L"GSTD3D11") != 0) return;
   if (GetPropW(hwnd, L"DestinovaMirror")) return;
+  if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+    SetPropW(hwnd, L"DestinovaMirror", reinterpret_cast<HANDLE>(1));
+    air_controls::Attach(hwnd);
+    return;
+  }
   RECT bounds{};
-  MONITORINFO monitor{sizeof(MONITORINFO)};
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
   if (!GetWindowRect(hwnd, &bounds) ||
       !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return;
   SetPropW(hwnd, L"DestinovaMirror", reinterpret_cast<HANDLE>(1));
@@ -68,6 +75,7 @@ void CALLBACK OnVideoShown(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object, LONG ch
   SetWindowPos(hwnd, HWND_TOP, area.left + (width - w) / 2, area.top + (height - h) / 2,
                w, h, SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
   SetForegroundWindow(hwnd);
+  air_controls::Attach(hwnd);
 }
 
 DWORD WINAPI WatchVideoWindows(void*) {
@@ -89,6 +97,7 @@ DWORD WINAPI WatchParent(void*) {
   char byte;
   DWORD read;
   ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &read, nullptr);
+  air_controls::Clips().Reset(true);
   ExitProcess(0);
 }
 }  // namespace
@@ -153,6 +162,7 @@ API int WINAPI DNSServiceRegister(Registration** out, DWORD, DWORD, const char* 
         reinterpret_cast<LPCWSTR>(&WatchParent), &module)) ExitProcess(4);
     static HANDLE watcher = CreateThread(nullptr, 0, WatchParent, nullptr, 0, nullptr);
     if (!watcher) ExitProcess(4);
+    air_controls::Install();
     static HANDLE windows = CreateThread(nullptr, 0, WatchVideoWindows, nullptr, 0, nullptr);
     (void)windows;
     fprintf(stderr, "DESTINOVA_AIRPLAY_READY\n");

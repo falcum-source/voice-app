@@ -46,6 +46,13 @@ void main() {
     }
   });
 
+  test('mirror controls tap parsed keyframes and stereo samples before playback gain', () {
+    final args = receiverArguments(hevc: true, controls: true);
+    expect(args[args.indexOf('-vp') + 1], contains('h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! identity name=desth264'));
+    expect(args[args.indexOf('-as') + 1], contains('format=S16LE,channels=2,rate=48000,layout=interleaved ! identity name=destpcm ! volume name=destgain'));
+    expect(receiverArguments(hevc: true), isNot(contains('-as')));
+  });
+
   test('30 fps keeps the same resolution and codec choices', () {
     for (final hevc in [true, false]) {
       final original = receiverArguments(hevc: hevc);

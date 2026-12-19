@@ -6,11 +6,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../phone_link_stub.dart' if (dart.library.io) '../phone_link_io.dart' show cableSetup;
 import '../phone_usb.dart';
+import '../features.dart';
 import 'airplay_stub.dart' if (dart.library.io) 'airplay_section.dart';
 import '../main.dart' show AppScope;
 import '../phone_link.dart';
 import 'settings_screen.dart' show SettingsPage, SettingsSection;
-import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'theme.dart';
 
 class PhoneLinkScreen extends StatefulWidget {
@@ -168,12 +168,15 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Text(error, style: const TextStyle(color: danger)),
           ),
-        ListTile(
-          leading: const Icon(Icons.videocam_outlined),
-          title: const Text('Screen recorder'),
-          subtitle: const Text('Record the mirror with your choice of playback audio.'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const RecorderScreen())),
+        ValueListenableBuilder(
+          valueListenable: Features.keys,
+          builder: (_, _, _) => Features.on('mirror-recorder')
+              ? const ListTile(
+                  leading: Icon(Icons.videocam_outlined),
+                  title: Text('Record in the mirror window'),
+                  subtitle: Text('Move the mouse over the mirror to record, save up to the last 30 seconds or adjust playback volume. Clips go to Videos / Destinova.'),
+                )
+              : const SizedBox.shrink(),
         ),
         const _CableTile(key: ValueKey('usb')),
         const AirPlaySection(key: ValueKey('airplay')),
@@ -359,6 +362,13 @@ class _PhoneViewState extends State<_PhoneView> {
                   ],
                 ),
               ),
+            if (link.phoneScreen)
+              ValueListenableBuilder(
+                valueListenable: Features.keys,
+                builder: (_, _, _) => Features.on('mirror-recorder')
+                    ? _MirrorControls(link: link, visible: bar)
+                    : const SizedBox.shrink(),
+              ),
             AnimatedOpacity(
               opacity: bar ? 1 : 0,
               duration: const Duration(milliseconds: 200),
@@ -401,6 +411,120 @@ class _PhoneViewState extends State<_PhoneView> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MirrorControls extends StatefulWidget {
+  const _MirrorControls({required this.link, required this.visible});
+  final PhoneLink link;
+  final bool visible;
+
+  @override
+  State<_MirrorControls> createState() => _MirrorControlsState();
+}
+
+class _MirrorControlsState extends State<_MirrorControls> {
+  Timer? _timer;
+  bool recording = false, expanded = false, hovering = false;
+  String message = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_command('open'));
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_command('status')));
+  }
+
+  Future<void> _command(String action) async {
+    final status = await widget.link.mirrorControls(action);
+    if (!mounted || status.isEmpty) return;
+    if (recording != status.startsWith('1') || message != status.substring(1)) {
+      setState(() {
+        recording = status.startsWith('1');
+        message = status.substring(1);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    unawaited(widget.link.mirrorControls('close'));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final link = widget.link;
+    final visible = widget.visible || hovering || message.isNotEmpty;
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 18),
+        child: MouseRegion(
+          onEnter: (_) => setState(() => hovering = true),
+          onExit: (_) => setState(() {
+            hovering = false;
+            expanded = false;
+          }),
+          child: AnimatedOpacity(
+            opacity: visible ? 1 : 0,
+            duration: const Duration(milliseconds: 180),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(color: const Color(0xDB1B1D22), borderRadius: BorderRadius.circular(24)),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                      child: Text(message, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: recording ? 'Stop and save recording' : 'Start recording',
+                        icon: Icon(recording ? Icons.stop_rounded : Icons.fiber_manual_record, color: Colors.redAccent),
+                        onPressed: () => _command('record'),
+                      ),
+                      IconButton(
+                        tooltip: 'Save replay (last 30 seconds)',
+                        icon: const Icon(Icons.replay_30_rounded, color: Colors.white),
+                        onPressed: () => _command('save'),
+                      ),
+                      IconButton(
+                        tooltip: link.phoneSound ? 'Playback volume' : 'No phone audio',
+                        icon: Icon(!link.phoneSound || link.playbackVolume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                        color: Colors.white,
+                        onPressed: link.phoneSound ? () => setState(() => expanded = !expanded) : null,
+                      ),
+                      if (expanded && link.phoneSound) ...[
+                        Flexible(
+                          child: SizedBox(
+                            width: 140,
+                            child: Slider(
+                              value: link.playbackVolume,
+                              onChanged: (v) => setState(() => link.playbackVolume = v),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 42,
+                          child: Text('${(link.playbackVolume * 100).round()}%',
+                              style: const TextStyle(color: Colors.white, fontSize: 12)),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'airplay_stats.dart';
+import 'features.dart';
 
 const receiverRelease = 'https://github.com/mbologna/uxplay-windows/releases/tag/v1.0.2%2Bup1.73.7';
 const _url = 'https://github.com/mbologna/uxplay-windows/releases/download/v1.0.2%2Bup1.73.7/uxplay-windows.zip';
@@ -94,7 +95,7 @@ Future<bool> _hardwareHevc(Directory dir, Map<String, String> environment) async
   }
 }
 
-List<String> receiverArguments({required bool hevc, bool limitFps = false, int height = 0}) => [
+List<String> receiverArguments({required bool hevc, bool limitFps = false, int height = 0, bool controls = false}) => [
   '-n',
   'Destinova',
   '-nh',
@@ -116,9 +117,15 @@ List<String> receiverArguments({required bool hevc, bool limitFps = false, int h
   '-fps',
   limitFps ? '30' : '60',
   // UxPlay substitutes h265parse for HEVC. Count each compressed buffer
-  // before parsing or decoding. No handoff callbacks or payload dumps.
+  // before parsing. Repeat parameter sets on keyframes for standalone replays.
   '-vp',
-  'identity name=destvideo silent=false signal-handoffs=false ! h264parse',
+  'identity name=destvideo silent=false signal-handoffs=false ! h264parse'
+      "${controls ? ' config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! identity name=desth264' : ''}",
+  if (controls) ...[
+    '-as',
+    'audio/x-raw,format=S16LE,channels=2,rate=48000,layout=interleaved ! identity name=destpcm ! '
+        'volume name=destgain ! audioconvert ! audioresample ! autoaudiosink',
+  ],
   '-vs',
   'd3d11videosink',
 ];
@@ -139,7 +146,9 @@ class AirPlaySession {
     final adapter = File('${File(Platform.resolvedExecutable).parent.path}/destinova_discovery.dll');
     if (!bundled) await adapter.copy('${exe.parent.path}/dnssd.dll');
     final cache = await getApplicationSupportDirectory();
+    final controls = Features.on('mirror-recorder');
     final environment = {
+      if (controls) 'DESTINOVA_MIRROR_CONTROLS': '1',
       // Stream format changes and buffer metadata over stderr only.
       'GST_DEBUG': 'GST_EVENT:4,identity:7',
       'GST_DEBUG_NO_COLOR': '1',
@@ -150,6 +159,7 @@ class AirPlaySession {
     await File('${cache.path}/destinova.uxplayrc').writeAsString('');
     final args = receiverArguments(
       hevc: hevc,
+      controls: controls,
       limitFps: limitFps,
       height: height == 0 ? AirPlayStats.autoHeight : height,
     );
@@ -177,7 +187,11 @@ class AirPlaySession {
   }
 
   Future<void> stop() async {
-    process.kill();
-    await process.exitCode;
+    // Closing the parent pipe lets the adapter finish pending clip writes.
+    await process.stdin.close().catchError((_) {});
+    await process.exitCode.timeout(const Duration(seconds: 8), onTimeout: () {
+      process.kill();
+      return process.exitCode;
+    });
   }
 }

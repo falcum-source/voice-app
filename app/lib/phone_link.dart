@@ -260,6 +260,14 @@ class PhoneLink extends ChangeNotifier {
 
   static const _video = MethodChannel('destinova/desktop');
   int? texture;
+  bool _buffering = false;
+  double playbackVolume = 1;
+
+  Future<String> mirrorControls(String action) async {
+    if (action == 'open' || action == 'close') _buffering = action == 'open';
+    return await _video.invokeMethod<String>('mirrorControls', {'action': action}) ?? '0';
+  }
+
   int videoWidth = 0, videoHeight = 0, decodedFps = 0;
   bool _avc = false;
   int _jpegFrames = 0, _submitted = 0;
@@ -425,7 +433,13 @@ class PhoneLink extends ChangeNotifier {
           case 2:
             if (body.length > 5) {
               final view = ByteData.sublistView(body);
-              _player?.play(view.getUint32(0), view.getUint8(4), Uint8List.sublistView(body, 5));
+              final rate = view.getUint32(0);
+              final channels = view.getUint8(4);
+              final samples = Uint8List.sublistView(body, 5);
+              if (_buffering) {
+                unawaited(_video.invokeMethod<void>('mirrorAudio', {'rate': rate, 'channels': channels, 'bytes': samples}));
+              }
+              _player?.play(rate, channels, samples, volume: playbackVolume);
             }
           case 3:
             final text = String.fromCharCodes(body);
@@ -466,6 +480,11 @@ class PhoneLink extends ChangeNotifier {
             picture.dispose();
           } else {
             final old = frame.value;
+            if (_buffering) {
+              unawaited(_video.invokeMethod<void>('mirrorJpeg', {
+                'bytes': bytes, 'width': picture.width, 'height': picture.height,
+              }));
+            }
             _jpegFrames++;
             frame.value = picture;
             old?.dispose();
@@ -489,6 +508,8 @@ class PhoneLink extends ChangeNotifier {
   }
 
   void _closeLink() {
+    if (_buffering) unawaited(mirrorControls('close'));
+    playbackVolume = 1;
     _attempt++;
     _stopVideo();
     _link?.close();

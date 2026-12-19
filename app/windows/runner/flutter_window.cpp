@@ -20,6 +20,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
+#include "mirror_recorder.h"
 #include "overlay.h"
 #include "capture_guard.h"
 #include "perf_graph.h"
@@ -35,6 +36,8 @@ int64_t Stats();
 }
 
 namespace {
+mirror::Recorder clips;
+bool buffering = false;
 
 // Windows' own, undocumented way to put a blur behind a window (user32's SetWindowCompositionAttribute).
 enum AccentState { kAccentDisabled = 0, kAccentBlurBehind = 3, kAccentAcrylicBlurBehind = 4 };
@@ -210,6 +213,23 @@ bool FlutterWindow::OnCreate() {
             ReapplyGlass();
           }
           result->Success();
+        } else if (method == "mirrorControls") {
+          const auto action = WideArgument(args, "action");
+          if (action == L"open" || action == L"close") {
+            clips.Reset();
+            buffering = action == L"open";
+          }
+          result->Success(flutter::EncodableValue(clips.Command(action == L"record" ? 'r' :
+                                                               action == L"save" ? 's' : 0)));
+        } else if (method == "mirrorAudio" || method == "mirrorJpeg") {
+          const auto item = args.find(flutter::EncodableValue("bytes"));
+          const auto* bytes = item == args.end() ? nullptr : std::get_if<mirror::Bytes>(&item->second);
+          if (buffering && bytes) {
+            clips.Feed(std::make_shared<mirror::Bytes>(*bytes), method == "mirrorJpeg" ? "MJPG" : "",
+                       static_cast<int>(IntArgument(args, "width")), static_cast<int>(IntArgument(args, "height")),
+                       static_cast<int>(IntArgument(args, "rate")), static_cast<int>(IntArgument(args, "channels")));
+          }
+          result->Success();
         } else if (method == "phoneVideoOpen") {
           auto plugin = flutter_controller_->engine()->GetRegistrarForPlugin("DestinovaPhoneVideo");
           result->Success(flutter::EncodableValue(phone_video::Open(plugin, BoolArgument(args, "hardware"))));
@@ -218,6 +238,11 @@ bool FlutterWindow::OnCreate() {
           result->Success();
         } else if (method == "phoneVideoFrame") {
           auto bytes = std::get_if<std::vector<uint8_t>>(call.arguments());
+          if (buffering && bytes) {
+            auto dimensions = phone_video::Stats();
+            clips.Feed(std::make_shared<mirror::Bytes>(*bytes), "H264",
+                       static_cast<int>((dimensions >> 16) & 65535), static_cast<int>(dimensions & 65535));
+          }
           result->Success(flutter::EncodableValue(bytes && phone_video::Push(*bytes)));
         } else if (method == "phoneVideoStats") {
           result->Success(flutter::EncodableValue(phone_video::Stats()));
@@ -734,6 +759,7 @@ void FlutterWindow::SetFullScreen(bool on) {
 }
 
 void FlutterWindow::OnDestroy() {
+  clips.Reset(true);
   perf_graph::Close();
   chat_window::Close();
   overlay::Close();

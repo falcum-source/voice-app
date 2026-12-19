@@ -17,6 +17,7 @@ $source = 'UxPlay-1.73.7-source.tar.gz'
 Get-VerifiedReceiverFile $source (Join-Path $dir $source) '65feb8732de666a7161a9e562aa603a7f5fe0ebb890c2a30c5e1a9c85c76309f'
 Copy-Item 'build/windows/x64/runner/Release/destinova_discovery.dll' "$dir/bin/dnssd.dll"
 Copy-Item 'windows/runner/airplay_discovery.cpp' $dir
+Copy-Item 'windows/runner/airplay_controls.h','windows/runner/mirror_clip.h','windows/runner/mirror_recorder.h' $dir
 foreach ($file in 'bin/uxplay.exe','bin/gst-inspect-1.0.exe','bin/dnssd.dll','LICENSE-UxPlay.txt','lib/gstreamer-1.0/libgstd3d11.dll') {
   if (-not (Test-Path "$dir/$file")) { throw "Missing $file" }
 }

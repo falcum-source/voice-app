@@ -21,7 +21,7 @@ List<String> linkSoundOutputs() => const [];
 class LinkSound {
   LinkSound(this.output);
   final int? output;
-  void play(int rate, int channels, Uint8List samples) {}
+  void play(int rate, int channels, Uint8List samples, {double volume = 1}) {}
   void dispose() {}
 }
 

@@ -118,6 +118,6 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # A small DNS-SD adapter for the optional receiver. Never loaded by Destinova.
 add_library(destinova_discovery SHARED runner/airplay_discovery.cpp)
 target_compile_features(destinova_discovery PRIVATE cxx_std_17)
-target_link_libraries(destinova_discovery PRIVATE dnsapi ws2_32)
+target_link_libraries(destinova_discovery PRIVATE dnsapi ws2_32 shell32 ole32 uuid user32 gdi32)
 add_dependencies(${BINARY_NAME} destinova_discovery)
 install(TARGETS destinova_discovery RUNTIME DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)

@@ -387,7 +387,7 @@ class LinkSound {
   int _next = 0;
 
   /// [rate] samples a second, [channels], [samples]: 16-bit little-endian, interleaved.
-  void play(int rate, int channels, Uint8List samples) {
+  void play(int rate, int channels, Uint8List samples, {double volume = 1}) {
     if (!Platform.isWindows || samples.isEmpty || samples.length > _bufferBytes) return;
     if (rate != _rate || channels != _channels) {
       _close();
@@ -420,7 +420,13 @@ class LinkSound {
       _data[i] = next;
       _capacity[i] = size;
     }
-    _data[i].asTypedList(samples.length).setAll(0, samples);
+    final outputBytes = _data[i].asTypedList(samples.length)..setAll(0, samples);
+    if (volume != 1) {
+      final pcm = Int16List.view(outputBytes.buffer, outputBytes.offsetInBytes, samples.length ~/ 2);
+      for (var j = 0; j < pcm.length; j++) {
+        pcm[j] = (pcm[j] * volume).round();
+      }
+    }
     final h = _header(i);
     for (var b = 0; b < _headerSize; b++) {
       h.cast<Uint8>()[b] = 0;
