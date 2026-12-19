@@ -305,6 +305,9 @@ const upcomingGpt2CardStyles = <CardStyle>[
   ),
 ];
 
+/// The least height (in the stage's 340-unit width) a gpt-2 scene is laid out on; a card shorter than that squashes it.
+const gpt2MinHeight = 350.0;
+
 void _paintPrivate(Canvas canvas, Size size, CardDecor decor, double time) {
   if (size.isEmpty) return;
   final art = switch (decor) {
@@ -373,7 +376,7 @@ void _paintPrivate(Canvas canvas, Size size, CardDecor decor, double time) {
 class _Panorama extends GptInk {
   _Panorama(super.canvas, super.t, super.a, super.b, this.height);
   final double height;
-  double get h => max(350.0, height);
+  double get h => max(gpt2MinHeight, height);
   double get pulse => .5 + .5 * cos(phase * 2);
   Color get dark => Color.lerp(ink, a, .09)!;
   Color get black => const Color(0xff050411);

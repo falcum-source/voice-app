@@ -1888,8 +1888,12 @@ class _Frame extends CustomPainter {
         // Made for the pickers' short banner (a fifth of the card's width): on a card whose banner is taller (a
         // profile), the scene is moved down to the banner's bottom edge so what's meant to sit under the banner does.
         final b = banner;
-        final down = b == null ? 0.0 : b.bottom - size.width * privateBannerShare;
-        final at = down > 1 && down < size.height / 2 ? down : 0.0;
+        // Only gpt-2's, which stay over the banner: the full scenes (gpt-1, claude-1) play once and fade from it. And
+        // never so far that the scene has less than its own height left ([gpt2MinHeight]): it would be squashed.
+        final down = b == null || !decor.name.startsWith('gpt2')
+            ? 0.0
+            : min(b.bottom - size.width * privateBannerShare, size.height - size.width / 340 * gpt2MinHeight);
+        final at = down > 1 ? down : 0.0;
         canvas.save();
         canvas.translate(0, at);
         final area = Size(size.width, size.height - at);
