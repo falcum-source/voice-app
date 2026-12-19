@@ -2153,7 +2153,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
-    try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
+    try {
+      const settings = JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {};
+      delete settings.appearance; // Older accounts may still have a saved look.
+      return settings;
+    } catch { return {}; }
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user), features: features.on(req.user),
@@ -2169,6 +2173,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       }
       settings = { ...settingsOf(req.user.id), ...Object.fromEntries(changed.map(k => [k, settings[k]])) };
     }
+    delete settings.appearance; // Older clients still send device preferences.
     const json = JSON.stringify(settings);
     if (json.length > 32768) fail(413, 'Those settings are too big.');
     const before = q.settingsOf.get(req.user.id)?.settings;
