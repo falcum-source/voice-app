@@ -8,6 +8,8 @@ import 'package:destinova/ui/custom_emoji.dart' show iconPictures;
 import 'package:destinova/ui/link_card.dart' show LinkCards;
 import 'package:destinova/ui/app_links.dart' show joinFromInvite;
 import 'package:destinova/ui/chat_view.dart' show ChatScreen;
+import 'package:destinova/ui/home_screen.dart' show HomeScreen;
+import 'package:destinova/ui/settings_screen.dart' show SettingsScreen;
 import 'package:destinova/ui/theme.dart' show buildTheme;
 import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:destinova/state.dart';
@@ -363,6 +365,37 @@ void main() {
     expect(find.text('Join'), findsOneWidget);
     await state.signOut();
   }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  for (final wide in [true, false]) {
+    testWidgets('a DM notification closes Settings on a ${wide ? "wide" : "narrow"} screen', (tester) async {
+      final (state, _) = await _open(tester);
+      await state.loadDms();
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(wide ? 1200 : 390, 800);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(theme: buildTheme(), home: const HomeScreen()),
+        ),
+      );
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      final settings = MaterialPageRoute<void>(builder: (_) => const SettingsScreen());
+      unawaited(navigator.push(settings));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(SettingsScreen), findsOneWidget);
+
+      state.alerts.onOpen!('dm:dm');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(settings.isActive, isFalse);
+      expect(state.chat?.channelId, 'private');
+      expect(navigator.canPop(), !wide);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await state.signOut();
+    });
+  }
 
   testWidgets('a notification waits for the DM list on launch and opens the newest target once', (tester) async {
     final (state, _) = await _open(tester);

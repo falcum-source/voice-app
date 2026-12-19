@@ -83,13 +83,11 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  /// A tapped notification (a push on the iPhone): on a phone its DM opens as its own page, from the main screen, as
-  /// a tap in the list does (only setting the chat showed nothing, and left the page on top with a closed chat).
+  /// Dismiss Settings and other pages before opening the target inline or as a phone page.
   void _openFromNotification(String target) {
     if (!mounted) return;
     final state = AppScope.of(context);
     final navigator = Navigator.of(context);
-    if (MediaQuery.sizeOf(context).width >= 820) return state.openTarget(target);
     if (target.startsWith('dm:')) {
       final dm = state.dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm == null) return;
