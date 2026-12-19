@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:destinova/card_access.dart';
 import 'package:destinova/ui/card_customiser.dart';
 import 'package:destinova/ui/card_styles.dart';
 
@@ -134,6 +135,35 @@ void main() {
     await tap(find.bySemanticsLabel('Rose'));
     await tap(find.text('Save'));
     expect(saved, 'mix_midnight_darkedge-mint_glowrose');
+  });
+
+  testWidgets('owners and admins see every new batch at the top of Customise and can pick one', (tester) async {
+    CardAccess.take({'all': true});
+    addTearDown(CardAccess.clear);
+    String? saved;
+    await tester.pumpWidget(
+      profileScope(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => saved = await customiseCard(context, start: null, banner: const Color(0xFF336699)),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump(const Duration(seconds: 1));
+    for (final batch in upcomingCardBatches.keys) {
+      expect(find.text('NEW: ${batch.toUpperCase()} (HIDDEN FROM OTHERS)'), findsOneWidget, reason: batch);
+    }
+    final first = upcomingCardBatches.values.first.first;
+    await tester.tap(find.text(first.name).first);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Save'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(saved, first.id);
   });
 
   test('each menu choice survives saving within the server style limit', () {
