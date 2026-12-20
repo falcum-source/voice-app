@@ -1,11 +1,14 @@
-<!-- id: 0.1.41-windows-stories-camera -->
+<!-- id: 0.1.41-windows-faster-chat -->
 ## Added
-- Stories got a new look
-  One bubble for your own story, with a + to add more
-  Stories you've watched stay in the row, greyed out, so you can watch them again
-  The editor looks like Instagram's, and pictures show whole with a blurred background
-- "Updating Destinova…" shows for a few seconds when the server updates
+- Chats, mentions and message search load faster
 ## Fixed
-- Removing all the text while editing a message now deletes it (it asks first)
+- Updates that failed quietly and left the app on its old build now go through
+  If a quiet update fails, the installer shows itself so it can finish
+- Clicking a notification while Settings is open now opens the chat
+- "LIVE" goes away as soon as someone leaves the call they were sharing in
+- Your look stays as you set it on each device, also after signing out
+- A watched story only greys its ring, not the picture or the name
+- Crosshair previews in chat are the size they have in the game
 ## To test
-- Posting, watching and rewatching stories
+- Scrolling back in a busy chat and searching messages
+- Updating to this build

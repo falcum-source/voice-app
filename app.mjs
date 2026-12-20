@@ -48,6 +48,7 @@ import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
 import { createFeatures, FEATURES } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
+import { createGameActivity } from './game-activity.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 
 const scrypt = promisify(scryptCb);
@@ -567,40 +568,12 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const custom = customStatusOf(userId);
     return custom ? { customStatus: custom } : {};
   };
-  // What people are playing (the Windows app sees the game running and says so; see PUT /api/me/activity), by user
-  // id. Kept only in memory, like `away`: it ends when the game closes, the app goes quiet, or they show as offline.
-  const activities = new Map();
-  // Checkpoint shared playtime at each desktop report. Never trust a client start time
-  // for history, or count a gap after the three-minute heartbeat stops.
-  const dayMs = 864e5;
-  const gameTimeout = 5 * 60e3;
-  const historyEnabled = db.prepare('SELECT 1 FROM game_history_enabled WHERE user_id = ?');
-  const savePlay = db.prepare('INSERT INTO game_play VALUES (?, ?, ?, ?)');
-  const expirePlay = db.prepare('DELETE FROM game_play WHERE ended <= ?');
-  let nextExpiry = 0;
-  function checkpoint(id, end = now()) {
-    const game = activities.get(id);
-    if (game?.tracking && end > game.at) {
-      savePlay.run(id, game.name, game.at, Math.min(end, game.at + gameTimeout));
-      game.tracking = false;
-    }
-  }
-  const totals = db.prepare(`
-    SELECT name, sum(max(0, ended - max(started, ?))) AS hours24,
-      sum(max(0, ended - max(started, ?))) AS days7,
-      sum(ended - max(started, ?)) AS days30
-    FROM (
-      SELECT name, started, ended FROM game_play WHERE user_id = ? AND ended > ?
-      UNION ALL SELECT ?, ?, ? WHERE ? = 1
-    ) GROUP BY name ORDER BY max(ended) DESC`);
+  const activities = createGameActivity({ db, now, onlineMs, transaction, changed: id => presenceChanged(id) });
   function gameHistory(user, viewer) {
     const own = user.id === viewer;
-    if (!own && (user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
-    if (!historyEnabled.get(user.id)) return own ? { gameHistory: null } : {};
-    const at = now(), game = activities.get(user.id);
-    const games = totals.all(at - dayMs, at - 7 * dayMs, at - 30 * dayMs, user.id, at - 30 * dayMs,
-      game?.name ?? '', game?.at ?? at, at, game?.tracking && at - game.at < gameTimeout ? 1 : 0);
-    return { gameHistory: games };
+    if (!own && (user.delete_at != null || user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
+    const games = activities.history(user.id);
+    return own || games ? { gameHistory: games } : {};
   }
   const activityOf = (userId, chosen) => {
     const playing = activities.get(userId);
@@ -814,7 +787,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // can get into, `live` while a channel they linked is live, `listening` while their Spotify plays; apps from
   // before ignore them. [chosen]: their chosen status, when the caller has it (otherwise read).
   const withActivity = (userId, chosen, viewerId) => {
-    if (!activities.has(userId) && !streams.has(userId) && !linked.has(userId) && !spotifyLinked.get(userId)?.playing
+    if (!activities.get(userId) && !streams.has(userId) && !linked.has(userId) && !spotifyLinked.get(userId)?.playing
       && !desktopListening.has(userId)) return {};
     const status = chosen === undefined ? q.userById.get(userId)?.status : chosen;
     const playing = activityOf(userId, status), streaming = streamingOf(userId, status, viewerId), live = liveOf(userId, status);
@@ -854,25 +827,22 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
+  // Sign-outs can affect one device, all devices, or all except the current one.
+  function clearSignedOutActivity(id) {
+    const revoked = item => item && !q.session.get(item.session, sessionCutoff());
+    const stream = revoked(streams.get(id)) && streams.delete(id);
+    const music = revoked(desktopListening.get(id)) && desktopListening.delete(id);
+    if (revoked(activities.get(id))) activities.stop(id);
+    else if (stream || music) presenceChanged(id);
+  }
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
   setInterval(() => {
-    if (now() >= nextExpiry) {
-      expirePlay.run(now() - 30 * dayMs);
-      nextExpiry = now() + 3600e3;
-    }
-    for (const [userId, game] of activities) {
-      if (now() - game.at > gameTimeout) {
-        checkpoint(userId, game.at);
-        activities.delete(userId);
-        presenceChanged(userId);
-      }
-    }
+    activities.sweep();
     for (const [userId, at] of lastSeen) {
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
-        checkpoint(userId, at);
-        wentAway.add(userId); away.delete(userId); activities.delete(userId); streams.delete(userId); desktopListening.delete(userId);
+        wentAway.add(userId); away.delete(userId); streams.delete(userId); desktopListening.delete(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
         presenceChanged(userId);
       }
@@ -1040,6 +1010,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (asking) asking.insider = platform => releases.insider(user, platform);
     const over = overBudget(req, res);
     if (over) return next(over);
+    req.activityRun = req.get('x-activity-run')?.slice(0, 12); // absent on older desktops
+    activities.seen(user.id, tokenHash, req.activityRun);
     seen(user.id);
     notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
@@ -1181,7 +1153,10 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const outbound = createOutboundGuard({
     db, now, transaction, fail, guests,
     active: (id, hash) => q.session.get(hash, sessionCutoff())?.user_id === id,
-    revoke: id => q.deleteSessionsOf.run(id),
+    revoke: id => {
+      q.deleteSessionsOf.run(id);
+      clearSignedOutActivity(id);
+    },
     report: data => moderation.addReport(data),
   });
   const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
@@ -1983,6 +1958,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       outbound.recover(user.id);
       q.deleteSessionsOf.run(user.id); // signs out everywhere else
     });
+    clearSignedOutActivity(user.id);
     securityAlert('password_reset', user.id);
     const deletionCancelled = cancelDeletion(user.id);
     return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
@@ -2106,6 +2082,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       factors.confirm(req.user.id, req.tokenHash, req.body.factor);
       clearOtherSessions.run(req.user.id, req.tokenHash);
     });
+    clearSignedOutActivity(req.user.id);
     securityAlert('factor_enabled', req.user.id);
     return { enabled: true };
   }));
@@ -2117,6 +2094,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       factors.disable(req.user.id);
       clearOtherSessions.run(req.user.id, req.tokenHash);
     });
+    clearSignedOutActivity(req.user.id);
     securityAlert('factor_disabled', req.user.id);
     return { enabled: false };
   }));
@@ -2139,6 +2117,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!await checkPassword(String(req.body.password ?? ''), stored)) fail(403, 'That password is not right.');
     if (!q.session.get(req.tokenHash, sessionCutoff()) || q.passwordOf.get(req.user.id)?.password !== stored) fail(401, 'Please sign in again.');
     q.deleteSessionsOf.run(req.user.id);
+    clearSignedOutActivity(req.user.id);
     pieces.discard(req);
   }));
 
@@ -2147,10 +2126,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.post('/api/logout-pending', limiter(60, 600e3), (req, res) => {
     const digest = req.body?.digest;
     if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return res.sendStatus(400);
+    const session = q.session.get(digest, sessionCutoff());
     q.deleteSession.run(digest);
+    if (session) clearSignedOutActivity(session.user_id);
     res.sendStatus(204);
   });
-  app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
+  app.post('/api/logout', auth, route(req => {
+    q.deleteSession.run(req.tokenHash);
+    clearSignedOutActivity(req.user.id);
+    pieces.discard(req);
+  }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
     try {
@@ -2228,8 +2213,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     });
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
-    activities.delete(req.user.id);
+    activities.stop(req.user.id);
     streams.delete(req.user.id);
+    desktopListening.delete(req.user.id);
     presenceChanged(req.user.id);
     await Promise.all([...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
       ...chats.map(c => liveKit.removeParticipant(callRoom(c.id), req.user.id))]);
@@ -2275,7 +2261,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     for (const c of chats) for (const id of c.people) if (id !== req.user.id) dmsChanged(null, id);
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
-    activities.delete(req.user.id);
+    activities.stop(req.user.id);
     streams.delete(req.user.id);
     linked.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
@@ -2363,8 +2349,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const status = String(req.body.status ?? '');
     if (!STATUSES.includes(status)) fail(400, 'Choose online, idle, do not disturb or offline.');
     const same = status === req.user.status && !away.has(req.user.id);
-    if (status === 'offline') checkpoint(req.user.id);
     q.setStatus.run(status, req.user.id);
+    if (status !== req.user.status) activities.statusChanged(req.user.id, status);
     away.delete(req.user.id); // choosing a status means they're here
     if (!same) presenceChanged(req.user.id);
     return { status };
@@ -2403,36 +2389,28 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     return { customStatus: customStatusOf(req.user.id) };
   }));
   app.put('/api/me/game-history', auth, limiter(60, 600e3, req => req.user.id), route(req => {
-    const { enabled } = req.body;
+    const enabled = req.body?.enabled;
     if (typeof enabled !== 'boolean') fail(400, 'Choose whether to share game history.');
-    const id = req.user.id;
-    if (enabled) db.prepare('INSERT OR IGNORE INTO game_history_enabled VALUES (?)').run(id);
-    else db.prepare('DELETE FROM game_history_enabled WHERE user_id = ?').run(id);
-    const game = activities.get(id);
-    if (game && !enabled) game.tracking = false;
-    if (enabled && game?.kind === 'playing' && !game.tracking && req.user.status !== 'offline') {
-      game.tracking = true;
-      game.at = now();
-    }
+    activities.setHistory(req.user, enabled);
     return { enabled };
   }));
   // What you're doing (the Windows app finds the game running, or an app you added in Settings): { name, kind, since,
   // icon } — kind 'playing' (a game) or 'using' (an app you added); since: when it started, ms, at most a day back;
   // icon: the program's icon, a small PNG in base64 (optional). Or { name: null } when you stopped. The name is up to
   // 64 characters, no swearing or slurs (you can write your own, and a game's name comes from its folder). Only told to
-  // others when it changes; the app says it again every few minutes, as the server forgets it when it restarts.
+  // others when it changes; the app also repeats it periodically to confirm the game is still running.
   app.put('/api/me/activity', auth, limiter(120, 600e3, req => req.user.id), route(req => {
-    const name = String(req.body.name ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const raw = req.body?.name;
+    if (raw !== null && typeof raw !== 'string') fail(400, 'Choose a game or app name.');
+    const name = (raw ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     if ([...name].length > 64) fail(400, 'That name is too long.');
     if (name && hasProfanity(name)) fail(400, 'That name can’t have swearing or slurs in it.');
-    const before = activities.get(req.user.id);
     if (!name) {
-      checkpoint(req.user.id);
-      activities.delete(req.user.id);
-      if (before) presenceChanged(req.user.id);
+      activities.stop(req.user.id, req.tokenHash);
       return { activity: null };
     }
-    const kind = req.body.kind === 'using' ? 'using' : 'playing';
+    const kind = req.body.kind ?? 'playing'; // older apps only sent games
+    if (kind !== 'using' && kind !== 'playing') fail(400, 'Choose whether you are playing a game or using an app.');
     let icon = null;
     if (req.body.icon != null) {
       icon = typeof req.body.icon === 'string' ? Buffer.from(req.body.icon, 'base64') : Buffer.alloc(0);
@@ -2440,15 +2418,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       if (!png || icon.length > 20e3) fail(400, 'The icon must be a small PNG.');
     }
     const iconId = icon && createHash('sha256').update(icon).digest('base64url').slice(0, 16);
-    const asked = Number(req.body.since);
-    const same = before?.name === name && before?.kind === kind;
-    const since = same ? before.since
-      : Number.isFinite(asked) && asked <= now() && asked > now() - 864e5 ? Math.round(asked) : now();
-    const at = now();
-    checkpoint(req.user.id, at);
-    const tracking = kind === 'playing' && req.user.status !== 'offline' && !!historyEnabled.get(req.user.id);
-    activities.set(req.user.id, { name, kind, since, icon, iconId, at, tracking });
-    if (!same || before?.iconId !== iconId) presenceChanged(req.user.id);
+    activities.report(req.user, req.tokenHash, { run: req.activityRun, name, kind, since: Number(req.body.since), icon, iconId });
     return { activity: activityOf(req.user.id, req.user.status) };
   }));
   // You're sharing your screen in a call: { room: id } (a server's voice room you can join) or { call: id } (a DM's or
@@ -2459,8 +2429,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const roomId = typeof req.body?.room === 'string' ? req.body.room : null;
     const chatId = !roomId && typeof req.body?.call === 'string' ? req.body.call : null;
     if (!roomId && !chatId) {
-      streams.delete(req.user.id);
-      if (before) presenceChanged(req.user.id);
+      if (before?.session === req.tokenHash && streams.delete(req.user.id)) presenceChanged(req.user.id);
       return { streaming: null };
     }
     if (roomId) {
@@ -2471,9 +2440,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       const group = q.group.get(chatId);
       if (!group || group.kind === 'server' || !q.member.get(group.id, req.user.id)) fail(404, 'That conversation was not found.');
     }
-    const same = before && before.roomId === roomId && before.chatId === chatId;
+    const same = before?.session === req.tokenHash && before.roomId === roomId && before.chatId === chatId;
     const lapsed = before && now() - before.at > STREAM_MS;
-    streams.set(req.user.id, { roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
+    streams.set(req.user.id, { session: req.tokenHash, roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
     if (!same || lapsed) presenceChanged(req.user.id);
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
@@ -2602,18 +2571,15 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const text = String(req.body?.window ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
     const at = text.indexOf(' - ');
     const before = desktopListening.get(req.user.id);
-    if (at <= 0 || [...text].length > 300 || !showsSpotifyFor(req.user.id)) {
-      if (desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
-      return { listening: null };
-    }
     const cut = (t, max) => { const c = [...t.trim()]; return c.length > max ? c.slice(0, max - 1).join('') + '…' : c.join(''); };
-    const artist = cut(text.slice(0, at), 120), title = cut(text.slice(at + 3), 120);
-    if (!title) {
-      if (desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+    const title = at > 0 && [...text].length <= 300 ? cut(text.slice(at + 3), 120) : '';
+    if (!title || !showsSpotifyFor(req.user.id)) {
+      if (before?.session === req.tokenHash && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
       return { listening: null };
     }
-    const same = before?.title === title && before?.artist === artist && now() - before.at <= LISTEN_MS;
-    desktopListening.set(req.user.id, { title, artist, started: same ? before.started : now(), at: now() });
+    const artist = cut(text.slice(0, at), 120);
+    const same = before?.session === req.tokenHash && before.title === title && before.artist === artist && now() - before.at <= LISTEN_MS;
+    desktopListening.set(req.user.id, { session: req.tokenHash, title, artist, started: same ? before.started : now(), at: now() });
     if (!same) presenceChanged(req.user.id);
     return { listening: listeningOf(req.user.id, req.user.status) };
   }));
@@ -2637,10 +2603,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     else q.setSpotify.run(null, null, req.user.id);
     return mySpotify(req.user.id, req.user.status);
   }));
-  // The icon of what someone is doing now (its id is in their `activity`), for anyone who can see it.
+  const knowsUser = (me, id) => id === me || q.isFriend.get(me, id) || q.request.get(me, id)
+    || q.request.get(id, me) || q.sharesAny.get(id, me);
+  // A stale icon request must not fetch a different program's icon, or reveal hidden activity.
   app.get('/api/users/:userId/activity-icon', auth, (req, res, next) => {
-    const playing = activities.get(req.params.userId);
-    if (!playing?.icon || !activityOf(req.params.userId, q.userById.get(req.params.userId)?.status)) {
+    const id = req.params.userId, me = req.user.id;
+    const playing = activities.get(id);
+    if (!playing?.icon || (req.query.v != null && req.query.v !== playing.iconId)
+        || hidesFrom(id, me) || !knowsUser(me, id) || !activityOf(id, q.userById.get(id)?.status)) {
       return next(new ApiError(404, 'No icon.'));
     }
     res.set({ 'content-type': 'image/png', 'cache-control': 'private, max-age=86400', etag: `"${playing.iconId}"` });
@@ -3558,9 +3528,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.get('/api/users/:userId', auth, route(req => {
     const other = q.userById.get(req.params.userId);
     const me = req.user.id;
-    const knows = other && (other.id === me || q.isFriend.get(me, other.id) || q.request.get(me, other.id)
-      || q.request.get(other.id, me) || q.sharesAny.get(other.id, me));
-    if (!knows) fail(404, 'That person was not found.');
+    if (!other || !knowsUser(me, other.id)) fail(404, 'That person was not found.');
     const friend = q.isFriend.get(me, other.id) ? 'friends' : q.request.get(other.id, me) ? 'incoming' : q.request.get(me, other.id) ? 'outgoing' : null;
     // Opened from a server (?server=id) both are in: when they joined it.
     const server = typeof req.query.server === 'string' && q.member.get(req.query.server, me) ? req.query.server : null;
@@ -5642,6 +5610,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.locals.serverUpdating = () => {
     updateNoticeAt = now();
     closeUntil = updateNoticeAt + 60e3;
+    activities.sweep({ flush: true });
     groupLives.wakeAll();
     userLives.wakeAll();
     chat.wakeAll();
