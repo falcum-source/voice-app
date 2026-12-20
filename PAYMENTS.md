@@ -104,10 +104,54 @@ store for invalid or reserved IDs and product restrictions.
   Android sections below for testing, notifications and review.
 - Hidden, beta, off-sale, free, seasonal, removed and expired entries are skipped.
   A non-removed pack is its own product. Set up the monthly subscription separately.
-- Existing IDs are checked and left alone. Later catalog edits never trigger
+- Manually created products are left alone. Later catalog edits never trigger
   automatic store price changes or deletions. Review them in the consoles.
   Status is a record of creation, not current approval or availability. If an
   upload was interrupted, check for missing metadata in the console.
+
+### Apple review details and screenshots
+
+With `APPLE_CATALOG_SYNC=1`, the server also prepares the existing drafts it
+created and future drafts. No additional key or restart is needed after the
+release. This applies only to unchanged paid products with a saved Apple ID.
+The worker skips manually created listings, approved products and items under
+review. It never submits for review or changes shop visibility.
+
+- If availability is missing, the server copies the app's currently enabled
+  Apple storefronts except mainland China (`CHN`). Hong Kong, Macao and Taiwan
+  are separate storefronts. Automatic availability in new countries is off.
+  Check existing selections manually, including any previous China selection.
+- Missing review notes get the path in Settings → Shop and an explanation of
+  the purchase. Packs include the list of styles. Existing notes stay intact.
+- For each item, capture a real iPhone screenshot of the purchase in Destinova
+  showing the product and price. Check for personal details. Use a PNG up to
+  10 MiB. Name it exactly like the ID in Admin → Cards plus `.png`, for example
+  `bundle_glow.png` or `style_aurora.png`. Only reuse a screenshot if it clearly
+  shows each corresponding purchase. Leave the optional promotional image separate.
+
+Put the PNGs in a dedicated local folder. From the repository root in **Windows
+PowerShell** with OpenSSH, run the helper below. Replace the server name with
+your VPS host or IP. The helper uses root SSH and the default live data folder.
+It stages product-named PNGs and replaces files of the same name on disk.
+Existing screenshots in App Store Connect stay intact.
+
+```powershell
+.\tools\upload-apple-review.ps1 -Server YOUR_VPS_HOST -Folder "E:\downloads\apple-review"
+```
+
+Alternatively put complete files in `/var/lib/destinova/live/apple-review/`
+readable by the destinova service account. If DATA_DIR is customized, use its
+apple-review subfolder or set ASC_REVIEW_DIR to a private absolute folder.
+Keep files outside the website and Git. The worker checks for new images every
+five seconds, so screenshots can arrive later. It sends image bytes to Apple
+and confirms the upload. Check **Admin → Cards → Refresh** for each item.
+
+**Waiting for screenshot** means an image is still needed. **Processing screenshot**
+means Apple is processing it. **Review details complete** means Apple has a
+screenshot, notes and availability. Check prices, territories and the actual
+screenshots in App Store Connect before including the purchases with an app
+version. If an upload failed validation, inspect the image in App Store Connect
+and remove the failed reservation there before supplying the corrected PNG.
 
 ## PayPal on Windows and browsers
 
