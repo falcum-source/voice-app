@@ -53,14 +53,20 @@ class _StoryRowState extends State<StoryRow> {
       final result = await Navigator.push<StoryDraft>(
         context,
         MaterialPageRoute(
-          builder: (_) => StoryEditor(picture.bytes, username: state.user?.username, retake: _retake),
+          builder: (_) => StoryEditor(
+            picture.bytes,
+            username: state.user?.username,
+            retake: _retake,
+            canPostOfficial: state.api.owner,
+          ),
         ),
       );
       if (result == null || !mounted || session != state.api.token) return;
       final shared = identical(result.bytes, picture.bytes) ? picture : await preparePicture(result.bytes);
       if (shared.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
-      await state.api.postStory(shared, layers: result.layers.isEmpty ? null : result.layers);
-      if (mounted) showMessage(context, 'Story shared with friends');
+      if (!mounted || session != state.api.token) return;
+      await state.api.postStory(shared, layers: result.layers.isEmpty ? null : result.layers, official: result.official);
+      if (mounted) showMessage(context, result.official ? 'Shared as Destinova with everyone' : 'Story shared with friends');
       await state.loadDms().catchError((Object _) {});
     } catch (error) {
       if (mounted) showMessage(context, error is ApiException ? error.message : 'Couldn’t share this picture.');
@@ -122,6 +128,8 @@ class _StoryRowState extends State<StoryRow> {
       for (final list in groups.values)
         if (!list.every(state.watched)) list,
     ];
+    final officialIndex = fresh.indexWhere((list) => list.first.official);
+    if (officialIndex > 0) fresh.insert(0, fresh.removeAt(officialIndex));
     final watched = [
       for (final list in groups.values)
         if (list.every(state.watched)) list,
@@ -261,7 +269,9 @@ class _StoryRowState extends State<StoryRow> {
           for (final (i, list) in authors.indexed)
             bubble(
               shownName(list.first.username),
-              face(list.first.username),
+              list.first.official
+                  ? ClipOval(child: Image.asset('assets/icon/icon.png', width: picture, height: picture))
+                  : face(list.first.username),
               () => _watch(context, state, authors, i),
               key: ValueKey('story-${list.first.author}'),
               ringColor: i < fresh.length ? accent : seenRing,
@@ -409,7 +419,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     );
   }
 
-  bool get own => current.author == widget.state.user?.id;
+  bool get own => current.mine || current.author == widget.state.user?.id;
   bool paused = false;
   bool sheetOpen = false;
   Offset drag = Offset.zero;
@@ -512,6 +522,10 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
 
   Future<void> _actions() async {
     if (sheetOpen) return;
+    if (current.official && !own) {
+      _resume();
+      return;
+    }
     if (!current.active || session != widget.state.api.token) {
       _close();
       return;
@@ -645,7 +659,9 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
               ),
             ),
             ListTile(
-              leading: Avatar(current.username),
+              leading: current.official
+                  ? const CircleAvatar(backgroundImage: AssetImage('assets/icon/icon.png'))
+                  : Avatar(current.username),
               title: Text(current.username, style: const TextStyle(color: Colors.white)),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -699,12 +715,13 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
                 ),
               ),
             ),
-            TextButton.icon(
-              onPressed: _actions,
-              style: TextButton.styleFrom(foregroundColor: Colors.white),
-              icon: const Icon(Icons.keyboard_arrow_up),
-              label: Text(own ? 'Viewers' : 'Send message'),
-            ),
+            if (!current.official || own)
+              TextButton.icon(
+                onPressed: _actions,
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                icon: const Icon(Icons.keyboard_arrow_up),
+                label: Text(own ? 'Viewers' : 'Send message'),
+              ),
           ],
         ),
       ),

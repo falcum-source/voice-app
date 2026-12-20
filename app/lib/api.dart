@@ -2504,8 +2504,11 @@ class Story {
         author = json['author'] as String,
         username = json['username'] as String,
         expires = DateTime.fromMillisecondsSinceEpoch(json['expires'] as int),
-        seen = json['seen'] == 1;
+        seen = json['seen'] == 1,
+        mine = json['mine'] == 1;
 
+  final bool mine;
+  bool get official => author == 'destinova';
   final String id, author, username;
   final DateTime expires;
   final bool seen;
@@ -2992,8 +2995,9 @@ class Api {
     return (response.bodyBytes, response.headers['etag']);
   }
 
-  Future<void> postStory(OutgoingPicture picture, {String? layers}) =>
-      _bytes('POST', '/api/stories', body: picture.bytes, type: picture.type, storyLayers: layers);
+  Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
+      _bytes('POST', official ? '/api/destinova/stories' : '/api/stories',
+          body: picture.bytes, type: picture.type, storyLayers: layers);
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
       _bytes('GET', '/api/stories/$id', readLayers: readLayers);
   Future<List<String>> storyViewers(String id) async =>

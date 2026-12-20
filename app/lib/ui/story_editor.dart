@@ -303,7 +303,8 @@ class _MoveLayerState extends State<_MoveLayer> {
 
 /// What the editor shares: the picture (a new one if it was retaken) and its elements, encoded (empty for none).
 class StoryDraft {
-  const StoryDraft(this.bytes, this.layers);
+  const StoryDraft(this.bytes, this.layers, {this.official = false});
+  final bool official;
   final Uint8List bytes;
   final String layers;
 }
@@ -311,7 +312,8 @@ class StoryDraft {
 /// Makes a story out of a picture: text, stickers and links on top, a preview, then share. Pops with a [StoryDraft],
 /// or nothing when closed.
 class StoryEditor extends StatefulWidget {
-  const StoryEditor(this.bytes, {super.key, this.username, this.retake});
+  const StoryEditor(this.bytes, {super.key, this.username, this.retake, this.canPostOfficial = false});
+  final bool canPostOfficial;
   final Uint8List bytes;
 
   /// Who is posting, for the small picture on the "Your story" button.
@@ -412,13 +414,28 @@ class _StoryEditorState extends State<StoryEditor> {
     });
   }
 
-  void share() {
+  Future<void> shareOfficial() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Share as Destinova?'),
+        content: const Text('Everyone will see this story under the Destinova name for 24 hours.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Share with everyone')),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) share(official: true);
+  }
+
+  void share({bool official = false}) {
     final data = layers.isEmpty ? '' : StoryLayer.encode(layers);
     if (data.length > 6000) {
       showMessage(context, 'Shorten the text or remove an element before sharing.');
       return;
     }
-    Navigator.pop(context, StoryDraft(bytes, data));
+    Navigator.pop(context, StoryDraft(bytes, data, official: official));
   }
 
   Future<void> _retake() async {
@@ -713,6 +730,13 @@ class _StoryEditorState extends State<StoryEditor> {
                       child: AspectRatio(aspectRatio: 9 / 16, child: canvas),
                     ),
                   ),
+                  if (widget.canPostOfficial)
+                    TextButton.icon(
+                      onPressed: shareOfficial,
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      icon: Image.asset('assets/icon/icon_rounded.png', width: 24, height: 24),
+                      label: const Text('Share as Destinova'),
+                    ),
                   bottom,
                 ],
               ),
