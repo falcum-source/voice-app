@@ -18,11 +18,28 @@ class ModerationScreen extends StatefulWidget {
 }
 
 class _ModerationScreenState extends State<ModerationScreen> {
+  late Future<List<Map<String, dynamic>>> invites = AppScope.of(context).api.inviteRequests();
+  final reviewing = <String>{};
+
+  Future<void> _reviewInvite(String id, bool approve) async {
+    if (!reviewing.add(id)) return;
+    setState(() {});
+    try {
+      await AppScope.of(context).api.reviewInvite(id, approve: approve);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      reviewing.remove(id);
+      if (mounted) setState(() => invites = AppScope.of(context).api.inviteRequests());
+    }
+  }
+
   late Future<List<Map<String, dynamic>>> reports = _load();
   late Future<Map<String, dynamic>> reviewLogins = AppScope.of(context).api.reviewLogins();
 
   Future<List<Map<String, dynamic>>> _load() => AppScope.of(context).api.moderationQueue(all: true);
   void _reload() => setState(() {
+    invites = AppScope.of(context).api.inviteRequests();
     reports = _load();
     reviewLogins = AppScope.of(context).api.reviewLogins();
   });
@@ -47,6 +64,41 @@ class _ModerationScreenState extends State<ModerationScreen> {
         ],
       ),
       const SizedBox(height: 16),
+      FutureBuilder(
+        future: invites,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return Text('${snapshot.error}', style: const TextStyle(color: danger));
+          final requests = snapshot.data;
+          if (requests == null || requests.isEmpty) return const SizedBox.shrink();
+          return ExpansionTile(
+            title: Text('Custom link requests (${requests.length})'),
+            children: [
+              for (final request in requests)
+                ListTile(
+                  title: Text('/invite/${request['code']}'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("${request['name']} · ${request['members']} members · requested by ${request['username']}"),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final approve in [true, false])
+                            TextButton(
+                              onPressed: reviewing.contains(request['id']) || snapshot.connectionState != ConnectionState.done
+                                  ? null
+                                  : () => _reviewInvite(request['id'] as String, approve),
+                              child: Text(approve ? 'Approve' : 'Decline'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
       FutureBuilder(
         future: reports,
         builder: (context, snapshot) {
