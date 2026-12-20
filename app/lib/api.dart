@@ -1945,6 +1945,10 @@ class ChatMessage {
   bool get failed => (_flags & _failedFlag) != 0;
   set failed(bool value) => _set(_failedFlag, value);
 
+  // The word filter can append a warning or a timeout to the refusal.
+  bool get blockedByWordFilter =>
+      failed && (failReason?.startsWith('That message has a word this server doesn’t allow.') ?? false);
+
   /// Why the server refused it (slow mode, the word filter...), shown under it; null when it just didn't get there.
   String? get failReason => _details?.failReason;
   set failReason(String? value) => _ensureDetails.failReason = value;

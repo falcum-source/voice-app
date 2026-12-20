@@ -46,6 +46,7 @@ class _Api extends Api {
   _Api() : super('https://example.test', token: 'test');
 
   bool failEdits = false;
+  bool blockWords = false;
   final deleted = <String>[];
   @override
   Future<void> deleteMessage(String messageId, {bool forEveryone = true}) async {
@@ -92,6 +93,7 @@ class _Api extends Api {
   }) async {
     replyIds.add(replyTo);
     sent.add((channelId, text));
+    if (blockWords) throw ApiException(400, 'That message has a word this server doesn’t allow. Warning issued.');
     return ChatMessage(
       id: 'sent${sent.length}',
       seq: sent.length + 1,
@@ -419,6 +421,58 @@ void main() {
     await tester.tapAt(const Offset(20, 440));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(view.field).decoration?.hintMaxLines, 1);
+  }, phone: true);
+
+  check('edit a blocked reply and retry without losing the draft', (tester, view) async {
+    final chat = view.state.chat!;
+    view.api.blockWords = true;
+    await chat.send(
+      'Blocked reply',
+      replyTo: chat.messages.single,
+      file: OutgoingFile(Uint8List.fromList([42]), 'note.txt'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.enterText(view.field, 'Other draft');
+
+    for (final text in ['Blocked reply', 'Still blocked']) {
+      await tester.tap(find.textContaining('Tap to edit.'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit and try again'));
+      await tester.pumpAndSettle();
+      expect(view.input, text);
+      view.api.blockWords = text == 'Blocked reply';
+      await tester.enterText(view.field, view.api.blockWords ? 'Still blocked' : 'Revised reply');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(view.input, 'Other draft');
+      expect(chat.messages, hasLength(2));
+    }
+    expect(view.api.replyIds, ['m', 'm', 'm']);
+    expect(view.api.uploads, [(chat.channelId, 'note.txt')]);
+    expect(view.api.edits, isEmpty);
+    expect(chat.messages.last.text, 'Revised reply');
+    expect(chat.messages.last.failed, isFalse);
+  });
+
+  check('send a corrected message on a phone', (tester, view) async {
+    final chat = view.state.chat!;
+    view.api.blockWords = true;
+    await chat.send('Blocked');
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Tap to edit.'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit and try again'));
+    await tester.pumpAndSettle();
+    expect(view.input, 'Blocked');
+    view.api.blockWords = false;
+    await tester.enterText(view.field, 'Corrected');
+    await tester.pump();
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(chat.messages.last.text, 'Corrected');
+    expect(chat.messages.last.failed, isFalse);
   }, phone: true);
 
   check('cancel edit', (tester, view) async {
