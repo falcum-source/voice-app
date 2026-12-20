@@ -12,6 +12,35 @@ import 'package:destinova/ui/card_styles.dart';
 import 'profile_scope.dart';
 
 void main() {
+  testWidgets('long card names fit on one line and keep the same tile height', (tester) async {
+    double? height;
+    for (final name in ['Magma', 'Thunderhead', 'Cursed blade', 'Necromancer']) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Center(
+              child: CardStyleSample(
+                still: true,
+                style: cardStyles.first,
+                label: name,
+                banner: Colors.blue,
+                selected: false,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final tile = tester.getRect(find.byType(CardStyleSample));
+      height ??= tile.height;
+      expect(tile.height, height);
+      final text = find.text(name);
+      expect(tester.widget<Text>(text).maxLines, 1);
+      expect(tester.getTopLeft(text).dx, greaterThanOrEqualTo(tile.left - 0.01));
+      expect(tester.getBottomRight(text).dx, lessThanOrEqualTo(tile.right + 0.01));
+    }
+  });
+
   testWidgets('only the frame spills outside the rounded card', (tester) async {
     for (final frame in [null, 'neon', 'glowedge-purple', 'blazeedge']) {
       final key = GlobalKey();
