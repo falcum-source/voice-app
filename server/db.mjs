@@ -217,6 +217,9 @@ export function openDatabase(dataDir) {
       throw e;
     }
   }
+  if (!db.prepare('PRAGMA table_info(stories)').all().some(column => column.name === 'official')) {
+    db.exec('ALTER TABLE stories ADD COLUMN official INTEGER NOT NULL DEFAULT 0');
+  }
   // A "group" row is a server ('server'), a one-to-one DM ('dm') or a group chat in DMs ('group'). DMs and group
   // chats have one text channel and no voice rooms or invite code use; their members are in the same members table.
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'kind')) {

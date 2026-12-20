@@ -67,6 +67,7 @@ void main() {
     }
 
     await tap(find.text('Start'));
+    expect(find.text('Share as Destinova'), findsNothing);
     await add('Text', 'First');
     await tap(find.byTooltip('Larger'));
     await tap(find.byTooltip('Rotate right'));
@@ -88,6 +89,7 @@ void main() {
     expect(find.text('Open external link?'), findsOneWidget);
     await tap(find.text('Cancel'));
     await tap(find.byTooltip('Share story'));
+    expect(posted!.official, isFalse);
     final layers = StoryLayer.decode(posted!.layers);
     expect(layers.length, 2);
     expect(layers.first.scale, greaterThan(1));
@@ -155,5 +157,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(posted?.bytes, same(second));
     expect(posted?.layers, '');
+  });
+
+  testWidgets('sharing as Destinova requires explicit confirmation', (tester) async {
+    final picture = base64Decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
+    StoryDraft? posted;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () async {
+              posted = await Navigator.push<StoryDraft>(
+                context,
+                MaterialPageRoute(builder: (_) => StoryEditor(picture, canPostOfficial: true)),
+              );
+            },
+            child: const Text('Start'),
+          ),
+        ),
+      ),
+    ));
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Start');
+    await tap('Share as Destinova');
+    await tap('Cancel');
+    expect(posted, isNull);
+    await tap('Share as Destinova');
+    await tap('Share with everyone');
+    expect(posted?.official, isTrue);
+    expect(posted?.bytes, same(picture));
   });
 }

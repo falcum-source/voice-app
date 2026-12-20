@@ -185,6 +185,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('unseen Destinova stories lead friends and do not offer private replies', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = _StoryState(await SharedPreferences.getInstance(), api)
+      ..user = User('me', 'me#0001')
+      ..stories = [
+        for (final author in [friend, User('destinova', 'Destinova')])
+          Story({
+            'author': author.id,
+            'username': author.username,
+            'id': 'story-${author.id}',
+            'seen': 0,
+            'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          }),
+      ];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: Scaffold(body: StoryRow(state))),
+    ));
+    await tester.pump(const Duration(seconds: 1));
+    final official = find.byKey(const ValueKey('story-destinova'));
+    expect(tester.getCenter(official).dx, lessThan(tester.getCenter(find.text('Ari')).dx));
+    await tester.tap(official);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Destinova'), findsOneWidget);
+    expect(find.text('Send message'), findsNothing);
+    await tester.dragFrom(tester.getCenter(find.byType(Scaffold).last), const Offset(0, -150));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(api.viewerRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
+
   testWidgets('swiping up on stories shows viewers to the author and sends private replies to a friend', (tester) async {
     mockDevices(tester);
     final api = _Api();

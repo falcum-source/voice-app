@@ -14,7 +14,7 @@ const mediaDir = join(root, 'media');
 let db, server, base;
 before(async () => {
   db = openDatabase(':memory:');
-  server = createApp({ db, mediaDir, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  server = createApp({ db, mediaDir, adminEmails: ['boss@example.com'], mail: { ready: false, trustTestOwners: true }, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -122,4 +122,38 @@ test('only friends see validated story layers and expiration removes the sidecar
   const store = storyStore(db,mediaDir+'-stories');
   store.sweep();
   assert.equal(store.layers(id),null);
+});
+
+test('only the owner can share as Destinova with everyone, independently of personal stories', async () => {
+  const boss = await person('boss'), admin = await person('helper'), stranger = await person('reader');
+  db.prepare('UPDATE users SET site_admin = 1 WHERE id = ?').run(admin.id);
+  const photo = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+  const post = (user, path = '/api/destinova/stories') => fetch(base + path, {
+    method: 'POST', headers: { authorization: 'Bearer ' + user.token, 'content-type': 'image/gif' }, body: photo,
+  });
+  const feed = async user => (await api('GET', '/api/dms', user)).body.stories;
+  assert.equal((await post(stranger)).status, 403);
+  assert.equal((await post(admin)).status, 403);
+  assert.equal((await post(boss, '/api/stories')).status, 200);
+  assert.deepEqual(await feed(stranger), []);
+  const { id } = await (await post(boss)).json();
+  const path = '/api/stories/' + id;
+  for (const user of [boss, admin, stranger, await person('newreader')]) {
+    const story = (await feed(user)).find(s => s.id === id);
+    assert.equal(story.author, 'destinova');
+    assert.equal(story.username, 'Destinova');
+    assert.equal(story.mine, Number(user === boss));
+    assert.equal(story.seen, 0);
+  }
+  const read = () => fetch(base + path, { headers: { authorization: 'Bearer ' + stranger.token } });
+  assert.deepEqual(Buffer.from(await (await read()).arrayBuffer()), photo);
+  assert.equal((await api('POST', path + '/view', stranger)).status, 200);
+  assert.equal((await feed(stranger))[0].seen, 1);
+  assert.equal((await feed(admin))[0].seen, 0);
+  assert.equal((await api('GET', path + '/viewers', admin)).status, 404);
+  assert.deepEqual((await api('GET', path + '/viewers', boss)).body.viewers, [stranger.username]);
+  db.prepare('UPDATE stories SET expires = 0 WHERE id = ?').run(id);
+  assert.deepEqual(await feed(stranger), []);
+  assert.equal((await read()).status, 404);
+  assert.equal((await api('POST', path + '/view', stranger)).status, 404);
 });

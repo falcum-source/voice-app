@@ -2288,13 +2288,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
-  const activeStories = db.prepare(`SELECT s.id, s.author, u.username, s.expires, v.story IS NOT NULL AS seen
+  // Keep the uploader for accountability, but expose a fixed system identity independent of user-chosen names.
+  const activeStories = db.prepare(`SELECT s.id,
+    CASE WHEN s.official THEN 'destinova' ELSE s.author END AS author,
+    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen
     FROM stories s JOIN users u ON u.id = s.author
     LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
-    WHERE s.expires > @at AND s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me)
+    WHERE s.expires > @at AND (s.official = 1 OR s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me))
     ORDER BY s.expires, s.id`);
   const visibleStory = db.prepare(`SELECT type FROM stories WHERE id = @id AND expires > @at
-    AND (author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
+    AND (official = 1 OR author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
   const stories = storyStore(db, media.dir + '-stories');
   stories.sweep();
   const cleanupStories = setInterval(() => {
@@ -2306,15 +2309,18 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const storyBody = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
   const readStory = (req, res, next) => storyBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
-  app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
-    readStory, route(async req => {
-      const type = Buffer.isBuffer(req.body) && imageType(req.body);
-      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-      await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
-      const layers = req.get('x-story-layers');
-      if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
-      return { id: stories.save(req.user.id, type, req.body, layers) };
-    }));
+  const storyLimit = limiter(30, 3600e3, req => req.user.id);
+  const postStory = official => route(async req => {
+    if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
+    const type = Buffer.isBuffer(req.body) && imageType(req.body);
+    if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+    await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
+    const layers = req.get('x-story-layers');
+    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
+    return { id: stories.save(req.user.id, type, req.body, layers, official) };
+  });
+  app.post('/api/stories', auth, storyLimit, readStory, postStory(false));
+  app.post('/api/destinova/stories', auth, storyLimit, readStory, postStory(true));
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
     const story = visibleStory.get({ id, me: req.user.id, at: now() });
