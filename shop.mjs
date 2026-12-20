@@ -41,6 +41,8 @@ export const appleProductId = (kind, item) =>
 
 export const TRIAL_MS = 7 * 864e5;
 export const MEMBERSHIP_MS = 30 * 864e5;
+export const MEMBERSHIP = { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
+  'No "Powered by Destinova" on your streams and replays'] };
 /** A given membership with no end runs until then. */
 export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
@@ -376,9 +378,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       currency: 'EUR',
       styles,
       bundles,
-      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
-        'No "Powered by Destinova" on your streams and replays'],
-        apple: appleProductId('membership') },
+      membership: { ...MEMBERSHIP, apple: appleProductId('membership') },
       cards: cards(user),
       ...beta(user),
     };
