@@ -10,7 +10,13 @@ const ref = (type, id) => ({ data: { type, id } });
 class StoreError extends Error {}
 
 async function read(response, step) {
-  if (!response.ok) throw new StoreError(step + ' (HTTP ' + response.status + ')');
+  if (!response.ok) {
+    // Surface structured validation codes and field names, never response bodies or credentials.
+    const error = (await response.json().catch(() => null))?.errors?.[0];
+    const code = /^[A-Z][A-Z0-9_.-]{1,100}$/.test(error?.code) ? error.code : '';
+    const field = error?.source?.pointer?.match?.(/^\/data\/attributes\/(name|description|locale)$/)?.[1];
+    throw new StoreError([step + ' (HTTP ' + response.status + ')', code, field].filter(Boolean).join(' '));
+  }
   return response.json();
 }
 
@@ -38,7 +44,7 @@ export function appleDrafts({ appId, issuer, keyId, key, request = fetch }) {
     if (product) {
       if (product.attributes.inAppPurchaseType !== 'NON_CONSUMABLE') throw new StoreError('Product type mismatch');
       if (!saved) return 'Already exists';
-      if (product.id !== saved || product.attributes.state !== 'MISSING_METADATA') return 'Check in store';
+      if (product.id !== saved || !['MISSING_METADATA', 'PREPARE_FOR_SUBMISSION'].includes(product.attributes.state)) return 'Check in store';
     } else {
       if (saved || list.data.length) throw new StoreError('Check product ID');
       const attributes = { name: id, productId: id, inAppPurchaseType: 'NON_CONSUMABLE' };
@@ -49,11 +55,21 @@ export function appleDrafts({ appId, issuer, keyId, key, request = fetch }) {
     }
     const base = '/v2/inAppPurchases/' + encodeURIComponent(product.id);
     const purchase = ref('inAppPurchases', product.id);
-    const locales = await read(await call(base + '/inAppPurchaseLocalizations'), 'Check translations');
+    // Newer App Store Connect drafts keep the localization on the editable version.
+    const versions = await call(base + '/versions');
+    const records = versions.status === 404 ? [] : (await read(versions, 'Check draft version')).data;
+    const version = records.find(v => v.attributes.state === 'PREPARE_FOR_SUBMISSION');
+    if (records.length && !version) return 'Check in store';
+    const path = version ? '/v1/inAppPurchaseVersions/' + encodeURIComponent(version.id) + '/localizations'
+      : base + '/inAppPurchaseLocalizations';
+    const locales = await read(await call(path), 'Check translations');
     if (!locales.data.some(l => l.attributes.locale === 'en-US')) {
-      await read(await call('/v1/inAppPurchaseLocalizations', { data: { type: 'inAppPurchaseLocalizations',
-        attributes: { locale: 'en-US', name: short(title, 30), description },
-        relationships: { inAppPurchaseV2: purchase } } }), 'Add translation');
+      const endpoint = version ? '/v2/inAppPurchaseLocalizations' : '/v1/inAppPurchaseLocalizations';
+      const relationships = version ? { version: ref('inAppPurchaseVersions', version.id) } : { inAppPurchaseV2: purchase };
+      // Apple's limits are 30 characters for the display name and 45 for the description.
+      const copy = id.startsWith('bundle_') ? 'Keep every profile card style in this pack.' : description;
+      await read(await call(endpoint, { data: { type: 'inAppPurchaseLocalizations', relationships,
+        attributes: { locale: 'en-US', name: short(title, 30), description: short(copy, 45) } } }), 'Add translation');
     }
     const schedule = await call(base + '/iapPriceSchedule');
     if (schedule.ok && (await schedule.json()).data) return 'Check in store';
