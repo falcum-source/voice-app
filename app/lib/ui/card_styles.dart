@@ -4554,12 +4554,18 @@ class CardStyleSample extends StatelessWidget {
                     ),
             ),
             const SizedBox(height: 4),
-            Text(
-              label ?? style.name,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12),
+            // Reserve one line so the buttons below the samples stay aligned.
+            SizedBox(
+              height: MediaQuery.textScalerOf(context).scale(12) * 1.5,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label ?? style.name,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
             ),
           ],
         ),
