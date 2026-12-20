@@ -246,6 +246,36 @@ void main() {
     }, variant: phone ? phones : TargetPlatformVariant.only(TargetPlatform.windows));
   }
 
+  check('emoji suggestions ignore a stationary mouse when filtering', (tester, view) async {
+    view.state.emojiHistory = ['🙃', '🚄', '💠'];
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+
+    Future<void> type(String text) async {
+      await tester.enterText(view.field, text);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    await type(':si');
+    await mouse.moveTo(tester.getCenter(find.text(':bullettrain_side:')));
+    await tester.pump();
+    await type(':sid'); // The second row is now well below the pointer.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(view.input, '🙃');
+
+    await type(':si'); // The list grows back under the parked pointer.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(view.input, '🙃');
+
+    await type(':sid');
+    await mouse.moveTo(tester.getCenter(find.text(':bullettrain_side:')));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(view.input, '🚄');
+  });
+
   for (final change in ['none', 'dialog', 'upload']) {
     check('forward a file with account change at $change', (tester, view) async {
       view.state.dms = [

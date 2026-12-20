@@ -872,7 +872,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     windowActive.addListener(_activeChanged);
     scroll.addListener(_scrolled);
+    var previousText = input.text;
     input.addListener(() {
+      // A filtered list starts at its best match, even if the old row still exists.
+      if (input.text != previousText) picked = 0;
+      previousText = input.text;
       _findMention();
       _keepDraftSoon();
     });
@@ -3750,6 +3754,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
+  Widget _suggestionButton(Object item, {required bool selected, required Widget child}) => Material(
+    color: selected ? cardColor : Colors.transparent,
+    child: InkWell(
+      hoverColor: Colors.transparent,
+      onTap: () => _accept(item),
+      child: child,
+    ),
+  );
+
   Widget _suggestionList() => Container(
     margin: const EdgeInsets.only(bottom: 6),
     constraints: const BoxConstraints(maxWidth: 380),
@@ -3766,13 +3779,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final (i, item) in suggestions.indexed)
-          Material(
-            color: i == picked ? cardColor : Colors.transparent,
-            child: InkWell(
-              onTap: () => _accept(item),
-              onHover: (on) {
-                if (on && picked != i) setState(() => picked = i);
-              },
+          MouseRegion(
+            // Rows can move under a stationary mouse as the list grows or shrinks.
+            onHover: (event) {
+              if (event.delta != Offset.zero && picked != i) setState(() => picked = i);
+            },
+            child: _suggestionButton(
+              item,
+              selected: i == picked,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: switch (item) {
