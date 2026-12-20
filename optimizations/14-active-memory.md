@@ -16,7 +16,9 @@ After clearing the timeline the VM reported zero live message objects in both ru
 
 In build 2175 the [page replacement test](../app/test/message_history_test.dart) measured a median of 295 µs for the flat list and 31 µs for the shared blocks. Each sample updates the last 50 of 20,000 rows and finds the unchanged prefix. This comparison uses ten warmups and 31 alternating paired samples on the same runner. It excludes the first conversion to blocks, networking, decoding and drawing.
 
-The measurements compare `f6aa866e` and `cb304f2a`. Later changes also optimize large member lists, unread divider changes and multiple pending sends.
+The measurements compare `f6aa866e` and `cb304f2a`. A follow-up [run on `d52be3ce`](https://github.com/falcum-source/voice-app/actions/runs/50616205399) also covers large member lists, unread divider changes and multiple pending sends. For 3,000 members with two common role IDs, loading each member independently held 1,505,840 bytes above the empty baseline. The server directory parser held 1,125,584 bytes with all 3,000 members present, a 25.3% decrease. The role lists remain independently editable.
+
+Browser timer resolution can exceed the time for a single page update. The browser test therefore times 32 updates per sample and reports the median per update. It keeps both timings informational and checks the updated rows regardless of elapsed time.
 
 ## Why memory and work decrease
 

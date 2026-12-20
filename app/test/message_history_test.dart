@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/message_history.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 
 ChatMessage _message(int i) => ChatMessage(
@@ -137,24 +137,31 @@ void main() {
     final tail = original.sublist(keep);
     final paged = replaceMessageTail(original, keep, tail);
     final incoming = List.generate(50, (i) => _message(keep + i + 1));
+    // A single update can take less than one browser timer tick.
+    const batch = kIsWeb ? 32 : 1;
     final flatTimes = <int>[], pagedTimes = <int>[];
 
     // Same new page, separate old snapshots. Exclude network, decoding,
     // rendering and the one-time conversion from a flat history.
     void sample(bool useBlocks, int round) {
       final old = useBlocks ? paged : original;
+      var next = old;
+      var matches = 0;
       final watch = Stopwatch()..start();
-      final next = useBlocks
-          ? replaceMessageTail(old, keep, incoming)
-          : (List<ChatMessage>.filled(20000, old.first, growable: true)
-              ..setRange(0, keep, old)
-              ..setRange(keep, 20000, incoming));
-      var common = useBlocks ? sharedMessagePrefix(old, next) : 0;
-      while (common < old.length && identical(old[common], next[common])) {
-        common++;
+      for (var iteration = 0; iteration < batch; iteration++) {
+        next = useBlocks
+            ? replaceMessageTail(old, keep, incoming)
+            : (List<ChatMessage>.filled(20000, old.first, growable: true)
+                ..setRange(0, keep, old)
+                ..setRange(keep, 20000, incoming));
+        var common = useBlocks ? sharedMessagePrefix(old, next) : 0;
+        while (common < old.length && identical(old[common], next[common])) {
+          common++;
+        }
+        matches += common;
       }
       watch.stop();
-      expect(common, keep);
+      expect(matches, keep * batch);
       expect(next.last, same(incoming.last));
       expect(old.last, same(tail.last));
       if (round >= 10) (useBlocks ? pagedTimes : flatTimes).add(watch.elapsedMicroseconds);
@@ -166,7 +173,12 @@ void main() {
     }
     flatTimes.sort();
     pagedTimes.sort();
-    debugPrint('Page refresh and prefix check, median microseconds. Flat ${flatTimes[15]}, blocks ${pagedTimes[15]}.');
+    String median(List<int> times) =>
+        times[15] == 0 ? 'below timer resolution' : (times[15] / batch).toStringAsFixed(1);
+    debugPrint(
+      'Page refresh and prefix check, median microseconds per update (batch $batch). '
+      'Flat ${median(flatTimes)}, blocks ${median(pagedTimes)}.',
+    );
   });
 
   test('refreshes agree with ordinary mutable lists at block and short-chat boundaries', () {
