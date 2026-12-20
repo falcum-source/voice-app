@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
@@ -40,7 +41,6 @@ mirror::Recorder clips;
 bool buffering = false;
 
 // Windows' own, undocumented way to put a blur behind a window (user32's SetWindowCompositionAttribute).
-enum AccentState { kAccentDisabled = 0, kAccentBlurBehind = 3, kAccentAcrylicBlurBehind = 4 };
 struct AccentPolicy {
   int state;
   int flags;
@@ -48,7 +48,7 @@ struct AccentPolicy {
   int animation_id;
 };
 struct WindowCompositionAttribData {
-  int attribute;  // 19: the accent policy
+  int attribute;  // 15: active appearance, 19: accent policy
   PVOID data;
   SIZE_T size;
 };
@@ -58,25 +58,70 @@ using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAtt
 #define DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif
 
-// The see-through window. accent: 0 none, 3 plain blur, 4 acrylic blur (with [tint] over it, 0xAABBGGRR).
-// backdrop: Windows 11's own backdrop (1 none, 2 Mica, 3 acrylic). [extend]: the window's frame is stretched over all of
-// it, so the parts the app leaves see-through let the backdrop show (Windows 11's own backdrops and Windows 10's blur
-// need it; on Windows 11 the accent blur must go without, or DWM draws the frame over the blur).
-void SetGlass(HWND window, int accent, DWORD tint, int backdrop, bool extend) {
+constexpr UINT kRestoreGlass = WM_APP + 0x55;
+constexpr UINT_PTR kGlassTimer = 0x44474C;
+
+glass::Result SetGlass(HWND window, glass::Style style, bool reset) {
   static const auto set_composition = reinterpret_cast<SetWindowCompositionAttributeFn>(
       GetProcAddress(GetModuleHandle(L"user32.dll"), "SetWindowCompositionAttribute"));
-  if (set_composition) {
-    AccentPolicy policy = {accent, accent == kAccentDisabled ? 0 : 2, tint, 0};
+  // window_manager consumes WM_NCACTIVATE for a hidden title bar. Ask Windows to keep
+  // *drawing* the active backdrop even when activation was missed or another app has focus.
+  // WCA_FORCE_ACTIVEWINDOW_APPEARANCE affects appearance only. Never take the keyboard.
+  auto active_appearance = [window](BOOL on) {
+    WindowCompositionAttribData data = {15, &on, sizeof(on)};
+    return set_composition && set_composition(window, &data);
+  };
+  const bool foreground = GetForegroundWindow() == window;
+  const bool system_backdrop = style == glass::Style::Acrylic || style == glass::Style::Wallpaper;
+  if (system_backdrop && foreground) {
+    // Sync the actual activation without repainting the system caption, including on
+    // versions which ignore WCA_FORCE_ACTIVEWINDOW_APPEARANCE.
+    DefWindowProcW(window, WM_NCACTIVATE, TRUE, -1);
+  }
+  const bool pinned = active_appearance(system_backdrop ? TRUE : FALSE);
+  auto accent = [window](int state, DWORD tint) {
+    if (!set_composition) return false;
+    AccentPolicy policy = {state, state ? 2 : 0, tint, 0};
     WindowCompositionAttribData data = {19, &policy, sizeof(policy)};
-    set_composition(window, &data);
+    return set_composition(window, &data) != FALSE;
+  };
+  auto backdrop = [window](int type) {
+    if (SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &type, sizeof(type)))) {
+      // Some builds only support setting this attribute, so only reject an explicit mismatch.
+      int actual = 0;
+      return FAILED(DwmGetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &actual, sizeof(actual))) ||
+             actual == type;
+    }
+    // Windows 11 21H2 has Mica only. Disabling Mica is never a successful acrylic request.
+    if (type == 3) return false;
+    BOOL mica = type == 2;
+    return SUCCEEDED(DwmSetWindowAttribute(window, 1029, &mica, sizeof(mica)));
+  };
+  auto extend = [window](bool on) {
+    MARGINS margins = on ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+    return SUCCEEDED(DwmExtendFrameIntoClientArea(window, &margins));
+  };
+  const auto applied = glass::Apply(style, foreground || pinned, reset, accent, backdrop, extend);
+  if (system_backdrop && pinned && applied != glass::Result::Applied) active_appearance(FALSE);
+  return applied;
+}
+
+// Report policy changes even when Windows accepted the API call but drew an opaque background.
+std::string GlassStatus(glass::Result result) {
+  HIGHCONTRASTW contrast = {sizeof(HIGHCONTRASTW)};
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+      (contrast.dwFlags & HCF_HIGHCONTRASTON)) return "contrast";
+  SYSTEM_POWER_STATUS power = {};
+  if (GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1) return "saver";
+  DWORD enabled = 0, size = sizeof(enabled);
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &enabled, &size) == ERROR_SUCCESS && !enabled) {
+    return "disabled";
   }
-  // Fails harmlessly before Windows 11 22H2. The first Windows 11 turns Mica on with its own, undocumented attribute.
-  if (FAILED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop)))) {
-    BOOL mica = backdrop == 2;
-    DwmSetWindowAttribute(window, 1029, &mica, sizeof(mica));
-  }
-  MARGINS margins = extend ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
-  DwmExtendFrameIntoClientArea(window, &margins);
+  if (result == glass::Result::Failed) return "failed";
+  if (result == glass::Result::UsingClear) return "fallback";
+  if (GetSystemMetrics(SM_REMOTESESSION)) return "remote";
+  return "ok";
 }
 
 int64_t IntArgument(const flutter::EncodableMap& args, const char* name) {
@@ -177,18 +222,30 @@ bool FlutterWindow::OnCreate() {
   glass_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-        if (call.method_name() != "set" || !args) {
+        const auto* style = std::get_if<std::string>(call.arguments());
+        const bool restore = call.method_name() == "restore";
+        if ((!restore && call.method_name() != "set") || !style) {
           result->NotImplemented();
           return;
         }
-        glass_ = {true, static_cast<int>(IntArgument(*args, "accent")), static_cast<DWORD>(IntArgument(*args, "tint")),
-                  static_cast<int>(IntArgument(*args, "backdrop")), BoolArgument(*args, "extend")};
-        ReapplyGlass();
-        // Whether Windows' energy saver is on, which turns its transparency (and so the glass) off.
-        SYSTEM_POWER_STATUS power = {};
-        result->Success(flutter::EncodableValue(GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1));
+        const auto previous = glass_;
+        if (*style == "acrylic") glass_ = glass::Style::Acrylic;
+        else if (*style == "wallpaper") glass_ = glass::Style::Wallpaper;
+        else if (*style == "clear") glass_ = glass::Style::Clear;
+        else if (*style == "blur") glass_ = glass::Style::Blur;
+        else if (*style == "plain") glass_ = glass::Style::Plain;
+        else glass_ = glass::Style::Off;
+        // The launcher's delayed restores should not flash a working backdrop off and on.
+        ReapplyGlass(!restore || previous != glass_);
+        result->Success(flutter::EncodableValue(glass_status_));
       });
+  WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
+  // GUID_POWER_SAVING_STATUS and its Windows 11 24H2 replacement GUID_ENERGY_SAVER_STATUS.
+  // Some SDKs don't declare both. A system that only knows one ignores the other.
+  constexpr GUID saver = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}};
+  constexpr GUID energy = {0x550e8400, 0xe29b, 0x41d4, {0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00}};
+  saver_notification_ = RegisterPowerSettingNotification(GetHandle(), &saver, DEVICE_NOTIFY_WINDOW_HANDLE);
+  energy_notification_ = RegisterPowerSettingNotification(GetHandle(), &energy, DEVICE_NOTIFY_WINDOW_HANDLE);
 
   desktop_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "destinova/desktop",
@@ -724,8 +781,23 @@ void FlutterWindow::FilesDropped(HDROP drop) {
   desktop_channel_->InvokeMethod("filesDropped", std::make_unique<flutter::EncodableValue>(std::move(paths)));
 }
 
-void FlutterWindow::ReapplyGlass() {
-  if (glass_.set && GetHandle()) SetGlass(GetHandle(), glass_.accent, glass_.tint, glass_.backdrop, glass_.extend);
+void FlutterWindow::ReapplyGlass(bool reset) {
+  HWND window = GetHandle();
+  if (!window || (glass_ == glass::Style::Off && !reset)) return;
+  applying_glass_ = true;
+  const auto applied = SetGlass(window, glass_, reset);
+  applying_glass_ = false;
+  if (glass_ == glass::Style::Off) {
+    KillTimer(window, kGlassTimer);
+    glass_reset_ = false;
+    glass_status_.clear();
+    return;
+  }
+  const auto status = GlassStatus(applied);
+  if (status != glass_status_) {
+    glass_status_ = status;
+    if (glass_channel_) glass_channel_->InvokeMethod("status", std::make_unique<flutter::EncodableValue>(status));
+  }
 }
 
 void FlutterWindow::SetFullScreen(bool on) {
@@ -898,16 +970,43 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (links::Received(hwnd, lparam, &answer)) return answer;
   }
 
-  // Queue the restore before plugins can consume the event, but apply it after their window
-  // changes and Windows' activation handling have finished. Use the latest glass settings.
-  constexpr UINT kRestoreGlass = WM_APP + 0x55;
-  if (message == kRestoreGlass) {
-    ReapplyGlass();
+  // Observe transitions before plugins can consume them. Coalesce each burst, and apply once
+  // more after Windows finishes its show/restore animation. No polling while idle or hidden.
+  if (message == WM_DESTROY) {
+    WTSUnRegisterSessionNotification(hwnd);
+    if (saver_notification_) UnregisterPowerSettingNotification(saver_notification_);
+    if (energy_notification_) UnregisterPowerSettingNotification(energy_notification_);
+    saver_notification_ = energy_notification_ = nullptr;
+    KillTimer(hwnd, kGlassTimer);
+  }
+  if (message == kRestoreGlass || (message == WM_TIMER && wparam == kGlassTimer)) {
+    const bool posted = message == kRestoreGlass;
+    if (posted) glass_posted_ = false;
+    KillTimer(hwnd, kGlassTimer);
+    if (glass_ != glass::Style::Off && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+      // A theme or power change may have happened while hidden. Keep the reset until now.
+      const bool reset = glass_reset_;
+      glass_reset_ = false;
+      ReapplyGlass(reset);
+      if (posted) SetTimer(hwnd, kGlassTimer, 250, nullptr);
+    }
     return 0;
   }
-  if (glass_.set && (message == WM_ACTIVATE || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
-                     message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE || (message == WM_SHOWWINDOW && wparam))) {
-    PostMessage(hwnd, kRestoreGlass, 0, 0);
+  const bool resized = message == WM_SIZE && size_state_ != wparam && wparam != SIZE_MINIMIZED;
+  if (message == WM_SIZE) size_state_ = wparam;
+  const bool power = message == WM_POWERBROADCAST &&
+                     (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND ||
+                      wparam == PBT_APMPOWERSTATUSCHANGE || wparam == PBT_POWERSETTINGCHANGE);
+  const bool reconnect = message == WM_WTSSESSION_CHANGE &&
+                         (wparam == WTS_SESSION_UNLOCK || wparam == WTS_CONSOLE_CONNECT || wparam == WTS_REMOTE_CONNECT);
+  const bool reset = power || reconnect || message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
+                     message == WM_SETTINGCHANGE || message == WM_DISPLAYCHANGE ||
+                     message == WM_DWMCOLORIZATIONCOLORCHANGED || message == kTaskbarButtonCreated;
+  const bool restore = reset || resized || message == WM_ACTIVATE || message == WM_NCACTIVATE ||
+                       message == WM_DPICHANGED || message == WM_EXITSIZEMOVE || (message == WM_SHOWWINDOW && wparam);
+  if (restore && !applying_glass_ && glass_ != glass::Style::Off) {
+    glass_reset_ = glass_reset_ || reset;
+    if (!glass_posted_) glass_posted_ = PostMessage(hwnd, kRestoreGlass, 0, 0) != FALSE;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

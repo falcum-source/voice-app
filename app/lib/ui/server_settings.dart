@@ -2591,7 +2591,7 @@ class _MemberRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = group.rolesOf(member);
     final me = state.user?.id ?? '';
-    final canPick = _canPickRoles;
+    final canPick = canPickMemberRoles(group, me, member.id);
     final actions = memberActions(group, me, member.id);
     final muted = member.muted;
     return ListTile(
@@ -2621,17 +2621,10 @@ class _MemberRow extends StatelessWidget {
     );
   }
 
-  bool get _canPickRoles {
-    final me = state.user?.id ?? '';
-    return group.can(ServerPermission.manageRoles) &&
-        group.roles.isNotEmpty &&
-        (member.id == me || group.outranks(me, member.id));
-  }
-
   /// What you can do to them: their roles, and the moderation [memberActions] (from the newest copy of the server).
   Future<void> _manage(BuildContext context) async {
     final me = state.user?.id ?? '';
-    final canPick = _canPickRoles;
+    final canPick = canPickMemberRoles(group, me, member.id);
     final actions = memberActions(group, me, member.id);
     final picked = await showModalBottomSheet<String>(
       sheetAnimationStyle: sheetMotion(context),
@@ -2673,69 +2666,85 @@ class _MemberRow extends StatelessWidget {
       case 'profile':
         await personMenu(context, state, member, server: group);
       case 'roles':
-        await _pickRoles(context);
+        await pickMemberRoles(context, state, group, member.id);
       default:
         await actOnMember(context, state, state.group?.id == group.id ? state.group! : group, member, picked);
     }
   }
+}
 
-  Future<void> _pickRoles(BuildContext context) async {
-    final chosen = {...member.roleIds};
-    final me = state.user?.id ?? '';
-    final save = await showModalBottomSheet<bool>(
-      sheetAnimationStyle: sheetMotion(context),
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-                  child: Text('${member.name}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+bool canAssignRole(Group group, String me, Role role) =>
+    role.platform == null && group.canManageRole(me, role) && role.permissions.every(group.can);
+
+bool canPickMemberRoles(Group group, String me, String memberId) =>
+    group.can(ServerPermission.manageRoles) &&
+    group.memberById(memberId) != null &&
+    (memberId == me || group.outranks(me, memberId)) &&
+    group.roles.any((role) => canAssignRole(group, me, role));
+
+Future<void> pickMemberRoles(BuildContext context, AppState state, Group server, String memberId) async {
+  final group = state.group?.id == server.id ? state.group! : server;
+  final me = state.user?.id ?? '';
+  final member = group.memberById(memberId);
+  if (member == null || !canPickMemberRoles(group, me, memberId)) return;
+  final chosen = {...member.roleIds};
+  final save = await showModalBottomSheet<bool>(
+    sheetAnimationStyle: sheetMotion(context),
+    context: context,
+    isScrollControlled: true,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                child: Text('${member.name}’s roles', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final r in group.roles)
+                      CheckboxListTile(
+                        value: chosen.contains(r.id),
+                        // Only roles below yours, without permissions you lack, can be given or taken.
+                        onChanged: !canAssignRole(group, me, r)
+                            ? null
+                            : (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
+                        secondary: RoleDot.of(r, size: 18),
+                        title: RoleName.of(r.name, r, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                  ],
                 ),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final r in group.roles)
-                        CheckboxListTile(
-                          value: chosen.contains(r.id),
-                          // Only roles below yours, without permissions you lack, can be given or taken.
-                          onChanged: !group.canManageRole(me, r) || !r.permissions.every(group.can)
-                              ? null
-                              : (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
-                          secondary: RoleDot.of(r, size: 18),
-                          title: RoleName.of(r.name, r, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
-                ),
-              ],
-            ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
+              ),
+            ],
           ),
         ),
       ),
-    );
-    if (save != true) return;
-    try {
-      // Kept in the server's role order.
-      final ids = [
-        for (final r in group.roles)
-          if (chosen.contains(r.id)) r.id,
-      ];
-      state.setGroup(await state.api.setMemberRoles(group.id, member.id, ids));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
+    ),
+  );
+  if (save != true) return;
+  try {
+    // Keep unrelated assignments that changed while the sheet was open.
+    final latest = state.group?.id == group.id ? state.group! : group;
+    final current = latest.memberById(memberId);
+    if (current == null) return;
+    final original = member.roleIds.toSet();
+    final updated = current.roleIds.toSet()
+      ..removeAll(original.difference(chosen))
+      ..addAll(chosen.difference(original));
+    final ids = [for (final role in latest.roles) if (updated.contains(role.id)) role.id];
+    state.setGroup(await state.api.setMemberRoles(group.id, memberId, ids));
+  } catch (e) {
+    if (context.mounted) showError(context, e);
   }
 }
 
@@ -2768,7 +2777,8 @@ class _MutedChip extends StatelessWidget {
 
 /// A role's name in a small pill of its colour.
 class RoleChip extends StatelessWidget {
-  const RoleChip(this.role, {super.key});
+  const RoleChip(this.role, {super.key, this.leading});
+  final Widget? leading;
   final Role role;
 
   @override
@@ -2784,7 +2794,7 @@ class RoleChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          RoleDot.of(role, size: 8),
+          leading ?? RoleDot.of(role, size: 8),
           const SizedBox(width: 5),
           // Its icon too (emoji or picture), when it has one.
           if (role.icon != null || role.iconPicture != null) ...[
@@ -2918,8 +2928,7 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
   final me = state.user?.id ?? '';
   final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
   // The roles you may hand out: below your own highest, and without permissions you don't have.
-  bool canGive(Group g, Role r) => g.canManageRole(me, r) && r.permissions.every(g.can);
-  final showRoles = group.can(ServerPermission.manageRoles) && group.roles.any((r) => canGive(group, r));
+  final showRoles = canPickMemberRoles(group, me, person.id);
   var busy = false;
 
   Future<void> toggle(Role role, bool on) async {
@@ -2987,7 +2996,7 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                         controlAffinity: ListTileControlAffinity.trailing,
                         value: member?.roleIds.contains(r.id) ?? false,
-                        onChanged: member == null || !canGive(g, r) ? null : (on) => toggle(r, on ?? false),
+                        onChanged: member == null || !canAssignRole(g, me, r) ? null : (on) => toggle(r, on ?? false),
                         title: Row(
                           children: [
                             CircleAvatar(radius: 6, backgroundColor: roleColor(r.color)),

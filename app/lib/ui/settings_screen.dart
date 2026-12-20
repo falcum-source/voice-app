@@ -987,33 +987,40 @@ class AppearanceSettings extends StatelessWidget {
               secondary: const Icon(Icons.window_outlined),
               title: const Text('See-through window'),
               subtitle: Text(
-                'The app turns to dark glass: your desktop and the windows behind it show through, blurred. '
-                'Windows draws the blur itself, so it costs the app nothing.',
+                'See your desktop through the app. Choose a glass style and adjust how much shows through.',
               ),
               isThreeLine: true,
             ),
-          if (canSeeThrough && look.seeThrough)
-            if (seeThroughProblem() case final problem?)
-              ListTile(
-                leading: const Icon(Icons.info_outline, color: danger),
-                title: Text(problem, style: const TextStyle(fontSize: 13)),
-              ),
           if (canSeeThrough && look.seeThrough && glassStyles.length > 1)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SegmentedButton<String>(
-                    segments: [for (final (id, name, _) in glassStyles) ButtonSegment(value: id, label: Text(name))],
-                    selected: {look.glassStyle},
-                    showSelectedIcon: false,
-                    onSelectionChanged: (chosen) => look.setGlassStyle(chosen.first),
+                  LayoutBuilder(
+                    builder: (context, box) => SegmentedButton<String>(
+                      direction: box.maxWidth < glassStyles.length * MediaQuery.textScalerOf(context).scale(135)
+                          ? Axis.vertical
+                          : Axis.horizontal,
+                      segments: [for (final (id, name, _) in glassStyles) ButtonSegment(value: id, label: Text(name))],
+                      selected: {look.glassStyle},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (chosen) => look.setGlassStyle(chosen.first),
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Text(
                     glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
                     style: const TextStyle(fontSize: 13, color: mutedText),
+                  ),
+                  ValueListenableBuilder<String?>(
+                    valueListenable: seeThroughProblem,
+                    builder: (context, problem, _) => problem == null
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(problem, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
                   ),
                   const SizedBox(height: 10),
                   const Text(
@@ -1021,10 +1028,15 @@ class AppearanceSettings extends StatelessWidget {
                     '\u2022 Turn on Windows Settings \u2192 Personalization \u2192 Colors \u2192 Transparency effects.\n'
                     '\u2022 Turn off energy saver (Windows Settings \u2192 System \u2192 Power & battery): it turns '
                     'transparency off.\n'
-                    '\u2022 Windows acrylic goes grey while another window is in front. Pick Clear to keep it see-through.\n'
-                    '\u2022 Turn See-through window off and on again, or restart the app.\n'
+                    '\u2022 If Windows blur looks black or grey, try No blur.\n'
+                    '\u2022 Raise How see-through and lower Darker tint.\n'
                     '\u2022 Remote desktop, some graphics drivers and high-contrast themes also turn Windows\u2019 glass off.',
                     style: TextStyle(fontSize: 12, color: mutedText, height: 1.4),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => reapplySeeThrough(reset: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Refresh glass'),
                   ),
                 ],
               ),

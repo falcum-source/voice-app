@@ -232,6 +232,14 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE groups ADD COLUMN custom_code TEXT');
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS groups_by_custom_code ON groups(custom_code) WHERE custom_code IS NOT NULL');
+  db.exec(`CREATE TABLE IF NOT EXISTS invite_requests (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (group_id, user_id) REFERENCES members(group_id, user_id) ON DELETE CASCADE
+  )`);
   // The status people choose for themselves: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (show as offline).
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");

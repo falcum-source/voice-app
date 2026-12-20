@@ -1,105 +1,109 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:win32_registry/win32_registry.dart';
 
 /// Whether this app can make its window see-through (the Windows app only).
 bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 
-// Which Windows this is, from e.g. '"Windows 11 Home" 10.0 (Build 22631)'.
-int get _build => int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
+// e.g. '"Windows 11 Home" 10.0 (Build 22631)'.
+final _build = int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
-bool _on = false;
-String _style = 'clear';
-const _glass = MethodChannel('destinova/glass'); // in windows/runner/flutter_window.cpp
-bool _energySaver = false; // Windows' energy saver was on when the glass was last set (it turns transparency off)
-
-/// The glass styles this PC can choose from, as (id, name, description). The first is the default: Windows acrylic
-/// where Windows has it (Windows 11 22H2 and later), else Clear.
+/// The first available style is the default.
 List<(String, String, String)> get glassStyles => [
   if (canSeeThrough && _build >= 22523)
-    ('acrylic', 'Windows acrylic', 'Windows 11\u2019s own frosted glass, as the Start menu has: heavily blurred and milky. '
-        'It turns solid grey while another window is in front.'),
+    (
+      'acrylic',
+      'Windows acrylic',
+      'Windows 11’s frosted glass. If Windows can’t keep it active, Destinova uses '
+          'Clear to keep the background visible.',
+    ),
   if (canSeeThrough)
-    ('clear', 'Clear', 'The windows and desktop behind the app show through, lightly blurred, even while another window '
-        'is in front. The slider sets how much.'),
+    (
+      'clear',
+      'Clear',
+      'The windows and desktop behind the app show through, lightly blurred. The slider sets how much.',
+    ),
   if (canSeeThrough && _build >= 22000)
-    ('wallpaper', 'Wallpaper only', 'Only your desktop wallpaper shows through, not the windows behind. Lighter on your PC.'),
+    (
+      'wallpaper',
+      'Wallpaper only',
+      'Only your desktop wallpaper shows through, not the windows behind. Lighter on your PC.',
+    ),
+  if (canSeeThrough)
+    (
+      'plain',
+      'No blur',
+      'Shows what’s behind Destinova without the Windows blur. Text behind the window may be readable.',
+    ),
 ];
 
-/// The glass style used until one is chosen.
 String get defaultGlassStyle => glassStyles.isEmpty ? 'clear' : glassStyles.first.$1;
 
-/// Whether [style] is drawn by Windows' own milky layer (acrylic or Mica), which the app can only darken.
-bool isMilkyGlass(String style) => style != 'clear';
+bool isMilkyGlass(String style) => style == 'acrylic' || style == 'wallpaper';
 
-/// Turns the see-through window on or off, in one of the [glassStyles].
-///
-/// clear: Windows' acrylic blur set on the window itself (SetWindowCompositionAttribute) with no tint of its own, so
-/// what's behind stays recognisable and the app's dark tint (see AppBackground) alone sets how see-through it is. It
-/// also stays live while another window is in front. On Windows 11 the window frame must not be stretched over it:
-/// DWM then draws the frame over the blur, which looked black except while the window was dragged. Windows 10 gets
-/// the plain blur, as its acrylic makes dragging stutter.
-/// acrylic / wallpaper: Windows 11's own backdrops (acrylic, Mica). Both have a milky grey layer the app can't remove,
-/// and go solid while another window is in front.
+/// Windows 10's blur stutters less during dragging, but goes black on Windows 11.
+@visibleForTesting
+String glassEffect(String style, int build) => switch (style) {
+  'acrylic' when build >= 22523 => 'acrylic',
+  'wallpaper' when build >= 22000 => 'wallpaper',
+  'plain' => 'plain',
+  _ => build >= 22000 ? 'clear' : 'blur',
+};
+
+// Native restores can change the status while the settings page is already open.
+final seeThroughProblem = ValueNotifier<String?>(null);
+const _glass = MethodChannel('destinova/glass');
+String _effect = 'off';
+int _revision = 0;
+Timer? _retry;
+
+void _updateStatus(String? status) {
+  seeThroughProblem.value = _effect == 'off'
+      ? null
+      : switch (status) {
+          'ok' => null,
+          'saver' =>
+            'Windows energy saver can turn off glass. Turn it off in Windows Settings → System → Power & battery.',
+          'disabled' => 'Turn on Transparency effects in Windows Settings → Personalization → Colors.',
+          'contrast' => 'Windows can hide glass while a high contrast theme is active.',
+          'remote' => 'Remote Desktop can hide Windows transparency effects.',
+          'fallback' => 'Windows couldn’t apply acrylic. Using Clear until acrylic is available again.',
+          _ => 'Windows couldn’t apply this glass style. Try Refresh glass or choose another style.',
+        };
+}
+
+/// Keep the latest request even when the channel isn't ready yet. Re-selecting a style
+/// must be able to repair a failed apply, and a delayed retry must never turn glass back on.
 Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
-  if (!canSeeThrough || (on == _on && style == _style)) return;
-  _on = on;
-  _style = style;
+  if (!canSeeThrough) return;
+  if (_revision == 0) {
+    _glass.setMethodCallHandler((call) async {
+      if (call.method == 'status') _updateStatus(call.arguments as String?);
+    });
+  }
+  _effect = on ? glassEffect(style, _build) : 'off';
+  if (!on) seeThroughProblem.value = null;
   await _send();
 }
 
-/// Sends the glass to the window again as it's set now. At startup window_manager (title bar, colour, show, focus)
-/// and the first frames can drop what was set before them, so the window opened without its blur until something
-/// (e.g. clicking another window) put it back.
-Future<void> reapplySeeThrough() async {
-  if (canSeeThrough && _on) await _send();
+Future<void> reapplySeeThrough({bool reset = false}) async {
+  if (canSeeThrough && _effect != 'off') await _send(reset: reset);
 }
 
-Future<void> _send() async {
-  final on = _on, style = _style;
-  final build = _build;
-  final (accent, tint, backdrop, extend) = !on
-      ? (0, 0, 1, false)
-      : style == 'acrylic' && build >= 22523
-      ? (0, 0, 3, true)
-      : style == 'wallpaper' && build >= 22000
-      ? (0, 0, 2, true)
-      : build >= 22000
-      ? (4, 0x01000000, 1, false)
-      : (3, 0, 1, true);
+Future<void> _send({bool retry = true, bool reset = true}) async {
+  _retry?.cancel();
+  final revision = ++_revision;
+  String? status;
   try {
-    _energySaver =
-        await _glass.invokeMethod<bool>('set', {'accent': accent, 'tint': tint, 'backdrop': backdrop, 'extend': extend}) ??
-        false;
+    status = await _glass.invokeMethod<String>(reset ? 'set' : 'restore', _effect);
   } catch (e) {
     debugPrint('See-through window: $e');
   }
-}
-
-/// Why Windows won't show the glass on this PC, in words, or null when nothing stops it. Windows draws its glass
-/// solid grey when "Transparency effects" are off (also turned off by energy saver).
-String? seeThroughProblem() {
-  if (!canSeeThrough) return null;
-  if (_energySaver) {
-    return 'Windows’ energy saver is on, which turns transparency off, so Windows shows the glass as plain grey. '
-        'It comes back when energy saver is off (Windows Settings → System → Power & battery).';
+  if (revision != _revision) return;
+  _updateStatus(status);
+  if (retry && (status == null || status == 'failed' || status == 'fallback')) {
+    _retry = Timer(const Duration(milliseconds: 350), () => unawaited(_send(retry: false)));
   }
-  try {
-    final key = RegistryKey.openCurrentUser();
-    try {
-      final on = key.getInt(
-        'EnableTransparency',
-        path: r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize',
-      );
-      if (on != 0) return null;
-    } finally {
-      key.close();
-    }
-  } catch (_) {
-    return null;
-  }
-  return 'Windows’ transparency effects are off, so Windows shows the glass as plain grey. Turn them on in '
-      'Windows Settings → Personalization → Colors → Transparency effects (energy saver also turns them off).';
 }

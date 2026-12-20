@@ -21,11 +21,9 @@ bool get hasCustomTitleBar => !kIsWeb && defaultTargetPlatform == TargetPlatform
 Future<void> setUpWindow() async {
   if (!hasCustomTitleBar) return;
   await windowManager.ensureInitialized();
-  final options = WindowOptions(
-    title: appName,
-    titleBarStyle: TitleBarStyle.hidden,
-    backgroundColor: railColor,
-  );
+  // A backgroundColor here installs a solid accent policy on the window before glass
+  // is loaded. Flutter already paints the background before the runner shows it.
+  const options = WindowOptions(title: appName, titleBarStyle: TitleBarStyle.hidden);
   // The runner shows the window on the first rendered frame.
   await windowManager.waitUntilReadyToShow(options);
   await windowManager.setResizable(false);
@@ -37,7 +35,7 @@ Future<void> openMainWindow() async {
   await windowManager.setMaximizable(true);
   await windowManager.setMinimumSize(const Size(380, 520));
   await const MethodChannel('destinova/desktop').invokeMethod<void>('openMainWindow');
-  // window_manager's set-up and show can drop the see-through glass: it goes back on once they're done, and again
+  // The resize and first show can drop the see-through glass: it goes back on once they're done, and again
   // once the first screens have drawn (the first start's blur broke without it).
   await reapplySeeThrough();
   for (final wait in const [Duration(milliseconds: 500), Duration(seconds: 2)]) {

@@ -1,14 +1,17 @@
-<!-- id: 0.1.41-windows-faster-chat -->
+<!-- id: 1.0.2-windows-glass -->
 ## Added
-- Chats, mentions and message search load faster
+- The shop: card styles, card packs and membership, pay by card or PayPal
+- Manage someone's roles from their profile menu
+  Their roles show next to their name; hover a role to remove it
+- Servers with 100 members can ask for a custom invite link in Moderation
+- iPhones on your network show up in Your phone before they start sharing
 ## Fixed
-- Updates that failed quietly and left the app on its old build now go through
-  If a quiet update fails, the installer shows itself so it can finish
-- Clicking a notification while Settings is open now opens the chat
-- "LIVE" goes away as soon as someone leaves the call they were sharing in
-- Your look stays as you set it on each device, also after signing out
-- A watched story only greys its ring, not the picture or the name
-- Crosshair previews in chat are the size they have in the game
+- The see-through window keeps its glass after switching windows, sleep or screen changes
+  Clear is a bit lighter
+- AirPlay keeps working while you share your screen
+- Chat suggestions stay on the top match while you type, and typing on a profile card keeps the first letter
+- Long card names fit on one line
 ## To test
-- Scrolling back in a busy chat and searching messages
-- Updating to this build
+- The see-through window after sleep, alt-tab and plugging in a screen
+- Buying from the shop
+- Adding and removing roles from a profile

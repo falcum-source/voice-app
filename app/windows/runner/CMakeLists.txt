@@ -50,7 +50,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+# Restore the glass after unlocking or reconnecting to the Windows session.
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "wtsapi32.lib")
 # SetWindowSubclass (dropped files while running as administrator) and DragAcceptFiles.
 target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib" "shell32.lib")
 # usage.cpp: Windows' performance counters (GPU use) and the graphics cards' names.

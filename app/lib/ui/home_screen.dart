@@ -3629,6 +3629,9 @@ Future<void> roomMenu(BuildContext context, AppState state, Group group, VoiceRo
 
 Future<void> showInvite(BuildContext context, AppState state, Group group) async {
   var code = group.inviteCode;
+  var pending = group.pendingInvite;
+  final canManage = group.can(ServerPermission.manageServer);
+  final enoughMembers = group.members.length >= 100;
   final me = state.user?.id ?? '';
   final inServer = {for (final m in group.members) m.id};
   // Your recent DMs and group chats (newest first), less 1:1 DMs with someone already in the server.
@@ -3758,31 +3761,43 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               },
               child: const Text('New link (old one stops working)'),
             ),
-          if (state.admin)
+          if (canManage || state.admin)
             TextButton(
-              onPressed: () async {
+              onPressed: !state.admin && (!enoughMembers || pending != null) ? null : () async {
+                final direct = state.admin;
                 final typed = await askText(
                   context,
-                  title: 'Custom invite link',
+                  title: direct ? 'Custom invite link' : 'Request a custom link',
                   label: '${inviteLinkOf(state.api, '')}…',
-                  action: 'Save',
-                  initial: code,
+                  action: direct ? 'Save' : 'Send for review',
+                  initial: direct ? code : '',
                 );
                 if (typed == null || !context.mounted) return;
                 try {
-                  final fresh = await state.api.customInviteCode(group.id, typed);
-                  if (context.mounted) {
-                    setLocal(() {
-                      code = fresh;
-                      sent.clear();
-                    });
+                  if (direct) {
+                    final fresh = await state.api.customInviteCode(group.id, typed);
+                    if (context.mounted) {
+                      setLocal(() {
+                        code = fresh;
+                        pending = null;
+                        sent.clear();
+                      });
+                    }
+                  } else {
+                    final requested = await state.api.requestInviteCode(group.id, typed);
+                    if (context.mounted) setLocal(() => pending = requested);
                   }
                   await state.reloadGroup();
                 } catch (e) {
                   if (context.mounted) showError(context, e);
                 }
               },
-              child: const Text('Custom link'),
+              child: Text(
+                state.admin ? 'Custom link'
+                    : pending != null ? 'Custom link · $pending pending review'
+                    : enoughMembers ? 'Request custom link'
+                    : 'Custom link · ${group.members.length}/100 members',
+              ),
             ),
           FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
         ],

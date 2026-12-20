@@ -1581,6 +1581,7 @@ class Group {
     required this.name,
     required this.isOwner,
     required this.inviteCode,
+    this.pendingInvite,
     required this.rooms,
     required this.members,
     this.channels = const [],
@@ -1719,6 +1720,7 @@ class Group {
   final String name;
   final bool isOwner;
   final String inviteCode;
+  final String? pendingInvite;
   final List<VoiceRoom> rooms;
   final List<User> members;
   final List<TextChannel> channels;
@@ -1738,6 +1740,7 @@ class Group {
     name: json['name'] as String,
     isOwner: json['isOwner'] == true,
     inviteCode: json['inviteCode'] as String,
+    pendingInvite: json['pendingInvite'] as String?,
     rooms: [for (final r in json['rooms'] as List) VoiceRoom.fromJson(r as Map<String, dynamic>)],
     members: members,
     channels: [for (final c in json['channels'] as List? ?? []) TextChannel.fromJson(c as Map<String, dynamic>)],
@@ -1941,6 +1944,10 @@ class ChatMessage {
   set pending(bool value) => _set(_pendingFlag, value);
   bool get failed => (_flags & _failedFlag) != 0;
   set failed(bool value) => _set(_failedFlag, value);
+
+  // The word filter can append a warning or a timeout to the refusal.
+  bool get blockedByWordFilter =>
+      failed && (failReason?.startsWith('That message has a word this server doesn’t allow.') ?? false);
 
   /// Why the server refused it (slow mode, the word filter...), shown under it; null when it just didn't get there.
   String? get failReason => _details?.failReason;
@@ -3668,7 +3675,18 @@ class Api {
   Future<String> newInviteCode(String id) async =>
       (await _send('POST', '/api/groups/$id/invite'))['inviteCode'] as String;
 
-  /// Sets a server's invite link to a code of your own (site admins only for now); the old link stops working.
+  Future<String> requestInviteCode(String id, String code) async =>
+      (await _send('POST', '/api/groups/$id/invite-request', {'code': code}))['pendingInvite'] as String;
+
+  Future<List<Map<String, dynamic>>> inviteRequests() async => [
+    for (final r in (await _send('GET', '/api/admin/invite-requests'))['requests'] as List)
+      r as Map<String, dynamic>,
+  ];
+
+  Future<void> reviewInvite(String id, {required bool approve}) =>
+      _send('POST', '/api/admin/invite-requests/$id', {'approve': approve});
+
+  /// Site admins can set the custom code directly. The random code stays valid.
   Future<String> customInviteCode(String id, String code) async =>
       (await _send('POST', '/api/groups/$id/invite', {'code': code}))['inviteCode'] as String;
   Future<void> removeMember(String groupId, String userId, {bool ban = false}) =>

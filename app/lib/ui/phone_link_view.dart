@@ -102,7 +102,13 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
           ])
         else
           SettingsSection('Your PCs', [
-            if (pcs.isEmpty)
+            if (link.discoveryFailed)
+              const ListTile(
+                leading: Icon(Icons.cloud_off_rounded),
+                title: Text('Can’t reach Destinova. Retrying…'),
+                subtitle: Text('Both devices need internet to set up sharing, even over USB.'),
+              )
+            else if (pcs.isEmpty)
               const ListTile(
                 leading: Icon(Icons.desktop_windows_outlined),
                 title: Text('Open Destinova on your PC'),
@@ -142,23 +148,7 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
       title: 'Your phone',
       // Keep AirPlay alive when its controls scroll out of the ListView.
       children: [Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SettingsSection('Destinova · Wi-Fi or USB', [
-          ListTile(
-            leading: Icon(link.state == 'connecting' ? Icons.hourglass_top_rounded : Icons.smartphone_rounded),
-            title: Text(link.state == 'connecting'
-                ? 'Connecting to ${link.other?.name ?? 'your phone'}…'
-                : 'Waiting for your phone'),
-            subtitle: const Text(
-              'Keep this page open. On your iPhone or iPad, sign in with the same account and open Settings → Connect to PC. '
-              'Choose what to send, connect to this PC and tap Start Broadcast.',
-            ),
-          ),
-          if (link.state == 'connecting')
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: FilledButton.tonal(onPressed: () => unawaited(link.disconnect()), child: const Text('Cancel')),
-            ),
-        ]),
+        PhoneConnectionPanel(link: link, setup: cableSetup),
         if (outputs.isNotEmpty)
           SettingsSection('Phone sound plays on', [
             _OutputPicker(link: link, outputs: outputs),
@@ -178,21 +168,24 @@ class _PhoneLinkScreenState extends State<PhoneLinkScreen> {
                 )
               : const SizedBox.shrink(),
         ),
-        const _CableTile(key: ValueKey('usb')),
         const AirPlaySection(key: ValueKey('airplay')),
       ])],
     );
   }
 }
 
-class _CableTile extends StatefulWidget {
-  const _CableTile({super.key});
+class PhoneConnectionPanel extends StatefulWidget {
+  const PhoneConnectionPanel({super.key, required this.link, required this.setup});
+  final PhoneLink link;
+  final CableSetup setup;
 
   @override
-  State<_CableTile> createState() => _CableTileState();
+  State<PhoneConnectionPanel> createState() => _PhoneConnectionPanelState();
 }
 
-class _CableTileState extends State<_CableTile> {
+class _PhoneConnectionPanelState extends State<PhoneConnectionPanel> {
+  late final Timer _poll;
+  bool checking = false;
   CableStatus? status;
   String? busy;
   bool failedToOpen = false;
@@ -202,19 +195,34 @@ class _CableTileState extends State<_CableTile> {
   void initState() {
     super.initState();
     unawaited(_check());
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (status == CableStatus.ready || status == CableStatus.detected || status == CableStatus.unavailable) {
+        unawaited(_check(background: true));
+      }
+    });
   }
 
-  Future<void> _check({bool install = false}) async {
-    if (busy != null) return;
-    setState(() {
-      failedToOpen = false;
-      busy = install ? 'Installing Apple Devices…' : 'Checking USB support…';
-    });
+  @override
+  void dispose() {
+    _poll.cancel();
+    super.dispose();
+  }
+
+  Future<void> _check({bool install = false, bool background = false}) async {
+    if (checking) return;
+    checking = true;
+    if (!background) {
+      setState(() {
+        failedToOpen = false;
+        busy = install ? 'Installing Apple Devices…' : 'Checking USB support…';
+      });
+    }
     try {
-      status = await cableSetup.run(requested: install);
+      status = await widget.setup.run(requested: install);
     } catch (_) {
       status = CableStatus.unavailable;
     } finally {
+      checking = false;
       if (mounted) setState(() => busy = null);
     }
   }
@@ -228,6 +236,50 @@ class _CableTileState extends State<_CableTile> {
 
   @override
   Widget build(BuildContext context) {
+    final link = widget.link;
+    final connecting = link.state == 'connecting';
+    final usb = status == CableStatus.detected;
+    final pc = link.localName;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SettingsSection('Destinova · Wi-Fi or USB', [
+        if (connecting)
+          ListTile(
+            leading: const Icon(Icons.hourglass_top_rounded),
+            title: Text('Connecting to ${link.other?.name ?? 'your phone'}…'),
+            subtitle: const Text('Tap Start Broadcast on your iPhone or iPad if prompted.'),
+            trailing: TextButton(onPressed: () => unawaited(link.disconnect()), child: const Text('Cancel')),
+          )
+        else ...[
+          if (link.devices.isEmpty)
+            ListTile(
+              leading: Icon(usb ? Icons.usb_rounded : Icons.smartphone_rounded),
+              title: Text(usb ? 'iPhone or iPad detected over USB' : 'Waiting for your phone'),
+              subtitle: Text(
+                '${usb ? 'Unlock your device and tap Trust if asked. ' : ''}'
+                'Open Destinova on your device with the same account and go to Settings → Connect to PC. '
+                'Choose Screen and audio or Screen only, connect to $pc and tap Start Broadcast.',
+              ),
+            ),
+          for (final phone in link.devices)
+            ListTile(
+              leading: const Icon(Icons.smartphone_rounded),
+              title: Text('${phone.name} · Ready to share'),
+              subtitle: Text('On your iPhone or iPad, choose Screen and audio or Screen only, '
+                  'tap Connect next to $pc, then tap Start Broadcast.'),
+            ),
+        ],
+        if (link.discoveryFailed)
+          const ListTile(
+            leading: Icon(Icons.cloud_off_rounded),
+            title: Text('Can’t reach Destinova. Retrying…'),
+            subtitle: Text('Both devices need internet to set up sharing, even over USB.'),
+          ),
+      ]),
+      _cableSection(),
+    ]);
+  }
+
+  Widget _cableSection() {
     final missing = status == CableStatus.missing;
     final fallback = status == CableStatus.store || status == CableStatus.restart;
     return SettingsSection('USB cable', [
@@ -235,7 +287,7 @@ class _CableTileState extends State<_CableTile> {
         leading: const Icon(Icons.usb_rounded),
         title: Text(busy ?? switch (status) {
           CableStatus.missing => 'Set up USB on this PC',
-          CableStatus.detected => 'USB device detected',
+          CableStatus.detected => 'USB cable connected',
           CableStatus.ready => 'USB support is ready',
           CableStatus.store => 'Couldn’t confirm automatic installation',
           CableStatus.restart => 'Waiting for Apple Devices',
@@ -246,9 +298,8 @@ class _CableTileState extends State<_CableTile> {
             : switch (status) {
                 CableStatus.missing => 'Install Apple Devices from Microsoft Store for cable connections. '
                     'Choosing Install accepts the Store source and Apple Devices agreements. Wi-Fi works without it.',
-                CableStatus.detected => 'Unlock your device, tap Trust if asked and start the broadcast. '
-                    'If connected over Wi-Fi, disconnect and reconnect to switch to USB.',
-                CableStatus.ready => 'Connect your unlocked iPhone or iPad with a data cable, tap Trust if asked, then check again.',
+                CableStatus.detected => 'Destinova tries USB first when you start a broadcast.',
+                CableStatus.ready => 'Connect your unlocked iPhone or iPad with a data cable and tap Trust if asked.',
                 CableStatus.store => 'Check Microsoft Store for Apple Devices. Once installed, open it and check again.',
                 CableStatus.restart => 'Open Apple Devices and reconnect your phone. Restart Windows if needed, then check again.',
                 CableStatus.unavailable => 'Reopen Apple Devices or iTunes and check again. You can still use Wi-Fi.',

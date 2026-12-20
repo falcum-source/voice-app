@@ -872,7 +872,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     windowActive.addListener(_activeChanged);
     scroll.addListener(_scrolled);
+    var previousText = input.text;
     input.addListener(() {
+      // A filtered list starts at its best match, even if the old row still exists.
+      if (input.text != previousText) picked = 0;
+      previousText = input.text;
       _findMention();
       _keepDraftSoon();
     });
@@ -1280,7 +1284,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Whether a message is one of yours that can be changed.
   // A poll isn't edited: changing its question or options after people voted would change what their votes meant.
   static bool _editable(ChatMessage m) =>
-      m.mine && !m.deleted && m.kind == null && m.poll == null && !m.pending && !m.failed;
+      m.mine && !m.deleted && m.kind == null && m.poll == null && !m.pending && (!m.failed || m.blockedByWordFilter);
 
   void _clearReply() {
     _replyTurn++;
@@ -1371,6 +1375,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     var words = _withTokens(input.text.trim());
     final editingNow = editing;
     if (editingNow != null) {
+      // A refused send has no server message to edit or delete.
+      if (editingNow.failed) {
+        if (words.isEmpty && editingNow.attachmentPreview.isEmpty) return;
+        unawaited(target.retry(editingNow, revisedText: words));
+        setState(_finishEditing);
+        return;
+      }
       // All its words taken out: the same as choosing Delete on it (with its question; Cancel keeps editing). One with
       // a picture, video or file keeps that and only loses its words.
       if (words.isEmpty && editingNow.attachmentPreview.isEmpty) {
@@ -3067,6 +3078,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   Future<void> _delete(ChatMessage message, bool canDeleteForAll) async {
+    if (message.failed) {
+      if (editing == message) _cancelCompose();
+      chat.discard(message);
+      return;
+    }
     final source = chat;
     final everyoneLabel = message.mine ? 'Delete for everyone' : 'Delete for everyone (owner)';
     final choice = await showAppDialog<String>(
@@ -3750,6 +3766,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
+  Widget _suggestionButton(Object item, {required bool selected, required Widget child}) => Material(
+    color: selected ? cardColor : Colors.transparent,
+    child: InkWell(
+      hoverColor: Colors.transparent,
+      onTap: () => _accept(item),
+      child: child,
+    ),
+  );
+
   Widget _suggestionList() => Container(
     margin: const EdgeInsets.only(bottom: 6),
     constraints: const BoxConstraints(maxWidth: 380),
@@ -3766,13 +3791,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final (i, item) in suggestions.indexed)
-          Material(
-            color: i == picked ? cardColor : Colors.transparent,
-            child: InkWell(
-              onTap: () => _accept(item),
-              onHover: (on) {
-                if (on && picked != i) setState(() => picked = i);
-              },
+          MouseRegion(
+            // Rows can move under a stationary mouse as the list grows or shrinks.
+            onHover: (event) {
+              if (event.delta != Offset.zero && picked != i) setState(() => picked = i);
+            },
+            child: _suggestionButton(
+              item,
+              selected: i == picked,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: switch (item) {
@@ -4033,7 +4059,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
           ),
           child: Text(
-            editing != null
+            editing != null && !editing!.failed
                 ? (input.text.trim().isEmpty && editing!.attachmentPreview.isEmpty ? 'Delete' : 'Save')
                 : (wait > Duration.zero ? _waitLabel(wait) : 'Send'),
           ),
@@ -4126,7 +4152,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         ? (icon: Icons.reply, title: _replyProblem ?? 'Restoring reply…',
             text: _replyProblem == null ? 'Waiting for messages' : 'Retry or cancel the reply')
         : editing != null
-        ? (icon: Icons.edit_outlined, title: 'Editing message', text: editing!.text)
+        ? (
+            icon: Icons.edit_outlined,
+            title: editing!.failed ? 'Editing unsent message' : 'Editing message',
+            text: editing!.text,
+          )
         : replyTo != null
         ? (
             icon: Icons.reply,
@@ -4139,8 +4169,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         _waitingForReply == null &&
         (editing != null || !preparing) &&
         wait == Duration.zero &&
-        // While editing, an empty box can be sent too: it deletes the message (see _submit).
-        (input.text.trim().isNotEmpty || editing != null || attached.isNotEmpty || attachedFiles.isNotEmpty);
+        // Clearing a sent message deletes it. A blocked send still needs text or an attachment.
+        (input.text.trim().isNotEmpty ||
+            (editing == null ? attached.isNotEmpty || attachedFiles.isNotEmpty : !editing!.failed || editing!.attachmentPreview.isNotEmpty));
     // With nothing to send yet, the send button is the mic. On a phone it stays while you hold it to record; on a
     // computer the recording bar has its own Send button.
     final recording = recorder.recording;
@@ -5672,6 +5703,8 @@ class _MessageRowState extends State<_MessageRow> {
                           child: Text(
                             widget.chat.api.queuedSend(widget.chat.channelId, m.sendTag)
                                 ? 'Queued. Tap to retry or cancel'
+                                : m.blockedByWordFilter
+                                ? 'Not sent: ${m.failReason} Tap to edit.'
                                 : m.failReason == null ? 'Not sent. Tap to try again' : 'Not sent: ${m.failReason}',
                             textAlign: TextAlign.end,
                             style: const TextStyle(fontSize: 11.5, color: danger, fontWeight: FontWeight.w600),
@@ -5720,7 +5753,13 @@ class _MessageRowState extends State<_MessageRow> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.message.appealId != null)
+            if (widget.message.blockedByWordFilter && widget.onEdit != null)
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Edit and try again'),
+                onTap: () => Navigator.pop(context, 'edit'),
+              )
+            else if (widget.message.appealId != null)
               ListTile(
                 leading: const Icon(Icons.gavel_rounded),
                 title: const Text('Appeal'),
@@ -5742,8 +5781,10 @@ class _MessageRowState extends State<_MessageRow> {
         ),
       ),
     );
+    if (!mounted) return;
+    if (choice == 'edit') widget.onEdit?.call();
     if (choice == 'retry') unawaited(widget.chat.retry(widget.message));
-    if (choice == 'discard') widget.chat.discard(widget.message);
+    if (choice == 'discard') widget.onDelete();
     final appealId = widget.message.appealId;
     if (choice == 'appeal' && appealId != null && context.mounted) {
       // Sent: it stays here unsent (its words kept), saying so; once let through, it can be sent again.

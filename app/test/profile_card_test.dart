@@ -10,6 +10,7 @@ import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/stories.dart';
 import 'package:destinova/ui/window_active.dart' show windowShown;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +18,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Api {
   _Api() : super('http://test', token: 'first');
+  late Group Function(String, String, List<String>) saveRoles;
+  @override
+  Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) async =>
+      saveRoles(groupId, userId, roleIds);
+
   final viewerRequests = <String>[];
   @override
   Future<List<String>> storyViewers(String id) async {
@@ -112,6 +118,120 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('typing on a Windows profile keeps the first letter when the message field gains focus', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = User('me', 'me#0001')
+      ..friends = Friends([friend], [], []);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    unawaited(showProfile(tester.element(find.text('open')), state, friend));
+    await tester.pump();
+    api.requests.single.complete(card('Profile ready'));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH, character: 'h');
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    final controller = field.controller!;
+    expect(controller.text, 'h');
+    expect(controller.selection, const TextSelection.collapsed(offset: 1));
+    tester.testTextInput.updateEditingValue(controller.value.replaced(controller.selection, 'i'));
+    await tester.pump();
+    expect(controller.text, 'hi');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1)); // Let the desktop audio device check finish.
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Manage roles saves from the profile and preserves automatic roles', (tester) async {
+    mockDevices(tester);
+    final me = User('me', 'me#0001');
+    Group server(List<String> ids) => Group(
+      id: 'server',
+      name: 'Test',
+      ownerId: me.id,
+      isOwner: true,
+      inviteCode: '',
+      rooms: [],
+      members: [me, User(friend.id, friend.username, roleIds: ids)],
+      roles: [
+        Role('old', 'Old role', 1),
+        Role('new', 'New role', 2),
+        Role('phone', 'Android', 3, platform: 'android'),
+      ],
+    );
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..group = server(['old', 'phone'])
+      ..friends = Friends([friend], [], []);
+    addTearDown(state.dispose);
+    final saves = <(String, String, List<String>)>[];
+    api.saveRoles = (groupId, userId, ids) {
+      saves.add((groupId, userId, ids));
+      return server(ids);
+    };
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    final context = tester.element(find.text('open'));
+    unawaited(showProfile(context, state, friend, server: state.group));
+    await tester.pump();
+    api.requests.single.complete(card('Profile ready'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage roles'));
+    await tester.pumpAndSettle();
+    final tiles = find.byType(CheckboxListTile);
+    expect(tester.widget<CheckboxListTile>(tiles.at(2)).onChanged, isNull);
+    await tester.tap(tiles.first);
+    await tester.pump();
+    await tester.tap(tiles.at(1));
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(saves.single.$1, 'server');
+    expect(saves.single.$2, friend.id);
+    expect(saves.single.$3, ['new', 'phone']);
+    expect(find.byTooltip('More'), findsOneWidget);
+    expect(find.text('New role'), findsOneWidget);
+    expect(find.text('Old role'), findsNothing);
+    await tester.ensureVisible(find.text('New role'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(find.text('Android')));
+    await tester.pump();
+    expect(find.byTooltip('Remove Android'), findsNothing);
+    await mouse.moveTo(tester.getCenter(find.text('New role')));
+    await tester.pump();
+    final remove = find.byTooltip('Remove New role');
+    await mouse.moveTo(tester.getCenter(remove));
+    await mouse.down(tester.getCenter(remove));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(saves.last.$3, ['phone']);
+    expect(find.text('New role'), findsNothing);
+    await mouse.removePointer();
+    await tester.tap(find.byTooltip('Add roles'));
+    await tester.pumpAndSettle();
+    expect(tiles, findsNWidgets(3));
+    await tester.tap(tiles.first);
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(saves.last.$3, ['old', 'phone']);
+    Navigator.pop(tester.element(find.byTooltip('More')));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
     mockDevices(tester);
@@ -511,6 +631,7 @@ void main() {
       await tester.tap(find.byTooltip('More'));
       await tester.pumpAndSettle();
       expect(find.text('Block'), findsOneWidget);
+      expect(find.text('Manage roles'), findsNothing);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.text('Block'), findsNothing);

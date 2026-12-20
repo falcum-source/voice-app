@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include "glass.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -42,7 +43,7 @@ class FlutterWindow : public Win32Window {
   void FilesDropped(HDROP drop);
 
   // Puts the see-through glass the app last asked for back on the window (Windows sometimes drops it).
-  void ReapplyGlass();
+  void ReapplyGlass(bool reset = false);
   // Tells the app whether the window is fully covered by other windows ("windowCovered"), when that changes.
   void SetCovered(bool covered);
 
@@ -63,13 +64,14 @@ class FlutterWindow : public Win32Window {
   bool come_forward_ = false;
 
   // The see-through glass the app last asked for (see SetGlass in flutter_window.cpp).
-  struct Glass {
-    bool set = false;
-    int accent = 0;
-    DWORD tint = 0;
-    int backdrop = 1;
-    bool extend = false;
-  } glass_;
+  glass::Style glass_ = glass::Style::Off;
+  std::string glass_status_;
+  bool applying_glass_ = false;
+  bool glass_posted_ = false;
+  bool glass_reset_ = false;
+  WPARAM size_state_ = SIZE_RESTORED;
+  HPOWERNOTIFY saver_notification_ = nullptr;
+  HPOWERNOTIFY energy_notification_ = nullptr;
 
   // The project to run.
   flutter::DartProject project_;

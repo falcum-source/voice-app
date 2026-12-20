@@ -759,8 +759,12 @@ class ChannelChat extends ChangeNotifier {
     if (small.isNotEmpty) await Future.wait(small);
   }
 
-  Future<void> retry(ChatMessage failed) async {
+  Future<void> retry(ChatMessage failed, {String? revisedText}) async {
     if (!active || !failed.failed || failed.pending || !messages.contains(failed)) return;
+    if (revisedText != null) {
+      if (!failed.blockedByWordFilter) return;
+      failed.text = revisedText;
+    }
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     failed
       ..failed = false

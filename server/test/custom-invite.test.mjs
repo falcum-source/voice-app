@@ -1,14 +1,15 @@
-// Custom invite links (destinovacall.com/invite/MYSERVER): site admins only for now.
+// Custom invite links (destinovacall.com/invite/MYSERVER): site admin review.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, db;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com', 'review@example.com'] }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -74,4 +75,55 @@ test('only admins set a custom invite link, and it works like any other', async 
   const joined = await api('POST', '/api/groups/join', { token: ben.token, body: { code: 'https://destinovacall.com/invite/myserver' } });
   assert.equal(joined.status, 200);
   assert.equal(joined.body.group.id, mine.id);
+});
+
+test('100 members unlock a managed request, only site moderation can activate it', async () => {
+  const owner = await person('linkowner');
+  const admin = await person('review', 'review@example.com');
+  const member = await person('linkmember');
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Community' } })).body.group;
+  const path = '/api/groups/' + group.id;
+  const queue = '/api/admin/invite-requests';
+  const request = (user, code = 'our-place') => api('POST', path + '/invite-request', { token: user.token, body: { code } });
+  const review = (user, id, approve) => api('POST', queue + '/' + id, { token: user.token, body: { approve } });
+  const pending = async () => (await api('GET', queue, admin)).body.requests;
+  const add = id => db.prepare('INSERT INTO members(group_id,user_id,joined_at) VALUES (?,?,0)').run(group.id, id);
+  for (let i = 0; i < 98; i++) {
+    const id = 'seed' + i;
+    db.prepare('INSERT INTO users(id,email,username,password,created_at) VALUES (?,?,?,?,0)').run(id, id+'@example.com', id, '-');
+    add(id);
+  }
+  assert.equal((await request(owner)).status, 403);
+  add(member.id);
+  assert.equal((await request(member)).status, 403);
+  assert.equal((await request(owner, 'ab')).status, 400);
+  assert.equal((await request(owner)).body.pendingInvite, 'OURPLACE');
+  assert.equal((await request(owner)).status, 409);
+  assert.equal((await api('GET', path, owner)).body.group.pendingInvite, 'OURPLACE');
+  assert.equal((await api('GET', path, owner)).body.group.inviteCode, group.inviteCode);
+  assert.equal((await api('GET', queue, owner)).status, 403);
+  const [first] = await pending();
+  assert.equal(first.members, 100);
+  assert.equal((await review(owner, first.id, true)).status, 403);
+  db.prepare('DELETE FROM members WHERE group_id = ? AND user_id = ?').run(group.id, member.id);
+  assert.equal((await review(admin, first.id, true)).status, 403);
+  assert.equal((await review(admin, first.id, false)).status, 200);
+  add(member.id);
+  assert.equal((await request(owner)).status, 200);
+  assert.equal((await review(admin, first.id, true)).status, 404);
+  const [second] = await pending();
+  assert.equal((await review(admin, second.id, true)).body.inviteCode, 'OURPLACE');
+  assert.deepEqual(await pending(), []);
+  for (const code of ['OURPLACE', group.inviteCode]) {
+    assert.equal((await api('GET', '/api/invites/' + code, member)).body.invite.groupId, group.id);
+  }
+
+  // A pending request doesn't reserve a code. Approval must check availability again.
+  assert.equal((await request(owner, 'later')).status, 200);
+  const [third] = await pending();
+  const other = (await api('POST', '/api/groups', { token: admin.token, body: { name: 'Another' } })).body.group;
+  assert.equal((await api('POST', '/api/groups/' + other.id + '/invite', { token: admin.token, body: { code: 'later' } })).status, 200);
+  assert.equal((await review(admin, third.id, true)).status, 409);
+  assert.equal((await api('GET', path, owner)).body.group.inviteCode, 'OURPLACE');
+  assert.equal((await review(admin, third.id, false)).status, 200);
 });

@@ -32,7 +32,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'link_card.dart' show LinkPicture;
 import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
-import 'server_settings.dart' show RoleChip;
+import 'server_settings.dart' show RoleChip, canAssignRole, canPickMemberRoles, pickMemberRoles;
 import 'small_picture.dart';
 import 'theme.dart';
 import 'stories.dart';
@@ -570,6 +570,24 @@ class _ProfileCardState extends State<_ProfileCard> {
     _level = server?.levels == true ? member?.level : null;
   }
 
+  bool _removingRole = false;
+
+  Future<void> _removeRole(Group server, Role role) async {
+    if (_removingRole) return;
+    final id = widget.person.id;
+    final member = server.memberById(id);
+    if (member == null || !member.roleIds.contains(role.id)) return;
+    setState(() => _removingRole = true);
+    try {
+      final ids = member.roleIds.where((value) => value != role.id).toList();
+      state.setGroup(await state.api.setMemberRoles(server.id, id, ids));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _removingRole = false);
+    }
+  }
+
   // Your own card shows the status you just picked.
   void _changed() {
     if (mounted) setState(() {});
@@ -733,6 +751,8 @@ class _ProfileCardState extends State<_ProfileCard> {
     // newest copy, so a nickname just changed shows at once.
     final server = state.group?.id == widget.server?.id ? state.group : widget.server;
     _updateRoles(server);
+    final me = state.user?.id ?? '';
+    final canEditRoles = server != null && canPickMemberRoles(server, me, person.id);
     final nickname = server?.nicknameOf(person.username);
     final title = nickname ?? person.name;
     final look = p?.look ?? (isMe ? state.profileCards.myLook : null);
@@ -781,7 +801,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ),
                     ),
                   ),
-                  if (!isMe && p != null) Positioned(right: 8, top: bannerHeight + 6, child: _moreMenu(p)),
+                  if (!isMe && p != null) Positioned(right: 8, top: bannerHeight + 6, child: _moreMenu(p, server)),
                 ],
               ),
             );
@@ -1054,14 +1074,34 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ]),
                     ],
                     // Their roles in the server they were clicked in (the member list doesn't show them).
-                    if (_visibleRoles.isNotEmpty) ...[
+                    if (_visibleRoles.isNotEmpty || canEditRoles) ...[
                       const SizedBox(height: 12),
                       _box([
-                        Text('ROLES', style: _sectionStyle),
-                        const SizedBox(height: 8),
-                        Wrap(spacing: 6, runSpacing: 6, children: [
-                          for (final role in _visibleRoles) RoleChip(role),
+                        Row(children: [
+                          Text('ROLES', style: _sectionStyle),
+                          if (canEditRoles)
+                            IconButton(
+                              tooltip: 'Add roles',
+                              icon: Icon(Icons.add, size: 18, color: _muted),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(width: 32, height: 28),
+                              onPressed: _removingRole ? null : () => pickMemberRoles(context, state, server, person.id),
+                            ),
                         ]),
+                        if (_visibleRoles.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 6, runSpacing: 6, children: [
+                            for (final role in _visibleRoles)
+                              if (canEditRoles && canAssignRole(server, me, role))
+                                _EditableRoleChip(
+                                  key: ValueKey(role.id),
+                                  role: role,
+                                  onRemove: _removingRole ? null : () => _removeRole(server, role),
+                                )
+                              else
+                                RoleChip(role),
+                          ]),
+                        ],
                       ]),
                     ],
                     if (p.mutualServers.isNotEmpty) ...[
@@ -1232,6 +1272,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         return TextField(
           controller: _message,
           focusNode: _messageFocus,
+          // _typeIntoMessage inserts the first character before requesting focus.
+          selectAllOnFocus: false,
           enabled: !_sending,
           maxLines: 1,
           textInputAction: TextInputAction.send,
@@ -1558,8 +1600,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     );
   }
 
-  Widget _moreMenu(Profile p) {
-    final server = widget.server;
+  Widget _moreMenu(Profile p, Group? server) {
     final chat = widget.groupChat;
     final me = state.user?.id ?? '';
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
@@ -1578,7 +1619,13 @@ class _ProfileCardState extends State<_ProfileCard> {
       popUpAnimationStyle: popupMotion(context),
       tooltip: 'More',
       icon: Icon(Icons.more_horiz, color: _ink),
-      onSelected: (action) => Navigator.pop(context, _Action(action)),
+      onSelected: (action) async {
+        if (action == 'roles' && server != null) {
+          await pickMemberRoles(context, state, server, widget.person.id);
+          return;
+        }
+        Navigator.pop(context, _Action(action));
+      },
       itemBuilder: (_) => [
         if (!p.blocked && p.user.id != me)
           if (p.restricted)
@@ -1588,12 +1635,48 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
+        if (server != null && canPickMemberRoles(server, me, widget.person.id))
+          item('roles', Icons.sell_outlined, 'Manage roles'),
         if (server != null)
           for (final a in memberActions(server, me, widget.person.id)) item(a.action, a.icon, a.label, red: a.red),
       ],
       ),
     );
   }
+}
+
+class _EditableRoleChip extends StatefulWidget {
+  const _EditableRoleChip({super.key, required this.role, required this.onRemove});
+  final Role role;
+  final VoidCallback? onRemove;
+
+  @override
+  State<_EditableRoleChip> createState() => _EditableRoleChipState();
+}
+
+class _EditableRoleChipState extends State<_EditableRoleChip> {
+  bool hovered = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => setState(() => hovered = true),
+    onExit: (_) => setState(() => hovered = false),
+    child: Stack(
+      children: [
+        RoleChip(widget.role, leading: hovered ? const SizedBox.square(dimension: 8) : null),
+        if (hovered)
+          Positioned(
+            left: 1, top: 0, bottom: 0, width: 24,
+            child: IconButton(
+              tooltip: 'Remove ${widget.role.name}',
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.close, size: 14),
+              onPressed: widget.onRemove,
+            ),
+          ),
+      ],
+    ),
+  );
 }
 
 class _Chip extends StatelessWidget {

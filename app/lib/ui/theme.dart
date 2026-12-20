@@ -563,9 +563,13 @@ class Appearance extends ChangeNotifier {
       // on top of each other (the page on the panel on the rail), so each only adds a faint shade: with a full tint
       // each, they added up to nearly solid black. Over Windows' own milky glass (acrylic, Mica) the tint stays
       // darker, as less of it there only lets more of Windows' grey layer through, not more of what's behind.
-      glassTint = isMilkyGlass(glassStyle) ? .8 - .4 * glassLevel : .75 - .72 * glassLevel;
-      railColor = tint(0xFF0B0C0F, .14);
-      panelColor = tint(0xFF111216, .07);
+      // At the clear end, fade out the last of the black tint and halve the stacked panel
+      // shades. Keep the usual midpoint, darker tint slider and Windows acrylic/Mica unchanged.
+      final milky = isMilkyGlass(glassStyle);
+      final clearer = milky ? 0.0 : (2 * glassLevel - 1).clamp(0.0, 1.0);
+      glassTint = milky ? .8 - .4 * glassLevel : .75 - .72 * glassLevel - .03 * clearer;
+      railColor = tint(0xFF0B0C0F, .14 - .07 * clearer);
+      panelColor = tint(0xFF111216, .07 - .035 * clearer);
       surfaceColor = const Color(0x00000000);
     } else {
       // In frosted glass, the panels are see-through so the glow behind the app shows through them, each a dark
