@@ -1472,6 +1472,7 @@ class Avatar extends StatelessWidget {
                               if (always || GifsPlay.of(context)) {
                                 return WhileActive(
                                   stillWhileScrolling: mobilePictures,
+                                  decorative: true,
                                   child: RepaintBoundary(child: show(sized(picture))),
                                 );
                               }
@@ -1495,8 +1496,8 @@ class Avatar extends StatelessWidget {
   }
 }
 
-/// How much someone's speaking ring shows, from 0 to 1: it eases in when they start talking and fades out a little
-/// slower when they stop, instead of switching at once. [child] is passed through untouched (it isn't rebuilt).
+/// How much someone's speaking ring shows, from 0 to 1. Phone tiles hold
+/// the ring briefly between words rather than redrawing on each refresh.
 class SpeakingFade extends StatelessWidget {
   const SpeakingFade({super.key, required this.speaking, required this.builder, this.child});
   final bool speaking;
@@ -1504,13 +1505,17 @@ class SpeakingFade extends StatelessWidget {
   final Widget? child;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween<double>(end: speaking ? 1.0 : 0.0),
-    duration: Motion.time(context, speaking ? 220 : 450),
-    curve: speaking ? Curves.easeOutCubic : Curves.easeInOutCubic,
-    builder: builder,
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    final target = speaking ? 1.0 : 0.0;
+    if (mobilePictures || MediaQuery.disableAnimationsOf(context)) return builder(context, target, child);
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: target),
+      duration: Motion.time(context, speaking ? 220 : 450),
+      curve: speaking ? Curves.easeOutCubic : Curves.easeInOutCubic,
+      builder: builder,
+      child: child,
+    );
+  }
 }
 
 /// Whether moving profile pictures (GIFs) inside play: on in a profile card, and while the mouse is over a message,

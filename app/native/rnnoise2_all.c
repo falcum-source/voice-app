@@ -24,7 +24,14 @@
 #include "rnnoise2/kiss_fft.c"
 #include "rnnoise2/celt_lpc.c"
 #include "rnnoise2/nnet.c"
+#ifdef DISABLE_DEBUG_FLOAT
+#include "phone_dot.h"
+#endif
 #include "rnnoise2/nnet_default.c"
+#ifdef PHONE_DOT_DISPATCH
+#undef cgemv8x4
+#undef sparse_cgemv8x4
+#endif
 #include "rnnoise2/parse_lpcnet_weights.c"
 #include "rnnoise2/rnnoise_tables.c"
 #include "rnnoise2/rnnoise_data_little.c"

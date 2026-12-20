@@ -4,6 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
 
+import 'screen_sound_room.dart' show syncPhoneTrackStats;
+
+/// Camera tiles retain adaptive sizing underneath this upper bound.
+VideoQuality phoneCameraQuality(int heat) => switch (heat) {
+  >= 2 => VideoQuality.LOW,
+  1 => VideoQuality.MEDIUM,
+  _ => VideoQuality.HIGH,
+};
+
 /// Windows currently sends a single full-size AV1 or HEVC screen. Even a
 /// hardware decoder would have to unpack 1440p60 for a tiny preview. H.264
 /// has the smaller, full-frame-rate layers. Only the sharer's choice of
@@ -155,10 +164,12 @@ class PhoneScreenPlayback {
     final views = _views.entries.where((e) => identical(e.value.track, track));
     final visible = _inPlayer ? identical(_selected, track) : _shown.value && views.isNotEmpty;
     if (!watching || !visible) {
+      syncPhoneTrackStats(track, watchScreen: false);
       unawaited(publication.disable());
       return;
     }
     final preview = _inPlayer || views.every((e) => e.value.surface == ScreenSurface.preview);
+    syncPhoneTrackStats(track, watchScreen: !preview);
     final fullScreen = views.any((e) => e.value.surface == ScreenSurface.fullScreen);
     final struggling = views.any((e) => e.key.limited);
     final multiple = _views.values.any((v) => v.surface != ScreenSurface.preview && !identical(v.track, track));

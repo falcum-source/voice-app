@@ -241,7 +241,71 @@ void main() {
   test('thermal limits never increase FPS and recover when cool', () {
     final traffic = ScreenTraffic();
     int cap(int state, [int requested = 30]) => traffic.fpsCap(requested, heat: state, autoDesktop: false);
-    expect([cap(1), cap(2), cap(3), cap(3, 10), cap(0)], [30, 24, 15, 10, 30]);
+    expect([cap(1), cap(2), cap(3), cap(3, 10), cap(0)], [24, 20, 15, 10, 30]);
+    for (final heat in [1, 2, 3]) {
+      expect(cap(heat, 12), 12);
+    }
+  });
+
+  test('phone camera preserves inactive and low-rate layers and restores the original rates', () async {
+    final caps = PhoneCameraRates();
+    final sender = _ScreenSender();
+    final layers = sender.parameters.encodings!;
+    layers.first
+      ..active = false
+      ..maxFramerate = 12;
+    layers.add(RTCRtpEncoding(rid: 'extra', maxFramerate: null));
+    expect(await caps.apply(sender, 0), isFalse);
+    expect(await caps.apply(sender, 1), isTrue);
+    expect(layers.map((e) => e.maxFramerate), [12, 24, null]);
+    expect(await caps.apply(sender, 1), isFalse);
+    expect(await caps.apply(sender, 3), isTrue);
+    expect(layers.map((e) => e.maxFramerate), [12, 15, null]);
+    expect(layers.first.active, isFalse);
+    expect(layers[1].scaleResolutionDownBy, 1.5);
+    expect(layers[1].maxBitrate, 5000000);
+    expect(await caps.apply(sender, 0), isTrue);
+    expect(layers.map((e) => e.maxFramerate), [12, 30, null]);
+    expect(sender.attempted, hasLength(3));
+  });
+
+  test('camera rejection retries without changing LiveKit flags or a replacement camera', () async {
+    final caps = PhoneCameraRates();
+    final sender = _ScreenSender();
+    final layer = sender.parameters.encodings!.last;
+    sender.reply = () async {
+      layer.active = false;
+      return false;
+    };
+    expect(await caps.apply(sender, 2), isFalse);
+    expect(layer.active, isFalse);
+    expect(layer.maxFramerate, 30);
+    sender.reply = () async => true;
+    expect(await caps.apply(sender, 2), isTrue);
+    expect(layer.maxFramerate, 20);
+    final replacement = _ScreenSender();
+    replacement.parameters.encodings!.last.maxFramerate = 18;
+    await caps.apply(replacement, 3);
+    await caps.apply(replacement, 0);
+    expect(replacement.parameters.encodings!.last.maxFramerate, 18);
+    expect(layer.maxFramerate, 20);
+    await caps.apply(sender, 0);
+    expect(layer.maxFramerate, 30);
+  });
+
+  test('cooling never raises a camera rate lowered by the SDK during a call', () async {
+    final caps = PhoneCameraRates();
+    final sender = _ScreenSender();
+    final top = sender.parameters.encodings!.last;
+    await caps.apply(sender, 1);
+    expect(top.maxFramerate, 24);
+    top.maxFramerate = 18;
+    await caps.apply(sender, 2);
+    expect(top.maxFramerate, 18);
+    await caps.apply(sender, 3);
+    expect(top.maxFramerate, 15);
+    await caps.apply(sender, 0);
+    expect(top.maxFramerate, 18);
   });
 
   test('sustained packet loss limits the sender and reset counters are ignored', () {

@@ -1,10 +1,8 @@
 // Phone heat from iOS ProcessInfo or Android PowerManager, via the
 // "destinova/device" channel, and the app's own processor and memory use for the performance report there.
 //
-// While the device is hot (iOS says "serious" or "critical", when it starts slowing everything down), the app does
-// less until it cools down again: lighter noise removal on iOS, the smallest copy of any stream
-// you watch, who's talking checked less often, and lighter animations. Nothing is saved: everything
-// goes back by itself.
+// Back off early in calls, before the OS starts throttling. The raw reading
+// stays available to diagnostics, even during the recovery interval.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -15,6 +13,67 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleSta
 
 import 'audio_mode.dart' show isAndroid, isIOS;
 
+/// -1 outside a mobile call. Phone browsers have only the inactivity
+/// signal. Native calls keep the warm limits for one uninterrupted minute
+/// of normal readings to avoid reloading models near the fair threshold.
+class PhoneCallHeat extends ValueNotifier<int> {
+  PhoneCallHeat(this._source) : super(-1);
+
+  final ValueListenable<int> _source;
+  Timer? _recovery;
+  bool get active => value >= 0;
+  bool get warm => value >= 1;
+
+  // Only optional UI work observes inactivity. A quiet screen must never
+  // change microphone processing, video quality or live call controls.
+  final _idle = ValueNotifier(false);
+  late final activity = Listenable.merge([this, _idle]);
+  Timer? _rest;
+  bool get idle => _idle.value;
+  bool get pausePictures => warm || idle;
+
+  void noteActivity() {
+    if (!active) return;
+    _idle.value = false;
+    _rest?.cancel();
+    _rest = Timer(const Duration(seconds: 30), () => _idle.value = true);
+  }
+
+  void start() {
+    if (active) return;
+    _source.addListener(_changed);
+    value = _source.value;
+    noteActivity();
+  }
+
+  void _changed() {
+    _recovery?.cancel();
+    if (_source.value == 0 && warm) {
+      _recovery = Timer(const Duration(minutes: 1), () => value = 0);
+      value = 1;
+    } else {
+      value = _source.value;
+    }
+  }
+
+  void stop() {
+    _source.removeListener(_changed);
+    _recovery?.cancel();
+    _recovery = null;
+    _rest?.cancel();
+    _rest = null;
+    value = -1;
+    _idle.value = false;
+  }
+
+  @override
+  void dispose() {
+    stop();
+    _idle.dispose();
+    super.dispose();
+  }
+}
+
 class DeviceHeat {
   DeviceHeat._();
 
@@ -22,6 +81,7 @@ class DeviceHeat {
 
   /// Normalized thermal state: 0 normal, 1 warm (fair), 2 hot (serious), 3 very hot (critical).
   static final state = ValueNotifier<int>(0);
+  static final call = PhoneCallHeat(state);
 
   /// Hot enough that the app does less (see above).
   static bool get hot => state.value >= 2;
@@ -29,9 +89,9 @@ class DeviceHeat {
   // Keep the Android severe-heat policy. iOS can run light effects at serious heat.
   static bool get pauseEffects => isIOS ? state.value >= 3 : hot;
 
-  /// Both Standard (0) and the iPhone default (2) run DeepFilterNet on every 10 ms block.
-  /// Keep RNNoise alone while iOS reports serious or critical heat.
-  static int micEngine(int selected) => hot ? 1 : selected;
+  /// Both Lighter (0) and Standard (2) run DeepFilterNet alongside RNNoise.
+  /// Use Speed (1) on its own from iOS fair or Android light onwards.
+  static int micEngine(int selected) => state.value >= 1 || call.warm ? 1 : selected;
 
   static String nameOf(int s) => const ['normal', 'warm', 'hot', 'very hot'][s.clamp(0, 3)];
 
@@ -51,7 +111,7 @@ class DeviceHeat {
 
   static void _checkLater() {
     _recheck?.cancel();
-    if (isIOS && hot && SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+    if (isIOS && state.value >= 1 && SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _recheck = Timer(const Duration(seconds: 30), _refresh);
     }
   }
@@ -84,12 +144,10 @@ class DeviceHeat {
       if (call.method == 'thermal' && call.arguments is int) _update(call.arguments as int);
       if (call.method == 'redraw') redraw();
     });
-    if (isIOS) {
-      AppLifecycleListener(onResume: () {
-        redraw();
-        unawaited(_refresh());
-      }, onInactive: () => _recheck?.cancel());
-    }
+    AppLifecycleListener(onResume: () {
+      if (isIOS) redraw();
+      unawaited(_refresh());
+    }, onInactive: () => _recheck?.cancel());
     unawaited(_refresh());
   }
 

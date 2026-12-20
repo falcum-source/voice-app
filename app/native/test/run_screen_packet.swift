@@ -6,7 +6,7 @@ struct CheckScreenPacket {
         for hz in [30, 60, 120] {
             var cadence = ScreenShareCadence()
             var tick = 0
-            for fps in [30, 24, 15, 24, 30] {
+            for fps in [30, 24, 20, 15, 24, 30] {
                 var accepted = 0
                 for _ in 0..<(hz * 60) {
                     let jitter = tick.isMultiple(of: 2) ? 0.001 : -0.001
@@ -18,10 +18,27 @@ struct CheckScreenPacket {
                 precondition(abs(accepted - fps * 60) <= 1, "\(hz) Hz to \(fps) fps sent \(accepted) frames")
             }
             // A paused or blocked writer mustn't send a burst on resume.
-            precondition(cadence.accept(400, fps: 30))
-            precondition(!cadence.accept(400.008, fps: 30))
-            precondition(cadence.accept(400.033, fps: 30))
+            precondition(cadence.accept(500, fps: 30))
+            precondition(!cadence.accept(500.008, fps: 30))
+            precondition(cadence.accept(500.033, fps: 30))
         }
+        var limits = ScreenShareThermals()
+        for (heat, fps) in [30, 24, 20, 15].enumerated() {
+            var checks = 0
+            for i in 0..<1200 {
+                let t = Double(heat * 10) + Double(i) / 120
+                let rate = limits.limit(at: t) { checks += 1; return heat }
+                precondition(rate == fps)
+            }
+            precondition(checks == 10)
+        }
+        // An uninterrupted minute of normal readings before 30 fps.
+        precondition(limits.limit(at: 40) { 0 } == 24)
+        precondition(limits.limit(at: 99) { 1 } == 24)
+        precondition(limits.limit(at: 100) { 0 } == 24)
+        precondition(limits.limit(at: 159) { 0 } == 24)
+        precondition(limits.limit(at: 160) { 0 } == 30)
+        precondition(limits.limit(at: 1) { 2 } == 20)
         precondition(ScreenPacket.dimensions(2048, 1536) == (1440, 1080))
         precondition(ScreenPacket.dimensions(1536, 2048) == (1080, 1440))
         precondition(ScreenPacket.dimensions(2796, 1290) == (1920, 884))

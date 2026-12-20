@@ -5,7 +5,9 @@
 //   bash test/run_echo.sh                     (generate 40 s of speech using ffmpeg with flite)
 //   bash test/run_echo.sh /tmp/voice.raw       (at least 30 s, add -v for per-second results)
 //   bash test/run_echo.sh --mix                (only the final mix, no ffmpeg needed)
+//   bash test/run_echo.sh --timing             (CPU cost of quiet and active playback)
 #include <assert.h>
+#include <time.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -316,7 +318,35 @@ static void check_viewer(void) {
   puts("Viewer echo test passed");
 }
 
+// A quiet room after speech used to cost much more than a busy one.
+// Timings are informational. The Rust test checks the actual filter state.
+static void playback_timing(void) {
+  const int rates[] = {8000, 16000, 48000};
+  for (int j = 0; j < 3; ++j) {
+    ScreenEcho *e = screen_echo_new();
+    assert(e);
+    const int n = rates[j] / 100;
+    float x[kBlock];
+    printf("%d Hz, ms of CPU per minute of playback", rates[j]);
+    for (int pass = 0; pass < 3; ++pass) {
+      for (int i = 0; i < n; ++i) {
+        x[i] = pass == 1 ? 2500.f * sinf(i * 0.093f) + 3.5f * cosf(i * 0.0045f) : 0;
+      }
+      const clock_t start = clock();
+      for (int k = 0; k < 6000; ++k) screen_echo_played(e, x, n, rates[j]);
+      const double ms = 1000. * (clock() - start) / CLOCKS_PER_SEC;
+      printf("  %s %.2f", pass == 0 ? "quiet" : pass == 1 ? "playing" : "quiet again", ms);
+    }
+    puts("");
+    screen_echo_free(e);
+  }
+}
+
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "--timing")) {
+    playback_timing();
+    return 0;
+  }
   check_mix();
   check_viewer();
   if (argc == 2 && !strcmp(argv[1], "--mix")) return 0;

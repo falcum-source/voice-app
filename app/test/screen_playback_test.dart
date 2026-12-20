@@ -2,6 +2,7 @@
 // ignore_for_file: implementation_imports, invalid_use_of_internal_member
 
 import 'package:destinova/screen_playback.dart';
+import 'package:destinova/screen_sound_room.dart' show syncPhoneTrackStats;
 import 'package:destinova/ui/screen_share.dart';
 import 'package:destinova/voice.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -60,9 +61,24 @@ class _Media extends Fake implements MediaStreamTrack {
   _Media(this.id);
   @override
   final String id;
+  @override
+  bool enabled = true;
+  @override
+  Future<void> stop() async {}
 }
 
 RemoteVideoTrack _track(String id) => RemoteVideoTrack(TrackSource.screenShareVideo, _Stream(id), _Media(id));
+
+class _MonitoredScreen extends RemoteVideoTrack {
+  _MonitoredScreen() : super(TrackSource.screenShareVideo, _Stream('screen'), _Media('screen'));
+
+  int reads = 0;
+  @override
+  Future<bool> monitorStats() async {
+    reads++;
+    return true;
+  }
+}
 
 class _Call extends Fake with ChangeNotifier implements VoiceController {
   _Call(this.phoneScreens);
@@ -142,6 +158,65 @@ void main() {
     expect(calls, isEmpty);
     await track.dispose();
   });
+
+  testWidgets('only a visible tile or full screen needs decoder statistics', (tester) async {
+    final peer = _Participant(_Room(_Socket()));
+    final track = _MonitoredScreen();
+    final publication = RemoteTrackPublication<RemoteVideoTrack>(
+      participant: peer,
+      info: model.TrackInfo(sid: 'screen', type: model.TrackType.VIDEO, source: model.TrackSource.SCREEN_SHARE),
+    );
+    await publication.updateTrack(track);
+    final shown = ValueNotifier(true);
+    late final PhoneScreenPlayback playback;
+    playback = PhoneScreenPlayback(shown, () {
+      playback.apply(publication, watching: true, preference: null, heat: 0);
+    });
+    // The SDK starts the track after announcing the subscription.
+    syncPhoneTrackStats(track);
+    await track.start();
+    playback.select(track);
+    final preview = playback.show(track, ScreenSurface.preview);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(track.reads, 0);
+    final tile = playback.show(track, ScreenSurface.tile);
+    await tester.pump();
+    syncPhoneTrackStats(track); // An unmute must keep the active monitor.
+    await tester.pump(const Duration(seconds: 4));
+    expect(track.reads, 2);
+    await active(true);
+    await tester.pump(const Duration(seconds: 6));
+    expect(track.reads, 2);
+    shown.value = false;
+    await active(false);
+    await tester.pump(const Duration(seconds: 6));
+    expect(track.reads, 2);
+    shown.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    expect(track.reads, 4);
+    final full = playback.show(track, ScreenSurface.fullScreen);
+    tile();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(track.reads, 5);
+    full();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(track.reads, 5);
+    expect(track.isActive, isTrue);
+    preview();
+    playback.select(null);
+    await tester.pump();
+    // Let the SDK close its real event streams outside the fake timer zone.
+    await tester.runAsync(() async {
+      await publication.dispose().timeout(const Duration(seconds: 5));
+      await peer.room.engine.signalClient.dispose().timeout(const Duration(seconds: 5));
+    });
+    expect(track.isActive, isFalse);
+    expect(track.events.isDisposed, isTrue);
+    shown.dispose();
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   test('phone subscriptions follow visible tracks, heat, preferences and the system player', () async {
     final socket = _Socket();

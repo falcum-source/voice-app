@@ -82,6 +82,17 @@ impl Band {
             Some(x)
         }
     }
+
+    // At the end of each 10 ms block, let an inaudible tail settle to
+    // zero. Otherwise the three filters can spend the rest of a quiet
+    // call operating on subnormals, even before anyone shares a screen.
+    fn finish_block(&mut self) {
+        for f in &mut self.stages {
+            if f.z[0].abs() < 1e-18 && f.z[1].abs() < 1e-18 {
+                f.z = [0.0; 2];
+            }
+        }
+    }
 }
 
 // Atomic samples also make a wrap safe if the consumer is suspended mid-read.
@@ -171,6 +182,7 @@ impl Writer {
             }
             w += 1;
         });
+        self.band.finish_block();
         if loud != 0 {
             r.loud.store(loud, Relaxed);
         }
@@ -214,6 +226,7 @@ impl Search {
                 self.count += 1;
             }
         }
+        self.band.finish_block();
     }
     // Search a second of voice-band audio at 4 kHz. Only copy the
     // overlapping reference windows once per group of candidate delays.
@@ -852,6 +865,30 @@ pub extern "C" fn screen_echo_new() -> *mut ScreenEcho {
         },
         mixer: Mixer::new(),
     }))
+}
+
+#[test]
+fn quiet_blocks_clear_both_filters_and_keep_echo_timing() {
+    let handle = screen_echo_new();
+    assert!(!handle.is_null());
+    // This test owns both sides of the reference ring on a single thread.
+    let mut echo = unsafe { Box::from_raw(handle) };
+    let tone = std::array::from_fn::<_, BLOCK, _>(|i| 2500.0 * (i as f32 * 0.093).sin());
+    echo.writer.play(&echo.reference, &tone, RATE as i32);
+    echo.mixer.search.push(&tone);
+    let first = echo.reference.loud.load(Relaxed);
+    assert!(first > 0);
+    for _ in 0..15 {
+        echo.writer.play(&echo.reference, &[0.0; BLOCK], RATE as i32);
+        echo.mixer.search.push(&[0.0; BLOCK]);
+    }
+    for band in [&echo.writer.band, &echo.mixer.search.band] {
+        assert!(band.stages.iter().all(|f| f.z == [0.0; 2]));
+    }
+    assert_eq!(echo.reference.written.load(Relaxed), 16 * BLOCK as u64);
+    assert_eq!(echo.mixer.search.count, 16 * BLOCK / STEP);
+    echo.writer.play(&echo.reference, &tone, RATE as i32);
+    assert!(echo.reference.loud.load(Relaxed) > 16 * BLOCK as u64);
 }
 
 // FFI safety: the only shared field is reference, whose mutable values

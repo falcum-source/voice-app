@@ -128,6 +128,7 @@ class RoleIcon extends StatelessWidget {
       // A moving role picture moves only while the app is the window you're using (it's next to names in the
       // member list, on screen the whole time).
       child: WhileActive(
+        decorative: true,
         child: Image(
           image: smallPicture(context, bytes, size),
           width: size,

@@ -775,6 +775,38 @@ class SpeakersChanged extends ChangeNotifier {
   void ping() => notifyListeners();
 }
 
+/// LiveKit can miss quiet voices. Check for them only when someone is
+/// looking at a quiet room on a cool phone. No per-person stats requests.
+class PhoneSpeakerLevels {
+  PhoneSpeakerLevels(this._heat, ValueListenable<bool> active, VoidCallback read, VoidCallback clear) {
+    _timer = VisibleTimer(
+      active,
+      const Duration(milliseconds: 750),
+      read,
+      initialVisibility: false,
+      onPause: clear,
+    );
+    _heat.activity.addListener(_sync);
+  }
+
+  final PhoneCallHeat _heat;
+  late final VisibleTimer _timer;
+  bool _needed = false;
+  bool get running => _timer.running;
+
+  void update({required bool shown, required bool serverSpeaking}) {
+    _needed = shown && !serverSpeaking;
+    _sync();
+  }
+
+  void _sync() => _timer.shown = _needed && !_heat.warm && !_heat.idle;
+
+  void dispose() {
+    _heat.activity.removeListener(_sync);
+    _timer.dispose();
+  }
+}
+
 class VoiceController extends ChangeNotifier {
   VoiceController() {
     if (onPhone) addListener(_syncPhoneScreens);
@@ -788,9 +820,6 @@ class VoiceController extends ChangeNotifier {
       });
     }
     watchIphoneHeadset(_headsetChanged);
-    // Phones do less work during serious thermal throttling (device_heat.dart).
-    _wasHot = DeviceHeat.hot;
-    DeviceHeat.state.addListener(_heatChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
     // come or go, and on phones when where sound plays changes.
     // (The Windows app: once the voice library is there, see voice_library.dart.)
@@ -1546,6 +1575,7 @@ class VoiceController extends ChangeNotifier {
     final guarded = mic != null && await _micStartup.settle();
     if (_room != room) return;
     if (mic != null) {
+      syncPhoneTrackStats(mic);
       if (appMicrophone && !mic.muted) await MicStartup.updateLive(mic, _captureOptions(room!));
       if (_room != room) return;
       if (!guarded && _filters[room!]?.guardsStart != true) {
@@ -1823,10 +1853,12 @@ class VoiceController extends ChangeNotifier {
   Room? _prepared;
   MicProcessing? _preparedWith;
 
-  // Who's talking, measured on this device from each voice's loudness several times a second. The server's own
-  // "active speaker" updates come less often and miss quieter voices, so the green ring used to flicker.
+  // Phones rely on the server's speaker events during conversation. Only
+  // a quiet room needs the extra check for voices the server missed.
   Timer? _levelTimer;
-  VisibleTimer? _phoneLevels;
+  PhoneSpeakerLevels? _phoneLevels;
+  int _callViews = 0;
+  int _levelRevision = 0;
   Set<String> _talking = {};
 
   /// Changes when someone starts or stops talking, and only then: just what shows who's talking (the people in a
@@ -1955,8 +1987,24 @@ class VoiceController extends ChangeNotifier {
   Future<void> _measureLoss() async {
     final room = _room;
     if (room == null || reconnecting) return;
-    final reports = await _allStats(room);
+    final visible = !onPhone || windowActive.value;
+    if (!visible) {
+      // No signal bars while the phone is locked. Don't include this
+      // whole interval in the next visible packet-loss sample.
+      _lossTotals = null;
+      _lossLevel = null;
+      _mediaPing = null;
+      if (!sending || _screenSoundOn) {
+        _micPackets = null;
+        _micStuckChecks = 0;
+        return;
+      }
+    }
+    // The background mic watchdog needs only the sending connection.
+    final reports = await _allStats(room, incoming: visible);
     if (_room != room || reconnecting) return;
+    _checkMicGoesOut(room, reports);
+    if (!visible) return;
     num sent = 0, sentLost = 0;
     final received = <String, (num, num)>{};
     for (final r in reports) {
@@ -1972,7 +2020,6 @@ class VoiceController extends ChangeNotifier {
           received[r.id] = ((v['packetsReceived'] as num?) ?? 0, lost);
       }
     }
-    _checkMicGoesOut(room, reports);
     _mediaPing = _connectionRoundTrip(reports);
     final before = _lossTotals;
     _lossTotals = (sent: sent, sentLost: sentLost, received: received);
@@ -2554,6 +2601,19 @@ class VoiceController extends ChangeNotifier {
 
   bool _cameraBusy = false;
   AppLifecycleListener? _cameraLifecycle;
+  final _cameraRates = PhoneCameraRates();
+  Future<void> _cameraLimit = Future.value();
+
+  void _limitCamera() {
+    if (!isPhone || !cameraOn) return;
+    // Serialize parameter writes. Re-read publication and heat when ready
+    // in case the camera was replaced or the user hung up during a write.
+    _cameraLimit = _cameraLimit.then((_) async {
+      if (reconnecting || !cameraOn) return;
+      final sender = _room?.localParticipant?.getTrackPublicationBySource(TrackSource.camera)?.track?.sender;
+      if (sender != null) await _cameraRates.apply(sender, DeviceHeat.call.value);
+    }).catchError((Object error) => debugPrint('Camera frame rate: $error'));
+  }
 
   // 720p is plenty for a tile; LiveKit also sends smaller copies (simulcast), so people showing you small get those.
   CameraCaptureOptions _cameraOptions({bool chosen = true}) => CameraCaptureOptions(
@@ -2589,6 +2649,8 @@ class VoiceController extends ChangeNotifier {
     if (track is! LocalVideoTrack || !cameraOn) return;
     try {
       await track.restartTrack(_cameraOptions());
+      syncPhoneTrackStats(track);
+      _limitCamera();
     } catch (e) {
       debugPrint('Switching camera: $e');
     }
@@ -2661,6 +2723,8 @@ class VoiceController extends ChangeNotifier {
     if (track is! LocalVideoTrack) return;
     try {
       await track.setCameraPosition(frontCamera ? CameraPosition.front : CameraPosition.back);
+      syncPhoneTrackStats(track);
+      _limitCamera();
     } catch (e) {
       debugPrint('Switching camera: $e');
     } finally {
@@ -3508,7 +3572,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   ScreenLimit get _effectiveScreenLimit =>
-      _pressure.cap(screenLimit, androidHeat: isAndroid ? DeviceHeat.state.value : 0);
+      _pressure.cap(screenLimit, androidHeat: isAndroid ? DeviceHeat.call.value : 0);
 
   /// What your live screen actually goes out at, when the call's limit (see [ScreenLimit]) or the size of what you
   /// share (see [_sentAt]) makes it lower than the quality picked; else null.
@@ -3526,7 +3590,7 @@ class VoiceController extends ChangeNotifier {
 
   int _senderFps(int requested) => _traffic.fpsCap(
     requested,
-    heat: isPhone ? DeviceHeat.state.value : 0,
+    heat: isPhone ? DeviceHeat.call.value : 0,
     autoDesktop: !isPhone && _liveSource?.cameraId == null,
   );
   final _shareClock = Stopwatch()..start();
@@ -4324,6 +4388,11 @@ class VoiceController extends ChangeNotifier {
     this.dmCall = dmCall;
     _gameAudioAsked = gameAudio;
     connecting = true;
+    if (onPhone) DeviceHeat.call.start();
+    if (isPhone) {
+      _wasWarm = DeviceHeat.call.warm;
+      DeviceHeat.call.addListener(_heatChanged);
+    }
     error = null;
     _leftRoom = null;
     this.roomId = roomId;
@@ -4415,6 +4484,7 @@ class VoiceController extends ChangeNotifier {
               _pressure.reset();
             }
             reconnecting = recovering;
+            _syncPhoneLevels();
             _checkAlone();
             notifyListeners();
           },
@@ -4428,6 +4498,7 @@ class VoiceController extends ChangeNotifier {
             final local = room.localParticipant;
             if (local != null) _announce(local, again: true);
             unawaited(_applyScreenLimit());
+            _limitCamera();
             unawaited(_applyMic());
             unawaited(_useChosenOutput());
           },
@@ -4436,6 +4507,7 @@ class VoiceController extends ChangeNotifier {
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((e) {
           if (attempt != _joins) return;
+          syncPhoneTrackStats(e.track);
           if (e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
           final audio = e.publication;
           if (audio is RemoteTrackPublication<RemoteAudioTrack>) {
@@ -4486,8 +4558,10 @@ class VoiceController extends ChangeNotifier {
           if (e.participant is LocalParticipant) notifyListeners();
         })
         ..on<ActiveSpeakersChangedEvent>((_) {
-          speakers.ping();
-          if (_room == room) _syncScreenSpeaker();
+          if (_room != room) return;
+          _refreshSpeakers();
+          // Echo protection also needs updates while the UI is hidden.
+          _syncScreenSpeaker();
         })
         ..on<TrackMutedEvent>((e) {
           if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
@@ -4524,7 +4598,9 @@ class VoiceController extends ChangeNotifier {
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(_heard)
         ..on<LocalTrackPublishedEvent>((e) {
+          syncPhoneTrackStats(e.publication.track);
           if (_room != room) return;
+          if (e.publication.source == TrackSource.camera) _limitCamera();
           if (!isAndroid && e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
           _checkStreams(room);
           _syncScreenSound();
@@ -4552,6 +4628,7 @@ class VoiceController extends ChangeNotifier {
           unawaited(_applyScreenLimit());
         })
         ..on<TrackUnmutedEvent>((e) {
+          syncPhoneTrackStats(e.publication.track);
           if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
             _syncScreenSound();
           }
@@ -4662,13 +4739,12 @@ class VoiceController extends ChangeNotifier {
       if (iphoneGameAudio.value && iphoneFix('appleVoice')) {
         unawaited(Future<void>.delayed(const Duration(seconds: 1), appleDuckingAgain));
       }
-      // Who's talking is read from WebRTC's stats. On a phone that's done half as often (each read builds the whole
-      // stats report, for every person, and it kept iPhones warm), and only while the call screen is open in front.
+      // The packet loss and microphone watchdog runs independently of the rings.
       _levelTimer?.cancel();
       _ownLevelTimer?.cancel();
       _ownLevelLive = false;
       _lossTimer?.cancel();
-      _startLevelTimer();
+      _startSpeakerUpdates();
       _lossTimer = Timer.periodic(
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
@@ -4710,6 +4786,7 @@ class VoiceController extends ChangeNotifier {
       // Left, or another room was picked, while this one was connecting: the newer join is in charge of these now.
       if (attempt == _joins) {
         connecting = false;
+        if (_room == null) _stopCallHeat();
         notifyListeners();
       }
     }
@@ -4771,6 +4848,10 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp({bool switching = false}) {
+    _phoneLevels?.dispose();
+    _phoneLevels = null;
+    windowActive.removeListener(_refreshSpeakers);
+    _stopCallHeat();
     _stopAloneTimer();
     forgetTrackVolumes();
     _headphonesPoll?.cancel();
@@ -4792,8 +4873,6 @@ class VoiceController extends ChangeNotifier {
     _ownLevelTimer?.cancel();
     _ownLevelTimer = null;
     _ownLevelLive = false;
-    _phoneLevels?.dispose();
-    _phoneLevels = null;
     _lossTimer?.cancel();
     _lossTimer = null;
     _lossTotals = null;
@@ -4928,16 +5007,26 @@ class VoiceController extends ChangeNotifier {
     return sqrt((energy - before.$1) / dt) >= _loudEnough;
   }
 
-  // How many call screens (VoiceView) are open. On a phone, who's talking is only worked out while one is.
-  int _callViews = 0;
   void callViewOpened() {
     _callViews++;
-    _phoneLevels?.shown = true;
+    _syncPhoneLevels();
   }
 
   void callViewClosed() {
     _callViews--;
-    _phoneLevels?.shown = _callViews > 0;
+    _syncPhoneLevels();
+  }
+
+  void _syncPhoneLevels() {
+    _phoneLevels?.update(
+      shown: _callViews > 0 && !reconnecting,
+      serverSpeaking: _room?.activeSpeakers.isNotEmpty ?? true,
+    );
+  }
+
+  void _refreshSpeakers() {
+    _syncPhoneLevels();
+    if (!onPhone || windowActive.value) speakers.ping();
   }
 
   /// Every stats report of the call's connections (one read each; with a single connection, one read).
@@ -4976,11 +5065,11 @@ class VoiceController extends ChangeNotifier {
   Future<void> _measureLevels() async {
     final room = _room;
     if (room == null || reconnecting || _measuring) return;
-    final timer = _phoneLevels;
-    bool stale() => _room != room || reconnecting || (isPhone && (timer != _phoneLevels || _callViews == 0 || !windowActive.value));
+    final revision = _levelRevision;
+    bool stale() => _room != room || reconnecting || revision != _levelRevision;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final hidden = lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused;
-    if (hidden || (isPhone && (_callViews == 0 || lifecycle != AppLifecycleState.resumed))) {
+    if (hidden) {
       // Nobody sees the rings (on a computer: the window is minimized): the first read once they're shown again only
       // sets where the totals start.
       _energy.clear();
@@ -4991,10 +5080,10 @@ class VoiceController extends ChangeNotifier {
       }
       return;
     }
-    // Each read also collects all video stats. Skip alternate reads during
-    // screen sharing unless already using the one-second thermal interval.
+    // A stats report includes the video tracks. Skip alternate reads to
+    // avoid competing with screen capture or decoding.
     _levelTick++;
-    if (!DeviceHeat.hot && _levelTick.isOdd && (_watching.isNotEmpty || (isPhone && sharingScreen))) return;
+    if (_levelTick.isOdd && (_watching.isNotEmpty || (isPhone && sharingScreen))) return;
     _measuring = true;
     try {
       final now = DateTime.now();
@@ -5034,7 +5123,7 @@ class VoiceController extends ChangeNotifier {
               ? _loud(local.identity, energy, source.values['totalSamplesDuration'] as num?)
               : (level ?? 0) >= _loudEnough * 2;
           if (loud) _lastLoud[local.identity] = now;
-        } else {
+        } else if (!onPhone) {
           final stats = (await mine.getSenderStats())?.audioSourceStats;
           if (stale()) return;
           final loud = stats?.totalAudioEnergy != null
@@ -5061,7 +5150,7 @@ class VoiceController extends ChangeNotifier {
         if (inbound != null) {
           energy = inbound.values['totalAudioEnergy'] as num?;
           seconds = inbound.values['totalSamplesDuration'] as num?;
-        } else {
+        } else if (!onPhone) {
           // Not found in the shared read (a platform that names tracks differently): this person's own read.
           final stats = await track.getReceiverStats();
           if (stale()) return;
@@ -5086,27 +5175,27 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// The iPhone's noise removal engine in use: while the device is hot, the lighter RNNoise (Speed) instead of
-  /// either DeepFilterNet model. The saved setting stays as chosen.
-  int get _noiseEngine => _iPhone ? DeviceHeat.micEngine(processing.noiseEngine) : processing.noiseEngine;
+  /// Temporary phone limits never overwrite the selected noise engine.
+  int get _noiseEngine => isPhone ? DeviceHeat.micEngine(processing.noiseEngine) : processing.noiseEngine;
 
-  /// Who's talking is read from WebRTC's stats: 4 times a second on a PC (the rings stay lit 450 ms between words, so
-  /// that's still quick), a bit less on a phone, and once a second while the device is hot.
-  void _startLevelTimer() {
-    _levelTimer?.cancel();
-    final every = DeviceHeat.hot ? 1000 : (isPhone ? 300 : 250);
-    final interval = Duration(milliseconds: every);
-    void read() => unawaited(_measureLevels());
-    if (isPhone) {
-      _phoneLevels?.dispose();
-      _phoneLevels = VisibleTimer(windowActive, interval, read, initialVisibility: _callViews > 0, onPause: () {
+  void _startSpeakerUpdates() {
+    if (onPhone) {
+      // Refresh once on return for any changes while in the background.
+      windowActive.addListener(_refreshSpeakers);
+      _phoneLevels = PhoneSpeakerLevels(DeviceHeat.call, windowActive, () => unawaited(_measureLevels()), () {
+        _levelRevision++;
         _energy.clear();
         _lastLoud.clear();
-        _talking = {};
+        if (_talking.isNotEmpty) {
+          _talking = {};
+          // A route can cover the call during a widget build.
+          scheduleMicrotask(_refreshSpeakers);
+        }
       });
-    } else {
-      _levelTimer = Timer.periodic(interval, (_) => read());
+      _syncPhoneLevels();
+      return;
     }
+    _levelTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => unawaited(_measureLevels()));
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       _ownLevelTimer?.cancel();
       _ownLevelTimer = Timer.periodic(const Duration(milliseconds: 50), (_) => unawaited(_readOwnLevel()));
@@ -5138,23 +5227,29 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  bool _wasHot = false;
+  bool _wasWarm = false;
 
-  /// The device got hot, or cooled down again: the noise removal, the streams you watch and how often who's talking
-  /// is checked follow.
+  void _stopCallHeat() {
+    if (!onPhone) return;
+    if (isPhone) DeviceHeat.call.removeListener(_heatChanged);
+    DeviceHeat.call.stop();
+  }
+
+  /// Change only the filter, never reopen the mic or disturb its startup
+  /// guard. Rising from warm to hot needs no second engine change.
   void _heatChanged() {
-    final hot = DeviceHeat.hot;
-    if (isPhone && sharingScreen) unawaited(_applyScreenLimit());
-    if (isPhone && _watching.isNotEmpty) _applyScreenPlayback();
-    if (hot == _wasHot) return;
-    _wasHot = hot;
-    debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
-    if (_iPhone && (_room != null || connecting) && processing.noiseEngine != 1) {
-      unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
+    final warm = DeviceHeat.call.warm;
+    if (warm != _wasWarm) {
+      _wasWarm = warm;
+      if (processing.noiseStrength > 0 && processing.noiseEngine != 1) {
+        unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
+      }
     }
-    if (_room != null) {
-      if (_levelTimer != null || _phoneLevels != null) _startLevelTimer();
-    }
+    final room = _room;
+    if (room == null) return;
+    if (sharingScreen) unawaited(_applyScreenLimit());
+    _limitCamera();
+    _applyScreenPlayback();
     notifyListeners();
   }
 
@@ -5215,6 +5310,7 @@ class VoiceController extends ChangeNotifier {
           },
         );
         if (deferred && current()) _restartOnUnmute = true;
+        if (current()) syncPhoneTrackStats(track);
       } catch (e) {
         debugPrint('Mic settings: $e');
       } finally {
@@ -5260,17 +5356,22 @@ class VoiceController extends ChangeNotifier {
   void _applyScreenPlayback() {
     final room = _room;
     if (room == null || reconnecting) return;
+    final heat = isPhone ? DeviceHeat.call.value : 0;
     for (final person in room.remoteParticipants.values) {
       final id = person.identity;
       final view = streamViewOf(id);
       for (final publication in person.videoTrackPublications) {
+        if (isPhone && publication.source == TrackSource.camera) {
+          final quality = phoneCameraQuality(heat);
+          if (publication.videoQuality != quality) unawaited(publication.setVideoQuality(quality));
+        }
         if (publication.source != TrackSource.screenShareVideo) continue;
         if (onPhone) {
           phoneScreens.apply(
             publication,
             watching: isWatching(id) && !_blocked.contains(id),
             preference: view.fixed ? view.quality : null,
-            heat: DeviceHeat.state.value,
+            heat: heat,
           );
         } else {
           unawaited(publication.setVideoQuality(view.quality));

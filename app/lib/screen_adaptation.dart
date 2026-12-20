@@ -1,8 +1,55 @@
 import 'dart:math';
 
-import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCRtpSender;
+import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCRtpEncoding, RTCRtpSender;
 
 int screenCopyKbps(int height, int fps) => height == 360 ? (fps > 30 ? 1000 : 800) : (fps > 30 ? 3500 : 2500);
+
+// Keep in sync with ScreenFramePacer in the iOS broadcast extension.
+int _phoneFps(int requested, int heat) {
+  if (heat >= 3) return min(requested, 15);
+  if (heat == 2) return min(requested, 20);
+  if (heat == 1) return min(requested, 24);
+  return requested;
+}
+
+/// Adjust only the camera encoder's frame rate, without turning the camera
+/// off or restarting capture. LiveKit owns layer visibility and bitrates.
+/// A new publication gets its own limits, even when it reuses a layer ID.
+class PhoneCameraRates {
+  final _limits = Expando<({int original, int applied})>();
+
+  Future<bool> apply(RTCRtpSender sender, int heat) async {
+    final params = sender.parameters;
+    final changed = <(RTCRtpEncoding, int, int, int)>[];
+    for (final layer in params.encodings ?? const <RTCRtpEncoding>[]) {
+      final before = layer.maxFramerate;
+      // Respect any new rate chosen by the SDK since our last write.
+      if (_limits[layer]?.applied != before) _limits[layer] = null;
+      // The native plugins can't restore an unspecified maximum.
+      if (before == null || before <= 0) continue;
+      final original = _limits[layer]?.original ?? before;
+      final wanted = _phoneFps(original, heat);
+      if (wanted == before) continue;
+      changed.add((layer, before, original, wanted));
+      layer.maxFramerate = wanted;
+    }
+    if (changed.isEmpty) return false;
+    var accepted = false;
+    try {
+      accepted = await sender.setParameters(params);
+      return accepted;
+    } finally {
+      for (final (layer, before, original, wanted) in changed) {
+        if (layer.maxFramerate != wanted) continue;
+        if (accepted) {
+          _limits[layer] = wanted == original ? null : (original: original, applied: wanted);
+        } else {
+          layer.maxFramerate = before;
+        }
+      }
+    }
+  }
+}
 
 /// LiveKit sorts our requested layers from smallest to largest. Their sizes
 /// stay 360p and 720p even when the full picture changes without republishing.
@@ -111,8 +158,7 @@ class ScreenTraffic {
 
   /// Only adjust sender FPS. Never resize ReplayKit's native frame.
   int fpsCap(int requested, {required int heat, required bool autoDesktop}) {
-    if (heat >= 3) return min(requested, 15);
-    if (heat == 2) return min(requested, 24);
+    if (heat > 0) return _phoneFps(requested, heat);
     return autoDesktop && still ? min(requested, 30) : requested;
   }
 }

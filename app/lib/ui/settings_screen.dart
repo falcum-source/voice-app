@@ -3725,7 +3725,9 @@ class _NoiseRemovalChoice extends StatelessWidget {
       ),
       if (processing.noiseEngine != 1) ...[
         const SizedBox(height: 8),
-        const Text('If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
+        Text(isPhone
+            ? 'If your device warms up or struggles to keep up, the app temporarily uses Speed. Your choice stays saved.'
+            : 'If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
       ],
     ],
   );

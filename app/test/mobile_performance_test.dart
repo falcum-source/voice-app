@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
+import 'package:destinova/device_heat.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/state.dart';
@@ -36,6 +37,101 @@ class _Voice extends Fake implements VoiceController {
 
 void main() {
   const phones = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
+  testWidgets('phone rings stay live with reduced motion and bridge pauses without ticking', (tester) async {
+    final voice = _Voice();
+    var builds = 0;
+    await tester.pumpWidget(MediaQuery(
+      data: const MediaQueryData(disableAnimations: true),
+      child: SpeakerBuilder(voice, 'me', (speaking) => SpeakingFade(
+        speaking: speaking,
+        builder: (_, t, _) {
+          builds++;
+          return SizedBox(key: ValueKey(t));
+        },
+      )),
+    ));
+    void speak(bool yes) {
+      voice.talking = yes ? 'me' : null;
+      voice.speakers.ping();
+    }
+
+    speak(true);
+    await tester.pump();
+    expect(find.byKey(const ValueKey(1.0)), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 0);
+    speak(false);
+    await tester.pump(const Duration(milliseconds: 300));
+    speak(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(builds, 2);
+    speak(false);
+    await tester.pump(const Duration(milliseconds: 300));
+    speak(false);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey(0.0)), findsOneWidget);
+    expect(builds, 3);
+    speak(true);
+    await tester.pump();
+    speak(false);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: phones);
+
+  testWidgets('call effects use low-rate clocks, pause when hot and restore on leave', (tester) async {
+    final role = SlowClock(const Duration(seconds: 4), effect: true);
+    final decor = SlowClock(const Duration(seconds: 60), displaySync: true);
+    final typing = SlowClock(const Duration(seconds: 1));
+    var roleFrames = 0, decorFrames = 0, dots = 0;
+    void name() => roleFrames++;
+    void avatar() => decorFrames++;
+    void tick() => dots++;
+    addTearDown(() {
+      role.removeListener(name);
+      decor.removeListener(avatar);
+      typing.removeListener(tick);
+      DeviceHeat.call.stop();
+      DeviceHeat.state.value = 0;
+    });
+    role.addListener(name);
+    decor.addListener(avatar);
+    typing.addListener(tick);
+    DeviceHeat.call.start();
+    await tester.pump(const Duration(seconds: 1));
+    expect([roleFrames, decorFrames, dots], [15, 15, 30]);
+    DeviceHeat.state.value = 1;
+    await tester.pump(const Duration(seconds: 1));
+    expect([roleFrames, decorFrames, dots], [25, 25, 60]);
+    DeviceHeat.state.value = 2;
+    await tester.pump(const Duration(seconds: 1));
+    expect([roleFrames, decorFrames, dots], [25, 25, 90]);
+    DeviceHeat.state.value = 0;
+    DeviceHeat.call.stop();
+    await tester.pump(const Duration(seconds: 1));
+    expect(roleFrames, 55);
+    expect(decorFrames, greaterThan(25));
+  }, variant: phones);
+
+  testWidgets('warm calls pause decorative pictures without blocking chat previews', (tester) async {
+    addTearDown(() {
+      DeviceHeat.call.stop();
+      DeviceHeat.state.value = 0;
+    });
+    final decorative = GlobalKey(), preview = GlobalKey();
+    await tester.pumpWidget(Column(children: [
+      WhileActive(decorative: true, child: SizedBox(key: decorative)),
+      WhileActive(child: SizedBox(key: preview)),
+    ]));
+    bool playing(GlobalKey key) => TickerMode.valuesOf(key.currentContext!).enabled;
+    DeviceHeat.call.start();
+    DeviceHeat.state.value = 1;
+    await tester.pump();
+    expect(playing(decorative), isFalse);
+    expect(playing(preview), isTrue);
+    DeviceHeat.call.stop();
+    await tester.pump();
+    expect(playing(decorative), isTrue);
+  }, variant: phones);
+
   testWidgets('only the changed speaker rebuilds and covered tiles catch up on return', (tester) async {
     final voice = _Voice();
     final builds = <String, int>{};

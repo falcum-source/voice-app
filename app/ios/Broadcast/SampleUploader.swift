@@ -18,6 +18,7 @@ private enum Constants {
 class SampleUploader {
     
     private static let imageContext = CIContext(options: [.cacheIntermediates: false])
+    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
     
     // Hold one encoded frame if ReplayKit starts before WebRTC opens its
     // socket. A static screen may not produce another sample on connection.
@@ -27,8 +28,7 @@ class SampleUploader {
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
     private var cadence = ScreenShareCadence()
-    private var nextHeatCheck = 0.0
-    private var fps = 30
+    private var thermals = ScreenShareThermals()
 
     init(connection: SocketConnection) {
         self.connection = connection
@@ -44,21 +44,18 @@ class SampleUploader {
         // across the socket and decoding it in the app. Use a monotonic clock
         // so a ReplayKit timestamp reset can't suppress subsequent frames.
         let now = CACurrentMediaTime()
-        if now >= nextHeatCheck {
-            nextHeatCheck = now + 1
-            switch ProcessInfo.processInfo.thermalState {
-            case .critical: fps = 15
-            case .serious: fps = 24
-            default: fps = 30
-            }
-        }
-        guard cadence.accept(now, fps: fps) else { return false }
+        let fps = thermals.limit(at: now) { ProcessInfo.processInfo.thermalState.rawValue }
+        // Only commit the slot after successful preparation. The next
+        // sample could be the last one shown on a static screen.
+        var candidate = cadence
+        guard candidate.accept(now, fps: fps) else { return false }
         isReady = false
 
         guard let message = autoreleasepool(invoking: { prepare(sample: buffer) }) else {
             isReady = true
             return false
         }
+        cadence = candidate
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dataToSend = message
@@ -130,7 +127,7 @@ private extension SampleUploader {
     func jpegData(from buffer: CVPixelBuffer, scale scaleTransform: CGAffineTransform) -> Data? {
         let image = CIImage(cvPixelBuffer: buffer).transformed(by: scaleTransform)
         
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+        guard let colorSpace = SampleUploader.colorSpace else {
             return nil
         }
       

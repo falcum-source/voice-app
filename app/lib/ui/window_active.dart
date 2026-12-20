@@ -25,14 +25,15 @@ final windowShown = ValueNotifier<bool>(true);
 AppLifecycleListener? _listener;
 AppLifecycleState? _state;
 
-bool get _phone =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
+bool get _mobile => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+bool get _phone => !kIsWeb && _mobile;
 
 // Set by a touch on a phone while the app said it wasn't in front (see [_touched]), until the next real change.
 bool _touchedInFront = false;
 
 void _lifecycle(AppLifecycleState state) {
   _state = state;
+  if (state == AppLifecycleState.resumed) DeviceHeat.call.noteActivity();
   _touchedInFront = false;
   _syncActive();
   _syncShown();
@@ -60,7 +61,9 @@ void _syncShown() {
 // A finger on a phone's screen means the app is in front, whatever the last lifecycle change said: if iOS never sent
 // the one back to "resumed", the first touch gets everything moving again.
 void _touched(PointerEvent event) {
-  if (event is! PointerDownEvent || (windowActive.value && windowShown.value)) return;
+  if (event is! PointerDownEvent) return;
+  DeviceHeat.call.noteActivity();
+  if (!_phone || (windowActive.value && windowShown.value)) return;
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null && now != _state) _state = now;
   _touchedInFront = true;
@@ -74,7 +77,7 @@ void watchWindowActive() {
     Desktop.watchCovered();
     Desktop.covered.addListener(_syncShown);
   }
-  if (_listener == null && _phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
+  if (_listener == null && _mobile) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null) _lifecycle(now);
@@ -99,9 +102,12 @@ void noteChatScrolled() {
 /// offscreen cached rows pause even when visible rows keep moving. Flutter
 /// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
-  const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
+  const WhileActive({super.key, required this.child, this.stillWhileScrolling = false, this.decorative = false});
   final Widget child;
   final bool stillWhileScrolling;
+  /// Avatars, role pictures and banners can hold a frame while a call is
+  /// warming up the device. Leave chat attachments and previews playable.
+  final bool decorative;
 
   @override
   State<WhileActive> createState() => _WhileActiveState();
@@ -173,11 +179,13 @@ class _WhileActiveState extends State<WhileActive> {
       windowShown,
       Appearance.picturesMoveBehind,
       if (widget.stillWhileScrolling) chatScrolling,
+      if (widget.decorative && _mobile) DeviceHeat.call.activity,
     ]),
     builder: (context, child) => TickerMode(
       enabled:
           _visible && windowShown.value &&
           (windowActive.value || Appearance.picturesMoveBehind.value) &&
+          !(widget.decorative && DeviceHeat.call.pausePictures) &&
           (!widget.stillWhileScrolling || !chatScrolling.value),
       child: child!,
     ),
@@ -274,6 +282,7 @@ class SlowClock extends ChangeNotifier {
     super.addListener(listener);
     if (_users++ == 0) {
       windowActive.addListener(_sync);
+      if (effect || displaySync) DeviceHeat.call.activity.addListener(_sync);
       if (effect) {
         EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
@@ -290,6 +299,7 @@ class SlowClock extends ChangeNotifier {
     super.removeListener(listener);
     if (--_users == 0) {
       windowActive.removeListener(_sync);
+      if (effect || displaySync) DeviceHeat.call.activity.removeListener(_sync);
       if (effect) {
         EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
@@ -312,11 +322,18 @@ class SlowClock extends ChangeNotifier {
 
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    final run = _users > 0 && moving && !(effect && (DeviceHeat.pauseEffects || (phone && chatScrolling.value)));
+    // Include the display-synchronised avatar decorations, but leave
+    // functional clocks (typing, progress) alone. A full-rate Ticker still
+    // wakes Flutter on every refresh even when the painter skips frames.
+    final inCall = (effect || displaySync) && DeviceHeat.call.active;
+    final run = _users > 0 && moving &&
+        !(effect && (DeviceHeat.pauseEffects || (_mobile && chatScrolling.value))) &&
+        !(inCall && (DeviceHeat.call.idle || DeviceHeat.call.value >= 2));
     final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
-    final tick = run && displaySync && !reduced;
-    final rate = reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : fps;
+    final tick = run && displaySync && !reduced && !inCall;
+    final rate = inCall
+        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
+        : reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : fps;
     final interval = Duration(microseconds: 1000000 ~/ rate);
     if (!tick) {
       _ticker?.dispose();

@@ -122,7 +122,9 @@ class MainActivity : FlutterActivity() {
     private var mobileDisplay: MobileDisplay? = null
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        mobileDisplay?.touch(event.actionMasked)
+        // Let Android choose the refresh rate during a call. Don't request
+        // up to 120 Hz for every touch and the 1.5 seconds after it.
+        if (!inVoice) mobileDisplay?.touch(event.actionMasked)
         return super.dispatchTouchEvent(event)
     }
 
@@ -189,6 +191,7 @@ class MainActivity : FlutterActivity() {
                 "inVoice" -> {
                     inVoice = call.arguments == true
                     StreamSound.inVoice = inVoice
+                    if (inVoice) mobileDisplay?.pause()
                     // This also runs when Android declined to manage the call.
                     if (!inVoice) AudioRoutes.releaseOutput()
                     result.success(null)

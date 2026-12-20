@@ -1,5 +1,29 @@
 import Foundation
 
+/// Match PhoneCallHeat and the sender's frame limits. Only sample the
+/// OS once a second, even if ReplayKit supplies 120 frames per second.
+struct ScreenShareThermals {
+    private var nextCheck = -TimeInterval.infinity
+    private var coolSince: TimeInterval?
+    private var fps = 30
+
+    mutating func limit(at now: TimeInterval, heat: () -> Int) -> Int {
+        if now < nextCheck - 1 { self = ScreenShareThermals() }
+        guard now >= nextCheck else { return fps }
+        nextCheck = now + 1
+        let level = heat()
+        if level > 0 {
+            coolSince = nil
+            fps = level >= 3 ? 15 : level == 2 ? 20 : 24
+        } else if fps < 30 {
+            let since = coolSince ?? now
+            coolSince = since
+            fps = now - since < 60 ? 24 : 30
+        }
+        return fps
+    }
+}
+
 /// Pace the call's ReplayKit frames against a steady deadline. Requiring a
 /// whole frame interval from the last arrival would turn 24 fps into 15 on
 /// a 30 Hz source. Allow a little jitter but don't catch up after a stall.
@@ -10,6 +34,7 @@ struct ScreenShareCadence {
 
     mutating func accept(_ now: TimeInterval, fps: Int) -> Bool {
         guard now.isFinite, fps > 0 else { return false }
+        if let last, now < last { self = ScreenShareCadence() }
         let period = 1.0 / Double(fps)
         if fps != rate {
             rate = fps

@@ -61,6 +61,9 @@ static void noteTouch(double seconds);
 // the mic has settled. Leave out the low cut, ongoing gate, EQ and compressor.
 // Stacking these on Apple's processing spoiled the voice. Shared screen audio is still mixed in.
 static atomic_bool gCallMode;
+// Capture can stay open to carry screen sound while voice is muted.
+// The cleanup and final stream writer must see the same mute control.
+static atomic_bool gVoiceMuted;
 
 /// The sound chain on the microphone's first channel (others get the same sound).
 @interface MicChainProcessor : NSObject <ExternalAudioProcessingDelegate>
@@ -366,7 +369,6 @@ static void updatePlayBoost(void) {
 /// stream's sound (StreamVoice in app/ios/Broadcast/SampleHandler.swift). The same layout as the shared screen's
 /// sound: the count of samples written so far, then a ring of mono 48 kHz samples (16-bit values held as floats).
 @interface StreamVoiceWriter : NSObject <ExternalAudioProcessingDelegate>
-@property(atomic) BOOL voice;
 - (void)setOn:(BOOL)on;
 @end
 
@@ -380,7 +382,6 @@ static void updatePlayBoost(void) {
 - (instancetype)init {
   if (self = [super init]) {
     _lock = OS_UNFAIR_LOCK_INIT;
-    self.voice = YES;
   }
   return self;
 }
@@ -422,7 +423,7 @@ static void updatePlayBoost(void) {
   if (frames == 0 || frames > 960 || audioBuffer.channels == 0) return;
   // Capture can stay live during screen sharing and push-to-talk standby.
   // Silence both the stream and the call here, before mixing screen sound.
-  const BOOL sending = self.voice;
+  const BOOL sending = !atomic_load(&gVoiceMuted);
   if (!sending) {
     for (size_t c = 0; c < audioBuffer.channels; c++) memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
   }
@@ -915,6 +916,7 @@ static void askForDfn(int engine) {
   atomic_bool _reset;
   atomic_int _strength; // 0 off, 1 light, 2 normal, 3 strong (set from Dart)
   int _usedStrength;    // what the gate and RNNoise were last set up for (on the audio thread)
+  int _mutedBlocks;
   MicCleanupRs *_cleanup;
   _Atomic uint64_t _chimeUntil;
   os_unfair_lock _levelLock;
@@ -1018,7 +1020,7 @@ static void askForDfn(int engine) {
       [streamVoice setOn:[call.arguments isKindOfClass:[NSNumber class]] && [call.arguments boolValue]];
       result(nil);
     } else if ([call.method isEqualToString:@"voice"]) {
-      streamVoice.voice = !([call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
+      atomic_store(&gVoiceMuted, [call.arguments isKindOfClass:[NSNumber class]] && ![call.arguments boolValue]);
       result(nil);
     } else if ([call.method isEqualToString:@"fixes"]) {
       NSDictionary *map = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
@@ -1125,6 +1127,15 @@ static void askForDfn(int engine) {
   const int strength = atomic_load(&_strength);
   const int engine = atomic_load(&gEngine);
   const BOOL restart = atomic_exchange(&_reset, NO) || call != _wasCall || rate != _rate;
+  const BOOL muted = atomic_load(&gVoiceMuted);
+  if (muted) {
+    // Keep muted samples out of the filters, including their delay lines.
+    // StreamVoiceWriter still checks for a mute during this callback.
+    for (size_t c = 0; c < audioBuffer.channels; c++) {
+      memset([audioBuffer rawBufferForChannel:c], 0, frames * sizeof(float));
+    }
+  }
+  if (mic_cleanup_paused(&_mutedBlocks, muted, restart)) return;
   const BOOL reset = restart || !_usedStrength;
   const BOOL changed = engine != _usedEngine;
   _rate = rate;

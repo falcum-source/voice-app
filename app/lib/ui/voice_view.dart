@@ -25,7 +25,7 @@ import 'profile_card.dart' show MemberAction, actOnMember, memberActions;
 import 'role_name.dart';
 import 'screen_share.dart';
 import 'theme.dart';
-import 'window_active.dart' show whileShown, windowActive;
+import 'window_active.dart' show windowActive;
 import 'resize_edge.dart';
 import 'swipe_back.dart';
 
@@ -90,25 +90,43 @@ class SpeakerBuilder extends StatefulWidget {
 class _SpeakerBuilderState extends State<SpeakerBuilder> {
   late bool _speaking;
   Listenable? _events;
+  Timer? _release;
 
   void _changed() {
     final speaking = widget.voice.speakingNow(widget.id);
+    if (speaking) {
+      _release?.cancel();
+      _release = null;
+    } else if (onPhone && _speaking) {
+      // Bridge short pauses without a repeating timer or a full-rate fade.
+      // Repeated reports about other speakers mustn't extend this hold.
+      _release ??= Timer(const Duration(milliseconds: 450), () {
+        _release = null;
+        if (!widget.voice.speakingNow(widget.id)) setState(() => _speaking = false);
+      });
+      return;
+    }
     if (_speaking != speaking) setState(() => _speaking = speaking);
   }
 
   @override
   Widget build(BuildContext context) {
-    final events = whileShown(context, widget.voice.speakers);
+    // Speaking is status information, even when animations are disabled.
+    final events = TickerMode.valuesOf(context).enabled ? widget.voice.speakers : null;
     if (!identical(events, _events)) {
       _events?.removeListener(_changed);
-      _events = events..addListener(_changed);
+      _events = events?..addListener(_changed);
     }
+    // A rebuild can mean a mute, a new participant or a covered page.
+    _release?.cancel();
+    _release = null;
     _speaking = widget.voice.speakingNow(widget.id);
     return widget.builder(_speaking);
   }
 
   @override
   void dispose() {
+    _release?.cancel();
     _events?.removeListener(_changed);
     super.dispose();
   }
@@ -118,9 +136,7 @@ class _VoiceViewState extends State<VoiceView> {
   AppState get state => widget.state;
   bool get showHeader => widget.showHeader;
 
-  // On a phone, who's talking is only worked out while this screen can be seen (see VoiceController.callViewOpened):
-  // not while another page covers it (Flutter turns TickerMode off there), when reading WebRTC's stats 3 times a
-  // second was for nothing.
+  // Pause the quiet-speaker check while a route covers the call.
   late final VoiceController _voice;
   bool _counted = false;
 
@@ -1679,19 +1695,20 @@ Widget _callPerson(
           ],
         ),
         const SizedBox(height: 6),
-        // The name turns green (and back) as smoothly as the ring.
-        TweenAnimationBuilder<Color?>(
-          tween: ColorTween(
-            end: speaking
-                ? speakingGreen
-                : DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
-          ),
-          duration: Motion.time(context, speaking ? 220 : 450),
-          curve: Curves.easeOutCubic,
-          builder: (context, color, _) => Text(
+        SpeakingFade(
+          speaking: speaking,
+          builder: (context, t, _) => Text(
             shownName(p.name),
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Color.lerp(
+                DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
+                speakingGreen,
+                t,
+              ),
+            ),
           ),
         ),
       ],
