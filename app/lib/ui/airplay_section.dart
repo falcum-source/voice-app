@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../airplay_io.dart';
+import '../airplay_receiver.dart';
+import '../main.dart' show AppScope;
+import '../voice.dart' show VoiceController;
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart' show AppSwitchTile, danger, isTestApp;
 
@@ -17,16 +20,16 @@ class AirPlaySection extends StatefulWidget {
 
 class _AirPlaySectionState extends State<AirPlaySection> {
   Directory? folder;
-  AirPlaySession? session;
+  final receiver = AirPlayReceiver.instance;
+  VoiceController? voice;
   bool installed = false;
-  bool limitFps = false;
-  int height = 0;
   String? busy;
   String? error;
 
   @override
   void initState() {
     super.initState();
+    receiver.attach(_refresh);
     unawaited(
       _run('Checking installation', () async {
         folder = isTestApp ? bundledReceiver : await receiverDirectory();
@@ -37,9 +40,16 @@ class _AirPlaySectionState extends State<AirPlaySection> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    voice = context.dependOnInheritedWidgetOfExactType<AppScope>()?.state.voice;
+  }
+
+  void _refresh() => setState(() {});
+
+  @override
   void dispose() {
-    final current = session;
-    if (current != null) unawaited(current.stop());
+    receiver.detach(_refresh, voice);
     super.dispose();
   }
 
@@ -52,7 +62,6 @@ class _AirPlaySectionState extends State<AirPlaySection> {
     try {
       await work();
     } catch (e) {
-      if (session != null) await _stop();
       error = switch (e) {
         FormatException() => 'Download verification failed. Please try installing again.',
         SocketException() || HttpException() => 'Could not download UxPlay. Check your connection and try again.',
@@ -73,30 +82,9 @@ class _AirPlaySectionState extends State<AirPlaySection> {
     installed = true;
   }
 
-  Future<void> _start() async {
-    final current = await AirPlaySession.start(folder!, bundled: isTestApp, limitFps: limitFps, height: height);
-    if (!mounted) {
-      current.ready.ignore();
-      return current.stop();
-    }
-    session = current;
-    await current.ready;
-    unawaited(
-      current.process.exitCode.then((_) {
-        if (!mounted || current != session) return;
-        setState(() {
-          session = null;
-          error = 'Receiver closed. Start AirPlay again to reconnect.';
-        });
-      }),
-    );
-  }
-
-  Future<void> _stop() async {
-    final current = session;
-    session = null;
-    await current?.stop();
-  }
+  Future<void> _start() => receiver.start(
+    () => AirPlaySession.start(folder!, bundled: isTestApp, limitFps: receiver.limitFps, height: receiver.height),
+  );
 
   Future<void> _remove() async {
     await folder!.delete(recursive: true);
@@ -105,7 +93,9 @@ class _AirPlaySectionState extends State<AirPlaySection> {
 
   @override
   Widget build(BuildContext context) {
-    final active = session != null && busy == null;
+    final active = receiver.active;
+    final busy = receiver.busy ?? this.busy;
+    final error = this.error ?? receiver.error;
     return SettingsSection('AirPlay · No iPad app needed', [
       ListTile(
         leading: const Icon(Icons.airplay_rounded),
@@ -113,10 +103,11 @@ class _AirPlaySectionState extends State<AirPlaySection> {
         subtitle: Text(
           active
               ? 'On the same Wi-Fi, open Control Center → Screen Mirroring → Destinova. '
-                    'The mirror opens in a separate window. Keep this page open. For audio only, select Destinova in playback controls.'
+                    'The mirror opens in a separate window. You can leave this page while sharing your screen in a call. '
+                    'For audio only, select Destinova in playback controls.'
               : installed
               ? 'Anyone on this network can connect without a PIN while AirPlay is on. Use a trusted network. '
-                    'The receiver stops when you leave this page.'
+                    'Leaving this page stops AirPlay unless you’re sharing your screen in a call.'
               : isTestApp
               ? 'UxPlay is included with the Windows test installer.'
               : 'Optional UxPlay download for Windows x64 (77 MB, about 193 MB installed). '
@@ -132,11 +123,11 @@ class _AirPlaySectionState extends State<AirPlaySection> {
                 'Without hardware HEVC, all modes request 1080p. Your device chooses the final format.',
           ),
           trailing: DropdownButton<int>(
-            value: height,
+            value: receiver.height,
             items: [
               for (final h in [0, 1080, 1440, 2160]) DropdownMenuItem(value: h, child: Text(h == 0 ? 'Auto' : '${h}p')),
             ],
-            onChanged: busy != null || active ? null : (h) => setState(() => height = h ?? height),
+            onChanged: busy != null || active ? null : (h) => setState(() => receiver.height = h ?? receiver.height),
           ),
         ),
       if (installed)
@@ -147,13 +138,13 @@ class _AirPlaySectionState extends State<AirPlaySection> {
                 ? 'Stop AirPlay to change the frame rate.'
                 : 'Try this for blocky images or blurry text. Leave it off for smoother motion up to 60 fps.',
           ),
-          value: limitFps,
-          onChanged: busy != null || active ? null : (value) => setState(() => limitFps = value),
+          value: receiver.limitFps,
+          onChanged: busy != null || active ? null : (value) => setState(() => receiver.limitFps = value),
         ),
       if (error != null)
         Padding(
           padding: const EdgeInsets.all(12),
-          child: Text(error!, style: const TextStyle(color: danger)),
+          child: Text(error, style: const TextStyle(color: danger)),
         ),
       if (busy != null)
         const LinearProgressIndicator()
@@ -166,9 +157,9 @@ class _AirPlaySectionState extends State<AirPlaySection> {
               if (!installed && !isTestApp)
                 FilledButton(onPressed: () => _run('Downloading…', _install), child: const Text('Install AirPlay'))
               else if (active)
-                FilledButton(onPressed: () => _run('Stopping…', _stop), child: const Text('Stop AirPlay'))
+                FilledButton(onPressed: receiver.stop, child: const Text('Stop AirPlay'))
               else if (installed) ...[
-                FilledButton(onPressed: () => _run('Starting AirPlay…', _start), child: const Text('Start AirPlay')),
+                FilledButton(onPressed: _start, child: const Text('Start AirPlay')),
                 if (!isTestApp) TextButton(onPressed: () => _run('Removing…', _remove), child: const Text('Remove')),
               ],
               TextButton(

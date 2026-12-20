@@ -6,7 +6,7 @@ class AirPlayStats {
   AirPlayStats(this.request, {this.pid});
   final int? pid;
   final started = DateTime.now();
-  // Leaving the receiver page stops AirPlay before the report can be exported.
+  // Keep completed sessions available for performance reports.
   static final _recent = Queue<AirPlayStats>();
   static AirPlayStats? get active => _recent.isEmpty || _recent.last.stopped ? null : _recent.last;
 
