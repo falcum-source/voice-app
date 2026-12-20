@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { storeProviders } from './store-products.mjs';
 import { googlePlay } from './google-play.mjs';
 import { paypalConfig } from './paypal.mjs';
 import { stripeConfig } from './stripe.mjs';
@@ -151,6 +152,7 @@ const app = createApp({
     stripe: stripeConfig(env),
     paypal: paypalConfig(env),
     play: googlePlay(env),
+    providers: storeProviders(env),
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });
