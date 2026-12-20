@@ -74,6 +74,7 @@ test('Apple verifies app, creates non-consumable, localizes and selects exact pa
       assert.equal(searchParams.get('filter[productId]'), item.id);
       return Response.json({ data: existing ? [{ id: '99', attributes: { productId: item.id, inAppPurchaseType: 'NON_CONSUMABLE' } }] : [] });
     }
+    if (pathname.endsWith('/versions')) return new Response(null, { status: 404 });
     if (pathname.endsWith('/inAppPurchaseLocalizations')) return Response.json({ data: [] });
     if (pathname.endsWith('/iapPriceSchedule')) return new Response(null, { status: 404 });
     if (pathname === '/next') return Response.json({ data: [{ id: 'exact', attributes: { customerPrice: '2.99' } }] });
@@ -110,4 +111,37 @@ test('Play only creates after a 404 and leaves the buy option inactive', async (
   const option = writes[0].body.purchaseOptions[0];
   assert.equal(option.state, undefined);
   assert.deepEqual(option.regionalPricingAndAvailabilityConfigs[0].price, { currencyCode: 'EUR', units: '2', nanos: 990000000 });
+});
+
+test('Apple resumes an incomplete pack on the editable version after a localization conflict', async () => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  let state = 'PREPARE_FOR_SUBMISSION';
+  let writes = 0;
+  const draft = appleDrafts({ appId: '123', issuer: 'issuer', keyId: 'kid', key: privateKey, request: async (url, opts) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/apps/123') return Response.json({ data: { attributes: { bundleId: 'com.destinovacall.app' } } });
+    if (path.endsWith('/inAppPurchasesV2')) return Response.json({ data: [{ id: '99', attributes: {
+      productId: item.id, inAppPurchaseType: 'NON_CONSUMABLE', state: 'MISSING_METADATA' } }] });
+    if (path === '/v2/inAppPurchases/99/versions') return Response.json({ data: [{ id: '21', attributes: { state } }] });
+    if (path === '/v1/inAppPurchaseVersions/21/localizations') return Response.json({ data: [] });
+    if (path.endsWith('/iapPriceSchedule')) return new Response(null, { status: 404 });
+    if (path.endsWith('/pricePoints')) return Response.json({ data: [{ id: 'exact', attributes: { customerPrice: '2.99' } }] });
+    assert.equal(opts.method, 'POST');
+    if (path === '/v1/inAppPurchasePriceSchedules') return Response.json({ data: {} });
+    assert.equal(path, '/v2/inAppPurchaseLocalizations');
+    const { attributes, relationships } = JSON.parse(opts.body).data;
+    assert.equal(relationships.version.data.id, '21');
+    assert.ok(attributes.description.length <= 45 && attributes.description.endsWith('.'));
+    assert.equal(attributes.name.length, 30);
+    if (++writes === 1) return Response.json({ errors: [{ code: 'ENTITY_ERROR.ATTRIBUTE.INVALID',
+      source: { pointer: '/data/attributes/description' }, detail: 'private' }] }, { status: 409 });
+    return Response.json({ data: {} });
+  } });
+  const retry = () => draft({ ...item, title: 'X'.repeat(40),
+    description: 'Unlock this collection of profile card styles permanently.' }, '99');
+  await assert.rejects(retry(), { message: 'Add translation (HTTP 409) ENTITY_ERROR.ATTRIBUTE.INVALID description' });
+  assert.equal(await retry(), 'Draft created');
+  state = 'IN_REVIEW';
+  assert.equal(await retry(), 'Check in store');
+  assert.equal(writes, 2);
 });
