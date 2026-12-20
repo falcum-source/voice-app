@@ -2673,14 +2673,14 @@ class _MemberRow extends StatelessWidget {
   }
 }
 
-bool _canAssign(Group group, String me, Role role) =>
+bool canAssignRole(Group group, String me, Role role) =>
     role.platform == null && group.canManageRole(me, role) && role.permissions.every(group.can);
 
 bool canPickMemberRoles(Group group, String me, String memberId) =>
     group.can(ServerPermission.manageRoles) &&
     group.memberById(memberId) != null &&
     (memberId == me || group.outranks(me, memberId)) &&
-    group.roles.any((role) => _canAssign(group, me, role));
+    group.roles.any((role) => canAssignRole(group, me, role));
 
 Future<void> pickMemberRoles(BuildContext context, AppState state, Group server, String memberId) async {
   final group = state.group?.id == server.id ? state.group! : server;
@@ -2712,7 +2712,7 @@ Future<void> pickMemberRoles(BuildContext context, AppState state, Group server,
                       CheckboxListTile(
                         value: chosen.contains(r.id),
                         // Only roles below yours, without permissions you lack, can be given or taken.
-                        onChanged: !_canAssign(group, me, r)
+                        onChanged: !canAssignRole(group, me, r)
                             ? null
                             : (on) => setState(() => on == true ? chosen.add(r.id) : chosen.remove(r.id)),
                         secondary: RoleDot.of(r, size: 18),
@@ -2777,7 +2777,8 @@ class _MutedChip extends StatelessWidget {
 
 /// A role's name in a small pill of its colour.
 class RoleChip extends StatelessWidget {
-  const RoleChip(this.role, {super.key});
+  const RoleChip(this.role, {super.key, this.leading});
+  final Widget? leading;
   final Role role;
 
   @override
@@ -2793,7 +2794,7 @@ class RoleChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          RoleDot.of(role, size: 8),
+          leading ?? RoleDot.of(role, size: 8),
           const SizedBox(width: 5),
           // Its icon too (emoji or picture), when it has one.
           if (role.icon != null || role.iconPicture != null) ...[
@@ -2995,7 +2996,7 @@ Future<void> showMemberMenu(BuildContext context, AppState state, Group group, U
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                         controlAffinity: ListTileControlAffinity.trailing,
                         value: member?.roleIds.contains(r.id) ?? false,
-                        onChanged: member == null || !_canAssign(g, me, r) ? null : (on) => toggle(r, on ?? false),
+                        onChanged: member == null || !canAssignRole(g, me, r) ? null : (on) => toggle(r, on ?? false),
                         title: Row(
                           children: [
                             CircleAvatar(radius: 6, backgroundColor: roleColor(r.color)),
