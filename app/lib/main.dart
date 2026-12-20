@@ -17,7 +17,6 @@ import 'device_heat.dart';
 import 'freeze_watch.dart';
 import 'graphics_cache.dart';
 import 'incoming_links.dart';
-import 'activity.dart';
 import 'idle.dart';
 import 'sounds.dart';
 import 'start_time.dart';
@@ -167,7 +166,7 @@ Future<void> launch(AppState state) async {
   hangUpOnExit(state);
   watchWindowActive();
   watchIdle(state);
-  watchActivity(state);
+  state.activityWatch.start();
   Appearance.instance.addListener(state.alerts.refreshTitle);
   final app = DestinovaApp(state);
   if (GameOverlay.available) {
@@ -699,22 +698,21 @@ class AppScope extends InheritedWidget {
   bool updateShouldNotify(AppScope old) => old.state != state;
 }
 
-/// Hangs up voice when the app closes, so you don't stay in the room for everyone else:
-/// the Windows close button, quitting on Mac/Linux, and the phone app being closed.
+/// End activity and hang up when the app quits. Hiding in the Windows tray keeps both running.
 void hangUpOnExit(AppState state) {
-  unawaited(runBeforeWindowCloses(state.prefs, state.leaveVoiceBeforeExit));
+  unawaited(runBeforeWindowCloses(state.prefs, state.prepareForExit));
   AppLifecycleListener(
     onExitRequested: () async {
-      await state.leaveVoiceBeforeExit();
+      await state.prepareForExit();
       return AppExitResponse.exit;
     },
-    onDetach: () => unawaited(state.leaveVoiceBeforeExit()),
+    onDetach: () => unawaited(state.prepareForExit()),
   );
   // iPhone and iPad: the app's window was closed (swiped away, or iPadOS closed it); the app quits once this answers
   // (ios/Runner/SceneDelegate.swift).
   if (isIOS) {
     const MethodChannel('destinova/closing').setMethodCallHandler((call) async {
-      if (call.method == 'closing') await state.leaveVoiceBeforeExit();
+      if (call.method == 'closing') await state.prepareForExit();
       return true;
     });
   }

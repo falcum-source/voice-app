@@ -248,7 +248,10 @@ class _RunAsAdminTileState extends State<_RunAsAdminTile> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: FilledButton.icon(
-              onPressed: WebRtcLibrary.restart,
+              onPressed: () async {
+                await AppScope.of(context).prepareForExit();
+                await WebRtcLibrary.restart();
+              },
               icon: const Icon(Icons.restart_alt_rounded),
               label: const Text('Restart now as administrator'),
             ),

@@ -9,6 +9,7 @@ import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/stories.dart';
+import 'package:destinova/ui/window_active.dart' show windowShown;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -31,6 +32,10 @@ class _Api extends Api {
   Future<void> viewStory(String id) async { views.add(id); }
 
   final requests = <Completer<Profile>>[];
+  final historyChanges = <bool>[];
+
+  @override
+  Future<void> setGameHistory(bool enabled) async => historyChanges.add(enabled);
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) {
@@ -107,6 +112,78 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'player');
+    final me = state.user!;
+    addTearDown(state.dispose);
+    addTearDown(() => windowShown.value = true);
+    Profile history(int? minutes) => Profile.fromJson({
+      'user': {
+        ...me.toJson(),
+        'joinedAt': 12345,
+        if (minutes == 20) 'activity': {'name': 'Celeste', 'since': DateTime.now().millisecondsSinceEpoch},
+      },
+      'mutualServers': [],
+      'mutualFriends': [],
+      'gameHistory': minutes == null ? null : [
+        {'name': 'Zenless Zone Zero', 'hours24': 0, 'days7': minutes * 60000, 'days30': (minutes + 60) * 60000},
+      ],
+    });
+    final fromServer = state.profileCards.load(me.id, 'server');
+    api.requests.single.complete(history(20));
+    await fromServer;
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    final context = tester.element(find.text('open'));
+    unawaited(showProfile(context, state, me));
+    await tester.pump();
+    api.requests.last.complete(history(20));
+    await tester.pumpAndSettle();
+    expect(find.text('Celeste'), findsOneWidget); // your Windows activity also shows when you open the card on a phone
+    expect(find.text('20 min total'), findsOneWidget);
+    await tester.ensureVisible(find.text('24 hours'));
+    await tester.tap(find.text('24 hours'));
+    await tester.pumpAndSettle();
+    expect(find.text('No games recorded in this period.'), findsOneWidget);
+    await tester.tap(find.text('30 days'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 h 20 min total'), findsOneWidget);
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.requests, hasLength(3));
+    api.requests.last.complete(history(21));
+    await tester.pumpAndSettle();
+    expect(find.text('Celeste'), findsNothing);
+    expect(find.text('1 h 21 min total'), findsOneWidget);
+    windowShown.value = false;
+    await tester.pump(const Duration(minutes: 2));
+    expect(api.requests, hasLength(3));
+    windowShown.value = true;
+    await tester.pump();
+    api.requests.last.completeError(ApiException.unreachable());
+    await tester.pumpAndSettle();
+    expect(find.text('1 h 21 min total'), findsOneWidget);
+    final oldCard = state.profileCards.load(me.id, 'another-server');
+    final pending = api.requests.last;
+    await tester.ensureVisible(find.byType(Switch));
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    expect(api.historyChanges, [false]);
+    expect(state.profileCards.peek(me.id, 'server'), isNull);
+    api.requests.last.complete(history(null));
+    pending.complete(history(20));
+    await oldCard;
+    await tester.pumpAndSettle();
+    expect(state.profileCards.peek(me.id, 'another-server'), isNull);
+    expect(find.text('Zenless Zone Zero'), findsNothing);
+    expect(find.text('7 days'), findsNothing);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('swiping up on stories shows viewers to the author and sends private replies to a friend', (tester) async {
     mockDevices(tester);

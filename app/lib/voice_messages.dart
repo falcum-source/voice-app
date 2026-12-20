@@ -86,8 +86,7 @@ class VoicePositionUpdater extends PositionUpdater {
 class VoicePlayer extends ChangeNotifier {
   VoicePlayer._() : _source = voiceSource, _release = kIsWeb ? clearPlaybackVoice : null;
   @visibleForTesting
-  VoicePlayer.forTesting(AudioPlayer player, this._source, {Future<void> Function()? release})
-      : _player = player, _release = release;
+  VoicePlayer.forTesting(AudioPlayer player, this._source, {this._release}) : _player = player;
   static final instance = VoicePlayer._();
   final Future<Source> Function(String, Uint8List) _source;
 

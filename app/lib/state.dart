@@ -9,7 +9,7 @@ import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'activity.dart' show ActivityApp;
+import 'activity.dart' show ActivityApp, ActivityWatch;
 import 'alerts.dart';
 import 'apple_store.dart';
 import 'audio_mode.dart';
@@ -542,8 +542,15 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// The app is closing: hang up properly so no one keeps seeing you in the room.
-  Future<void> leaveVoiceBeforeExit() async {
+  Future<void>? _finishing;
+
+  /// The window and the app can both ask to quit. Both should wait for the last game interval and call.
+  Future<void> prepareForExit() => _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()])
+      .whenComplete(() {
+        _finishing = null;
+      });
+
+  Future<void> _leaveVoiceBeforeExit() async {
     if (!voice.connected && !voice.connecting) return;
     try {
       await voice.leave().timeout(const Duration(seconds: 2));
@@ -1311,6 +1318,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    activityWatch.dispose();
     _storyExpiry?.cancel();
     _screenAdminRequest++;
     _stopPolls();
@@ -1700,13 +1708,15 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  late final activityWatch = ActivityWatch(this);
+
   /// Windows app: whether others see what you're playing (activity.dart).
   bool shareActivity = true;
 
   Future<void> setShareActivity(bool on) async {
     shareActivity = on;
-    await _prefs.setBool('shareActivity', on);
     notifyListeners();
+    await _prefs.setBool('shareActivity', on);
   }
 
   /// Windows app: apps you added to show when they're running, with your own text (activity.dart).
@@ -1714,15 +1724,21 @@ class AppState extends ChangeNotifier {
 
   Future<void> setActivityApps(List<ActivityApp> apps) async {
     activityApps = apps;
-    await _prefs.setString('activityApps', ActivityApp.listToJson(apps));
     notifyListeners();
+    await _prefs.setString('activityApps', ActivityApp.listToJson(apps));
   }
 
   /// What you're doing now, as activity.dart found it (null: nothing, or not shared).
   Activity? myActivity;
 
   void setMyActivity(Activity? activity) {
-    if (activity?.name == myActivity?.name && activity?.icon == myActivity?.icon) return;
+    if (activity?.name == myActivity?.name &&
+        activity?.kind == myActivity?.kind &&
+        activity?.since == myActivity?.since &&
+        activity?.iconId == myActivity?.iconId &&
+        activity?.icon == myActivity?.icon) {
+      return;
+    }
     myActivity = activity;
     notifyListeners();
   }
@@ -1732,8 +1748,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> setShareStreaming(bool on) async {
     shareStreaming = on;
-    await _prefs.setBool('shareStreaming', on);
     notifyListeners();
+    await _prefs.setBool('shareStreaming', on);
   }
 
   /// You sharing your screen right now, as others see it (null: you aren't, or it's not shown).

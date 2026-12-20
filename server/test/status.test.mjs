@@ -26,12 +26,15 @@ async function person(username) {
   return { token: body.token, id: body.user.id, username: body.user.username };
 }
 
-test('members show online, do not disturb or offline', async () => {
+test('members show online, do not disturb or offline', async t => {
+  // Keep the 300ms presence deadline independent of the speed of the HTTP requests.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const [ana, ben] = [await person('ana'), await person('ben')];
   const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Squad' } })).body.group;
   await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
-  const statusOfBen = async () =>
-    (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.members.find(m => m.id === ben.id).status;
+  const member = async () =>
+    (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.members.find(m => m.id === ben.id);
+  const statusOfBen = async () => (await member()).status;
 
   assert.equal(await statusOfBen(), 'online');
   assert.equal((await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'busy' } })).status, 400);
@@ -45,8 +48,13 @@ test('members show online, do not disturb or offline', async () => {
 
   await api('PUT', '/api/me/status', { token: ben.token, body: { status: 'online' } });
   assert.equal(await statusOfBen(), 'online');
-  await new Promise(resolve => setTimeout(resolve, 400)); // ben's app goes quiet
+  await api('PUT', '/api/me/activity', { token: ben.token, body: { name: 'Celeste' } });
+  t.mock.timers.tick(300);
+  assert.equal((await member()).activity.name, 'Celeste');
+  t.mock.timers.tick(1); // Ben's app goes quiet before the next cleanup sweep.
   assert.equal(await statusOfBen(), 'offline');
+  assert.equal((await member()).activity, undefined);
   await api('GET', '/api/me', { token: ben.token }); // and comes back
   assert.equal(await statusOfBen(), 'online');
+  assert.equal((await member()).activity, undefined); // needs a new game report
 });

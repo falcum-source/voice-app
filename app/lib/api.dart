@@ -2469,6 +2469,9 @@ class Api {
   /// Identifies this install, so the server can clear a call a closed app left behind on this device only.
   final String device;
 
+  // The sign-in and device survive a crash. A new launch mustn't count time since the old app last checked in.
+  late final _activityRun = math.Random().nextInt(0x7fffffff).toRadixString(36);
+
   /// The server address. In the browser version it's the site the page came from.
   String baseUrl;
   String? _token;
@@ -2545,7 +2548,10 @@ class Api {
       // Where this copy came from, for the admins' statistics: the Microsoft Store's or Google Play's copy (STORE_APP),
       // the App Store's, or the site's installer / APK ('none').
       ..headers['x-app-store'] = _appStore
-      ..headers.addAll({if (token != null) 'authorization': 'Bearer $token'});
+      ..headers.addAll({
+        if (token != null) 'authorization': 'Bearer $token',
+        if (token != null && platformName == 'windows') 'x-activity-run': _activityRun,
+      });
     if (etag != null) {
       request.headers['if-none-match'] = etag;
       // Fetch otherwise adds no-cache to a conditional request, which forces
@@ -3071,14 +3077,17 @@ class Api {
       _send('PUT', '/api/me/game-history', {'enabled': enabled});
 
   /// What you're playing ([activity] null: nothing), so others see it on your profile card.
-  Future<void> setActivity(Activity? activity) => _send('PUT', '/api/me/activity', {
-    'name': activity?.name,
-    if (activity != null) ...{
-      'kind': activity.kind,
-      'since': activity.since.millisecondsSinceEpoch,
-      if (activity.icon != null) 'icon': base64Encode(activity.icon!),
-    },
-  });
+  Future<Activity?> setActivity(Activity? activity) async {
+    final json = await _send('PUT', '/api/me/activity', {
+      'name': activity?.name,
+      if (activity != null) ...{
+        'kind': activity.kind,
+        'since': activity.since.millisecondsSinceEpoch,
+        if (activity.icon != null) 'icon': base64Encode(activity.icon!),
+      },
+    });
+    return Activity.fromJson(json['activity']);
+  }
 
   /// You're sharing your screen in a server's voice room ([roomId]) or a DM's or group chat's call ([callId]), so
   /// others see "Streaming now" on your profile card; neither: you stopped.

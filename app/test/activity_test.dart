@@ -8,6 +8,8 @@ void main() {
         'VALORANT');
     expect(gameName(r'D:\SteamLibrary\steamapps\common\Baldurs Gate 3\bin\bg3.exe', "Baldur's Gate 3"),
         "Baldur's Gate 3");
+    expect(gameName(r'D:\SteamLibrary\steamapps\common\星の旅\play.exe', '個人情報'), '星の旅');
+    expect(gameName(r'D:\SteamLibrary\steamapps\common\星の旅\play.exe', '星の旅！'), '星の旅！');
     expect(gameName(r'C:\Program Files (x86)\Steam\steamapps\common\Hollow Knight\hollow_knight.exe', 'UnityWndClass'),
         'Hollow Knight');
     expect(gameName(r'C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe', 'Forza Horizon 5'), 'Forza Horizon 5');

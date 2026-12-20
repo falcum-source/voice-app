@@ -11,7 +11,7 @@ Future<void> checkForUpdatesNow(BuildContext context, AppState state) => showApp
   context: context,
   builder: (_) => UpdateCheckDialog(
     check: canAutoUpdate ? () => findUpdate(builtInServer) : null,
-    leaveVoice: state.leaveVoiceBeforeExit,
+    leaveVoice: state.prepareForExit,
   ),
 );
 
