@@ -46,7 +46,8 @@ void main() {
     final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
     try {
       await state.refreshGroups();
-      await tester.pump();
+      // AppState also schedules the initial headphone check at 700 ms.
+      await tester.pump(const Duration(seconds: 1));
       expect(api.calls, ['a', 'b']);
       final current = await state.groupFor('a');
       final call = await state.groupFor('b');
