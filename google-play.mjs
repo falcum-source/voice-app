@@ -68,7 +68,7 @@ export function googlePlay(env, request = fetch) {
   };
 }
 
-export function playBilling({ db, play, now, fail, q, itemFor, isAdmin, testMode }) {
+export function playBilling({ db, play, now, fail, q, itemFor, isAdmin, testMode, earnings = null }) {
   // The account hash goes to Play before payment. No raw purchase tokens are kept.
   db.exec('CREATE TABLE IF NOT EXISTS play_accounts (hash TEXT PRIMARY KEY, user_id TEXT UNIQUE REFERENCES users(id) ON DELETE CASCADE)');
   const account = db.prepare('INSERT OR IGNORE INTO play_accounts VALUES (?,?)');
@@ -101,10 +101,15 @@ export function playBilling({ db, play, now, fail, q, itemFor, isAdmin, testMode
     if (!active) {
       if (before && ['CANCELLED', 'SUBSCRIPTION_STATE_EXPIRED', 'SUBSCRIPTION_STATE_ON_HOLD',
         'SUBSCRIPTION_STATE_PAUSED', 'SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED'].includes(state)) q.remove.run(before.id);
+      // A one-time purchase cancelled after it was paid: refunded.
+      if (!recurring && state === 'CANCELLED' && source === 'google') earnings?.refund('google', ref);
       if (userId) fail(409, 'Google Play has not confirmed an active purchase.');
       return;
     }
     const at = Date.parse(recurring ? data.startTime : data.purchaseCompletionTime);
+    // Each payment once (a renewal has its own order id). Play doesn't give the price here: the list price.
+    if (source === 'google') earnings?.record({ source, payment: (recurring ? line.latestSuccessfulOrderId ?? data.latestOrderId : null) ?? ref,
+      userId: id, kind: what.kind, item: what.item, at: recurring && before ? now() : Number.isFinite(at) ? at : now() });
     if (before) {
       if (recurring) q.setUntil.run(until, before.id);
     } else {

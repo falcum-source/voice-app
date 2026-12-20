@@ -217,6 +217,9 @@ export function openDatabase(dataDir) {
       throw e;
     }
   }
+  if (!db.prepare('PRAGMA table_info(stories)').all().some(column => column.name === 'official')) {
+    db.exec('ALTER TABLE stories ADD COLUMN official INTEGER NOT NULL DEFAULT 0');
+  }
   // A "group" row is a server ('server'), a one-to-one DM ('dm') or a group chat in DMs ('group'). DMs and group
   // chats have one text channel and no voice rooms or invite code use; their members are in the same members table.
   if (!db.prepare('PRAGMA table_info(groups)').all().some(column => column.name === 'kind')) {
@@ -229,6 +232,14 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE groups ADD COLUMN custom_code TEXT');
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS groups_by_custom_code ON groups(custom_code) WHERE custom_code IS NOT NULL');
+  db.exec(`CREATE TABLE IF NOT EXISTS invite_requests (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (group_id, user_id) REFERENCES members(group_id, user_id) ON DELETE CASCADE
+  )`);
   // The status people choose for themselves: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (show as offline).
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'status')) {
     db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online'");
