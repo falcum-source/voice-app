@@ -231,3 +231,20 @@ test('over HTTP: a review account gets the normal app without the shop after the
   assert.equal((await call('PUT', '/api/me/card-style', r.token, { style: 'holo' })).status, 200);
   assert.equal((await call('POST', '/api/shop/claim', r.token, { style: 'frost' })).status, 404);
 });
+
+test('after the launch, the owners and admins use every style and 1440p, bought or not', () => {
+  const db = openDatabase(':memory:');
+  const admin = { id: 'a', email: 'a@example.com', created_at: Date.now() - 30 * 864e5 };
+  const options = { db, now: Date.now, fail: (status, message) => { throw new Error(message); },
+    isAdmin: user => user.id === 'a', isTester: () => false, enabled: true,
+    isReviewer: user => /@review\.invalid$/.test(user.email) };
+  const launch = createShopLaunch({ db, now: Date.now });
+  const shop = createShop({ ...options, launch });
+  db.prepare("INSERT OR REPLACE INTO server_keys (name, value) VALUES ('shop_launch', ?)")
+    .run(JSON.stringify({ on: true, at: 1, by: null, styles: [] }));
+  assert.equal(shop.cardStyleAllowed(admin, 'pixel'), true);
+  assert.equal(shop.mayStream1440(admin), true);
+  // Someone else past their trial still buys it.
+  const other = { id: 'o', email: 'o@example.com', created_at: 0 };
+  assert.equal(shop.cardStyleAllowed(other, 'pixel'), false);
+});
