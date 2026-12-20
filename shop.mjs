@@ -249,6 +249,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     if (!shown(user)) return null;
     const p = q.preview.get(user.id) ?? {};
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
+    // The owners and Destinova's admins use every style and 1440p, bought or not (the owner, Dec 20, 2026), unless
+    // they look as someone new in the shop.
+    if (!preview && seesAll(user)) return null;
     // Testers keep everything (once launched:
     // every style the shop had then), unless an admin looks as someone new.
     const tester = !preview && isTester(user);
@@ -549,7 +552,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       const v = catalog.view();
       if (v.status(id) !== 'seasonal' || !hiddenAllowed(user, id)) fail(400, 'That card can\'t be claimed.');
       if (!v.claimable(id, now())) fail(410, (v.entry(id).until ?? Infinity) <= now() ? 'That card\'s season is over.' : 'That card can\'t be claimed yet.');
-      if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
+      if (!holdings(user).claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
       return shape(user);
     }));
     const checkout = (source, config) => ({
