@@ -40,13 +40,14 @@ import 'mic_publication.dart';
 import 'noise_filter.dart';
 import 'phone_audio.dart';
 import 'screen_adaptation.dart';
+import 'screen_playback.dart';
 import 'screen_sender_stats.dart';
 import 'screen_sound_room.dart';
 import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
 import 'updater.dart' show appBuild;
-import 'ui/window_active.dart' show windowActive;
+import 'ui/window_active.dart' show windowActive, windowShown;
 import 'visible_timer.dart';
 import 'voice_library.dart';
 import 'voice_join.dart';
@@ -705,7 +706,13 @@ class ScreenPressure {
   int _poor = 0, _clear = 0;
   Duration? _last;
 
-  ScreenLimit cap(ScreenLimit room) => _limit.kbps < room.kbps ? _limit : room;
+  ScreenLimit cap(ScreenLimit room, {int androidHeat = 0}) {
+    final limit = _limit.kbps < room.kbps ? _limit : room;
+    // Android captures the whole display. Lose pixels before frame rate
+    // when it gets warm. ReplayKit must keep its native size.
+    if (androidHeat > 0 && limit.kbps > ScreenLimit.p720fps30.kbps) return ScreenLimit.p720fps30;
+    return limit;
+  }
 
   void reset() {
     _limit = ScreenLimit.none;
@@ -770,7 +777,7 @@ class SpeakersChanged extends ChangeNotifier {
 
 class VoiceController extends ChangeNotifier {
   VoiceController() {
-    if (isPhone) addListener(_syncPictureInPicture);
+    if (onPhone) addListener(_syncPhoneScreens);
     unawaited(_loadPushToTalk());
     // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
     if (isAndroid) {
@@ -2120,9 +2127,8 @@ class VoiceController extends ChangeNotifier {
   /// first call). Told to the room with what you watch (see [_announce]), so someone sharing a screen in H.265 knows
   /// whether everyone watching can play it (see [_watchersPlay]). The Windows app lists what its graphics card
   /// can also encode, which is what plays there without loading the processor.
-  /// The iPhone (and iPad) leaves AV1 out: WebRTC plays it there only on the processor (dav1d), and a 1440p 60 fps
-  /// screen in AV1 took most of an iPhone 13's core, as one full-size copy even in a small tile. A screen watched from
-  /// one goes out in H.264 instead, which the iPhone plays on its video hardware, in the smaller copy the tile needs.
+  /// Phones prefer a layered H.264 stream even with a hardware HEVC or AV1 decoder. Without H.264, still avoid
+  /// software AV1: a single 1440p60 screen took most of an iPhone 13 core just to decode.
   static List<String>? _plays;
 
   /// For the performance report: the codecs this app tells the room it plays.
@@ -2141,10 +2147,13 @@ class VoiceController extends ChangeNotifier {
           softAv1 = await const MethodChannel('destinova/device').invokeMethod<bool>('hardwareAv1') == false;
         } catch (_) {}
       }
-      _plays = {
-        for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
-          if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
-      }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(softAv1 && c == 'av1')).toList()..sort();
+      _plays = screenPlaybackCodecs(
+        {
+          for (final c in caps.codecs ?? const <rtc.RTCRtpCodecCapability>[])
+            if (c.mimeType.toLowerCase().startsWith('video/')) c.mimeType.toLowerCase().substring(6),
+        }.where((c) => !notCodecs.contains(c) && !_wontPlay.contains(c) && !(softAv1 && c == 'av1')),
+        mobile: onPhone,
+      );
     } catch (e) {
       debugPrint('Video codecs played: $e');
       _plays = const [];
@@ -2187,6 +2196,11 @@ class VoiceController extends ChangeNotifier {
       reading = true;
       try {
         for (final pub in todo) {
+          if (onPhone && !pub.enabled) {
+            _playNothing.remove(pub.sid);
+            _playStuck.remove(pub.sid);
+            continue;
+          }
           final stats = await pub.track?.receiver?.getStats() ?? const <rtc.StatsReport>[];
           if (!timer.isActive || reconnecting || !_watchedInBetter().contains(pub)) return;
           final v = stats.where((r) => r.type == 'inbound-rtp' && r.values['kind'] == 'video').firstOrNull?.values;
@@ -2366,36 +2380,23 @@ class VoiceController extends ChangeNotifier {
 
   bool isWatching(String id) => _watching.contains(id);
 
-  // The system player follows a watched remote screen, including when its track is replaced.
-  static const _player = MethodChannel('destinova/screenPlayer');
+  // Follow the watched screen through track changes, including in the system player on native phones.
+  late final phoneScreens = PhoneScreenPlayback(windowShown, _applyScreenPlayback);
   String? _preferredScreen;
-  VideoTrack? _playerTrack;
 
   String? get preferredScreen => _preferredScreen;
 
   void preferScreen(String id) {
     if (!isPhone || !_watching.contains(id)) return;
     _preferredScreen = id;
-    _syncPictureInPicture();
+    _syncPhoneScreens();
   }
 
-  void _syncPictureInPicture() {
-    if (_watching.isEmpty && _playerTrack == null) return;
+  void _syncPhoneScreens() {
+    if (_watching.isEmpty && phoneScreens.selected == null) return;
     final watched = screens.where((s) => !s.isYou && isWatching(s.id));
     final screen = watched.where((s) => s.id == _preferredScreen).firstOrNull ?? watched.firstOrNull;
-    if (identical(_playerTrack, screen?.track)) return;
-    _playerTrack = screen?.track;
-    unawaited(_setPlayer(_playerTrack?.mediaStreamTrack.id));
-  }
-
-  Future<void> _setPlayer(String? trackId) async {
-    try {
-      await _player.invokeMethod<void>('watch', trackId);
-    } on PlatformException catch (error) {
-      debugPrint('Picture in picture: $error');
-    } on MissingPluginException {
-      // No system player on this device.
-    }
+    phoneScreens.select(screen?.track);
   }
 
   /// Watching someone's screen also plays its sound (see [_applyListening]).
@@ -3506,11 +3507,14 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  ScreenLimit get _effectiveScreenLimit =>
+      _pressure.cap(screenLimit, androidHeat: isAndroid ? DeviceHeat.state.value : 0);
+
   /// What your live screen actually goes out at, when the call's limit (see [ScreenLimit]) or the size of what you
   /// share (see [_sentAt]) makes it lower than the quality picked; else null.
   String? get screenLoweredTo {
     if (!sharingScreen) return null;
-    final shared = _sharedAt, sent = _sentAt, limit = _pressure.cap(screenLimit);
+    final shared = _sharedAt, sent = _sentAt, limit = _effectiveScreenLimit;
     final height = min(sent.height, limit.height), fps = _senderFps(min(sent.fps, limit.fps));
     if (height >= shared.height && fps >= shared.fps) return null;
     return '${height}p, $fps fps';
@@ -3522,7 +3526,7 @@ class VoiceController extends ChangeNotifier {
 
   int _senderFps(int requested) => _traffic.fpsCap(
     requested,
-    heat: _iPhone ? DeviceHeat.state.value : 0,
+    heat: isPhone ? DeviceHeat.state.value : 0,
     autoDesktop: !isPhone && _liveSource?.cameraId == null,
   );
   final _shareClock = Stopwatch()..start();
@@ -3636,7 +3640,7 @@ class VoiceController extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    final limit = _pressure.cap(screenLimit);
+    final limit = _effectiveScreenLimit;
     // Avoid upscaling only to shrink the same frame again under a room or network limit.
     final upscale = _upscaleFor(liveScreenQuality, limit, camera: _liveSource?.cameraId != null);
     if (upscale != _upscaling && _liveSource != null) {
@@ -4987,10 +4991,10 @@ class VoiceController extends ChangeNotifier {
       }
       return;
     }
-    // While you watch someone's stream, every read also carries its video's numbers and the processor is busy
-    // showing it: on a computer, every other tick is skipped (2 reads a second instead of 4).
+    // Each read also collects all video stats. Skip alternate reads during
+    // screen sharing unless already using the one-second thermal interval.
     _levelTick++;
-    if (!isPhone && _watching.isNotEmpty && _levelTick.isOdd) return;
+    if (!DeviceHeat.hot && _levelTick.isOdd && (_watching.isNotEmpty || (isPhone && sharingScreen))) return;
     _measuring = true;
     try {
       final now = DateTime.now();
@@ -5140,7 +5144,8 @@ class VoiceController extends ChangeNotifier {
   /// is checked follow.
   void _heatChanged() {
     final hot = DeviceHeat.hot;
-    if (_iPhone && sharingScreen) unawaited(_applyScreenLimit());
+    if (isPhone && sharingScreen) unawaited(_applyScreenLimit());
+    if (isPhone && _watching.isNotEmpty) _applyScreenPlayback();
     if (hot == _wasHot) return;
     _wasHot = hot;
     debugPrint(hot ? 'Device is hot: doing less' : 'Device cooled down');
@@ -5148,7 +5153,6 @@ class VoiceController extends ChangeNotifier {
       unawaited(setAppMicCleanup(processing.noiseStrength, _noiseEngine));
     }
     if (_room != null) {
-      if (_iPhone) _applyListening();
       if (_levelTimer != null || _phoneLevels != null) _startLevelTimer();
     }
     notifyListeners();
@@ -5245,16 +5249,34 @@ class VoiceController extends ChangeNotifier {
       for (final publication in person.audioTrackPublications) {
         applyAudioPlayback(publication);
       }
-      // The copy of their shared screen you get: the highest is still chosen by the tile's size.
-      final view = _iPhone && DeviceHeat.hot ? StreamView.low : streamViewOf(person.identity);
-      for (final publication in person.videoTrackPublications) {
-        if (publication.source == TrackSource.screenShareVideo) unawaited(publication.setVideoQuality(view.quality));
-      }
     }
+    _applyScreenPlayback();
     // A new person's sound starts playing a moment after they're subscribed to; set their volume then too.
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  void _applyScreenPlayback() {
+    final room = _room;
+    if (room == null || reconnecting) return;
+    for (final person in room.remoteParticipants.values) {
+      final id = person.identity;
+      final view = streamViewOf(id);
+      for (final publication in person.videoTrackPublications) {
+        if (publication.source != TrackSource.screenShareVideo) continue;
+        if (onPhone) {
+          phoneScreens.apply(
+            publication,
+            watching: isWatching(id) && !_blocked.contains(id),
+            preference: view.fixed ? view.quality : null,
+            heat: DeviceHeat.state.value,
+          );
+        } else {
+          unawaited(publication.setVideoQuality(view.quality));
+        }
+      }
+    }
   }
 
   /// People you muted for yourself only (they still talk to everyone else), by user id. Kept on this device by
@@ -5369,7 +5391,7 @@ class VoiceController extends ChangeNotifier {
       if (_streamViews[userId] == view) return;
       _streamViews[userId] = view;
     }
-    _applyListening();
+    _applyScreenPlayback();
     notifyListeners();
   }
 

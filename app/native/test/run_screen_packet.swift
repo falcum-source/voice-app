@@ -3,6 +3,30 @@ import Foundation
 @main
 struct CheckScreenPacket {
     static func main() {
+        for hz in [30, 60, 120] {
+            var cadence = ScreenShareCadence()
+            var tick = 0
+            for fps in [30, 24, 15, 24, 30] {
+                var accepted = 0
+                for _ in 0..<(hz * 60) {
+                    let jitter = tick.isMultiple(of: 2) ? 0.001 : -0.001
+                    if cadence.accept(50 + Double(tick) / Double(hz) + jitter, fps: fps) {
+                        accepted += 1
+                    }
+                    tick += 1
+                }
+                precondition(abs(accepted - fps * 60) <= 1, "\(hz) Hz to \(fps) fps sent \(accepted) frames")
+            }
+            // A paused or blocked writer mustn't send a burst on resume.
+            precondition(cadence.accept(400, fps: 30))
+            precondition(!cadence.accept(400.008, fps: 30))
+            precondition(cadence.accept(400.033, fps: 30))
+        }
+        precondition(ScreenPacket.dimensions(2048, 1536) == (1440, 1080))
+        precondition(ScreenPacket.dimensions(1536, 2048) == (1080, 1440))
+        precondition(ScreenPacket.dimensions(2796, 1290) == (1920, 884))
+        precondition(ScreenPacket.dimensions(721, 1279) == (720, 1278))
+        precondition(ScreenPacket.dimensions(1920, 1080) == (1920, 1080))
         for size in [1, 200, 10130, 10140, 10240, 10241, 20480, 512000, 1048576] {
             var bytes = Data((0..<(size + 7)).map { UInt8(truncatingIfNeeded: $0) })
             bytes.removeFirst(7) // nonzero Data.startIndex

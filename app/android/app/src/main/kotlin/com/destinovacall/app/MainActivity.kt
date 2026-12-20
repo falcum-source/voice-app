@@ -34,6 +34,7 @@ class MainActivity : FlutterActivity() {
     // Whether you're in a voice room (set from lib/voice.dart).
     private var inVoice = false
     private val player by lazy { ScreenPlayer(this) }
+    private var playerChannel: MethodChannel? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -47,7 +48,24 @@ class MainActivity : FlutterActivity() {
 
     override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(active, config)
+        showPlayer(active)
+    }
+
+    // A locked phone can stop the activity without leaving PiP. Pause
+    // its renderer and subscription until the window is visible again.
+    override fun onStop() {
+        super.onStop()
+        if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) showPlayer(false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) showPlayer(true)
+    }
+
+    private fun showPlayer(active: Boolean) {
         if (active) player.show() else player.hide()
+        playerChannel?.invokeMethod("active", active)
     }
 
     override fun onDestroy() {
@@ -115,6 +133,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         AndroidPush.detach(this)
+        playerChannel?.setMethodCallHandler(null)
+        playerChannel = null
         MicChainPlugin.stop()
         mobileDisplay?.close()
         mobileDisplay = null
@@ -138,6 +158,14 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         AndroidPush.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/push"))
+        playerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "watch") {
+                    player.watch(call.arguments as? String)
+                    result.success(null)
+                } else result.notImplemented()
+            }
+        }
         val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/device")
         mobileDisplay = MobileDisplay(this) { level -> device.invokeMethod("thermal", level) }
         device.setMethodCallHandler { call, result ->
