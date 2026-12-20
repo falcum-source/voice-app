@@ -221,6 +221,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     }
   };
   app.use('/api/admin', limiter(240 * loose, 60e3));
+  app.post('/api/shop/paypal/webhook', express.json({ limit: '256kb' }));
   app.post('/api/shop/stripe', express.json({ limit: '256kb', verify(req, _res, raw) { req.stripeRaw = raw; } }));
   app.use(express.json({ limit: '32kb' }));
   app.use((req, _res, next) => {

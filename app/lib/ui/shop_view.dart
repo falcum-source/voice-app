@@ -4,7 +4,7 @@
 //
 // Hidden for now: the server only shows it to Destinova's admins (and the app review accounts). An admin picks whom
 // they see it as (themselves, a new account in its trial, one whose trial is over) to try how it all works. On the
-// phone the app uses the platform store. Windows and web use Stripe Checkout when configured.
+// phone the app uses the platform store. Windows and web use Stripe or PayPal when configured.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
@@ -117,6 +117,10 @@ class _ShopScreenState extends State<ShopScreen> {
   }
 
   bool get _desktopCheckout => kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
+  bool _preferPaypal = false;
+  bool _paypal(ShopInfo shop) => shop.paypal && (_preferPaypal || !shop.stripe);
+  String _provider(ShopInfo shop) => _paypal(shop) ? 'PayPal' : 'Stripe';
+  bool _sandbox(ShopInfo shop) => _paypal(shop) ? shop.paypalTest : shop.stripeTest;
   Timer? _refresh;
   String? _pending;
 
@@ -126,7 +130,9 @@ class _ShopScreenState extends State<ShopScreen> {
     final session = state.api.token;
     setState(() => busy = true);
     try {
-      final url = await state.api.shopCheckout(kind, price, item: item, styles: styles);
+      final provider = _provider(shop);
+      final url = await state.api.shopCheckout(kind, price,
+          item: item, styles: styles, paypal: _paypal(shop), paypalTest: shop.paypalTest);
       if (!mounted || state.api.token != session) return;
       // Open directly from a click so browsers allow the new tab.
       final opened = await showAppDialog<bool>(
@@ -134,7 +140,7 @@ class _ShopScreenState extends State<ShopScreen> {
         builder: (dialog) => AlertDialog(
           title: Text('Buy $what?'),
           content: Text('${euros(price)} · One-time payment. '
-              '${shop.stripeTest ? 'Stripe test mode. No money will be taken. ' : ''}'
+              '${_sandbox(shop) ? '$provider test mode. No money will be taken. ' : ''}'
               'Complete checkout in your browser, then return here.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
@@ -143,12 +149,12 @@ class _ShopScreenState extends State<ShopScreen> {
                 try {
                   final ok = await launchUrl(url, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
                   if (dialog.mounted) Navigator.pop(dialog, ok);
-                  if (!ok && mounted) showError(context, 'Could not open Stripe Checkout.');
+                  if (!ok && mounted) showError(context, 'Could not open $provider checkout.');
                 } catch (e) {
                   if (mounted) showError(context, e);
                 }
               },
-              child: const Text('Continue to Stripe'),
+              child: Text('Continue to $provider'),
             ),
           ],
         ),
@@ -198,7 +204,7 @@ class _ShopScreenState extends State<ShopScreen> {
       }
       return;
     }
-    if (_desktopCheckout && shop.stripe) {
+    if (_desktopCheckout && (shop.stripe || shop.paypal)) {
       await _checkout(shop, what, price, kind, item, styles);
       return;
     }
@@ -230,7 +236,7 @@ class _ShopScreenState extends State<ShopScreen> {
         if (shop == null) {
           return [const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))];
         }
-        final checkout = _desktopCheckout && shop.stripe;
+        final checkout = _desktopCheckout && (shop.stripe || shop.paypal);
         final unavailable = !_native(shop) && !checkout && !shop.test;
         final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
         final paid = shop.styles.where((s) => s.price != null).toList();
@@ -244,10 +250,24 @@ class _ShopScreenState extends State<ShopScreen> {
               title: Text('Checkout is currently unavailable'),
               subtitle: Text('You can still claim free cards and use your purchases.'),
             ),
+          if (checkout && shop.stripe && shop.paypal)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Card via Stripe')),
+                  ButtonSegment(value: true, label: Text('PayPal')),
+                ],
+                selected: {_preferPaypal},
+                onSelectionChanged: busy ? null : (s) => setState(() => _preferPaypal = s.first),
+              ),
+            ),
           if (checkout)
             ListTile(
               leading: const Icon(Icons.shopping_bag_outlined),
-              title: Text(shop.stripeTest ? 'Stripe test mode · No real charges' : 'Pay securely with Stripe'),
+              title: Text(_sandbox(shop)
+                  ? '${_provider(shop)} test mode · No real charges'
+                  : 'Pay securely with ${_provider(shop)}'),
               subtitle: Text(_pending == null ? 'Purchases are linked to your Destinova account.' : 'Checking for $_pending…'),
               trailing: TextButton(onPressed: busy ? null : () => state.loadShop(), child: const Text('Refresh')),
             ),

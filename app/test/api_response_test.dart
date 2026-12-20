@@ -30,6 +30,26 @@ void main() {
     );
   });
 
+  test('PayPal checkout uses only the configured environment and hosted domain', () async {
+    final api = Api('https://shop.example.test', token: 'buyer');
+    var address = 'https://www.sandbox.paypal.com/checkoutnow?token=order';
+    Future<Uri> checkout(bool test) => api.shopCheckout('membership', 399, paypal: true, paypalTest: test);
+    await http.runWithClient(
+      () async {
+        expect((await checkout(true)).toString(), address);
+        await expectLater(checkout(false), throwsFormatException);
+        address = 'https://www.paypal.com/checkoutnow?token=order';
+        expect((await checkout(false)).toString(), address);
+        address = 'https://www.paypal.com.example.test/';
+        await expectLater(checkout(false), throwsFormatException);
+      },
+      () => MockClient((req) async {
+        expect(req.url.path, '/api/shop/paypal/checkout');
+        return http.Response(jsonEncode({'url': address}), 200);
+      }),
+    );
+  });
+
   test('checkout sends the displayed bundle and opens only hosted Stripe URLs', () async {
     final api = Api('https://shop.example.test', token: 'buyer');
     var address = 'https://checkout.stripe.com/c/pay/cs_test_example';

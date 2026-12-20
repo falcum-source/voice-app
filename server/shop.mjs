@@ -29,6 +29,7 @@
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
 import { playBilling } from './google-play.mjs';
+import { paypalRoutes } from './paypal.mjs';
 import { stripeRoutes } from './stripe.mjs';
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
@@ -125,7 +126,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, play = null,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, paypal = null, play = null,
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -357,6 +358,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       shown: true,
       test: testMode,
       ...(google && !isReviewer(user) && !user.email.endsWith('@guest.test') && { playAccount: google.register(user.id) }),
+      ...(paypal && !isReviewer(user) && { paypal: true, paypalTest: paypal.test }),
       ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
@@ -546,8 +548,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
       return shape(user);
     }));
-    if (stripe) stripeRoutes(app, {
-      config: stripe, db, now, fail, auth, limit, route,
+    const checkout = (source, config) => ({
+      config, db, now, fail, auth, limit, route, limiter,
       quote(req) {
         const user = shopUser(req);
         if (isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Use a personal account to buy.');
@@ -567,19 +569,21 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       },
       grant(order, ref) {
         transaction(() => {
-          if (q.refunded.get('stripe', ref) || q.byRef.get('stripe', ref)) return;
+          if (q.refunded.get(source, ref) || q.byRef.get(source, ref)) return;
           const until = order.kind === 'membership' ? Math.max(now(), q.member.get(order.user_id)?.until ?? 0) + MEMBERSHIP_MS : null;
-          q.addRef.run(order.user_id, order.kind, order.item, 'stripe', order.started, until, ref);
+          q.addRef.run(order.user_id, order.kind, order.item, source, order.started, until, ref);
         });
       },
       refund(ref) {
         transaction(() => {
-          q.noteRefund.run('stripe', ref, now());
-          const row = q.byRef.get('stripe', ref);
+          q.noteRefund.run(source, ref, now());
+          const row = q.byRef.get(source, ref);
           if (row) q.remove.run(row.id);
         });
       },
     });
+    if (stripe) stripeRoutes(app, checkout('stripe', stripe));
+    if (paypal) paypalRoutes(app, checkout('paypal', paypal));
     // A pretend purchase (test mode only): the style, bundle or a month of membership is given; no money is taken.
     app.post('/api/shop/test-buy', auth, limit, route(req => {
       const user = shopUser(req);

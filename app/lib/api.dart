@@ -3092,13 +3092,15 @@ class Api {
   /// Claims a seasonal card while its season lasts (free).
   Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
 
-  Future<Uri> shopCheckout(String kind, int price, {String? item, List<String>? styles}) async {
-    final result = await _send('POST', '/api/shop/checkout', {
+  Future<Uri> shopCheckout(String kind, int price,
+      {String? item, List<String>? styles, bool paypal = false, bool paypalTest = false}) async {
+    final result = await _send('POST', paypal ? '/api/shop/paypal/checkout' : '/api/shop/checkout', {
       'kind': kind, 'price': price, 'item': ?item, 'styles': ?styles,
     });
     final url = Uri.parse(result['url'] as String);
-    if (url.scheme != 'https' || url.host != 'checkout.stripe.com' || url.userInfo.isNotEmpty || url.port != 443) {
-      throw const FormatException('Invalid Stripe Checkout address.');
+    final host = paypal ? (paypalTest ? 'www.sandbox.paypal.com' : 'www.paypal.com') : 'checkout.stripe.com';
+    if (url.scheme != 'https' || url.host != host || url.userInfo.isNotEmpty || url.port != 443) {
+      throw const FormatException('Invalid checkout address.');
     }
     return url;
   }
@@ -4930,6 +4932,8 @@ class ShopInfo {
   const ShopInfo({
     required this.test,
     this.playAccount,
+    this.paypal = false,
+    this.paypalTest = false,
     this.stripe = false,
     this.stripeTest = false,
     required this.admin,
@@ -4948,6 +4952,8 @@ class ShopInfo {
   });
   final String? membershipApple; // the membership's App Store product id
   final String? playAccount;
+  final bool paypal;
+  final bool paypalTest;
   final bool stripe;
   final bool stripeTest;
   final bool test; // purchases are pretend (the test site)
@@ -4972,6 +4978,8 @@ class ShopInfo {
     return ShopInfo(
       test: j['test'] == true,
       playAccount: j['playAccount'] as String?,
+      paypal: j['paypal'] == true,
+      paypalTest: j['paypalTest'] == true,
       stripe: j['stripe'] == true,
       stripeTest: j['stripeTest'] == true,
       admin: j['admin'] == true,

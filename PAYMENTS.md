@@ -25,7 +25,37 @@ phone price in each store. Buyers see local store prices. Test on a phone to
 confirm product availability in the shop. Set up one monthly base plan without
 introductory offers.
 
-## Windows and browsers
+## PayPal on Windows and browsers
+
+PayPal works independently of Stripe. If both are configured, buyers can choose
+a provider in the shop. The phone apps use their respective stores.
+
+1. Open [PayPal Developer](https://developer.paypal.com/dashboard/applications/sandbox).
+   Under **Apps & Credentials → Sandbox**, create a merchant REST app named
+   **Destinova** with a sandbox business account. Enable PayPal Checkout.
+2. On that app, add a webhook at
+   `https://test.destinovacall.com/api/shop/paypal/webhook`. Subscribe to all four events
+   below. Approval triggers capture, so the first event is essential.
+   - `CHECKOUT.ORDER.APPROVED`
+   - `PAYMENT.CAPTURE.COMPLETED`
+   - `PAYMENT.CAPTURE.REFUNDED`
+   - `PAYMENT.CAPTURE.REVERSED`
+3. In the protected test environment set `PAYPAL_MODE=sandbox`, `PAYPAL_CLIENT_ID`,
+   `PAYPAL_CLIENT_SECRET` and `PAYPAL_WEBHOOK_ID` from that same app. The webhook ID
+   is the identifier of the newly saved endpoint. Restart the test service.
+4. Sign in to Destinova as an admin. Select PayPal in the shop and confirm it shows
+   test mode. Use a separate **personal sandbox buyer** from PayPal's sandbox accounts.
+   Cancel once and check that nothing was added. Then approve an order and check
+   the webhooks, merchant capture and access from the second client. Refund the
+   full amount to verify removal. Partial refunds retain access. A pending capture
+   does not grant anything until completion. A simulated webhook alone cannot pay
+   for an order.
+5. For a separately approved live rollout, complete PayPal Business verification,
+   enable receiving EUR and create a live REST app. Register the same four events
+   at `https://destinovacall.com/api/shop/paypal/webhook`. Use `PAYPAL_MODE=live`
+   and the matching live app credentials and webhook ID only in the live environment.
+
+## Stripe on Windows and browsers
 
 1. In the [Stripe Dashboard](https://dashboard.stripe.com/), complete business verification,
    add a payout account and enable card payments. Start in a sandbox.

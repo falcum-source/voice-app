@@ -1,3 +1,4 @@
+import { paypalConfig } from '../paypal.mjs';
 import { createHmac } from 'node:crypto';
 import { stripeConfig } from '../stripe.mjs';
 // The shop (shop.mjs): hidden from everyone but admins, who can look at it as a new account; seasonal cards to claim,
@@ -279,4 +280,74 @@ test('Play checks account, product, payment and test status before acknowledging
   data.subscriptionState = 'SUBSCRIPTION_STATE_ON_HOLD';
   await submit(true);
   assert.equal((await read()).memberUntil, null);
+});
+
+test('PayPal uses only matching modes, verifies approval, captures once and handles refunds', async () => {
+  const env = { PAYPAL_MODE: 'sandbox', PAYPAL_CLIENT_ID: 'client', PAYPAL_CLIENT_SECRET: 'secret', PAYPAL_WEBHOOK_ID: 'hook' };
+  assert.equal(paypalConfig(env), null);
+  const config = paypalConfig({ ...env, ACCOUNTS_FROM: 'live' });
+  assert.equal(config.test, true);
+  let order, captures = 0, refunded = false;
+  const paypal = { ...config, request: async (url, opts) => {
+    assert.ok(url.startsWith('https://api-m.sandbox.paypal.com/'));
+    if (url.endsWith('/oauth2/token')) return Response.json({ access_token: 'test', expires_in: 3600 });
+    const data = opts.body && JSON.parse(opts.body);
+    if (url.endsWith('verify-webhook-signature')) return Response.json({
+      verification_status: data.transmission_sig === 'ok' && data.webhook_id === 'hook' ? 'SUCCESS' : 'FAILURE',
+    });
+    if (url.endsWith('/orders')) {
+      order = { id: 'ORDER1', status: 'APPROVED', purchase_units: data.purchase_units,
+        links: [{ rel: 'payer-action', href: 'https://www.sandbox.paypal.com/checkoutnow?token=ORDER1' }] };
+      return Response.json(order);
+    }
+    if (url.endsWith('/orders/ORDER1')) return Response.json(order);
+    if (url.endsWith('/orders/ORDER1/capture')) {
+      captures++;
+      order.status = 'COMPLETED';
+      const unit = order.purchase_units[0];
+      unit.payments = { captures: [{ status: 'PENDING', id: 'CAP1', amount: unit.amount }] };
+      return Response.json(order);
+    }
+    if (url.endsWith('/captures/CAP1')) return Response.json({ id: 'CAP1', status: refunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED' });
+    throw Error('Unexpected request');
+  } };
+  const { base, call, signUp } = await start({ enabled: true, paypal });
+  const { token } = await signUp('boss@example.com', 'boss');
+  const buy = price => call('POST', '/api/shop/paypal/checkout', token, { kind: 'style', item: 'holo', price });
+  const read = async () => (await call('GET', '/api/shop', token)).body;
+  const owned = async () => (await read()).styles.find(s => s.id === 'holo').state === 'owned';
+  const event = async (type, resource, signature = 'ok') => (await fetch(base + '/api/shop/paypal/webhook', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'paypal-transmission-sig': signature,
+      'paypal-transmission-id': 'id', 'paypal-transmission-time': 'time', 'paypal-cert-url': 'url', 'paypal-auth-algo': 'algo' },
+    body: JSON.stringify({ event_type: type, resource }),
+  })).status;
+  assert.equal((await read()).paypalTest, true);
+  assert.equal((await buy(1)).status, 409);
+  assert.match((await buy(99)).body.url, /^https:\/\/www\.sandbox\.paypal\.com\//);
+  assert.equal(order.purchase_units[0].amount.value, '0.99');
+  await fetch(base + '/api/shop/paypal/return?token=ORDER1');
+  assert.equal(await owned(), false);
+  const approve = sig => event('CHECKOUT.ORDER.APPROVED', { id: order.id }, sig);
+  assert.equal(await approve('bad'), 400);
+  order.purchase_units[0].amount.currency_code = 'USD';
+  assert.equal(await approve(), 400);
+  assert.equal(captures, 0);
+  order.purchase_units[0].amount.currency_code = 'EUR';
+  assert.equal(await approve(), 200);
+  assert.equal(await approve(), 200);
+  assert.equal(captures, 1);
+  assert.equal(await owned(), false);
+  order.purchase_units[0].payments.captures[0].status = 'COMPLETED';
+  const complete = () => event('PAYMENT.CAPTURE.COMPLETED', { id: 'CAP1',
+    supplementary_data: { related_ids: { order_id: order.id } } });
+  assert.equal(await complete(), 200);
+  assert.equal(await complete(), 200);
+  assert.equal(await owned(), true);
+  const refund = () => event('PAYMENT.CAPTURE.REFUNDED', { links: [{ rel: 'up', href: 'https://api-m.sandbox.paypal.com/v2/payments/captures/CAP1' }] });
+  await refund();
+  assert.equal(await owned(), true);
+  refunded = true;
+  await refund();
+  await approve();
+  assert.equal(await owned(), false);
 });
