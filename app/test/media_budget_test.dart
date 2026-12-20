@@ -157,6 +157,10 @@ void main() {
     await tester.pumpWidget(icon());
     expect(find.byKey(const ValueKey<int?>(1000000)), findsOneWidget);
     expect(loads, 1);
+    iconPictures.forgetDownloads();
+    await tester.pumpWidget(icon());
+    expect(find.byKey(const ValueKey<int?>(1000000)), findsOneWidget);
+    expect(loads, 1);
     iconPictures.clear();
     await tester.pumpWidget(icon());
     await tester.pump();

@@ -48,6 +48,11 @@ class IconPictureCache {
   int _generation = 0;
   void clear() {
     _generation++;
+    forgetDownloads();
+  }
+
+  /// Trimming memory keeps the current session's mounted icons intact.
+  void forgetDownloads() {
     budget?.clear(this);
     _pictures.clear();
     _sizes.clear();

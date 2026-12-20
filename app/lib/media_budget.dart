@@ -25,10 +25,14 @@ class MediaBudget {
 
   /// Call only after a download has settled. The owner checks that it is still
   /// the current request. A view may hold a much larger buffer than its length.
-  void keep(Object owner, Object id, Uint8List data, void Function() discard) {
+  void keep(Object owner, Object id, Uint8List data, void Function() discard) =>
+      keepBytes(owner, id, data.buffer.lengthInBytes, discard);
+
+  /// Browser object URLs hold a separate blob after the Dart buffer is gone.
+  void keepBytes(Object owner, Object id, int size, void Function() discard) {
+    if (size < 0) throw ArgumentError.value(size, 'size');
     final key = (owner, id);
     _bytes -= _entries.remove(key)?.size ?? 0;
-    final size = data.buffer.lengthInBytes;
     if (size > limit) {
       // Return the file to the caller without flushing every other download.
       discard();

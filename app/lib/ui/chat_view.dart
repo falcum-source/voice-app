@@ -2357,7 +2357,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (timeline != null && _lit.every((id) {
       final i = timeline.messageIndex(rows, id);
       return i != null && _pickable(rows[i]);
-    })) return;
+    })) {
+      return;
+    }
     final here = {
       for (final m in chat.messages)
         if (_lit.contains(m.id) && _pickable(m)) m.id,

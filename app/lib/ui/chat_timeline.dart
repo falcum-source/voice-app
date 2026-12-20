@@ -60,14 +60,14 @@ class ChatTimelineState extends State<ChatTimeline> {
   }
 
   @override
-  void didUpdateWidget(ChatTimeline old) {
-    super.didUpdateWidget(old);
-    if (old.messages.length != _index.length ||
+  void didUpdateWidget(ChatTimeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.messages.length != _index.length ||
         _index.noticeChanged ||
-        !identical(widget.firstUnread, old.firstUnread)) {
+        !identical(widget.firstUnread, oldWidget.firstUnread)) {
       _index = _HistoryIndex(widget.messages, widget.firstUnread);
-    } else if (!identical(widget.messages, old.messages)) {
-      _index = _index.replaceTail(old.messages, widget.messages, widget.firstUnread);
+    } else if (!identical(widget.messages, oldWidget.messages)) {
+      _index = _index.replaceTail(oldWidget.messages, widget.messages, widget.firstUnread);
     }
   }
 

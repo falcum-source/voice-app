@@ -84,11 +84,16 @@ class VoicePositionUpdater extends PositionUpdater {
 
 /// Plays voice messages, one at a time (starting another stops the one playing), as messaging apps do.
 class VoicePlayer extends ChangeNotifier {
-  VoicePlayer._() : _source = voiceSource;
+  VoicePlayer._() : _source = voiceSource, _release = kIsWeb ? clearPlaybackVoice : null;
   @visibleForTesting
-  VoicePlayer.forTesting(AudioPlayer player, this._source) : _player = player;
+  VoicePlayer.forTesting(AudioPlayer player, this._source, {Future<void> Function()? release})
+      : _player = player, _release = release;
   static final instance = VoicePlayer._();
   final Future<Source> Function(String, Uint8List) _source;
+
+  // Blob URLs belong to the browser player. Native playback uses files
+  // on disk and keeps its normal cleanup on sign-out.
+  final Future<void> Function()? _release;
 
   AudioPlayer? _player;
   int _bars = defaultVoiceBars;
@@ -209,6 +214,7 @@ class VoicePlayer extends ChangeNotifier {
     try {
       await player.stop();
       if (stale()) return;
+      unawaited(_release?.call());
       final bytes = _kept[voice.id] ?? await api.attachment(voice.id, chatId: voice.chatId, enc: voice.enc);
       if (stale()) return;
       if (bytes == null) throw ApiException(404, 'That voice message is gone.');
@@ -222,6 +228,7 @@ class VoicePlayer extends ChangeNotifier {
     } catch (e) {
       if (stale()) return;
       current = null;
+      unawaited(_release?.call());
       rethrow;
     } finally {
       if (request == _request) {
@@ -243,7 +250,7 @@ class VoicePlayer extends ChangeNotifier {
   /// Stops whatever is playing (e.g. when you start recording one yourself).
   Future<void> stop() async {
     if (current == null) return;
-    _request++;
+    final request = ++_request;
     current = null;
     playing = false;
     loading = false;
@@ -251,6 +258,7 @@ class VoicePlayer extends ChangeNotifier {
     position = Duration.zero;
     notifyListeners();
     await _player?.stop();
+    if (request == _request) unawaited(_release?.call());
   }
 }
 

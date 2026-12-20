@@ -8,7 +8,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -160,6 +160,8 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
 
   void _downloadAhead() {
     _aheadTimer?.cancel();
+    // Browsers never prefetch video files. Skip the size request as well.
+    if (kIsWeb) return;
     final sent = widget.sent, api = widget.api;
     if (sent == null || sent.enc == null) return;
     final session = api.token;

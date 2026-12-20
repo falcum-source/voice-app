@@ -113,7 +113,7 @@ class MemoryTrim with WidgetsBindingObserver {
     Banners.instance.forgetPictures();
     VoicePlayer.instance.forgetDownloads();
     Pictures.instance.forget();
-    iconPictures.clear();
+    iconPictures.forgetDownloads();
     LinkCards.instance.forgetPictures();
   }
 }
