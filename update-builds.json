@@ -1,7 +1,7 @@
 {
   "web": {
     "id": "0.1.41-web-faster-chat",
-    "version": "0.1.42-test.2172",
+    "version": "0.1.42-test.2181",
     "text": "## Added\n- Chats, mentions and message search load faster\n## Fixed\n- Clicking a notification while Settings is open now opens the chat\n- Muting someone right after changing their volume keeps them muted\n- \"LIVE\" goes away as soon as someone leaves the call they were sharing in\n- Your look stays as you set it on each device, also after signing out\n- A watched story only greys its ring, not the picture or the name\n- Crosshair previews in chat are the size they have in the game\n## To test\n- Scrolling back in a busy chat and searching messages"
   },
   "windows": {
