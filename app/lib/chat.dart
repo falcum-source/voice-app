@@ -12,6 +12,7 @@ import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
 import 'live.dart';
+import 'message_history.dart';
 import 'message_outbox.dart';
 import 'pictures.dart';
 import 'ui/window_active.dart' show windowActive;
@@ -191,7 +192,15 @@ class ChannelChat extends ChangeNotifier {
     return null;
   }
 
-  List<ChatMessage> _mergePage(ChannelPage page) {
+  int get _pendingStart {
+    var i = messages.length;
+    while (i > 0 && messages[i - 1].seq == 0) {
+      i--;
+    }
+    return i;
+  }
+
+  List<ChatMessage> _mergePage(ChannelPage page, Set<ChatMessage>? confirmed) {
     final incoming = page.messages;
     final fresh = [for (final m in incoming) if (!m.deleted) m];
     // After a long absence the live page may start past the end of our cache.
@@ -203,18 +212,13 @@ class ChannelChat extends ChangeNotifier {
       _olderFailed = null;
     }
     if (messages.isEmpty) return fresh;
-    var pending = messages.length;
-    while (pending > keep && messages[pending - 1].seq == 0) {
-      pending--;
+    // A live page can confirm several optimistic rows. Filter only the
+    // pending tail as we merge, without constructing a second full history.
+    for (var i = _pendingStart; i < messages.length; i++) {
+      final row = messages[i];
+      if (confirmed == null || !confirmed.contains(row)) fresh.add(row);
     }
-    if (keep == 0 && pending == messages.length) return fresh;
-    // Keep a new list for the timeline, copying references in bulk without
-    // packing every old sequence into the native bridge on each refresh.
-    final length = keep + fresh.length + (messages.length - pending);
-    return List<ChatMessage>.filled(length, messages.first, growable: true)
-      ..setRange(0, keep, messages)
-      ..setRange(keep, keep + fresh.length, fresh)
-      ..setRange(keep + fresh.length, length, messages, pending);
+    return keep == 0 ? fresh : replaceMessageTail(messages, keep, fresh);
   }
 
   Uint32List? _deliveryOrder(ChatMessage temp, ChatMessage saved) {
@@ -271,6 +275,7 @@ class ChannelChat extends ChangeNotifier {
         }
       }
     }
+    if (_closed) return;
     saved.localId = temp.id;
     _rowIds[saved.id] = (saved.seq, temp.id);
     if (saved.seq > _lastDelivered) _lastDelivered = saved.seq;
@@ -278,8 +283,8 @@ class ChannelChat extends ChangeNotifier {
     _heldUnread = 0; // sending reads the chat on the server
   }
 
-  void _matchSends(List<ChatMessage> incoming) {
-    if (_sending.isEmpty && _rowIds.isEmpty) return;
+  Set<ChatMessage>? _matchSends(List<ChatMessage> incoming) {
+    if (_sending.isEmpty && _rowIds.isEmpty) return null;
     final oldest = incoming.firstOrNull?.seq;
     if (oldest != null) _rowIds.removeWhere((_, row) => row.$1 < oldest);
     Set<ChatMessage>? confirmed;
@@ -293,9 +298,7 @@ class ChannelChat extends ChangeNotifier {
         m.localId = _rowIds[m.id]?.$2;
       }
     }
-    if (confirmed != null) {
-      messages = [for (final m in messages) if (m.seq != 0 || !confirmed.contains(m)) m];
-    }
+    return confirmed;
   }
 
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
@@ -368,6 +371,7 @@ class ChannelChat extends ChangeNotifier {
     final temp = _sending.remove(saved.sendTag);
     if (temp == null) return; // A restored send arrives via the live page.
     _confirm(temp, saved);
+    if (_closed) return;
     _replacePending(temp, saved);
     notifyListeners();
   }, (tag, error) {
@@ -452,8 +456,8 @@ class ChannelChat extends ChangeNotifier {
       _serverPolls[m.id] = poll;
       m.poll = _withPicks(poll, wanted);
     }
-    _matchSends(page.messages);
-    messages = _mergePage(page);
+    final confirmed = _matchSends(page.messages);
+    messages = _mergePage(page, confirmed);
     loaded = true;
     notifyListeners();
     if (!fromCache) markRead();
@@ -703,7 +707,7 @@ class ChannelChat extends ChangeNotifier {
           outgoingFile: next,
         ),
     ];
-    messages = [...messages, ...batch];
+    messages = replaceMessageTail(messages, messages.length, batch);
     notifyListeners();
     final first = _deliver(temp, replyTo?.id);
     if (batch.length == 1) return first;
@@ -801,14 +805,8 @@ class ChannelChat extends ChangeNotifier {
       // Live delivery can win the race with the POST response.
       if (!_sameSession || unavailable || !_sending.containsKey(tag)) return;
       _confirm(temp, saved);
-      final last = messages.length - 1;
-      if (last >= 0 && identical(messages[last], temp) &&
-          (last == 0 || (messages[last - 1].seq > 0 && messages[last - 1].seq < saved.seq))) {
-        // Common case: already in order. Avoid packing and sorting all history.
-        messages = List.of(messages)..[last] = saved;
-      } else {
-        _replacePending(temp, saved);
-      }
+      if (_closed) return;
+      _replacePending(temp, saved);
       // Slow mode: the wait starts now (the server's next page says the same).
       if (slowMode > 0 && !slowModeExempt) slowModeUntil = DateTime.now().add(Duration(seconds: slowMode));
     } catch (e) {
@@ -830,6 +828,21 @@ class ChannelChat extends ChangeNotifier {
   }
 
   void _replacePending(ChatMessage temp, ChatMessage saved) {
+    // When the server confirms the next message, only the pending tail
+    // changes. Other pending rows stay in selection order, even in a burst.
+    final start = _pendingStart;
+    if (start < messages.length &&
+        (start == 0 || messages[start - 1].seq < saved.seq) &&
+        messages.indexOf(temp, start) >= 0) {
+      messages = replaceMessageTail(messages, start, [
+        saved,
+        for (var i = start; i < messages.length; i++)
+          if (!identical(messages[i], temp)) messages[i],
+      ]);
+      return;
+    }
+    // A newer row may have arrived first, or the live page already included
+    // this ID. Resolve duplicates and the insertion point together.
     final order = _deliveryOrder(temp, saved);
     if (order != null) {
       messages = [for (final i in order) i == messages.length ? saved : messages[i]];
@@ -1110,6 +1123,12 @@ class ChannelChat extends ChangeNotifier {
     _receipts.dispose();
     _typing.dispose();
     live?.unfollow('channel:$channelId');
+    // A slow refresh or upload can outlive the view. Drop its history now
+    // without mutating a previous frame's list or cancelling queued sends.
+    messages = [];
+    reads = [];
+    _lastPage = null;
+    _rowIds.clear();
     if (_typingSent.millisecondsSinceEpoch != 0 && api.token == _session) {
       unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     }

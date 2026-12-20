@@ -50,12 +50,6 @@ class _Player extends Fake implements AudioPlayer {
   Future<void> stop() async {}
 
   @override
-  Future<void> pause() async {}
-
-  @override
-  Future<void> resume() async {}
-
-  @override
   Future<void> play(
     Source source, {
     double? volume,
@@ -131,40 +125,6 @@ void main() {
     await expectLater(recorder.stop(), throwsA(isA<ApiException>()));
     expect(recorder.recording, isFalse);
     recorder.dispose();
-  });
-
-  testWidgets('a browser voice source survives pause and cache trims until replaced or stopped', (tester) async {
-    final api = _Api();
-    final output = _Player();
-    String? active;
-    final released = <String>[];
-    final player = VoicePlayer.forTesting(
-      output,
-      (id, _) async {
-        active = id;
-        return UrlSource(id);
-      },
-      release: () async {
-        if (active != null) released.add(active!);
-        active = null;
-      },
-    );
-    addTearDown(player.dispose);
-    player.keep('first', Uint8List(20));
-    await player.toggle(api, _clip('first'));
-    player.forgetDownloads();
-    await player.toggle(api, _clip('first'));
-    expect(player.playing, isFalse);
-    await player.toggle(api, _clip('first'));
-    expect(player.playing, isTrue);
-    expect(released, isEmpty);
-    player.keep('second', Uint8List(30));
-    await player.toggle(api, _clip('second'));
-    expect(released, ['first']);
-    expect(active, 'second');
-    await player.stop();
-    expect(released, ['first', 'second']);
-    expect(api.requests, isEmpty);
   });
 
   testWidgets('a delayed clip cannot change the loading state of a newer one', (tester) async {

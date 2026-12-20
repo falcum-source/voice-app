@@ -1,7 +1,6 @@
 import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
 import 'package:destinova/device_heat.dart';
-import 'package:destinova/media_budget.dart';
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/state.dart';
@@ -97,39 +96,31 @@ void main() {
     (tester) async {
       final cache = PaintingBinding.instance.imageCache;
       final old = cache.maximumSizeBytes;
-      final count = cache.maximumSize;
       final pictures = Pictures.instance;
       MemoryTrim.start();
       addTearDown(() {
         DeviceHeat.state.value = 0;
         pictures.forget();
         cache.maximumSizeBytes = old;
-        cache.maximumSize = count;
       });
-      void checkBudgets({required bool constrained}) {
-        expect(cache.maximumSizeBytes, constrained ? 2000000 : 4000000);
-        expect(retainedMedia.limit, constrained ? 2000000 : 6000000);
-      }
-
-      checkBudgets(constrained: false);
       final before = MemoryTrim.trimRequests.value;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump(const Duration(seconds: 19));
       expect(MemoryTrim.trimRequests.value, before);
       await tester.pump(const Duration(seconds: 1));
       expect(MemoryTrim.trimRequests.value, before + 1);
-      checkBudgets(constrained: true);
+      expect(cache.maximumSizeBytes, 8 << 20);
       pictures.put('late', Uint8List(5 << 20));
       expect(pictures.keptBytes, 0);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      checkBudgets(constrained: false);
+      expect(cache.maximumSizeBytes, 40 << 20);
       tester.binding.handleMemoryPressure();
-      checkBudgets(constrained: true);
+      expect(cache.maximumSizeBytes, 20 << 20);
       DeviceHeat.state.value = 2;
       await tester.pump(const Duration(minutes: 1));
-      checkBudgets(constrained: true);
+      expect(cache.maximumSizeBytes, 20 << 20);
       DeviceHeat.state.value = 0;
-      checkBudgets(constrained: false);
+      expect(cache.maximumSizeBytes, 40 << 20);
       expect(MemoryTrim.constrained, isFalse);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),

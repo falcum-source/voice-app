@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatars.dart' show isGif, stillOf, stillReady;
-import '../media_budget.dart';
+import '../desktop.dart';
 import '../main.dart' show AppScope;
 import '../picture_cache.dart';
 import 'theme.dart';
@@ -18,7 +18,7 @@ import 'small_picture.dart';
 
 /// Roles, custom emoji, servers and folders share one budget. Animated
 /// files can fill it long before the 300 entry limit.
-final iconPictures = IconPictureCache(maxBytes: downloadBytes, budget: retainedMedia);
+final iconPictures = IconPictureCache(maxBytes: Desktop.available ? 12 << 20 : mobilePictures ? 16 << 20 : null);
 
 /// An icon (a server's, a role's, a folder's, a custom emoji) from this device if it was kept, else fetched and kept.
 Future<Uint8List?> keptIcon(String server, String key, Future<Uint8List?> Function() fetch) async {
@@ -30,9 +30,8 @@ Future<Uint8List?> keptIcon(String server, String key, Future<Uint8List?> Functi
 }
 
 class IconPictureCache {
-  IconPictureCache({required this.maxBytes, this.budget});
+  IconPictureCache({required this.maxBytes});
   final int? maxBytes;
-  final MediaBudget? budget;
   final _pictures = <(String?, String), Future<Uint8List?>>{};
   final _sizes = <(String?, String), int>{};
   int _bytes = 0;
@@ -45,15 +44,7 @@ class IconPictureCache {
     _trim();
   }
 
-  int _generation = 0;
   void clear() {
-    _generation++;
-    forgetDownloads();
-  }
-
-  /// Trimming memory keeps the current session's mounted icons intact.
-  void forgetDownloads() {
-    budget?.clear(this);
     _pictures.clear();
     _sizes.clear();
     _bytes = 0;
@@ -67,9 +58,7 @@ class IconPictureCache {
     final picture = had ??
         keepSettled((server == null ? fetch() : keptIcon(server, key, fetch)).catchError((Object _) => null));
     _pictures[id] = picture;
-    if (had != null) {
-      budget?.touch(this, id);
-    } else {
+    if (had == null) {
       picture.then((bytes) {
         // A download can finish after memory pressure or a new request.
         if (!identical(_pictures[id], picture)) return;
@@ -79,7 +68,6 @@ class IconPictureCache {
         } else {
           _sizes[id] = bytes.length;
           _bytes += bytes.length;
-          budget?.keep(this, id, bytes, () => _remove(id));
           _trim();
         }
       });
@@ -90,56 +78,13 @@ class IconPictureCache {
 
   int? get _budget => _constrained ? 4 << 20 : maxBytes;
 
-  void _remove((String?, String) id) {
-    _pictures.remove(id);
-    _bytes -= _sizes.remove(id) ?? 0;
-  }
-
   void _trim() {
     final limit = _budget;
     while (_pictures.length > 300 || (limit != null && _bytes > limit)) {
       final oldest = _pictures.keys.first;
-      budget?.remove(this, oldest);
-      _remove(oldest);
+      _pictures.remove(oldest);
+      _bytes -= _sizes.remove(oldest) ?? 0;
     }
-  }
-}
-
-/// Keep the request on the mounted icon. Even when other downloads fill the
-/// cache, rebuilding a side bar must not refetch every large icon on screen.
-Widget iconPicture(
-  Api api,
-  String id,
-  Future<Uint8List?> Function() fetch, {
-  required AsyncWidgetBuilder<Uint8List?> builder,
-}) => _MountedIcon(
-  key: ValueKey((api, api.baseUrl, id, iconPictures._generation)),
-  load: () => iconPictures.load(id, fetch, server: api.baseUrl),
-  builder: builder,
-);
-
-class _MountedIcon extends StatefulWidget {
-  const _MountedIcon({required super.key, required this.load, required this.builder});
-  final Future<Uint8List?> Function() load;
-  final AsyncWidgetBuilder<Uint8List?> builder;
-
-  @override
-  State<_MountedIcon> createState() => _MountedIconState();
-}
-
-class _MountedIconState extends State<_MountedIcon> {
-  Future<Uint8List?>? _file;
-
-  @override
-  Widget build(BuildContext context) {
-    final file = _file ??= widget.load();
-    return settledBuilder(
-      file,
-      builder: (context, result) {
-        if (result.connectionState == ConnectionState.done && !result.hasData) _file = null;
-        return widget.builder(context, result);
-      },
-    );
   }
 }
 
@@ -168,8 +113,8 @@ class CustomEmojiImage extends StatelessWidget {
     final api = AppScope.of(context).api;
     final picture = SizedBox.square(
       dimension: size,
-      child: iconPicture(
-        api, 'emoji:${emoji.id}', () => api.emojiImage(emoji.id),
+      child: settledBuilder(
+        iconPictures.load('emoji:${emoji.id}', () => api.emojiImage(emoji.id), server: api.baseUrl),
         // One that was deleted shows its name.
         builder: (context, got) => got.data != null
             ? _picture(context, got.data!)
@@ -390,8 +335,8 @@ class ServerAvatar extends StatelessWidget {
     final version = icon;
     if (version == null) return initials;
     final api = AppScope.of(context).api;
-    return iconPicture(
-      api, 'server:$id:$version', () => api.groupIcon(id),
+    return settledBuilder(
+      iconPictures.load('server:$id:$version', () => api.groupIcon(id), server: api.baseUrl),
       builder: (context, got) => got.data == null ? initials : show(got.data!),
     );
   }
@@ -417,8 +362,8 @@ class FolderPicture extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final api = AppScope.of(context).api;
-    return iconPicture(
-      api, 'folder:$folderId:$version', () => api.folderPicture(folderId),
+    return settledBuilder(
+      iconPictures.load('folder:$folderId:$version', () => api.folderPicture(folderId), server: api.baseUrl),
       builder: (context, got) => got.data == null
           ? fallback
           : ClipRRect(

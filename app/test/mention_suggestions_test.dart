@@ -48,6 +48,33 @@ List<Object> _reference(
 }
 
 void main() {
+  test('a server shares repeated strings and keeps each member’s roles independent', () {
+    String copy(String s) => String.fromCharCodes(s.codeUnits);
+    final group = Group.fromJson({
+      'id': 'g',
+      'name': 'Room',
+      'inviteCode': 'code',
+      'rooms': [],
+      'members': [
+        for (var i = 0; i < 3000; i++)
+          {
+            'id': 'u$i',
+            'username': 'person$i#0001',
+            'status': copy('online'),
+            'roleIds': [copy('member'), 'team${i % 5}'],
+          },
+      ],
+    });
+    final first = group.members.first, last = group.members.last;
+    expect(first.status, same(last.status));
+    expect(first.roleIds.first, same(last.roleIds.first));
+    expect(first.roleIds.last, same(group.members[5].roleIds.last));
+    expect(first.roleIds, isNot(same(last.roleIds)));
+    first.roleIds.removeAt(0);
+    expect(last.roleIds, ['member', 'team4']);
+    expect(group.members[5].roleIds, ['member', 'team0']);
+  });
+
   test('typing takes precedence over recent authors, including after a page replacement', () {
     ChatMessage message(String who, int i) => ChatMessage(
       id: '$i', seq: i, userId: who, username: who, mine: false, text: '', at: DateTime(2026),
@@ -72,6 +99,7 @@ void main() {
     expect(matches(group, 'sun', people: []), isEmpty);
     final changed = server(User('a', user.username, nickname: 'Monday'));
     expect(matches(changed, 'mon'), [changed.members.single]);
+    expect(matches(changed, 'mon', people: [user]), [user]);
     expect(matches(group, 'mon'), isEmpty);
     learnNames({'username': user.username});
     expect(matches(group, 'sun'), isEmpty);

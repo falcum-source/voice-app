@@ -16,13 +16,15 @@ bool get mobilePictures => defaultTargetPlatform == TargetPlatform.android || de
 ResizeImage smallPicture(BuildContext context, Uint8List bytes, double size, {bool cover = true}) {
   final pixels = size * MediaQuery.devicePixelRatioOf(context);
   var limit = pixels * 2;
-  if (!cover) {
-    limit = pixels;
-  } else {
-    final dimensions = pictureSizeOf(bytes);
-    if (dimensions != null) {
-      final (w, h) = dimensions;
-      limit = math.min(limit, pixels * math.max(w, h) / math.min(w, h));
+  if (mobilePictures || Desktop.available) {
+    if (!cover) {
+      limit = pixels;
+    } else {
+      final dimensions = pictureSizeOf(bytes);
+      if (dimensions != null) {
+        final (w, h) = dimensions;
+        limit = math.min(limit, pixels * math.max(w, h) / math.min(w, h));
+      }
     }
   }
   final across = math.max(1, limit.ceil());
@@ -40,7 +42,7 @@ ResizeImage bannerPicture(BuildContext context, Uint8List bytes, double width) {
 /// entire file. A tiny thumbnail can pin a multi-megabyte GIF and its codec
 /// long after the download cache has evicted it.
 ResizeImage sizedPreview(Uint8List bytes, {required int width, required int height, bool? animated}) {
-  if (bytes.buffer.lengthInBytes >= 64 << 10 || (Desktop.available && (animated ?? mayAnimate(bytes)))) {
+  if (Desktop.available && (bytes.lengthInBytes >= 64 << 10 || (animated ?? mayAnimate(bytes)))) {
     return _VisiblePreview(_LargeSource(bytes), width: width, height: height);
   }
   return ResizeImage(MemoryImage(bytes), width: width, height: height, policy: ResizeImagePolicy.fit);

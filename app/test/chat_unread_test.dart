@@ -5,6 +5,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/live.dart';
 import 'package:destinova/main.dart';
+import 'package:destinova/message_history.dart';
 import 'package:destinova/message_matches.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/video_view.dart';
@@ -353,6 +354,32 @@ void main() {
         'sendTag': tag,
       });
 
+  test('closing a long chat releases history while a send and a refresh finish', () async {
+    final oldWatch = _Watch(api);
+    final old = ChannelChat(api, 'old', channelName: 'Old', myId: 'me', myName: 'Me', live: oldWatch);
+    api.messagePage = _page([for (var i = 1; i <= 5000; i++) _message(i)]);
+    await oldWatch.refresh();
+    old.reads = [ReadMark('u', 'name', 5000)];
+    final send = old.send('last');
+    final shown = old.messages;
+    expect(shown, hasLength(5001));
+    expect(shown.last.pending, isTrue);
+    final response = api.delayed = Completer<ChannelPage>();
+    final waiting = oldWatch.refresh();
+    old.dispose();
+    expect(old.messages, isEmpty);
+    expect(old.reads, isEmpty);
+    expect(shown, hasLength(5001));
+    final savedMessage = saved(5001, 'last', tag: api.posts.single.tag);
+    api.posts.single.result.complete(savedMessage);
+    await send;
+    response.complete(_page([savedMessage]));
+    expect(await waiting, isNull);
+    expect(api.posts, hasLength(1));
+    expect(old.messages, isEmpty);
+    expect(savedMessage.localId, isNull);
+  });
+
   testWidgets(
     'switching loaded channels drops previous history and keeps the composer still',
     (tester) async {
@@ -598,6 +625,31 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  test('a long chat shares old rows across a burst, live acknowledgments and an out-of-order POST', () async {
+    api.messagePage = _page([for (var i = 1; i <= 5000; i++) _message(i)]);
+    await watch.refresh();
+    final pending = [for (var i = 0; i < 5; i++) chat.send('same')];
+    final before = chat.messages;
+    final keys = before.skip(5000).map((m) => m.rowId).toList();
+    ChatMessage result(int i) => saved(5001 + i, 'same', tag: api.posts[i].tag);
+    api.posts[0].result.complete(result(0));
+    await pending[0];
+    expect(sharedMessagePrefix(before, chat.messages), greaterThan(4800));
+    expect(chat.messages.skip(5000).map((m) => m.rowId), keys);
+    api.messagePage = _page([_message(5000), result(0), result(1), result(2)], more: true);
+    await watch.refresh();
+    expect(sharedMessagePrefix(before, chat.messages), greaterThan(4800));
+    expect(chat.messages.skip(5000).map((m) => m.pending), [false, false, false, true, true]);
+    for (final i in [2, 1, 4, 3]) {
+      api.posts[i].result.complete(result(i));
+      await pending[i];
+    }
+    expect(chat.messages.length, 5005);
+    expect(chat.messages.skip(5000).map((m) => m.rowId), keys);
+    expect(chat.messages.skip(5000).map((m) => m.seq), [5001, 5002, 5003, 5004, 5005]);
+    expect(before.skip(5000).every((m) => m.pending), isTrue);
+  });
 
   test('live confirmation matches identical sends independently, even if the POST fails later', () async {
     api.messagePage = _page([], read: 0);

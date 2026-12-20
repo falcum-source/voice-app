@@ -6,8 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../main.dart' show AppScope;
 import 'font_choices.dart' show nameStyleOf;
-import 'custom_emoji.dart' show iconPicture;
+import 'custom_emoji.dart' show iconPictures;
 import 'window_active.dart';
+import 'settled.dart';
 import 'small_picture.dart';
 
 Color _rgb(int rgb) => Color(0xFF000000 | rgb);
@@ -146,10 +147,11 @@ class RoleIcon extends StatelessWidget {
     }
     if (version == null) return const SizedBox.shrink();
     final api = AppScope.of(context).api;
+    final bytes = iconPictures.load('role:${role.id}:$version', () => api.roleIcon(role.id), server: api.baseUrl);
     return Tooltip(
       message: role.name,
-      child: iconPicture(
-        api, 'role:${role.id}:$version', () => api.roleIcon(role.id),
+      child: settledBuilder(
+        bytes,
         builder: (context, got) => got.data == null ? SizedBox.square(dimension: size) : image(got.data!),
       ),
     );

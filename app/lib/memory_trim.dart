@@ -9,7 +9,6 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'device_heat.dart';
-import 'media_budget.dart';
 import 'pictures.dart';
 import 'voice_messages.dart';
 import 'ui/custom_emoji.dart' show iconPictures;
@@ -35,13 +34,15 @@ class MemoryTrim with WidgetsBindingObserver {
 
   static void _budget() {
     final cache = PaintingBinding.instance.imageCache;
-    // A MemoryImage cache key can also hold the encoded file.
-    cache.maximumSize = constrained ? 80 : 256;
-    cache.maximumSizeBytes = constrained ? decodedImageBytes ~/ 2 : decodedImageBytes;
-    retainedMedia.resize(constrained ? 2000000 : downloadBytes);
-    iconPictures.setConstrained(constrained);
-    Banners.instance.setConstrained(constrained);
-    LinkCards.instance.setConstrained(constrained);
+    final normalMiB = _windows ? 24 : 40;
+    if (_windows) {
+      // Each MemoryImage cache key also keeps its source bytes.
+      cache.maximumSize = constrained ? 80 : 256;
+      iconPictures.setConstrained(constrained);
+      Banners.instance.setConstrained(constrained);
+      LinkCards.instance.setConstrained(constrained);
+    }
+    cache.maximumSizeBytes = (_background.value ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
   }
 
@@ -113,7 +114,7 @@ class MemoryTrim with WidgetsBindingObserver {
     Banners.instance.forgetPictures();
     VoicePlayer.instance.forgetDownloads();
     Pictures.instance.forget();
-    iconPictures.forgetDownloads();
+    iconPictures.clear();
     LinkCards.instance.forgetPictures();
   }
 }
