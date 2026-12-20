@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../browser_pictures.dart';
+import '../desktop.dart';
 import '../pictures.dart';
 import '../profile_cards.dart';
 import '../state.dart';
@@ -517,6 +518,7 @@ class _ProfileCardState extends State<_ProfileCard> {
   Profile? profile;
   String? error;
   bool busy = false;
+  late final VisibleTimer _activityTimer;
 
   AppState get state => widget.state;
   bool get isMe => widget.person.id == state.user?.id;
@@ -526,6 +528,10 @@ class _ProfileCardState extends State<_ProfileCard> {
     super.initState();
     profile = state.profileCards.peek(widget.person.id, widget.server?.id);
     _load();
+    _activityTimer = VisibleTimer(windowShown, const Duration(minutes: 1), () {
+      if (busy || profile == null || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      unawaited(_load(refresh: true));
+    }, refreshOnResume: true);
     state.addListener(_changed);
     HardwareKeyboard.instance.addHandler(_pasteKey);
     // The website gets pastes from the browser; the chat under the card leaves them while the card is open.
@@ -538,6 +544,7 @@ class _ProfileCardState extends State<_ProfileCard> {
 
   @override
   void dispose() {
+    _activityTimer.dispose();
     state.removeListener(_changed);
     HardwareKeyboard.instance.removeHandler(_pasteKey);
     _stopBrowserPictures?.call();
@@ -686,10 +693,10 @@ class _ProfileCardState extends State<_ProfileCard> {
   }
 
   int _request = 0;
-  Future<void> _load({bool force = false}) async {
+  Future<void> _load({bool force = false, bool refresh = false}) async {
     final request = ++_request;
     try {
-      final loaded = await state.profileCards.load(widget.person.id, widget.server?.id, force: force);
+      final loaded = await state.profileCards.load(widget.person.id, widget.server?.id, force: force || refresh);
       if (!mounted || request != _request || identical(loaded, profile)) return;
       setState(() {
         profile = loaded;
@@ -710,7 +717,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     setState(() => busy = true);
     try {
       await action();
-      await _load(force: true);
+      if (mounted) await _load(force: true);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -935,7 +942,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const SizedBox(height: 12),
                     ],
                     // What they're doing, as their Windows app found it: a game, or an app they added.
-                    if ((isMe ? state.myActivity : p.user.activity) case final playing?) ...[
+                    if ((isMe && Desktop.available ? state.myActivity : p.user.activity) case final playing?) ...[
                       _box([
                         Text(playing.kind == 'using' ? 'RIGHT NOW' : 'PLAYING', style: _sectionStyle),
                         const SizedBox(height: 8),
@@ -1421,7 +1428,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (isMe)
           Switch(
             value: enabled,
-            onChanged: busy ? null : (on) => _updateProfile(() => state.api.setGameHistory(on)),
+            onChanged: busy ? null : (on) => _updateProfile(() => state.profileCards.setGameHistory(on)),
           ),
       ]),
       if (isMe)
@@ -2051,12 +2058,6 @@ class _PlayingState extends State<_Playing> {
 
   String get _for => _forHowLong(widget.activity.since);
 
-  Widget _iconOf(Uint8List png) => SizedBox(
-    width: 40,
-    height: 40,
-    child: Image.memory(png, filterQuality: FilterQuality.medium, gaplessPlayback: true),
-  );
-
   // Someone else's program icon, from the server (yours comes with your activity).
   Future<Uint8List?>? get _icon => activityIconOf(widget.api, widget.userId, widget.activity);
 
@@ -2073,14 +2074,23 @@ class _PlayingState extends State<_Playing> {
         size: 24,
       ),
     );
+    Widget iconOf(Uint8List png) => Image.memory(
+      png,
+      width: 40,
+      height: 40,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => fallback,
+    );
     return Row(
       children: [
         if (widget.activity.icon case final mine?)
-          _iconOf(mine)
+          iconOf(mine)
         else
           FutureBuilder<Uint8List?>(
+            key: ValueKey(widget.activity.iconId),
             future: _icon,
-            builder: (context, got) => got.data == null ? fallback : _iconOf(got.data!),
+            builder: (context, got) => got.data == null ? fallback : iconOf(got.data!),
           ),
         const SizedBox(width: 12),
         Expanded(

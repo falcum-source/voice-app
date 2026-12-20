@@ -39,6 +39,18 @@ class ProfileCards {
   set myLook(ProfileLook look) {
     _checkSession();
     _myLook = look;
+    _invalidateMine();
+  }
+
+  /// Complete the change even if the user closed the card while the request was in flight.
+  Future<void> setGameHistory(bool enabled) async {
+    await api.setGameHistory(enabled);
+    _checkSession();
+    _invalidateMine();
+  }
+
+  // Your look and history apply to the cards opened from every server and DM.
+  void _invalidateMine() {
     final id = _viewer().$1;
     _recent.removeWhere((key, _) => key.$1 == id);
     _loading.removeWhere((key, _) => key.$1 == id);

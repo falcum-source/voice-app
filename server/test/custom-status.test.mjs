@@ -204,6 +204,11 @@ test('what you’re playing shows to others while you play, and not while you sh
   assert.equal((await playerCard()).name, 'Celeste');
 
   assert.equal((await api('PUT', '/api/me/activity', { token: player.token, body: { name: 'x'.repeat(65) } })).status, 400);
+  for (const body of [{ name: ['Portal'] }, { name: 'Editor', kind: 'app' }]) {
+    assert.equal((await api('PUT', '/api/me/activity', { token: player.token, body })).status, 400);
+    assert.equal((await playerCard()).name, 'Celeste');
+  }
+  assert.equal((await api('PUT', '/api/me/game-history', { token: player.token, body: { enabled: 'false' } })).status, 400);
   assert.deepEqual((await api('PUT', '/api/me/activity', { token: player.token, body: { name: null } })).body, { activity: null });
   assert.equal(await playerCard(), undefined);
 });
@@ -223,6 +228,22 @@ test('an app you added shows with your own text and its icon', async () => {
   assert.equal(icon.status, 200);
   assert.equal(icon.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await icon.arrayBuffer()), png);
+  const iconStatus = async (viewer, version = card.icon) => {
+    const response = await fetch(`${base}/api/users/${ivy.id}/activity-icon?v=${version}`,
+      { headers: { authorization: 'Bearer ' + viewer.token } });
+    await response.arrayBuffer();
+    return response.status;
+  };
+  assert.equal(await iconStatus(jon), 200);
+  assert.equal(await iconStatus(jon, 'previous-icon'), 404);
+  assert.equal(await iconStatus(await person('unrelatedviewer')), 404);
+  await api('POST', '/api/restricts/' + jon.id, { token: ivy.token });
+  assert.equal(await iconStatus(jon), 404);
+  await api('DELETE', '/api/restricts/' + jon.id, { token: ivy.token });
+  assert.equal(await iconStatus(jon), 200);
+  await api('PUT', '/api/me/status', { token: ivy.token, body: { status: 'offline' } });
+  assert.equal(await iconStatus(jon), 404);
+  await api('PUT', '/api/me/status', { token: ivy.token, body: { status: 'online' } });
   // Not a PNG, or too big: refused.
   assert.equal((await api('PUT', '/api/me/activity', { token: ivy.token, body: { name: 'x', icon: 'aGVsbG8=' } })).status, 400);
   assert.equal((await api('PUT', '/api/me/activity',
@@ -412,6 +433,14 @@ test('game history is opt-in, groups games within rolling windows and clears on 
   assert.ok(Math.abs(portal.hours24 - 60000) < 5000);
   assert.equal(portal.days7 - portal.hours24, 120000);
   assert.equal(portal.days30 - portal.days7, 120000);
+  await api('POST', '/api/restricts/' + viewer.id, { token });
+  assert.equal(await card(), undefined);
+  await api('DELETE', '/api/restricts/' + viewer.id, { token });
+  assert.equal((await card()).length, 2);
+  await api('POST', '/api/blocks/' + viewer.id, { token });
+  assert.equal(await card(), undefined);
+  await api('DELETE', '/api/blocks/' + viewer.id, { token });
+  assert.equal((await card()).length, 2);
   await api('PUT', '/api/me/status', { token, body: { status: 'offline' } });
   assert.equal(await card(), undefined);
   await enable(false);

@@ -87,7 +87,8 @@ class ActivityLine extends StatelessWidget {
     );
     Widget picture(Uint8List png) => ClipRRect(
       borderRadius: BorderRadius.circular(3),
-      child: Image.memory(png, width: 14, height: 14, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+      child: Image.memory(png, width: 14, height: 14, filterQuality: FilterQuality.medium,
+          gaplessPlayback: true, errorBuilder: (_, _, _) => plain),
     );
     final loading = onAir || api == null || userId == null ? null : activityIconOf(api!, userId!, activity!);
     final Widget icon;
@@ -97,6 +98,7 @@ class ActivityLine extends StatelessWidget {
       icon = picture(mine);
     } else if (loading != null) {
       icon = FutureBuilder<Uint8List?>(
+        key: ValueKey(activity.iconId),
         future: loading,
         builder: (context, got) => got.data == null ? plain : picture(got.data!),
       );
@@ -141,7 +143,10 @@ Future<Uint8List?>? activityIconOf(Api api, String userId, Activity activity) {
   final id = activity.iconId;
   if (id == null) return null;
   if (_activityIcons.length > 100 && !_activityIcons.containsKey(id)) _activityIcons.clear();
-  return _activityIcons[id] ??= api.activityIcon(userId, id).catchError((Object _) => null);
+  return _activityIcons[id] ??= api.activityIcon(userId, id).catchError((Object _) => null).then((png) {
+    if (png == null) _activityIcons.remove(id); // a transient failure or a program that changed while loading
+    return png;
+  });
 }
 
 /// When a custom status clears itself: the choices, and how long each is from now (null: never).

@@ -141,7 +141,10 @@ class _PerformanceScreenState extends State<PerformanceScreen> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: FilledButton.icon(
-              onPressed: WebRtcLibrary.restart,
+              onPressed: () async {
+                await AppScope.of(context).prepareForExit();
+                await WebRtcLibrary.restart();
+              },
               icon: const Icon(Icons.restart_alt_rounded),
               label: const Text('Restart now to switch'),
             ),

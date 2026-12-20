@@ -21,17 +21,67 @@ import 'core/pixels.dart';
 import 'desktop.dart';
 import 'state.dart';
 
-/// Starts watching for you sharing your screen, and (in the Windows app) for games. Called once when the app starts.
-void watchActivity(AppState state) {
-  final streams = _StreamWatcher(state);
-  state.voice.addListener(streams.check);
-  state.addListener(streams.check);
-  Timer.periodic(const Duration(seconds: 30), (_) => streams.check());
-  if (!Desktop.available) return;
-  final watcher = _ActivityWatcher(state);
-  Timer.periodic(const Duration(seconds: 15), (_) => watcher.check());
-  state.addListener(watcher.settingsChanged);
-  unawaited(watcher.check());
+typedef _Session = (String, String, String);
+
+_Session? _sessionOf(AppState state) => state.signedIn ? (state.api.baseUrl, state.user!.id, state.api.token!) : null;
+
+/// One set of watches for the lifetime of the app, including switches between accounts.
+class ActivityWatch {
+  ActivityWatch(this.state, {this.now = DateTime.now});
+  final AppState state;
+  final DateTime Function() now;
+  late final _streams = _StreamWatcher(state);
+  _ActivityWatcher? _desktop;
+  Timer? _streamTimer, _desktopTimer;
+
+  void start() {
+    if (_streamTimer != null) return;
+    state.voice.addListener(_streams.check);
+    state.addListener(_streams.check);
+    state.serverUpdate.addListener(_serverUpdate);
+    _streamTimer = Timer.periodic(const Duration(seconds: 30), (_) => _streams.check());
+    if (!Desktop.available) return;
+    final watcher = _desktop = _ActivityWatcher(state, now);
+    _poll(watcher);
+    state.addListener(watcher.settingsChanged);
+    watcher.settingsChanged();
+  }
+
+  void _poll(_ActivityWatcher watcher) {
+    _desktopTimer = Timer.periodic(const Duration(seconds: 15), (_) => watcher.check());
+  }
+
+  void _serverUpdate() {
+    if (state.serverUpdate.showing) return;
+    // The new server has the saved history, but hasn't yet seen our live activity.
+    _streams.reconnect();
+    _desktop?.reconnect();
+  }
+
+  Future<void> finish() async {
+    final watcher = _desktop;
+    if (watcher == null || _desktopTimer == null) return;
+    _desktopTimer!.cancel();
+    _desktopTimer = null;
+    await watcher.finish();
+    // Leave time for the rest of shutdown, but keep working if an installer fails.
+    if (_desktop != null) _poll(watcher);
+  }
+
+  void dispose() {
+    if (_streamTimer == null) return;
+    _streamTimer?.cancel();
+    _desktopTimer?.cancel();
+    state.voice.removeListener(_streams.check);
+    state.removeListener(_streams.check);
+    state.serverUpdate.removeListener(_serverUpdate);
+    _streams.dispose();
+    if (_desktop case final desktop?) {
+      state.removeListener(desktop.settingsChanged);
+      desktop.dispose();
+      _desktop = null;
+    }
+  }
 }
 
 /// An app you added to show when it's running, with the text to show for it (by default its name).
@@ -87,16 +137,29 @@ String spacedName(String name) {
 class _StreamWatcher {
   _StreamWatcher(this.state);
   final AppState state;
+  _Session? _session;
+  bool _disposed = false;
 
   String? _sent; // where the server was last told you're live ("room:ID" or "call:ID"; null: it wasn't)
   DateTime _sentAt = DateTime(0);
   bool _sending = false;
+  bool _uncertain = false; // a response can be lost after the server applied a change
   DateTime _notBefore = DateTime(0); // after a failed try: when the next one may go
   String? _live; // where you were live at the last check, and since when
   DateTime _since = DateTime(0);
 
   DateTime? _stoppedAt; // when your screen was last found no longer shared, in the call it was shared in
   Timer? _lookAgain;
+
+  void reconnect() {
+    _sentAt = _notBefore = DateTime(0);
+    unawaited(check());
+  }
+
+  void dispose() {
+    _disposed = true;
+    _lookAgain?.cancel();
+  }
 
   // Where you're live now, as it's sent (null: you aren't, or it's turned off).
   String? get _where {
@@ -122,9 +185,18 @@ class _StreamWatcher {
   // Runs whenever the call or the settings change (cheap: nothing is sent unless it's different), and twice a minute:
   // the server is told again every 2 minutes while it lasts, as it takes a stream it stops hearing of to be over.
   Future<void> check() async {
-    if (_sending) return;
-    if (!state.signedIn) {
-      _sent = null; // signed out: nothing to tell, and the next account starts clean
+    if (_disposed) return;
+    final session = _sessionOf(state);
+    if (session != _session) {
+      _session = session;
+      _sent = _live = null;
+      _uncertain = false;
+      _stoppedAt = null;
+      _lookAgain?.cancel();
+      _lookAgain = null;
+      _notBefore = DateTime(0);
+    }
+    if (session == null) {
       state.setMyStreaming(null);
       return;
     }
@@ -147,8 +219,14 @@ class _StreamWatcher {
               roomName: voice.roomName,
             ),
     );
+    // Updating our own card notifies listeners and can already have started the request.
+    if (_sending || _disposed || session != _sessionOf(state)) return;
     // Only this app's own stream is ever taken back: another of your devices may be the one that's live.
-    if (where == _sent && (where == null || DateTime.now().difference(_sentAt) < const Duration(minutes: 2))) return;
+    if (!_uncertain &&
+        where == _sent &&
+        (where == null || DateTime.now().difference(_sentAt) < const Duration(minutes: 2))) {
+      return;
+    }
     if (DateTime.now().isBefore(_notBefore)) return;
     _sending = true;
     var sent = false;
@@ -158,82 +236,127 @@ class _StreamWatcher {
         roomId: where != null && where.startsWith('room:') ? where.substring(at + 1) : null,
         callId: where != null && where.startsWith('call:') ? where.substring(at + 1) : null,
       );
-      _sent = where;
-      _sentAt = DateTime.now();
-      sent = true;
+      if (session == _session) {
+        _sent = where;
+        _sentAt = DateTime.now();
+        _uncertain = false;
+        sent = true;
+      }
     } catch (e) {
       // Offline, or a server from before this: tried again in half a minute, not at every change in the call.
       debugPrint('Streaming: $e');
-      _notBefore = DateTime.now().add(const Duration(seconds: 30));
+      if (session == _session) {
+        _uncertain = true;
+        _notBefore = DateTime.now().add(const Duration(seconds: 30));
+      }
     } finally {
       _sending = false;
     }
-    if (sent && _where != where) unawaited(check()); // it changed while that was on its way
+    if (!_disposed && (session != _sessionOf(state) || (sent && _where != where))) unawaited(check());
   }
 }
 
 class _ActivityWatcher {
-  _ActivityWatcher(this.state);
+  _ActivityWatcher(this.state, this.now);
   final AppState state;
+  final DateTime Function() now;
 
-  Activity? _sent; // what the server was last told (null: nothing)
-  DateTime _sentAt = DateTime(0);
-  int _missed = 0; // checks in a row without the current one
+  _Session? _session;
+  bool _on = false;
+  List<ActivityApp>? _apps;
+  int _revision = 0;
+  bool _checking = false, _queued = false, _closing = false, _disposed = false;
+  Activity? _sent;
+  DateTime? _sentAt; // null until a report (including "nothing running") was acknowledged
+  Future<Activity?>? _sending;
+  DateTime? _lastScan;
+  int _missed = 0;
   final _recent = RecentActivities();
-  // Programs (lower-case paths) Windows took for a game while they were in front, full screen: they stay games
-  // behind other windows too, for as long as they run.
+  final _rejected = <(String, String)>{};
+  // Games Windows recognised in front, full screen, stay games behind other windows too.
   final _windowsGames = <String>{};
-  bool _checking = false;
-  String? _music; // the Spotify window title the server was last told (null: nothing)
-  DateTime _musicAt = DateTime(0);
-  bool _on = true;
-  String _apps = '';
+  String? _music;
+  DateTime? _musicAt;
+  Future<void>? _sendingMusic;
+  bool _checkingMusic = false;
 
-  // Turning it off, signing out or changing the added apps shows at once, not at the next check.
-  void settingsChanged() {
-    final on = state.shareActivity && state.signedIn;
-    final apps = ActivityApp.listToJson(state.activityApps);
-    if (on == _on && apps == _apps) return;
-    _on = on;
-    _apps = apps;
+  void dispose() => _disposed = true;
+
+  void reconnect() {
+    _revision++;
+    _sentAt = _musicAt = null;
     unawaited(check());
   }
 
+  void settingsChanged() {
+    final session = _sessionOf(state);
+    final on = session != null && state.shareActivity;
+    if (session == _session && on == _on && _apps == state.activityApps) return;
+    final switched = session != _session;
+    _session = session;
+    _on = on;
+    _apps = state.activityApps;
+    _revision++;
+    _rejected.clear();
+    if (switched) {
+      _sent = null;
+      _sentAt = _musicAt = null;
+      _music = null;
+    }
+    if (switched || !on) {
+      _recent.clear();
+      _windowsGames.clear();
+      _missed = 0;
+      _lastScan = null;
+      state.setMyActivity(null);
+    } else if (state.myActivity case Activity(kind: 'using', :final name)) {
+      // An explicit removal shouldn't wait for the missing-window grace period.
+      if (!state.activityApps.any((a) => _activityName(a.label) == name)) state.setMyActivity(null);
+    }
+    unawaited(check());
+  }
+
+  bool _current(int revision) =>
+      !_disposed && !_closing && revision == _revision && _session == _sessionOf(state) && _on == state.shareActivity;
+
+  // Serialize reports, but don't lose a change while a scan, icon or request is in flight.
   Future<void> check() async {
-    if (_checking) return;
+    if (_checking) {
+      _queued = true;
+      return;
+    }
     _checking = true;
     try {
-      await _check();
-    } catch (e) {
-      debugPrint('Activity: $e');
+      do {
+        _queued = false;
+        final session = _session;
+        if (_disposed || _closing || session == null || session != _sessionOf(state)) return;
+        unawaited(_checkMusic(session));
+        try {
+          await _check(_revision);
+        } catch (e) {
+          debugPrint('Activity: $e');
+        }
+      } while (_queued);
     } finally {
       _checking = false;
     }
   }
 
-  Future<void> _check() async {
-    if (state.signedIn) {
-      try {
-        await _checkMusic();
-      } catch (e) {
-        debugPrint('Spotify: $e');
-      }
-    } else {
-      _music = null;
-    }
-    if (!state.signedIn) {
-      _sent = null;
-      _recent.clear(); // the next account starts clean
-      state.setMyActivity(null);
-      return;
-    }
-    if (!state.shareActivity) {
-      state.setMyActivity(null);
-      return _send(null);
-    }
-    // What's running that counts: by the name it shows with.
-    final found = <String, ({String kind, bool inFront, String path})>{};
+  Future<void> _check(int revision) async {
+    if (!_on) return _send(null, revision);
     final apps = await Desktop.runningApps();
+    if (!_current(revision)) return;
+    final at = now();
+    final gap = _lastScan == null ? Duration.zero : at.difference(_lastScan!);
+    _lastScan = at;
+    if (gap >= RecentActivities.keep || gap.isNegative) {
+      _recent.clear();
+      _windowsGames.clear();
+      state.setMyActivity(null);
+    }
+    // A manually added app and a game can have the same display name.
+    final found = <(String, String), ({bool inFront, String path})>{};
     if (apps.isNotEmpty) _windowsGames.retainAll({for (final app in apps) app.path.toLowerCase()});
     for (final app in apps) {
       final path = app.path.toLowerCase();
@@ -248,59 +371,138 @@ class _ActivityWatcher {
       final added = game != null && isEmulator(app.path)
           ? null
           : state.activityApps.where((a) => a.exe == exeOf(app.path)).firstOrNull;
-      final name = added?.label ?? game;
-      if (name == null) continue;
-      final had = found[name];
-      found[name] = (
-        kind: game != null ? 'playing' : 'using',
-        inFront: (had?.inFront ?? false) || app.foreground || app.fullscreen,
-        path: had?.path ?? app.path,
-      );
+      final label = added?.label ?? game;
+      if (label == null) continue;
+      final name = _activityName(label);
+      if (name.isEmpty) continue;
+      final key = (name, game == null ? 'using' : 'playing');
+      final had = found[key];
+      found[key] = (inFront: (had?.inFront ?? false) || app.foreground || app.fullscreen, path: had?.path ?? app.path);
     }
-    // A game comes before an app you added; within that, the one already shown stays, else the one in front.
-    final best = found.values.any((f) => f.kind == 'playing') ? 'playing' : 'using';
+    // Do not republish a name the server rejected on every scan while the same window stays open.
+    _rejected.retainAll(found.keys);
+    found.removeWhere((key, _) => _rejected.contains(key));
+    // Prefer a game to an added app, keeping the current one while it is still running.
+    final best = found.keys.any((key) => key.$2 == 'playing') ? 'playing' : 'using';
     final current = state.myActivity;
-    final candidates = found.entries.where((f) => f.value.kind == best).toList();
+    final candidates = found.entries.where((f) => f.key.$2 == best).toList();
     Activity? next;
-    if (current != null && candidates.any((f) => f.key == current.name && f.value.kind == current.kind)) {
+    if (current != null && current.kind == best && found.containsKey((current.name, current.kind))) {
       next = current;
       _missed = 0;
     } else if (candidates.isNotEmpty) {
       final pick = candidates.where((f) => f.value.inFront).firstOrNull ?? candidates.first;
-      final since = _recent.sinceFor(pick.key, pick.value.kind, DateTime.now());
-      final icon = await appIconPng(pick.value.path, game: isEmulator(pick.value.path) ? pick.key : null);
-      next = Activity(pick.key, since, kind: pick.value.kind, icon: icon);
+      final (name, kind) = pick.key;
+      final icon = await appIconPng(pick.value.path, game: isEmulator(pick.value.path) ? name : null);
+      if (!_current(revision)) return;
+      next = Activity(name, _recent.sinceFor(name, kind, at), kind: kind, icon: icon);
       _missed = 0;
     } else if (current != null && ++_missed < 2) {
-      next = current; // a game can close its window for a moment (loading, changing the display mode)
+      next = current; // a game can briefly close its window while loading or changing display mode
     }
-    if (current != null && !identical(next, current)) _recent.ended(current, DateTime.now());
+    if (current != null && !identical(next, current)) _recent.ended(current, at);
     state.setMyActivity(next);
-    await _send(next);
+    await _send(next, revision);
   }
 
-  // What the Spotify app is playing (its window says "Artist - Song"), for "Listening to" on your card: told when it
-  // changes and again every minute while it lasts (the server takes it as over after a few minutes without). Whether
-  // it shows is the server's (Settings → Privacy & Security → Activity → Spotify), so it's always sent.
-  Future<void> _checkMusic() async {
-    final title = await Desktop.spotifyTitle();
-    if (title == null) return; // an app from before this
-    final now = title.contains(' - ') ? title : null;
-    if (now == _music && (now == null || DateTime.now().difference(_musicAt) < const Duration(minutes: 1))) return;
-    await state.api.setListening(now);
-    _music = now;
-    _musicAt = DateTime.now();
+  // Repeat a positive report periodically. An acknowledged stop needs no further reports until something changes.
+  bool _fresh(DateTime? sent, Duration? repeatAfter) {
+    if (sent == null) return false;
+    if (repeatAfter == null) return true;
+    final age = now().difference(sent);
+    return !age.isNegative && age < repeatAfter;
   }
 
-  // Only when it changed, and again every 3 minutes while it lasts (the server forgets it when it restarts).
-  Future<void> _send(Activity? activity) async {
+  // Spotify has its own visibility setting. A slow music request must never delay a game or its privacy switch.
+  Future<void> _checkMusic(_Session session) async {
+    if (_checkingMusic) return;
+    _checkingMusic = true;
+    try {
+      final title = await Desktop.spotifyTitle();
+      if (_closing || _disposed || title == null || _sessionOf(state) != session) return;
+      final song = title.contains(' - ') ? title : null;
+      if (song == _music && _fresh(_musicAt, song == null ? null : const Duration(minutes: 1))) return;
+      _music = song;
+      _musicAt = null;
+      await (_sendingMusic = state.api.setListening(song));
+      if (_closing || _disposed || session != _sessionOf(state)) return;
+      _musicAt = now();
+    } catch (e) {
+      debugPrint('Spotify: $e');
+    } finally {
+      _sendingMusic = null;
+      _checkingMusic = false;
+    }
+  }
+
+  Future<void> _send(Activity? activity, int revision) async {
+    if (!_current(revision)) return;
     final same = activity?.name == _sent?.name && activity?.kind == _sent?.kind && activity?.icon == _sent?.icon;
-    if (same && (activity == null || DateTime.now().difference(_sentAt) < const Duration(minutes: 3))) return;
-    await state.api.setActivity(activity);
-    _sent = activity;
-    _sentAt = DateTime.now();
+    // The third 15s scan can be slightly early. Don't let a late response defer it to the 60s presence timeout.
+    if (same && _fresh(_sentAt, activity == null ? null : const Duration(seconds: 40))) return;
+    // A lost response can mean the server applied it. Always reconcile the next scan, even if it's empty.
+    _sentAt = null;
+    try {
+      final accepted = await (_sending = state.api.setActivity(activity));
+      if (!_current(revision)) return;
+      _sent = activity;
+      _sentAt = now();
+      // A quick relaunch may rediscover a game the server already knows is running.
+      if (activity != null &&
+          accepted != null &&
+          accepted.kind == activity.kind &&
+          accepted.name == activity.name &&
+          accepted.since.isBefore(activity.since)) {
+        state.setMyActivity(Activity(activity.name, accepted.since, kind: activity.kind, icon: activity.icon));
+      }
+    } on ApiException catch (error) {
+      // A rejected new name must not leave the previous game running on the server.
+      if (error.status != 400 || activity == null || !_current(revision)) rethrow;
+      _rejected.add((activity.name, activity.kind));
+      state.setMyActivity(null);
+      await (_sending = state.api.setActivity(null));
+      if (!_current(revision)) return;
+      _sent = null;
+      _sentAt = now();
+    } finally {
+      _sending = null;
+    }
+  }
+
+  // Only for a real exit. Keep the wait bounded when offline, and allow the next poll if an installer fails.
+  Future<void> finish() async {
+    final session = _session;
+    if (_closing || _disposed || session == null || session != _sessionOf(state)) return;
+    _closing = true;
+    _revision++;
+    try {
+      try {
+        await Future.wait<void>([?_sending, ?_sendingMusic]).timeout(const Duration(milliseconds: 600));
+      } catch (_) {}
+      if (_disposed || session != _sessionOf(state)) return;
+      final clearGame = _sentAt == null || _sent != null;
+      _sentAt = _musicAt = null;
+      await Future.wait<void>([
+        if (clearGame) state.api.setActivity(null),
+        if (_music != null) state.api.setListening(null),
+      ]).timeout(const Duration(seconds: 2));
+      if (_disposed || session != _sessionOf(state)) return;
+      _sent = null;
+      _music = null;
+      _sentAt = _musicAt = now();
+      state.setMyActivity(null);
+    } catch (_) {
+      // If the app can't get through, the server ends the interval at its last contact.
+    } finally {
+      _closing = false;
+    }
   }
 }
+
+// Match the server's 64-code-point limit even for automatic names from very long program paths.
+final _spaces = RegExp(r'[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+', unicode: true);
+String _activityName(String label) =>
+    String.fromCharCodes(label.replaceAll(_spaces, ' ').trim().runes.take(64)).trimRight();
 
 /// What you were doing a moment ago, and since when: something that shows again within [keep] of when it stopped
 /// (a game that was out of sight for a bit, or restarted; an app you added that a game took the place of) counts on
@@ -325,8 +527,8 @@ class RecentActivities {
   }
 }
 
-// Programs' icons as PNGs, by path (null: none could be read).
-final _icons = <String, Uint8List?>{};
+// Programs' icons as PNGs, by path. An unreadable icon can become available on a later launch.
+final _icons = <String, Uint8List>{};
 
 /// The icon of the program at [path] as a small PNG (at most 64 pixels, under the server's 20 kB), or null.
 /// [game]: the game an emulator at [path] is running, whose icon its window shows (kept per game, not per program).
@@ -338,6 +540,7 @@ Future<Uint8List?> appIconPng(String path, {String? game}) async {
   try {
     if (got != null) png = await compute(_png, got);
   } catch (_) {}
+  if (png == null) return null;
   if (_icons.length > 200) _icons.clear();
   return _icons[key] = png;
 }
@@ -467,16 +670,17 @@ String? gameName(String path, String title, {bool windowsSaysGame = false, Strin
   if (shown.isNotEmpty && shown.length <= 40 && !generic(shown)) return spacedName(shown);
   final file = path.substring(path.lastIndexOf(r'\') + 1);
   final bare = file.toLowerCase().endsWith('.exe') ? file.substring(0, file.length - 4) : file;
-  return spacedName(bare
-      .replaceAll(RegExp(r'[-_](win64|win32|shipping|x64|dx1[12])', caseSensitive: false), '')
-      .replaceAll('_', ' '));
+  return spacedName(
+    bare.replaceAll(RegExp(r'[-_](win64|win32|shipping|x64|dx1[12])', caseSensitive: false), '').replaceAll('_', ' '),
+  );
 }
 
 // The window's title when it's the folder's name written better ("Baldur's Gate 3" for "Baldurs Gate 3"), else the
 // folder's name.
 String _nicer(String folder, String title) {
-  String letters(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  String letters(String s) => s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
   final name = spacedName(folder.replaceAll('_', ' '));
-  if (title.isNotEmpty && letters(title) == letters(name)) return title;
+  final key = letters(name);
+  if (key.isNotEmpty && letters(title) == key) return title;
   return name;
 }
