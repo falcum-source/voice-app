@@ -9,6 +9,7 @@ import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/custom_emoji.dart';
 import 'package:destinova/ui/link_card.dart';
 import 'package:destinova/voice_messages.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -132,6 +133,12 @@ void main() {
     final api = _Images();
     clear();
     addTearDown(clear);
+    // Keep platform cache directory discovery inside the widget test clock.
+    // A missing directory makes both sessions rely on the supplied fetch.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => null,
+    );
     var loads = 0;
     Widget icon() => iconPicture(
       api, 'same',
@@ -144,6 +151,7 @@ void main() {
     await tester.pumpWidget(icon());
     await tester.pump();
     expect(loads, 1);
+    expect(iconPictures.keptBytes, 1000000);
     Pictures.instance.put('photo', Uint8List(5500000));
     expect(iconPictures.keptBytes, 0);
     await tester.pumpWidget(icon());

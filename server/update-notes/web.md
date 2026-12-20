@@ -1,13 +1,12 @@
-<!-- id: 0.1.41-web-stories-camera -->
+<!-- id: 0.1.41-web-faster-chat -->
 ## Added
-- Stories got a new look
-  One bubble for your own story, with a + to add more
-  Stories you've watched stay in the row, greyed out, so you can watch them again
-  Pull a story down to close it
-  The editor looks like Instagram's, and pictures show whole with a blurred background
-- Take a photo for your story straight from the +
+- Chats, mentions and message search load faster
 ## Fixed
-- Removing all the text while editing a message now deletes it (it asks first)
+- Clicking a notification while Settings is open now opens the chat
+- Muting someone right after changing their volume keeps them muted
+- "LIVE" goes away as soon as someone leaves the call they were sharing in
+- Your look stays as you set it on each device, also after signing out
+- A watched story only greys its ring, not the picture or the name
+- Crosshair previews in chat are the size they have in the game
 ## To test
-- Posting, watching and rewatching stories
-- Taking a photo for your story
+- Scrolling back in a busy chat and searching messages

@@ -119,10 +119,21 @@ class Avatars {
     final key = username.toLowerCase();
     final picture = _used(key);
     final at = _fetchedAt[key];
+    final Uint8List? bytes;
     if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.containsKey(key)) {
-      await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
+      // This notification is an active consumer even when no avatar widget
+      // is visible. Take the result before applying the idle file limit.
+      void hold() {}
+      picture.addListener(hold);
+      try {
+        await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
+        bytes = picture.value;
+      } finally {
+        picture.removeListener(hold);
+      }
+    } else {
+      bytes = picture.value;
     }
-    final bytes = picture.value;
     if (bytes == null) return null;
     final gif = bytes.length > 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46;
     try {

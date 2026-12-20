@@ -37,6 +37,7 @@ class _MediaApi extends Api {
 
 void main() {
   final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+  const clients = TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.android, TargetPlatform.iOS});
 
   TestWidgetsFlutterBinding.ensureInitialized();
   test('a late avatar response cannot displace a second request after eviction', () async {
@@ -61,6 +62,26 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(next.value, same(fresh));
     expect(api.avatars, hasLength(2));
+  });
+
+  test('a background notification can use an avatar larger than the idle cache', () async {
+    final api = _MediaApi();
+    final avatars = Avatars.instance..api = api;
+    final limit = retainedMedia.limit;
+    addTearDown(() {
+      avatars.api = null;
+      avatars.clear();
+      retainedMedia.resize(limit);
+    });
+    retainedMedia.resize(2000000);
+    final still = avatars.still('from');
+    await api.started.first.future.timeout(const Duration(seconds: 5));
+    final bytes = Uint8List(2500000);
+    api.avatars.single.complete((bytes, 'new'));
+    expect(await still, same(bytes));
+    expect(retainedMedia.bytes, 0);
+    avatars.api = null;
+    expect(avatars.of('from').value, isNull);
   });
 
   testWidgets('Skia budget tracks resize, hide and restore without growing past 64 MiB', (tester) async {
@@ -89,7 +110,7 @@ void main() {
   testWidgets('large previews share a decode until their last listener leaves', (tester) async {
     await tester.pumpWidget(const SizedBox());
     final context = tester.element(find.byType(SizedBox));
-    final gif = img.encodeGif(img.Image(width: 128, height: 512));
+    final gif = Uint8List(128 << 10)..setAll(0, img.encodeGif(img.Image(width: 128, height: 512)));
     final large = Uint8List(128 << 10)..setAll(0, img.encodePng(img.Image(width: 100, height: 100)));
     final thumbnail = smallPicture(context, large, 40);
     expect(thumbnail.width, (40 * MediaQuery.devicePixelRatioOf(context)).ceil());
@@ -98,6 +119,7 @@ void main() {
       for (final provider in [
         thumbnail,
         smallPicture(context, gif, 30),
+        if (Desktop.available) smallPicture(context, img.encodeGif(img.Image(width: 16, height: 16)), 30),
         previewProvider(large, 100, animated: false),
       ]) {
         const config = ImageConfiguration.empty;
@@ -126,7 +148,7 @@ void main() {
       expect(pictureSizeOf(tall), (256, 1024));
     });
     await tester.pump();
-  }, variant: windows);
+  }, variant: clients);
 
   testWidgets('a failed or cancelled preview does not block the rest of the grid or stop GIF playback', (tester) async {
     final png = img.encodePng(img.Image(width: 64, height: 64));
@@ -169,7 +191,7 @@ void main() {
     expect(frames.last, greaterThanOrEqualTo(2));
     expect(cache.pendingImageCount, 0);
     expect(cache.liveImageCount, 0);
-  }, variant: windows);
+  }, variant: clients);
 
   testWidgets(
     'Windows trims only after sustained hiding and restores media budgets',

@@ -1,18 +1,15 @@
-<!-- id: 0.1.41-ios-stories-camera -->
+<!-- id: 0.1.41-ios-faster-chat -->
 ## Added
-- Stories got a new look
-  One bubble for your own story, with a + to add more
-  Stories you've watched stay in the row, greyed out, so you can watch them again
-  Pull a story down to close it
-  The editor looks like Instagram's, and pictures show whole with a blurred background
-- Take a photo for your story straight from the +
-- Asks which microphone to use with a Bluetooth headset that isn't AirPods or Beats
-  The headset's mic makes everything sound worse and turns your game down, so the phone's mic is the suggested choice
-- "Updating Destinova…" shows for a few seconds when the server updates
+- Chats, mentions and message search load faster
+- Notifications from a server show the server's name
 ## Fixed
-- Swiping right from a server to your DMs opens your last DM again
-- Removing all the text while editing a message now deletes it (it asks first)
+- Game sound from your screen share stops as soon as you stop sharing or leave the call
+- Others no longer hear themselves when you switch between headphones and speaker
+- "LIVE" goes away as soon as someone leaves the call they were sharing in
+- Your look stays as you set it on each device, also after signing out
+- A watched story only greys its ring, not the picture or the name
+- Crosshair previews in chat are the size they have in the game
 ## To test
-- Posting, watching and rewatching stories
-- Taking a photo for your story
-- Joining voice with a Bluetooth headset (not AirPods)
+- Scrolling back in a busy chat and searching messages
+- Sharing your screen with Share sound on, switching between headphones and speaker
+- Stopping a share from Control Center

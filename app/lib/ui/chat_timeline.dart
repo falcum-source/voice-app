@@ -38,16 +38,26 @@ class ChatTimeline extends StatefulWidget {
   final Widget Function(DateTime time, Key key) timeBuilder;
 
   @override
-  State<ChatTimeline> createState() => _ChatTimelineState();
+  ChatTimelineState createState() => ChatTimelineState();
 }
 
 // ChannelChat replaces its history for arrivals, removals and pagination.
 // Typing, reactions and status updates leave those row positions intact.
-class _ChatTimelineState extends State<ChatTimeline> {
+class ChatTimelineState extends State<ChatTimeline> {
   late _HistoryIndex _index = _HistoryIndex(
     widget.messages,
     widget.firstUnread,
   );
+
+  /// An optional hint for the parent while selecting messages. A network
+  /// update may precede the next build, and a local row key can differ
+  /// from the server ID. Always check against the latest message list.
+  int? messageIndex(List<ChatMessage> current, String id) {
+    final at = _index._positions[id];
+    if (at == null) return null;
+    final i = _index.rows[at].index;
+    return i < current.length && current[i].id == id ? i : null;
+  }
 
   @override
   void didUpdateWidget(ChatTimeline old) {

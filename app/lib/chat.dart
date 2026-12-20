@@ -180,7 +180,10 @@ class ChannelChat extends ChangeNotifier {
     final rows = messages;
     if (seq != null && seq > 0) {
       final index = _after(seq - 1);
-      if (index < rows.length && rows[index].id == id) return rows[index];
+      if (index < rows.length) {
+        final found = rows[index];
+        if (found.id == id) return found;
+      }
     }
     for (final m in rows) {
       if (m.id == id) return m;

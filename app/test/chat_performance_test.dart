@@ -78,6 +78,99 @@ class _ReadCount extends ListBase<ChatMessage> {
 }
 
 void main() {
+  testWidgets('typing updates the composer without rebuilding messages and arrivals retain row state', (tester) async {
+    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
+      );
+    }
+    SharedPreferences.setMockInitialValues({});
+
+    // Sample the same process before opening the chat and while it is on
+    // screen. Both readings include the Flutter engine and test runner.
+    Future<double?> sampleMemory() async {
+      final usage = await tester.runAsync(() async {
+        await readAppUsage();
+        return readAppUsage();
+      });
+      return usage?.privateRamMb ?? usage?.memoryMb;
+    }
+
+    final before = await sampleMemory();
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api);
+    state.user = User('me', 'me#0001');
+    final live = _Live(api);
+    final chat = ChannelChat(api, 'channel', channelName: 'test', myId: 'me', myName: 'me#0001', live: live);
+    addTearDown(chat.dispose);
+    api.batch = [for (var i = 1; i < 5000; i++) message(i), message(5000, mine: false)];
+    await live.refresh();
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(body: ChatView(state, chat, showHeader: false)),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    final last = find.byKey(const ValueKey('row:m5000'));
+    final time = find.byKey(const ValueKey('time:m5000'));
+    expect(chat.unreadCount, 1);
+    expect(tester.getTopLeft(find.text('New messages')).dy, lessThan(tester.getTopLeft(time).dy));
+    expect(tester.getTopLeft(time).dy, lessThan(tester.getTopLeft(last).dy));
+    final element = tester.element(last);
+    await tester.enterText(find.byType(TextField), 'hi');
+    await tester.pump();
+    expect(find.text('New messages'), findsNothing);
+    expect(find.text('Send'), findsOneWidget);
+    final row = tester.widget(last);
+    await tester.enterText(find.byType(TextField), 'hi there');
+    await tester.pump();
+    expect(tester.widget(last), same(row));
+    final active = await sampleMemory();
+    if (before != null && active != null) {
+      debugPrint('Flutter test process before opening chat ${before.toStringAsFixed(1)} MiB, '
+          'typing with 5000 messages ${active.toStringAsFixed(1)} MiB.');
+    }
+    api.batch = [message(5000, mine: false), message(5001, kind: 'level', deleted: true), message(5002)];
+    await live.refresh();
+    await tester.pump();
+    expect(chat.messages.length, 5001);
+    expect(api.read, 5002);
+    expect(tester.element(last), same(element));
+    expect(find.byKey(const ValueKey('row:m5002')), findsOneWidget);
+    expect(find.byKey(const ValueKey('row:m5001')), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('mic')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  test('receipts show the first DM read, names, count or everyone', () {
+    final api = _Api();
+    final chat = ChannelChat(api, 'id', channelName: 'room', myId: 'me', myName: 'Me', live: _Live(api));
+    addTearDown(chat.dispose);
+    final sent = message(3);
+    chat.members = 6;
+    chat.reads = [ReadMark('0', 'old', 2)];
+    expect(chat.receiptFor(sent), 'Sent');
+    chat.reads.add(ReadMark('1', 'one#1234', 3));
+    expect(chat.receiptFor(sent), 'Seen by one');
+    chat.members = 2;
+    expect(chat.receiptFor(sent), 'Read');
+    chat.members = 6;
+    for (var i = 2; i <= 4; i++) {
+      chat.reads.add(ReadMark('$i', 'user$i', 4));
+    }
+    expect(chat.receiptFor(sent), 'Seen by 4 people');
+    chat.members = 5;
+    expect(chat.receiptFor(sent), 'Seen by everyone');
+  });
+
   test('recent replies use the sequence and confirm the ID across gaps, edits and pending sends', () async {
     final api = _Api();
     final live = _Live(api);
@@ -136,92 +229,5 @@ void main() {
     scanned.sort();
     indexedTimes.sort();
     debugPrint('Reply lookup, median per 50 in microseconds. Scan ${scanned[4]}, indexed ${indexedTimes[4]}.');
-  });
-
-  testWidgets('typing updates the composer without rebuilding messages and arrivals retain row state', (tester) async {
-    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        MethodChannel(name),
-        (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
-      );
-    }
-    SharedPreferences.setMockInitialValues({});
-
-    final api = _Api();
-    final state = AppState(await SharedPreferences.getInstance(), api);
-    state.user = User('me', 'me#0001');
-    final live = _Live(api);
-    final chat = ChannelChat(api, 'channel', channelName: 'test', myId: 'me', myName: 'me#0001', live: live);
-    addTearDown(chat.dispose);
-    api.batch = [for (var i = 1; i < 5000; i++) message(i), message(5000, mine: false)];
-    await live.refresh();
-    await tester.pumpWidget(
-      AppScope(
-        state: state,
-        child: MaterialApp(
-          theme: buildTheme(),
-          home: Scaffold(body: ChatView(state, chat, showHeader: false)),
-        ),
-      ),
-    );
-    await tester.pump(const Duration(seconds: 1));
-    // The test process includes the Flutter engine and test runner. Report
-    // this separately from cache accounting and installed app measurements.
-    final usage = await tester.runAsync(() async {
-      await readAppUsage();
-      return readAppUsage();
-    });
-    final memory = usage?.privateRamMb ?? usage?.memoryMb;
-    if (memory != null) {
-      debugPrint('Flutter test process with 5000 chat messages, active memory ${memory.toStringAsFixed(1)} MiB.');
-    }
-    final last = find.byKey(const ValueKey('row:m5000'));
-    final time = find.byKey(const ValueKey('time:m5000'));
-    expect(chat.unreadCount, 1);
-    expect(tester.getTopLeft(find.text('New messages')).dy, lessThan(tester.getTopLeft(time).dy));
-    expect(tester.getTopLeft(time).dy, lessThan(tester.getTopLeft(last).dy));
-    final element = tester.element(last);
-    await tester.enterText(find.byType(TextField), 'hi');
-    await tester.pump();
-    expect(find.text('New messages'), findsNothing);
-    expect(find.text('Send'), findsOneWidget);
-    final row = tester.widget(last);
-    await tester.enterText(find.byType(TextField), 'hi there');
-    await tester.pump();
-    expect(tester.widget(last), same(row));
-    api.batch = [message(5000, mine: false), message(5001, kind: 'level', deleted: true), message(5002)];
-    await live.refresh();
-    await tester.pump();
-    expect(chat.messages.length, 5001);
-    expect(api.read, 5002);
-    expect(tester.element(last), same(element));
-    expect(find.byKey(const ValueKey('row:m5002')), findsOneWidget);
-    expect(find.byKey(const ValueKey('row:m5001')), findsNothing);
-    await tester.enterText(find.byType(TextField), '');
-    await tester.pump();
-    expect(find.byKey(const ValueKey('mic')), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump(const Duration(seconds: 1));
-  });
-
-  test('receipts show the first DM read, names, count or everyone', () {
-    final api = _Api();
-    final chat = ChannelChat(api, 'id', channelName: 'room', myId: 'me', myName: 'Me', live: _Live(api));
-    addTearDown(chat.dispose);
-    final sent = message(3);
-    chat.members = 6;
-    chat.reads = [ReadMark('0', 'old', 2)];
-    expect(chat.receiptFor(sent), 'Sent');
-    chat.reads.add(ReadMark('1', 'one#1234', 3));
-    expect(chat.receiptFor(sent), 'Seen by one');
-    chat.members = 2;
-    expect(chat.receiptFor(sent), 'Read');
-    chat.members = 6;
-    for (var i = 2; i <= 4; i++) {
-      chat.reads.add(ReadMark('$i', 'user$i', 4));
-    }
-    expect(chat.receiptFor(sent), 'Seen by 4 people');
-    chat.members = 5;
-    expect(chat.receiptFor(sent), 'Seen by everyone');
   });
 }
