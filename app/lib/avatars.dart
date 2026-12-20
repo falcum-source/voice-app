@@ -10,7 +10,6 @@ import 'package:flutter/painting.dart';
 import 'api.dart';
 import 'desktop.dart';
 import 'image_resources.dart';
-import 'media_budget.dart';
 import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
@@ -48,9 +47,8 @@ class Avatars {
 
   /// [key]'s picture, now the last used, and the oldest unshown ones forgotten past [_keep] or [_keepBytes].
   _Picture _used(String key) {
-    final picture = _pictures.remove(key) ?? _Picture(key);
+    final picture = _pictures.remove(key) ?? _Picture();
     _pictures[key] = picture;
-    retainedMedia.touch(this, picture);
     _trim(key);
     return picture;
   }
@@ -59,16 +57,11 @@ class Avatars {
     final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes,
         (id, p) => id == key || p.shown ? -1 : (p.value?.length ?? 0));
     for (final old in remove) {
-      _remove(old);
+      final p = _pictures[old]!;
+      _pictures.remove(old);
+      p.value = null; // counted out of [_bytes]
+      _forget(old);
     }
-  }
-
-  void _remove(String key) {
-    final picture = _pictures[key];
-    if (picture == null || picture.shown) return;
-    _pictures.remove(key);
-    picture.value = null;
-    _forget(key);
   }
 
   void _forget(String key) {
@@ -89,7 +82,6 @@ class Avatars {
         final had = await cachedPicture(server, kept);
         if (had != null && current() && picture.value == null) {
           picture.value = had.$1;
-          if (!current()) return;
           _versions[key] = had.$2;
           _trim(key);
         }
@@ -99,7 +91,6 @@ class Avatars {
       // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
       if (answer != null && current()) {
         picture.value = answer.$1;
-        if (!current()) return;
         _versions[key] = answer.$2;
         _trim(key);
         final bytes = answer.$1;
@@ -119,21 +110,10 @@ class Avatars {
     final key = username.toLowerCase();
     final picture = _used(key);
     final at = _fetchedAt[key];
-    final Uint8List? bytes;
     if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.containsKey(key)) {
-      // This notification is an active consumer even when no avatar widget
-      // is visible. Take the result before applying the idle file limit.
-      void hold() {}
-      picture.addListener(hold);
-      try {
-        await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
-        bytes = picture.value;
-      } finally {
-        picture.removeListener(hold);
-      }
-    } else {
-      bytes = picture.value;
+      await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
     }
+    final bytes = picture.value;
     if (bytes == null) return null;
     final gif = bytes.length > 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46;
     try {
@@ -148,12 +128,9 @@ class Avatars {
     final key = username.toLowerCase();
     _loading.remove(key);
     _versions.remove(key);
-    final picture = _used(key);
-    picture.value = bytes;
-    if (identical(_pictures[key], picture)) {
-      _trim(key);
-      _fetchedAt[key] = DateTime.now();
-    }
+    _used(key).value = bytes;
+    _trim(key);
+    _fetchedAt[key] = DateTime.now();
   }
 
   /// Keep live notifiers intact when the OS asks for memory.
@@ -180,40 +157,13 @@ class Avatars {
 
 /// A picture, and whether anything on screen is showing it.
 class _Picture extends ValueNotifier<Uint8List?> {
-  _Picture(this.key) : super(null);
-  final String key;
+  _Picture() : super(null);
   bool get shown => hasListeners;
-
-  // Active avatars belong to their listeners. Charge the file to the shared
-  // budget again when the last avatar on screen stops using it.
-  void _track() {
-    final owner = Avatars.instance;
-    final bytes = value;
-    if (bytes == null || shown) {
-      retainedMedia.remove(owner, this);
-    } else if (identical(owner._pictures[key], this)) {
-      retainedMedia.keep(owner, this, bytes, () => owner._remove(key));
-    }
-  }
-
-  @override
-  void addListener(VoidCallback listener) {
-    if (!shown) retainedMedia.remove(Avatars.instance, this);
-    super.addListener(listener);
-  }
-
-  @override
-  void removeListener(VoidCallback listener) {
-    final wasShown = shown;
-    super.removeListener(listener);
-    if (wasShown && !shown) _track();
-  }
 
   @override
   set value(Uint8List? bytes) {
     Avatars.instance._bytes += (bytes?.length ?? 0) - (value?.length ?? 0);
     super.value = bytes;
-    _track();
   }
 }
 
@@ -231,7 +181,7 @@ Future<Uint8List> stillOf(Uint8List gif) {
 
 Future<Uint8List> _firstFrame(Uint8List gif) async {
   // Only the still preview is kept at this size. Playback uses the original GIF.
-  final bounded = kIsWeb || Desktop.available ||
+  final bounded = Desktop.available ||
       defaultTargetPlatform == TargetPlatform.iOS ||
       defaultTargetPlatform == TargetPlatform.android;
   final codec = await ui.instantiateImageCodecWithSize(

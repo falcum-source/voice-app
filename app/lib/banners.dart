@@ -12,7 +12,7 @@ import 'package:flutter/painting.dart';
 import 'api.dart';
 import 'avatars.dart';
 import 'image_resources.dart';
-import 'media_budget.dart';
+import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
 
@@ -23,6 +23,7 @@ class Banners {
   /// How many banners are kept in memory (most are a few hundred KB, a moving one up to 10 MB), and how many bytes
   /// in all.
   static const _keep = 24;
+  static const _keepBytes = 20 << 20;
   final _pictures = <String, Uint8List>{}; // in the order they were last used
   final _loading = <String, Future<Uint8List?>>{};
   Api? _api;
@@ -36,7 +37,6 @@ class Banners {
   }
 
   void forgetPictures() {
-    retainedMedia.clear(this);
     _pictures.clear();
     _bytes = 0;
   }
@@ -64,10 +64,7 @@ class Banners {
   Uint8List? _ready(String key) {
     _current;
     final bytes = _pictures.remove(key);
-    if (bytes != null) {
-      _pictures[key] = bytes;
-      retainedMedia.touch(this, key);
-    }
+    if (bytes != null) _pictures[key] = bytes;
     return bytes;
   }
 
@@ -118,26 +115,19 @@ class Banners {
   }
 
   void _put(String key, Uint8List bytes) {
-    retainedMedia.remove(this, key);
-    _remove(key);
+    _bytes -= _pictures.remove(key)?.length ?? 0;
     if (_constrained && bytes.length > _budget) return;
     _bytes += bytes.length;
     _pictures[key] = bytes;
-    retainedMedia.keep(this, key, bytes, () => _remove(key));
-    _trim();
+    _trim(key);
   }
 
-  int get _budget => _constrained ? 4 << 20 : retainedMedia.limit;
+  int get _budget => _constrained ? 4 << 20 : _keepBytes;
 
-  void _remove(String key) {
-    _bytes -= _pictures.remove(key)?.length ?? 0;
-  }
-
-  void _trim() {
-    while (_pictures.length > _keep || _bytes > _budget) {
-      final oldest = _pictures.keys.first;
-      retainedMedia.remove(this, oldest);
-      _remove(oldest);
+  void _trim([String? newest]) {
+    final remove = evictionKeys(_pictures, _bytes, _keep, _budget, (id, data) => id == newest ? -1 : data.length);
+    for (final oldest in remove) {
+      _bytes -= _pictures.remove(oldest)!.length;
     }
   }
 }

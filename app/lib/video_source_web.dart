@@ -5,22 +5,42 @@ import 'package:video_player/video_player.dart';
 import 'package:web/web.dart' as web;
 
 import 'api.dart' show videoTypeOf;
-import 'browser_videos.dart';
-import 'media_budget.dart';
 
-final _videos = BrowserVideos(
-  retainedMedia,
-  create: (bytes) {
-    final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: videoTypeOf(bytes) ?? 'video/mp4'));
-    return web.URL.createObjectURL(blob);
-  },
-  revoke: (url) => web.URL.revokeObjectURL(url),
-);
+// The page's blobs of the videos played lately, by id.
+final _urls = <String, String>{};
+final _pending = <String, Future<String?>>{};
 
-Future<void> clearPlaybackVideos() async => _videos.clear();
+int _session = 0;
+
+Future<void> clearPlaybackVideos() async {
+  _session++;
+  _pending.clear();
+  for (final url in _urls.values) {
+    web.URL.revokeObjectURL(url);
+  }
+  _urls.clear();
+}
+
+String? _cached(String id) {
+  final url = _urls.remove(id);
+  if (url != null) _urls[id] = url;
+  return url;
+}
+
+String _blobUrl(String id, Uint8List bytes) {
+  final kept = _cached(id);
+  if (kept != null) return kept;
+  final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: videoTypeOf(bytes) ?? 'video/mp4'));
+  final url = web.URL.createObjectURL(blob);
+  _urls[id] = url;
+  while (_urls.length > 6) {
+    web.URL.revokeObjectURL(_urls.remove(_urls.keys.first)!);
+  }
+  return url;
+}
 
 /// Whether video [id] is already in the page (one you sent, or played before it could stream).
-Future<bool> hasKeptVideo(String id) async => _videos.has(id);
+Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 
 /// Browsers stream videos well: they aren't downloaded first.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async =>
@@ -28,15 +48,28 @@ Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Fun
 bool get downloadsBeforePlaying => false;
 
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
-Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) =>
-    _videos.open(id, load);
+Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
+  final session = _session;
+  final url =
+      _cached(id) ??
+      await (_pending[id] ??= () async {
+        try {
+          final bytes = await load();
+          return session != _session || bytes == null ? null : _blobUrl(id, bytes);
+        } finally {
+          if (session == _session) _pending.remove(id);
+        }
+      }());
+  if (url == null || session != _session) return null;
+  return VideoPlayerController.networkUrl(Uri.parse(url));
+}
 
-/// Keeps a small video you just sent, so it plays without downloading it again.
+/// Keeps a video you just sent, so it plays without downloading it again.
 Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
-    _videos.keepSent(id, bytes);
+    _blobUrl(id, bytes);
   } catch (_) {
-    // A browser can refuse a blob. Playback can still use the server.
+    // A browser can refuse a large blob. Playback can still use the server.
   }
 }
 

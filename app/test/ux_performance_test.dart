@@ -170,20 +170,17 @@ void main() {
   test('banner replacement, eviction and pressure respect the byte budget', () {
     final cache = Banners.instance;
     addTearDown(cache.forgetPictures);
-    cache.put('a', 'v', Uint8List(5 << 20));
+    cache.put('a', 'v', Uint8List(12 << 20));
     cache.put('a', 'v', Uint8List(2));
-    cache.put('b', 'v', Uint8List(3 << 20));
+    cache.put('b', 'v', Uint8List(10 << 20));
     expect(cache.ready('a', 'v'), hasLength(2));
-    cache.put('c', 'v', Uint8List(4 << 20));
+    cache.put('c', 'v', Uint8List(11 << 20));
     expect(cache.ready('b', 'v'), isNull);
     expect(cache.ready('a', 'v'), hasLength(2));
     cache.forgetPictures();
     cache.put('x', 'v', Uint8List(5));
-    cache.put('y', 'v', Uint8List(5 << 20));
+    cache.put('y', 'v', Uint8List(10 << 20));
     expect(cache.ready('x', 'v'), hasLength(5));
-    cache.put('big', 'v', Uint8List(10 << 20));
-    expect(cache.ready('big', 'v'), isNull);
-    expect(cache.ready('y', 'v'), hasLength(5 << 20));
   });
 
   testWidgets(

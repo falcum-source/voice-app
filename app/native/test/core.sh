@@ -15,5 +15,7 @@ dart compile js -O2 native/test/core.dart -o "$out/check.js"
 node native/test/core.cjs "$out/check.js"
 dart compile wasm native/test/core.dart -o "$out/check.wasm"
 node native/test/core.cjs "$out/check.mjs"
+# Profile the chat in its own test process. Keep the VM service off for the normal suite.
+flutter test --no-pub --enable-vmservice -r expanded test/history_bench.dart
 # Include startup, scroll work, outbox, attachment, cache and voice budgets.
 flutter test --no-pub --dart-define=DESTINOVA_CORE="$out/core.so"
