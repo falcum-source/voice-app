@@ -142,13 +142,13 @@ const app = createApp({
   appleTeamId: env.APPLE_TEAM_ID?.trim() || env.APNS_TEAM_ID?.trim() || null,
   // The shop (see shop.mjs): on unless SHOP=0, but only admins see it until it's launched for everyone: by an admin's
   // switch in the app (Settings → Admins → Shop, kept in the database) or SHOP_EVERYONE=1, either one. The app review accounts
-  // (Apple, Google, Microsoft) always get the normal app without the shop (the user's call, Dec 2026); SHOP_REVIEW is
-  // ignored. Test purchases (no money) only on the test site (it has
+  // (Apple, Google, Microsoft) see the shop while `review` is on: on since Dec 20, 2026, the owner's yes, for the iPhone
+  // 1.0.1 submission with its in-app purchases. Turn it back off only at the owner's word. SHOP_REVIEW is ignored. Test purchases (no money) only on the test site (it has
   // ACCOUNTS_FROM), or with SHOP_TEST=1.
   shop: {
     enabled: env.SHOP?.trim() !== '0',
     everyone: env.SHOP_EVERYONE?.trim() === '1',
-    review: false,
+    review: true,
     stripe: stripeConfig(env),
     paypal: paypalConfig(env),
     play: googlePlay(env),
