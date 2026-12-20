@@ -126,7 +126,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, paypal = null, play = null,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, stripeOn = () => false, paypal = null, play = null,
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -359,7 +359,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       test: testMode,
       ...(google && !isReviewer(user) && !user.email.endsWith('@guest.test') && { playAccount: google.register(user.id) }),
       ...(paypal && !isReviewer(user) && { paypal: true, paypalTest: paypal.test }),
-      ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
+      ...(stripe && !isReviewer(user) && stripeOn(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
       preview: s?.preview ?? null,
@@ -553,6 +553,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       quote(req) {
         const user = shopUser(req);
         if (isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Use a personal account to buy.');
+        // Also protect against older apps and shops left open when card payments were paused.
+        if (source === 'stripe' && !stripeOn(user)) fail(403, 'Card payments are paused. Reopen the shop for available payment methods.');
         const { kind, item, price, styles } = req.body;
         const shop = shape(user);
         if (kind === 'membership' && !isMember(user) && price === shop.membership.price)

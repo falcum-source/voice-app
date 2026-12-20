@@ -56,12 +56,18 @@ export function stripeRoutes(app, { db, now, fail, auth, limit, route, quote, gr
       [line + '[price_data][unit_amount]']: String(price),
       [line + '[price_data][product_data][name]']: 'Destinova · ' + name,
     });
+    let unavailable = false;
     try {
       const response = await request('https://api.stripe.com/v1/checkout/sessions', {
         method: 'POST', headers: { authorization: 'Bearer ' + key, 'Idempotency-Key': id },
         body, signal: AbortSignal.timeout(15000),
       });
-      if (!response.ok) throw Error();
+      if (!response.ok) {
+        const { error } = await response.json();
+        // Keep account details and Stripe dashboard URLs out of customer-facing errors.
+        unavailable = response.status === 400 && error?.message === 'Your account cannot currently make live charges.';
+        throw Error();
+      }
       const session = await response.json();
       if (session.livemode !== !test || !session.id || !Number.isInteger(session.expires_at) ||
           new URL(session.url).origin !== 'https://checkout.stripe.com') throw Error();
@@ -69,6 +75,7 @@ export function stripeRoutes(app, { db, now, fail, auth, limit, route, quote, gr
       return { url: session.url };
     } catch {
       discard.run(id);
+      if (unavailable) fail(503, 'Card payments are currently unavailable. You have not been charged.');
       fail(502, 'Could not open Stripe Checkout. Please try again later.');
     }
   }));
