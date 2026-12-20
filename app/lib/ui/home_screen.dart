@@ -1349,10 +1349,14 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
 
   void _sync({bool animate = true}) {
     final state = widget.state;
-    final now = state.dms.where((d) => d.unread > 0 && !state.readingNow(d.channelId)).toList();
-    final ids = {for (final d in now) d.id};
+    final (pinned, rest) = state.dmSections;
+    final now = {
+      for (final dm in pinned.followedBy(rest))
+        if (dm.unread > 0 && !state.readingNow(dm.channelId)) dm.id: dm,
+    };
+    final byId = {for (final s in _shown) s.dm.id: s};
     for (final s in _shown) {
-      if (ids.contains(s.dm.id) || s.leaving) continue;
+      if (now.containsKey(s.dm.id) || s.leaving) continue;
       s.leaving = true;
       s.controller.reverse().whenComplete(() {
         if (!mounted || !s.leaving) return;
@@ -1360,9 +1364,8 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
         s.dispose();
       });
     }
-    for (var i = 0; i < now.length; i++) {
-      final dm = now[i];
-      final existing = _shown.where((s) => s.dm.id == dm.id).firstOrNull;
+    for (final dm in now.values) {
+      final existing = byId[dm.id];
       if (existing != null) {
         existing.dm = dm;
         if (existing.leaving) {
@@ -1377,10 +1380,19 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
         reverseDuration: const Duration(milliseconds: 220),
         value: animate ? 0 : 1,
       );
-      // Placed after the conversation that comes before it, so the order matches the DM list.
-      final before = i == 0 ? -1 : _shown.indexWhere((s) => s.dm.id == now[i - 1].id);
-      _shown.insert(before + 1, _ShownDm(dm, controller));
+      final added = _ShownDm(dm, controller);
+      byId[dm.id] = added;
+      _shown.add(added);
       if (animate) controller.forward();
+    }
+
+    // Reorder even when only the latest message changed. Keep shrinking bubbles
+    // in their slots until their exit animations finish.
+    final ids = now.keys.iterator;
+    for (var i = 0; i < _shown.length; i++) {
+      if (_shown[i].leaving) continue;
+      ids.moveNext();
+      _shown[i] = byId[ids.current]!;
     }
   }
 

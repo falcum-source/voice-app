@@ -53,6 +53,10 @@ on:
         description: With "ios" (no release), build the iPhone app that's live now (the newest release's app code) for the live server
         type: boolean
         default: false
+      ios_apple_version:
+        description: With "ios", the version Apple sees for this build (e.g. 0.1.4, to add it to that TestFlight version without a new review); empty = the release's own
+        type: string
+        default: ''
       ios_live_from_main:
         description: 'With "ios_live": more app files or folders to take from main as well, space-separated (e.g. app/lib/voice.dart), when they need nothing else that is new'
         type: string
@@ -1302,7 +1306,7 @@ jobs:
           # App Store's 1.0 and 1.0.1 were 0.1.x builds). Builds of 0.1.x code (ios_live before the first 1.0.x release)
           # stay 0.1.4. The repository variable IOS_VERSION overrides it. Each new version gets one full TestFlight
           # review; later builds of the same version (build number = run number) reach testers without waiting.
-          apple="${{ vars.IOS_VERSION }}"
+          apple="${{ inputs.ios_apple_version || vars.IOS_VERSION }}"
           if [ -z "$apple" ]; then apple="${v%%-*}"; case "$apple" in 0.*) apple=0.1.4 ;; esac; fi
           echo "BUILD_NAME=$apple" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }}, Apple version $apple)"
