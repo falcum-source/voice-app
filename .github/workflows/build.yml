@@ -351,22 +351,25 @@ jobs:
     # here.) The two can't undo each other on the branch: see the publish steps.
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}-apps", cancel-in-progress: false }
     steps:
-      - name: Version
-        shell: bash
-        run: |
-          . "$GITHUB_WORKSPACE/.github/app-version.sh"
-          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="$base"; else v="$base-test.${{ github.run_number }}"; fi
-          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
-          echo "Version $v (build ${{ github.run_number }})"
-      # The update notes these builds were made with (for their update posts) and the script that records them.
+      # The update notes these builds were made with (for their update posts), the script that records them and the
+      # one that works out the version (it needs the checkout: it reads the tags from it).
       - uses: actions/checkout@v4
         with:
           path: src
           sparse-checkout: |
             server/update-notes
             .github/update-build.mjs
+            .github/app-version.sh
           sparse-checkout-cone-mode: false
+      - name: Version
+        shell: bash
+        working-directory: src
+        run: |
+          . .github/app-version.sh
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="$base"; else v="$base-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/download-artifact@v4
         if: inputs.windows || github.event_name == 'push'
         with: { name: destinova-windows-installer, path: apps }
