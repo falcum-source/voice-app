@@ -6,6 +6,67 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _StatsApi extends Fake implements Api {
+  _StatsApi({this.owner = false});
+
+  @override
+  bool owner;
+
+  @override
+  Future<Map<String, dynamic>> adminEarnings() async {
+    Map<String, dynamic> f(int gross, int net, int sales) => {
+      'sales': sales,
+      'gross': gross,
+      'fees': 30,
+      'vat': 17,
+      'net': net,
+      'refunds': 0,
+      'refunded': 0,
+      'buyers': sales,
+    };
+    return {
+      'currency': 'EUR',
+      'today': f(99, 60, 1),
+      'week': f(398, 300, 2),
+      'month': f(398, 300, 2),
+      'thisMonth': f(398, 300, 2),
+      'all': {...f(123456, 100000, 40), 'refunds': 1, 'refunded': 399},
+      'months': [
+        {'key': '2026-12', ...f(398, 300, 2)},
+      ],
+      'bySource': [
+        {'key': 'apple', 'label': 'Apple', ...f(299, 254, 1)},
+      ],
+      'byKind': [
+        {'key': 'bundle', ...f(299, 254, 1)},
+      ],
+      'byItem': [
+        {'key': 'bundle:glow', ...f(299, 254, 1)},
+      ],
+      'perDay': [
+        for (var i = 0; i < 30; i++)
+          {'day': '2026-11-${(i + 1).toString().padLeft(2, '0')}', 'gross': i * 10, 'net': i, 'sales': 1},
+      ],
+      'latest': [
+        {
+          'source': 'paypal',
+          'kind': 'style',
+          'item': 'royal-flush',
+          'amount': 99,
+          'currency': 'EUR',
+          'at': 0,
+          'refunded': true,
+          'estimated': false,
+        },
+      ],
+      'otherCurrencies': 0,
+      'estimated': 0,
+      'fees': ['Apple (15%)'],
+      'webVat': 0.21,
+      'members': {'apple': 2, 'paypal': 1, 'gift': 3},
+      'shopLaunchedAt': null,
+    };
+  }
+
   @override
   Future<Map<String, dynamic>> adminStatsHistory(String range) async => {
     'label': 'last 7 days',
@@ -18,8 +79,10 @@ class _StatsApi extends Fake implements Api {
 }
 
 class _State extends Fake implements AppState {
+  _State({bool owner = false}) : api = _StatsApi(owner: owner);
+
   @override
-  final api = _StatsApi();
+  final _StatsApi api;
 }
 
 void main() {
@@ -99,4 +162,37 @@ void main() {
       expect(find.text('Not known yet (older app)'), findsOneWidget);
     });
   }
+
+  testWidgets('Earnings: only the owners see the tab, with totals, places, items and the newest sales', (tester) async {
+    final stats = <String, dynamic>{
+      'users': {'total': 1, 'today': 0, 'week': 0, 'month': 0, 'suspended': 0, 'unverified': 0},
+      'active': {'day': 0, 'week': 0, 'month': 0},
+      'messages': {'today': 0, 'total': 0},
+      'online': 0,
+      'servers': 0,
+      'groupChats': 0,
+      'dms': 0,
+      'signupsPerDay': [],
+      'newest': [],
+    };
+    Widget page(bool owner) => MaterialApp(
+      home: AppScope(
+        state: _State(owner: owner),
+        child: Scaffold(
+          body: SingleChildScrollView(child: StatsDashboard(stats: stats)),
+        ),
+      ),
+    );
+    await tester.pumpWidget(page(false));
+    expect(find.text('Earnings'), findsNothing);
+    await tester.pumpWidget(page(true));
+    await tester.tap(find.text('Earnings'));
+    await tester.pumpAndSettle();
+    expect(find.text('€1.234,56'), findsWidgets);
+    expect(find.text('App Store'), findsOneWidget);
+    expect(find.text('Glow pack'), findsOneWidget);
+    expect(find.text('Royal Flush card'), findsOneWidget);
+    expect(find.text('Paying members now'), findsOneWidget);
+    expect(find.text('3'), findsWidgets);
+  });
 }

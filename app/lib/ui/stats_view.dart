@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
 import '../visible_timer.dart';
+import 'earnings_view.dart';
 import 'growth_view.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
@@ -83,7 +84,7 @@ class StatsDashboard extends StatefulWidget {
   State<StatsDashboard> createState() => _StatsDashboardState();
 }
 
-enum _Page { overview, growth, server }
+enum _Page { overview, growth, earnings, server }
 
 class _StatsDashboardState extends State<StatsDashboard> {
   _Page page = _Page.overview;
@@ -91,6 +92,7 @@ class _StatsDashboardState extends State<StatsDashboard> {
   @override
   Widget build(BuildContext context) {
     final s = widget.stats;
+    final owner = AppScope.of(context).api.owner;
     final machine = s['machine'] as Map<String, dynamic>?;
     final voice = s['voiceServer'] as String?;
     final warnings = [
@@ -102,9 +104,11 @@ class _StatsDashboardState extends State<StatsDashboard> {
       children: [
         SegmentedButton<_Page>(
           showSelectedIcon: false,
-          segments: const [
+          segments: [
             ButtonSegment(value: _Page.overview, label: Text('Overview')),
             ButtonSegment(value: _Page.growth, label: Text('Growth')),
+            // Only the owners: what the shop earns.
+            if (owner) ButtonSegment(value: _Page.earnings, label: Text('Earnings')),
             ButtonSegment(value: _Page.server, label: Text('Server')),
           ],
           selected: {page},
@@ -121,7 +125,7 @@ class _StatsDashboardState extends State<StatsDashboard> {
                 onTap: page == _Page.server ? null : () => setState(() => page = _Page.server),
               ),
           ])
-        else if (page != _Page.growth)
+        else if (page != _Page.growth && page != _Page.earnings)
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: Row(
@@ -146,6 +150,7 @@ class _StatsDashboardState extends State<StatsDashboard> {
           ),
         if (page == _Page.overview) ..._overview(s),
         if (page == _Page.growth) const GrowthSection(),
+        if (page == _Page.earnings && owner) const EarningsSection(),
         if (page == _Page.server && machine != null) ..._machine(machine, voice),
       ],
     );
