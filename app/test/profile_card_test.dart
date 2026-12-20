@@ -118,6 +118,36 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   }
 
+  testWidgets('typing on a Windows profile keeps the first letter when the message field gains focus', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = User('me', 'me#0001')
+      ..friends = Friends([friend], [], []);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    unawaited(showProfile(tester.element(find.text('open')), state, friend));
+    await tester.pump();
+    api.requests.single.complete(card('Profile ready'));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH, character: 'h');
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    final controller = field.controller!;
+    expect(controller.text, 'h');
+    expect(controller.selection, const TextSelection.collapsed(offset: 1));
+    tester.testTextInput.updateEditingValue(controller.value.replaced(controller.selection, 'i'));
+    await tester.pump();
+    expect(controller.text, 'hi');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1)); // Let the desktop audio device check finish.
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('Manage roles saves from the profile and preserves automatic roles', (tester) async {
     mockDevices(tester);
     final me = User('me', 'me#0001');

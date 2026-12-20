@@ -1232,6 +1232,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         return TextField(
           controller: _message,
           focusNode: _messageFocus,
+          // _typeIntoMessage inserts the first character before requesting focus.
+          selectAllOnFocus: false,
           enabled: !_sending,
           maxLines: 1,
           textInputAction: TextInputAction.send,
