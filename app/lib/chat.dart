@@ -269,6 +269,7 @@ class ChannelChat extends ChangeNotifier {
         }
       }
     }
+    if (_closed) return;
     saved.localId = temp.id;
     _rowIds[saved.id] = (saved.seq, temp.id);
     if (saved.seq > _lastDelivered) _lastDelivered = saved.seq;
@@ -366,6 +367,7 @@ class ChannelChat extends ChangeNotifier {
     final temp = _sending.remove(saved.sendTag);
     if (temp == null) return; // A restored send arrives via the live page.
     _confirm(temp, saved);
+    if (_closed) return;
     _replacePending(temp, saved);
     notifyListeners();
   }, (tag, error) {
@@ -799,6 +801,7 @@ class ChannelChat extends ChangeNotifier {
       // Live delivery can win the race with the POST response.
       if (!_sameSession || unavailable || !_sending.containsKey(tag)) return;
       _confirm(temp, saved);
+      if (_closed) return;
       final last = messages.length - 1;
       if (last >= 0 && identical(messages[last], temp) &&
           (last == 0 || (messages[last - 1].seq > 0 && messages[last - 1].seq < saved.seq))) {
@@ -1108,6 +1111,12 @@ class ChannelChat extends ChangeNotifier {
     _receipts.dispose();
     _typing.dispose();
     live?.unfollow('channel:$channelId');
+    // A slow refresh or upload can outlive the view. Drop its history now
+    // without mutating a previous frame's list or cancelling queued sends.
+    messages = [];
+    reads = [];
+    _lastPage = null;
+    _rowIds.clear();
     if (_typingSent.millisecondsSinceEpoch != 0 && api.token == _session) {
       unawaited(api.setTyping(channelId, false).catchError((Object _) {}));
     }

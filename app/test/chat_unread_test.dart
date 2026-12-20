@@ -353,6 +353,32 @@ void main() {
         'sendTag': tag,
       });
 
+  test('closing a long chat releases history while a send and a refresh finish', () async {
+    final oldWatch = _Watch(api);
+    final old = ChannelChat(api, 'old', channelName: 'Old', myId: 'me', myName: 'Me', live: oldWatch);
+    api.messagePage = _page([for (var i = 1; i <= 5000; i++) _message(i)]);
+    await oldWatch.refresh();
+    old.reads = [ReadMark('u', 'name', 5000)];
+    final send = old.send('last');
+    final shown = old.messages;
+    expect(shown, hasLength(5001));
+    expect(shown.last.pending, isTrue);
+    final response = api.delayed = Completer<ChannelPage>();
+    final waiting = oldWatch.refresh();
+    old.dispose();
+    expect(old.messages, isEmpty);
+    expect(old.reads, isEmpty);
+    expect(shown, hasLength(5001));
+    final savedMessage = saved(5001, 'last', tag: api.posts.single.tag);
+    api.posts.single.result.complete(savedMessage);
+    await send;
+    response.complete(_page([savedMessage]));
+    expect(await waiting, isNull);
+    expect(api.posts, hasLength(1));
+    expect(old.messages, isEmpty);
+    expect(savedMessage.localId, isNull);
+  });
+
   testWidgets(
     'switching loaded channels drops previous history and keeps the composer still',
     (tester) async {

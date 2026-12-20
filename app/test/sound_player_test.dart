@@ -11,7 +11,7 @@ class _Player extends Fake implements AudioPlayer {
   int contexts = 0;
   bool disposed = false;
   double? loudness;
-  ReleaseMode? release;
+  ReleaseMode? lastMode;
 
   @override
   set positionUpdater(Object? value) => expect(value, isNull);
@@ -23,7 +23,7 @@ class _Player extends Fake implements AudioPlayer {
   Future<void> setAudioContext(AudioContext ctx) async => contexts++;
 
   @override
-  Future<void> setReleaseMode(ReleaseMode releaseMode) async => release = releaseMode;
+  Future<void> setReleaseMode(ReleaseMode releaseMode) async => lastMode = releaseMode;
 
   @override
   Stream<void> get onPlayerComplete => Stream<void>.value(null);
@@ -78,7 +78,7 @@ void main() {
     expect(players.single.loudness, .3);
     sounds.ringSound = true;
     await tester.pump();
-    expect(players.last.release, ReleaseMode.loop);
+    expect(players.last.lastMode, ReleaseMode.loop);
     expect(players.last.loudness, .3);
     final opening = sounds.opening(MicCue.join, MicSounds.full, headphones: true);
     await tester.pump();
