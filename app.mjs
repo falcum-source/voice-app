@@ -277,6 +277,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     group: db.prepare('SELECT * FROM groups WHERE id = ?'),
     groupByCode: db.prepare("SELECT * FROM groups WHERE (invite_code = ?1 OR custom_code = ?1) AND kind = 'server'"),
     codeTaken: db.prepare('SELECT id FROM groups WHERE invite_code = ?1 OR custom_code = ?1'),
+    pendingInvite: db.prepare('SELECT code FROM invite_requests WHERE group_id = ?'),
+    clearInviteRequest: db.prepare('DELETE FROM invite_requests WHERE group_id = ?'),
     setCustomInvite: db.prepare('UPDATE groups SET custom_code = ? WHERE id = ?'),
     ownedCount: db.prepare("SELECT COUNT(*) AS n FROM groups WHERE owner_id = ? AND kind = 'server'"),
     insertGroup: db.prepare("INSERT INTO groups (id, name, owner_id, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, 'server')"),
@@ -1447,7 +1449,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       channels: chat.channelsFor(group.id, viewerId),
       categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId, snapshot) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
-      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id) }),
+      ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id),
+        pendingInvite: q.pendingInvite.get(group.id)?.code }),
       // The server's onboarding (apps from before ignore it).
       ...onboardingOf(group, viewerId, mine.perms),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
@@ -2288,13 +2291,16 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
-  const activeStories = db.prepare(`SELECT s.id, s.author, u.username, s.expires, v.story IS NOT NULL AS seen
+  // Keep the uploader for accountability, but expose a fixed system identity independent of user-chosen names.
+  const activeStories = db.prepare(`SELECT s.id,
+    CASE WHEN s.official THEN 'destinova' ELSE s.author END AS author,
+    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen
     FROM stories s JOIN users u ON u.id = s.author
     LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
-    WHERE s.expires > @at AND s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me)
+    WHERE s.expires > @at AND (s.official = 1 OR s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me))
     ORDER BY s.expires, s.id`);
   const visibleStory = db.prepare(`SELECT type FROM stories WHERE id = @id AND expires > @at
-    AND (author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
+    AND (official = 1 OR author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
   const stories = storyStore(db, media.dir + '-stories');
   stories.sweep();
   const cleanupStories = setInterval(() => {
@@ -2306,15 +2312,18 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const storyBody = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
   const readStory = (req, res, next) => storyBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
-  app.post('/api/stories', auth, limiter(30, 3600e3, req => req.user.id),
-    readStory, route(async req => {
-      const type = Buffer.isBuffer(req.body) && imageType(req.body);
-      if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-      await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
-      const layers = req.get('x-story-layers');
-      if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
-      return { id: stories.save(req.user.id, type, req.body, layers) };
-    }));
+  const storyLimit = limiter(30, 3600e3, req => req.user.id);
+  const postStory = official => route(async req => {
+    if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
+    const type = Buffer.isBuffer(req.body) && imageType(req.body);
+    if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
+    await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
+    const layers = req.get('x-story-layers');
+    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
+    return { id: stories.save(req.user.id, type, req.body, layers, official) };
+  });
+  app.post('/api/stories', auth, storyLimit, readStory, postStory(false));
+  app.post('/api/destinova/stories', auth, storyLimit, readStory, postStory(true));
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
     const story = visibleStory.get({ id, me: req.user.id, at: now() });
@@ -3102,20 +3111,69 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
+  function checkInviteSize(group) {
+    if (q.memberCount.get(group.id).n < 100) fail(403, 'Custom link requests require 100 members.');
+  }
+
+  function customCode(value) {
+    const code = codeOf(value);
+    if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
+    return code;
+  }
+
+  function setCustomInvite(group, req, code) {
+    if (code === group.custom_code) return { inviteCode: code };
+    if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
+    q.setCustomInvite.run(code, group.id);
+    q.clearInviteRequest.run(group.id);
+    audit(group, req, `set the invite link to ${code}`);
+    groupChanged(group.id);
+    return { inviteCode: code };
+  }
+
+  app.post('/api/groups/:groupId/invite-request', auth, route(req => {
+    const group = allowedGroup(req, 'manage_server');
+    checkInviteSize(group);
+    const code = customCode(req.body?.code);
+    if (q.pendingInvite.get(group.id)) fail(409, 'A custom link is already awaiting review.');
+    if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
+    db.prepare('INSERT INTO invite_requests (id, group_id, user_id, code, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(randomUUID(), group.id, req.user.id, code, now());
+    groupChanged(group.id);
+    return { pendingInvite: code };
+  }));
+
+  app.get('/api/admin/invite-requests', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    return { requests: db.prepare(`SELECT r.id, r.code, g.name, u.username,
+      (SELECT COUNT(*) FROM members WHERE group_id = g.id) AS members
+      FROM invite_requests r JOIN groups g ON g.id = r.group_id JOIN users u ON u.id = r.user_id
+      ORDER BY r.created_at`).all() };
+  }));
+
+  app.post('/api/admin/invite-requests/:id', auth, route(req => {
+    if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
+    const request = db.prepare('SELECT * FROM invite_requests WHERE id = ?').get(req.params.id);
+    if (!request) fail(404, 'That request is no longer pending.');
+    const group = q.group.get(request.group_id);
+    if (req.body?.approve === true) {
+      checkInviteSize(group);
+      if (!powers(group, request.user_id).perms.has('manage_server')) fail(409, 'The requester can no longer manage this server.');
+      return setCustomInvite(group, req, request.code);
+    }
+    if (req.body?.approve !== false) fail(400, 'Approve or decline the request.');
+    q.clearInviteRequest.run(group.id);
+    audit(group, req, `declined the custom link ${request.code}`);
+    groupChanged(group.id);
+    return { declined: true };
+  }));
+
   app.post('/api/groups/:groupId/invite', auth, route(req => {
     // Site admins can set custom links in servers they've joined without a management role.
     if (req.body?.code != null) {
       const group = memberGroup(req);
-      if (!moderation.isAdmin(req.user)) fail(403, 'Custom invite links are for admins only for now.');
-      const code = codeOf(req.body.code);
-      if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
-      // Kept beside the server's usual link, which goes on working; an existing link is never taken over.
-      if (code === group.custom_code) return { inviteCode: code };
-      if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
-      q.setCustomInvite.run(code, group.id);
-      audit(group, req, `set the invite link to ${code}`);
-      groupChanged(group.id);
-      return { inviteCode: code };
+      if (!moderation.isAdmin(req.user)) fail(403, 'Only site admins can set custom links directly.');
+      return setCustomInvite(group, req, customCode(req.body.code));
     }
     const group = allowedGroup(req, 'manage_server');
     // A new random link replaces the old random one only: a custom link stays, and a code in use is never reused.

@@ -1,12 +1,12 @@
-<!-- id: 0.1.41-web-faster-chat -->
+<!-- id: 1.0.2-web-roles -->
 ## Added
-- Chats, mentions and message search load faster
+- The shop: card styles, card packs and membership, pay by card or PayPal
+- Manage someone's roles from their profile menu
+  Their roles show next to their name; hover a role to remove it
+- Servers with 100 members can ask for a custom invite link in Moderation
 ## Fixed
-- Clicking a notification while Settings is open now opens the chat
-- Muting someone right after changing their volume keeps them muted
-- "LIVE" goes away as soon as someone leaves the call they were sharing in
-- Your look stays as you set it on each device, also after signing out
-- A watched story only greys its ring, not the picture or the name
-- Crosshair previews in chat are the size they have in the game
+- Chat suggestions stay on the top match while you type
+- Long card names fit on one line
 ## To test
-- Scrolling back in a busy chat and searching messages
+- Buying from the shop
+- Adding and removing roles from a profile

@@ -1,13 +1,14 @@
 // Create missing permanent purchases only. Never activate, submit, delete or reprice an existing listing.
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { StoreError, appleReview, reviewQueue } from './apple-review.mjs';
 import { publisherClient } from './google-play.mjs';
 
 const bundleId = 'com.destinovacall.app';
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const short = (s, n) => [...s].slice(0, n).join('').trim();
 const ref = (type, id) => ({ data: { type, id } });
-class StoreError extends Error {}
 
 async function read(response, step) {
   if (!response.ok) {
@@ -20,25 +21,28 @@ async function read(response, step) {
   return response.json();
 }
 
-export function appleDrafts({ appId, issuer, keyId, key, request = fetch }) {
+export function appleDrafts({ appId, issuer, keyId, key, request = fetch, dir }) {
   const origin = 'https://api.appstoreconnect.apple.com';
-  async function call(path, body) {
+  async function call(path, body, method = body ? 'POST' : 'GET') {
     const url = new URL(path, origin);
     if (url.origin !== origin) throw Error();
     const iat = Math.floor(Date.now() / 1000);
     const input = encode({ alg: 'ES256', kid: keyId, typ: 'JWT' }) + '.' +
       encode({ iss: issuer, iat, exp: iat + 600, aud: 'appstoreconnect-v1' });
     const jwt = input + '.' + sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-    return request(url.href, { method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(12000),
+    return request(url.href, { method, redirect: 'error', signal: AbortSignal.timeout(12000),
       headers: { authorization: 'Bearer ' + jwt, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   }
   let checked = false;
-  return async ({ id, title, description, cents }, saved, remember) => {
+  async function checkApp() {
     if (!checked) {
       const app = await read(await call('/v1/apps/' + appId), 'Check Apple app');
       if (app.data.attributes.bundleId !== bundleId) throw new StoreError('Wrong Apple app ID');
       checked = true;
     }
+  }
+  const draft = async ({ id, title, description, cents }, saved, remember) => {
+    await checkApp();
     const list = await read(await call('/v1/apps/' + appId + '/inAppPurchasesV2?filter[productId]=' + id), 'Find product');
     let product = list.data.find(p => p.attributes.productId === id);
     if (product) {
@@ -90,6 +94,11 @@ export function appleDrafts({ appId, issuer, keyId, key, request = fetch }) {
     }
     return 'Choose price in store';
   };
+  if (dir) {
+    draft.review = appleReview({ appId, call, read, request, dir, checkApp });
+    draft.dir = dir;
+  }
+  return draft;
 }
 
 export function playDrafts(send) {
@@ -125,7 +134,8 @@ export function storeProviders(env, request = fetch) {
       const { ASC_APP_ID: appId, ASC_ISSUER_ID: issuer, ASC_KEY_ID: keyId } = env;
       if (!/^\d+$/.test(appId) || !issuer || !keyId) throw Error();
       const key = createPrivateKey(readFileSync(env.ASC_KEY_FILE));
-      stores.Apple = appleDrafts({ appId, issuer, keyId, key, request });
+      const dir = env.ASC_REVIEW_DIR?.trim() || join(env.DATA_DIR?.trim() || '/var/lib/destinova/live', 'apple-review');
+      stores.Apple = appleDrafts({ appId, issuer, keyId, key, request, dir });
     } catch { stores.Apple = null; }
   }
   if (env.PLAY_CATALOG_SYNC === '1') {
@@ -164,6 +174,8 @@ export function productSync({ db, catalog, providers, productId, now }) {
     }
     return items;
   }
+  const reviews = providers.Apple?.review && reviewQueue({ db, now, review: providers.Apple.review, dir: providers.Apple.dir });
+  const reviewTick = () => reviews?.tick(products(), id => row.get('Apple', id));
   const busy = new Set();
   async function tick(store) {
     if (!providers[store] || busy.has(store)) return;
@@ -195,16 +207,18 @@ export function productSync({ db, catalog, providers, productId, now }) {
         const r = row.get(store, item.id);
         const state = !providers[store] ? 'Check configuration' : !r ? 'Queued'
           : r.snapshot !== JSON.stringify(item) ? 'Catalog changed, review in store' : r.status;
-        return store + ': ' + state;
+        const extra = store === 'Apple' && r?.snapshot === JSON.stringify(item) && reviews?.status(item.id, r);
+        return store + ': ' + state + (extra ? ' · ' + extra : '');
       });
     }
     return result;
   }
   function start() {
+    if (reviews) setInterval(() => reviewTick().catch(() => console.warn('Store sync failed: Apple review')), 5000).unref();
     for (const store of stores) {
       if (providers[store]) setInterval(() => tick(store).catch(() => console.warn('Store sync failed:', store)), 5000).unref();
       else console.warn('Store sync configuration incomplete:', store);
     }
   }
-  return { tick, status, start };
+  return { tick, reviewTick, status, start };
 }

@@ -7,7 +7,7 @@ export function storyStore(db, dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const purge = db.prepare('DELETE FROM stories WHERE expires <= ?');
   const ids = db.prepare('SELECT id FROM stories');
-  const insert = db.prepare('INSERT INTO stories (id, author, expires, type) VALUES (?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO stories (id, author, expires, type, official) VALUES (?, ?, ?, ?, ?)');
   const path = id => join(dir, id);
   function sweep() {
     purge.run(Date.now());
@@ -20,11 +20,11 @@ export function storyStore(db, dir) {
       }
     }
   }
-  function save(author, type, bytes, layers) {
+  function save(author, type, bytes, layers, official = false) {
     const id = randomUUID();
     writeFileSync(path(id), bytes, { flag: 'wx', mode: 0o600 });
     if (layers) writeFileSync(path(id) + '.layers', layers, { flag: 'wx', mode: 0o600 });
-    insert.run(id, author, Date.now() + 86400000, type);
+    insert.run(id, author, Date.now() + 86400000, type, Number(official));
     return id;
   }
   function layers(id) {

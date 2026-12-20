@@ -29,6 +29,7 @@
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
 import { productSync } from './store-products.mjs';
+import { createEarnings } from './earnings.mjs';
 import { playBilling } from './google-play.mjs';
 import { paypalRoutes } from './paypal.mjs';
 import { stripeRoutes } from './stripe.mjs';
@@ -176,6 +177,17 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     endGift: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND source = 'gift' AND until > ?"),
     betaRows: db.prepare("SELECT item, source FROM shop_items WHERE user_id = ? AND kind = 'style' AND source IN ('beta-claim', 'beta-free')"),
   };
+
+  // Every payment and refund, for the owners' earnings (earnings.mjs). The list price where a store gives none.
+  const earnings = createEarnings({ db, now, listPrice: (kind, item) => {
+    const v = catalog.view();
+    if (kind === 'membership') return PRICES.membership;
+    if (kind === 'bundle') {
+      const b = v.bundles.find(b => b.id === item);
+      return b ? b.price ?? v.prices.bundle : v.prices.bundle;
+    }
+    return v.known(item) ? v.entry(item).price ?? v.prices.style : v.prices.style;
+  } });
 
   /** Whether they have a membership now (bought or given), whether the shop shows for them or not. */
   const isMember = user => Boolean(user) && (q.member.get(user.id)?.until ?? 0) > now();
@@ -455,7 +467,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const drafts = !testMode && enabled && Object.keys(providers).length
     ? productSync({ db, catalog, providers, productId: appleProductId, now }) : null;
   drafts?.start();
-  const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode });
+  const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode, earnings });
   // An old renewal or refund can arrive after a newer transaction for the same subscription.
   db.exec(`CREATE TABLE IF NOT EXISTS apple_renewals (
     source TEXT, ref TEXT, payment TEXT NOT NULL, until INTEGER NOT NULL,
@@ -489,6 +501,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const renewal = what.kind === 'membership' && latest.get(source, ref);
     if (tx.revocationDate) {
       q.noteRefund.run(source, refundKey, now());
+      if (source === 'apple') earnings.refund('apple', tx.transactionId ?? ref, Number(tx.revocationDate) || now());
       if (renewal && renewal.payment !== String(tx.transactionId)) return false;
       if (before) q.remove.run(before.id);
       return Boolean(before);
@@ -505,6 +518,12 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!Number.isSafeInteger(until) || !tx.transactionId) return false;
       if (until < Math.max(before?.until ?? 0, renewal?.until ?? 0)) return true;
       remember.run(source, ref, String(tx.transactionId), until);
+    }
+    // A payment (a renewal is one too): the price Apple reports is in thousandths of its currency.
+    if (source === 'apple' && (!before || what.kind === 'membership')) {
+      earnings.record({ source: 'apple', payment: tx.transactionId ?? ref, userId: owner, kind: what.kind, item: what.item,
+        amount: Number.isFinite(tx.price) ? tx.price / 10 : null, currency: tx.currency ?? 'EUR',
+        at: Number(tx.purchaseDate) || now() });
     }
     if (before) {
       if (until && until !== before.until) q.setUntil.run(until, before.id);
@@ -530,6 +549,16 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const limit = limiter(120, 3600e3, req => req.user.id);
     const shopNow = user => (shown(user) ? shape(user) : { shown: false, noWatermark: noWatermark(user), cards: cards(user), ...beta(user) });
     app.get('/api/shop', auth, route(req => shopNow(req.user)));
+    // The owners' earnings (Settings → Statistics → Earnings; earnings.mjs). Owners only, never a review account.
+    app.get('/api/admin/earnings', auth, route(req => {
+      if (!isOwnerNow(req.user)) fail(403, 'Only the owners see the earnings.');
+      const members = db.prepare(`SELECT source, count(DISTINCT user_id) AS n FROM shop_items
+        WHERE kind = 'membership' AND until > ? GROUP BY source`).all(now());
+      return earnings.report({
+        members: Object.fromEntries(members.map(m => [m.source, m.n])),
+        shopLaunchedAt: launch.on() ? launch.at() : null,
+      });
+    }));
     // Beta testers: claims a card ({ style }; see beta). Shop or not. Gives what GET /api/shop gives.
     app.post('/api/cards/beta-claim', auth, limit, route(req => {
       betaClaim(req.user, String(req.body?.style ?? ''));
@@ -581,11 +610,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
           if (q.refunded.get(source, ref) || q.byRef.get(source, ref)) return;
           const until = order.kind === 'membership' ? Math.max(now(), q.member.get(order.user_id)?.until ?? 0) + MEMBERSHIP_MS : null;
           q.addRef.run(order.user_id, order.kind, order.item, source, order.started, until, ref);
+          earnings.record({ source, payment: ref, userId: order.user_id, kind: order.kind, item: order.item,
+            amount: order.price, at: now() });
         });
       },
       refund(ref) {
         transaction(() => {
           q.noteRefund.run(source, ref, now());
+          earnings.refund(source, ref);
           const row = q.byRef.get(source, ref);
           if (row) q.remove.run(row.id);
         });
@@ -724,5 +756,5 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   // a beta tester claimed before it's out shows on their card too ([wearerId]: whose card it is).
   const cardStyleVisibleTo = (viewer, style, wearerId = null) => hiddenAllowed(viewer, style, { beta: false, wearerId });
 
-  return { routes, launch, catalog, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, catalog, earnings, isMember, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }
