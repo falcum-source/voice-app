@@ -18,7 +18,7 @@ Codex implements, reviews and tests requested changes, reconciles current main, 
 
 ## Risk check before a live release
 All work goes to `main` (test) as usual. When the owner asks for a live release, first look at everything since the
-last release (`git diff v0.1.x..main`) and flag what is risky for live users and data, before dispatching anything:
+last release (`git diff <last release tag>..main`) and flag what is risky for live users and data, before dispatching anything:
 - database changes (new or changed tables/columns, migrations, data rewrites, deletes) in `server/`;
 - changes to how the server starts, updates or rolls back (`vps/`, systemd units, `rolling-live.mjs`, `build.yml` deploy
   steps), sign-in, accounts, payments/shop, encryption or anything that can't be undone;
@@ -62,10 +62,10 @@ Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard
   `ios-claim/<run>` tag); the others end in seconds. `-F 'inputs[intel_mac]=true'` for the Intel ones only. The `xcode-27` image never started a job:
   switch back to it once Xcode 27 is fully out there. Sending a build to the App Store for review is done by the user in App Store Connect. Setup and how signing
   works: IPHONE_SETUP.md.
-  Apple's version number for the iPhone stays fixed at 0.1.4 (0.1.3 is the one on the App Store since Dec 18, 2026;
-  build.yml's iOS Version step; a repository variable
-  `IOS_VERSION` overrides it), so TestFlight doesn't fully review every build: only the build number goes up, and the
-  app still shows its own version. Raise it only once that version is released on the App Store.
+  Apple's version number for the iPhone is the release's own version from 1.0.2 on (all platforms on one number, the
+  owner, Dec 20, 2026; build.yml's iOS Version step; a repository variable `IOS_VERSION` overrides it). Builds of the
+  old 0.1.x code stay 0.1.4 (the App Store's 1.0 and 1.0.1 were 0.1.x builds). TestFlight fully reviews the first
+  build of each new version only; the App Store Connect version for a submission is the release's version (1.0.2, …).
 - Putting the exact WebRTC library testers tried live (not a rebuild): add `-f 'inputs[webrtc_from_run]=<run id>'`
   (a build.yml run id; `/webrtc-trial-2` etc. after it for another trial, `/.` for its usual one) to the release
   command. It takes libwebrtc.dll from that run's Windows installer artifact (artifacts expire after 90 days).
@@ -85,10 +85,10 @@ Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard
   each other and invite links keep working): `-f 'inputs[play_key]=<text of Play Console's encryption_public_key.pem>'`
   makes artifact `destinova-play-signing-key` (kept one day) to upload there.
 - A release that keeps the last release's version (the user may ask for this, e.g. "same version"): add
-  `-f 'inputs[same_version]=true'` to the release command. No new 0.1.x and no new tag; the apps still update (by
+  `-f 'inputs[same_version]=true'` to the release command. No new 1.0.x and no new tag; the apps still update (by
   build number). Update posts only go out for a new notes id, so unchanged notes post nothing.
 - **"Build on Windows only"** (the user wants this every time): keep the last release's version and only add a new
-  build (build number) to it, no new 0.1.x and no tag, Windows app only (Android download stays as it is):
+  build (build number) to it, no new 1.0.x and no tag, Windows app only (Android download stays as it is):
   `gh api -X POST repos/falcum-source/voice-app/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release]=true' -f 'inputs[apps]=true' -f 'inputs[same_version]=true' -f 'inputs[android]=false'`
   As with any release, this also puts the site and server from `main` live.
 - **Android and iPhone only** (Windows apps stay on the version they have, no Windows update post): add
@@ -98,8 +98,9 @@ Use the existing **Build** workflow (`.github/workflows/build.yml`) for standard
   that release's Android and Windows app code (with its own WebRTC library) under a new build number, so installed
   apps update back to it. The site, server, update posts and tags stay as they are. A normal release brings everyone
   up to `main` again. Don't run it on `main` without `release`: that would put the old app on the test site.
-- Versions: each release is the next 0.1.x (0.1.0 was the first; counted by the `v0.1.*` tags the release adds).
-  Test builds show the release they lead up to (`0.1.1-test.240`). Apps update by build number (the run number), not
+- Versions: each release is the next 1.0.x on every platform (1.0.2 is the first, Dec 2026, the owner's choice so all
+  platforms share one number; before it 0.1.0 to 0.1.41; counted by the `v1.0.*` tags the release adds,
+  `.github/app-version.sh`). Test builds show the release they lead up to (`1.0.2-test.2200`). Apps update by build number (the run number), not
   by the version name; `latest.json` keeps `version: 0.1.<run>` for apps from before (up to 0.1.211). Keep that.
 - The test and live servers have separate data. A release puts the newest server live at once, and the installed
   apps use it: keep the server working with the apps already out there until the user releases a new app version.
@@ -246,7 +247,7 @@ The user relies on it and it has broken before. When changing anything near it:
 - An iPhone-only live build (`-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`) builds the newest release's Dart code
   with `app/ios` and `app/native` from `main`. When an iPhone change also needs Dart files that nothing else new
   touches, add them with `-f 'inputs[ios_live_from_main]=app/lib/voice.dart app/lib/state.dart'` (check with
-  `git log v0.1.x..main -- <file>` that only iPhone-safe commits changed them). It posts `ios.md` from `main`.
+  `git log <last release tag>..main -- <file>` that only iPhone-safe commits changed them). It posts `ios.md` from `main`.
 - Never mention the app review account (`applereview`, review-account.mjs) or its sign-ins in the notes.
 
 ## Tickets (when the user asks, e.g. "check the tickets")
