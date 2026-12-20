@@ -13,6 +13,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -61,6 +62,8 @@ class PhoneLink extends ChangeNotifier {
   Api? _api;
   Timer? _beat;
   bool _beating = false;
+  bool _sendAfterBeat = false;
+  bool discoveryFailed = false;
   int _pages = 0;
 
   /// Your other devices that are ready (PCs on the phone, phones on the PC).
@@ -94,6 +97,7 @@ class PhoneLink extends ChangeNotifier {
   void open(Api api) {
     _api = api;
     _pages++;
+    if (canSend && _phoneModel == null) unawaited(_identifyPhone());
     _startBeat();
   }
 
@@ -113,10 +117,21 @@ class PhoneLink extends ChangeNotifier {
     _beat?.cancel();
     _beat = null;
     devices = const [];
+    discoveryFailed = false;
     unawaited(_api?.phoneLinkLeft().catchError((Object _) {}));
   }
 
   final _outbox = <Map<String, Object?>>[];
+
+  // Connect can be tapped during a presence check. Send the offer as soon as
+  // that check ends, before iOS suspends the app behind the broadcast.
+  void _sendNow() {
+    if (_beating) {
+      _sendAfterBeat = true;
+    } else {
+      unawaited(_tick());
+    }
+  }
 
   Future<void> _tick() async {
     final api = _api;
@@ -127,7 +142,9 @@ class PhoneLink extends ChangeNotifier {
       final offer = _offer;
       final send = [..._outbox, if (offer != null && (state == 'waiting' || state == 'starting')) offer];
       _outbox.clear();
-      final answer = await api.phoneLink(canShow ? 'pc' : 'phone', _name(), send: send);
+      final answer = await api.phoneLink(canShow ? 'pc' : 'phone', localName, send: send);
+      if (_pages == 0 && state == 'off') return;
+      discoveryFailed = false;
       devices = [
         for (final d in (answer['devices'] as List? ?? const []).cast<Map<String, dynamic>>())
           if (d['kind'] != (canShow ? 'pc' : 'phone'))
@@ -138,18 +155,38 @@ class PhoneLink extends ChangeNotifier {
       }
       notifyListeners();
     } catch (_) {
-      // Offline for a moment: the next beat tries again.
+      if (_pages > 0 && !discoveryFailed) {
+        discoveryFailed = true;
+        devices = const [];
+        notifyListeners();
+      }
     } finally {
       _beating = false;
+      if (_sendAfterBeat) {
+        _sendAfterBeat = false;
+        if (_beat != null) unawaited(_tick());
+      }
     }
   }
 
-  String _name() {
+  String? _phoneModel;
+
+  Future<void> _identifyPhone() async {
+    try {
+      final info = await DeviceInfoPlugin().iosInfo;
+      // Only advertise the model, never the owner's personal device name.
+      _phoneModel = info.modelName.startsWith('iP') ? info.modelName : info.model;
+    } catch (_) {
+      // Discovery still works without model information.
+    }
+  }
+
+  String get localName {
     if (canShow) {
       final host = linkHostName();
       return host.isEmpty ? 'PC' : host;
     }
-    return isIOS ? 'iPhone' : 'Phone';
+    return isIOS ? (_phoneModel ?? 'iPhone or iPad') : 'Phone';
   }
 
   void _received(String from, Map<String, dynamic> message) {
@@ -193,7 +230,7 @@ class PhoneLink extends ChangeNotifier {
       'message': {'type': 'offer', 'ips': ips, 'port': port, 'avc': mode.screen, ...config},
     };
     notifyListeners();
-    unawaited(_tick());
+    _sendNow();
     try {
       final answer = await _stream.invokeMethod<String>('linkStart', config);
       if (answer != 'armed') {

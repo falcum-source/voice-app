@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:destinova/phone_usb.dart';
 import 'package:destinova/api.dart' show Api;
 import 'package:destinova/features.dart';
 import 'package:destinova/main.dart' show AppScope;
@@ -22,6 +25,73 @@ void main() {
       }
     } finally {
       debugDefaultTargetPlatformOverride = previous;
+    }
+  });
+
+  testWidgets('USB presence, account discovery and a broadcast are distinct', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final link = PhoneLink.instance;
+    var status = CableStatus.ready;
+    final setup = CableSetup(() async => status, () async => throw StateError('unexpected install'));
+    Widget page() => MaterialApp(home: Scaffold(body: PhoneConnectionPanel(link: link, setup: setup)));
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      link.devices = const [];
+      link.state = 'off';
+      link.discoveryFailed = false;
+    });
+    await tester.pumpWidget(page());
+    await tester.pump();
+    expect(find.text('Waiting for your phone'), findsOneWidget);
+    status = CableStatus.detected;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(find.text('iPhone or iPad detected over USB'), findsOneWidget);
+    expect(find.text('Waiting for your phone'), findsNothing);
+    expect(find.textContaining('Start Broadcast'), findsOneWidget);
+    expect(link.state, 'off');
+
+    link.devices = const [LinkDevice('phone123', 'phone', 'iPad')];
+    await tester.pumpWidget(page());
+    expect(find.text('iPad · Ready to share'), findsOneWidget);
+    link.state = 'connecting';
+    await tester.pumpWidget(page());
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('iPad · Ready to share'), findsNothing);
+    link.state = 'off';
+    link.devices = const [];
+    link.discoveryFailed = true;
+    status = CableStatus.ready;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(find.text('iPhone or iPad detected over USB'), findsNothing);
+    expect(find.textContaining('Retrying'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('Connect during discovery sends the offer without another timer tick', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final api = _PendingApi();
+    final link = PhoneLink.instance;
+    const channel = MethodChannel('destinova/stream');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel, (call) async => call.method == 'linkStart' ? 'armed' : null,
+    );
+    link.open(api);
+    try {
+      await tester.runAsync(() => link.connect(const LinkDevice('desktop1', 'pc', 'Desk')));
+      expect(link.state, 'starting');
+      expect(api.sent, isEmpty);
+      api.first.complete({});
+      await tester.pump();
+      expect(api.sent.single['to'], 'desktop1');
+      expect((api.sent.single['message'] as Map)['type'], 'offer');
+    } finally {
+      await link.disconnect();
+      link.close();
+      link.other = null;
+      debugDefaultTargetPlatformOverride = null;
     }
   });
 
@@ -153,4 +223,20 @@ class _Api extends Fake implements Api {
 
   @override
   Future<void> phoneLinkLeft() async {}
+}
+
+class _PendingApi extends _Api {
+  final first = Completer<Map<String, dynamic>>();
+  final sent = <Map<String, Object?>>[];
+
+  @override
+  Future<Map<String, dynamic>> phoneLink(
+    String kind,
+    String name, {
+    List<Map<String, Object?>> send = const [],
+  }) async {
+    sent.addAll(send);
+    if (!first.isCompleted) return first.future;
+    return {};
+  }
 }
