@@ -1891,6 +1891,12 @@ class AppState extends ChangeNotifier {
   final Map<String, Group> _seen = {};
   static int get _groupLimit => MemoryTrim.constrained ? 3 : (onPhone ? 8 : 24);
 
+  // Fetch one full directory at a time. Stop starting new background
+  // requests after a large server, even if the group count is still low.
+  static const _memberTarget = 3000;
+  bool get _prefetchFull => _seen.length >= _groupLimit ||
+      _seen.values.fold<int>(0, (total, g) => total + g.members.length) >= _memberTarget;
+
   void _trimInactive() {
     api.trimPolls();
     _seen.removeWhere((id, _) => id != group?.id && id != voice.groupId);
@@ -1905,6 +1911,16 @@ class AppState extends ChangeNotifier {
     while (_seen.length > _groupLimit) {
       final oldest = _seen.keys.firstWhere((id) => id != group?.id && id != voice.groupId);
       _seen.remove(oldest);
+    }
+    // Keep whole servers, newest first. The last one may cross the target.
+    // Never truncate a directory or discard the current server or call.
+    var members = 0;
+    for (final g in _seen.values.toList(growable: false).reversed) {
+      if (members >= _memberTarget && g.id != group?.id && g.id != voice.groupId) {
+        _seen.remove(g.id);
+      } else {
+        members += g.members.length;
+      }
     }
   }
 
@@ -2053,7 +2069,7 @@ class AppState extends ChangeNotifier {
 
   /// Loads the groups not opened yet in the background, one at a time, so the first switch to them is quick too.
   Future<void> _prefetchGroups() async {
-    if (_prefetching) return;
+    if (_prefetching || _disposed || _phoneAway || MemoryTrim.constrained || _prefetchFull) return;
     final session = api.token;
     _prefetching = true;
     try {
@@ -2064,7 +2080,7 @@ class AppState extends ChangeNotifier {
         for (final g in groups) if (g.id != last && g.mentions == 0) g,
       ];
       for (final g in order) {
-        if (!signedIn || session != api.token || _phoneAway || MemoryTrim.constrained || _seen.length >= _groupLimit) break;
+        if (_disposed || !signedIn || session != api.token || _phoneAway || MemoryTrim.constrained || _prefetchFull) break;
         if (_seen.containsKey(g.id)) continue;
         try {
           await _fetchGroup(g.id);

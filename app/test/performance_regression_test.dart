@@ -108,9 +108,9 @@ void main() {
     visible.addListener(listener);
     addTearDown(() => visible.removeListener(listener));
     cache.put('visible', Uint8List(9 << 20));
-    cache.put('unused', Uint8List(9 << 20));
+    cache.put('unused', Uint8List(4 << 20));
     final unused = cache.of('unused');
-    cache.put('latest', Uint8List(9 << 20));
+    cache.put('latest', Uint8List(4 << 20));
     expect(unused.value, isNull);
     expect(visible.value, isNotNull);
     expect(cache.of('latest').value, isNotNull);

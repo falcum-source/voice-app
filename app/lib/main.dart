@@ -42,6 +42,7 @@ import 'ui/home_screen.dart';
 import 'ui/middle_click_scroll.dart';
 import 'ui/mini_player.dart';
 import 'ui/snowfall.dart';
+import 'media_budget.dart';
 import 'memory_trim.dart';
 import 'ui/phone_audio_sheet.dart' as phone_sheet;
 import 'ui/theme.dart';
@@ -56,9 +57,11 @@ Future<void> main(List<String> args) async {
   StartTime.begin(args);
   // Windows: frames the app draws by itself come at most 60 times a second, not at the screen's 144 or 240.
   PacedBinding.ensureInitialized();
-  // Pictures already drawn are kept decoded for when they show again; Flutter keeps up to 100 MB of them. Less is
-  // plenty (they're decoded at the size they're shown), and the app's memory stays lower.
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
+  // Bound idle decodes on every platform, including the browser. Widgets
+  // keep their active frames independently while they are on screen.
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 256
+    ..maximumSizeBytes = decodedImageBytes;
   // Windows: the drawing's own cache kept smaller too (graphics_cache.dart).
   GraphicsCache.start();
   // Invite and friend links that opened the app (kept until the home screen takes them, see incoming_links.dart).

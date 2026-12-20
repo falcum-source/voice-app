@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import '../media_budget.dart';
 import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
@@ -25,14 +26,13 @@ class LinkCards {
   static final instance = LinkCards._();
   static const _keepCards = 2000; // small (a title and a few words each)
   static const _keepPictures = 60;
-  static const _keepPictureBytes = 24 << 20; // and no more than this in all (a big GIF is several MB)
   static const _keepSizes = 5000;
 
   final _cards = <String, Future<LinkPreview?>>{};
   final _pictures = <String, Future<Uint8List?>>{};
   final _pictureBytes = <String, int>{}; // the size of each one loaded
   bool _constrained = false;
-  int get _budget => _constrained ? 4 << 20 : _keepPictureBytes;
+  int get _budget => _constrained ? 4 << 20 : retainedMedia.limit;
 
   void setConstrained(bool value) {
     _constrained = value;
@@ -48,6 +48,7 @@ class LinkCards {
 
   /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
   void forgetPictures() {
+    retainedMedia.clear(this);
     _pictures.clear();
     _pictureBytes.clear();
     Pictures.linkPictureBytes = 0;
@@ -83,6 +84,7 @@ class LinkCards {
     final had = _pictures.remove(path);
     if (had != null) {
       _pictures[path] = had;
+      retainedMedia.touch(this, path);
       return had;
     }
     final picture = keepSettled(api.linkImage(path).catchError((Object _) => null));
@@ -96,17 +98,22 @@ class LinkCards {
       }
       _pictureBytes[path] = bytes.length;
       Pictures.linkPictureBytes += bytes.length;
+      retainedMedia.keep(this, path, bytes, () => _removePicture(path));
       _trimPictures();
     }));
     return picture;
   }
 
+  void _removePicture(String path) {
+    _pictures.remove(path);
+    Pictures.linkPictureBytes -= _pictureBytes.remove(path) ?? 0;
+  }
+
   void _trimPictures() {
-    while (_pictures.length > (_constrained ? 0 : 1) &&
-        (_pictures.length > _keepPictures || Pictures.linkPictureBytes > _budget)) {
+    while (_pictures.length > _keepPictures || Pictures.linkPictureBytes > _budget) {
       final oldest = _pictures.keys.first;
-      _pictures.remove(oldest);
-      Pictures.linkPictureBytes -= _pictureBytes.remove(oldest) ?? 0;
+      retainedMedia.remove(this, oldest);
+      _removePicture(oldest);
     }
   }
 

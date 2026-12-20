@@ -498,7 +498,7 @@ class _PinsDialogState extends State<_PinsDialog> {
 
   Future<void> _unpin(ChatMessage m) async {
     try {
-      final shown = widget.chat.messages.where((x) => x.id == m.id).firstOrNull;
+      final shown = widget.chat.messageById(m.id, m.seq);
       if (shown != null) {
         await widget.chat.setPinned(shown, false);
       } else {
@@ -634,6 +634,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The message rows on screen, by message id: which one the mouse is over while dragging.
   final _rows = <String, BuildContext>{};
   final _listBox = GlobalKey();
+  final _timeline = GlobalKey<ChatTimelineState>();
 
   /// The left mouse button went down on the messages (where, and on which message); past a few pixels it's a drag
   /// that highlights every message it passes, on top of the ones highlighted before it. A drag that starts on a
@@ -856,7 +857,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The message being replied to, as the chat has it now (say after an edit), or null once it's been deleted.
   ChatMessage? _currentReply(ChatMessage m) {
-    final now = chat.messages.where((x) => x.id == m.id).firstOrNull;
+    final now = chat.messageById(m.id, m.seq);
     if (now != null) return now.deleted ? null : now;
     // Not in the chat: deleted if it falls among the messages loaded (they skip deleted ones), else just older.
     final oldest = chat.messages.where((x) => x.seq > 0).firstOrNull?.seq;
@@ -2349,6 +2350,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Ones that are gone meanwhile (deleted by someone, or by you) aren't highlighted any more.
   void _pruneLit() {
     if (_lit.isEmpty) return;
+    // Most drags only add to an existing selection. Check those few IDs
+    // using the mounted timeline before falling back to a single full scan.
+    final rows = chat.messages;
+    final timeline = _timeline.currentState;
+    if (timeline != null && _lit.every((id) {
+      final i = timeline.messageIndex(rows, id);
+      return i != null && _pickable(rows[i]);
+    })) {
+      return;
+    }
     final here = {
       for (final m in chat.messages)
         if (_lit.contains(m.id) && _pickable(m)) m.id,
@@ -2371,8 +2382,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The messages from one to another (either way round), as their ids.
   Set<String> _between(String a, String b) {
     final messages = chat.messages;
-    final from = messages.indexWhere((m) => m.id == a);
-    final to = messages.indexWhere((m) => m.id == b);
+    final timeline = _timeline.currentState;
+    int position(String id) => timeline?.messageIndex(messages, id) ?? messages.indexWhere((m) => m.id == id);
+    final from = position(a);
+    final to = position(b);
     if (from < 0 || to < 0) return const {};
     return {
       for (var i = math.min(from, to); i <= math.max(from, to); i++)
@@ -2457,6 +2470,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _dragScroll = null;
     if (_dragging && _lit.contains(drag.from)) _pickFrom = drag.from;
     _drag = null;
+    _litBefore = const {};
     _dragging = false;
   }
 
@@ -3515,6 +3529,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           return false;
         },
         child: ChatTimeline(
+          key: _timeline,
           controller: scroll,
           messages: messages,
           firstUnread: firstUnread,

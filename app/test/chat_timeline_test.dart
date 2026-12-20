@@ -99,6 +99,25 @@ void main() {
     },
   );
 
+  testWidgets('selection reuses row positions and rejects stale or local IDs', (tester) async {
+    final history = _History(List.generate(20000, (i) => message(i + 1)));
+    history.last.localId = 'outgoing';
+    await tester.pumpWidget(timeline(history, first: history[15000]));
+    final state = tester.state<ChatTimelineState>(find.byType(ChatTimeline));
+    history.reads = 0;
+    for (var i = 19950; i < 20000; i++) {
+      expect(state.messageIndex(history, 'm$i'), i - 1);
+    }
+    expect(history.reads, 50);
+    expect(state.messageIndex(history, 'outgoing'), isNull);
+    expect(state.messageIndex(history, 'missing'), isNull);
+    expect(state.messageIndex([], 'm19999'), isNull);
+    final earlier = [message(0), ...history];
+    expect(state.messageIndex(earlier, 'm19999'), isNull);
+    await tester.pumpWidget(timeline(earlier));
+    expect(state.messageIndex(earlier, 'm19999'), 19999);
+  });
+
   testWidgets(
     'a long chat builds only nearby rows and keeps their state on arrival',
     (tester) async {

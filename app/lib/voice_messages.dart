@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 
 import 'core/core.dart';
 import 'api.dart';
+import 'media_budget.dart';
 import 'sounds.dart';
 import 'ui/window_active.dart' show windowShown;
 import 'voice_files.dart';
@@ -83,11 +84,15 @@ class VoicePositionUpdater extends PositionUpdater {
 
 /// Plays voice messages, one at a time (starting another stops the one playing), as messaging apps do.
 class VoicePlayer extends ChangeNotifier {
-  VoicePlayer._() : _source = voiceSource;
+  VoicePlayer._() : _source = voiceSource, _release = kIsWeb ? clearPlaybackVoice : null;
   @visibleForTesting
-  VoicePlayer.forTesting(AudioPlayer player, this._source) : _player = player;
+  VoicePlayer.forTesting(AudioPlayer player, this._source, {this._release}) : _player = player;
   static final instance = VoicePlayer._();
   final Future<Source> Function(String, Uint8List) _source;
+
+  // Blob URLs belong to the browser player. Native playback uses files
+  // on disk and keeps its normal cleanup on sign-out.
+  final Future<void> Function()? _release;
 
   AudioPlayer? _player;
   int _bars = defaultVoiceBars;
@@ -104,7 +109,14 @@ class VoicePlayer extends ChangeNotifier {
   @visibleForTesting
   int get keptBytes => _keptBytes;
 
+  @override
+  void dispose() {
+    forgetDownloads();
+    super.dispose();
+  }
+
   void forgetDownloads() {
+    retainedMedia.clear(this);
     _kept.clear();
     _keptBytes = 0;
   }
@@ -120,12 +132,20 @@ class VoicePlayer extends ChangeNotifier {
 
   /// Keeps a voice message's bytes (one you just sent, say), so it plays without downloading it.
   void keep(String id, Uint8List bytes) {
-    _keptBytes -= _kept.remove(id)?.length ?? 0;
+    _remove(id);
     _kept[id] = bytes;
     _keptBytes += bytes.length;
-    for (final oldest in evictionKeys(_kept, _keptBytes, 20, 32 << 20, (_, data) => data.length)) {
-      _keptBytes -= _kept.remove(oldest)!.length;
+    // The active player owns its source independently of the replay cache.
+    retainedMedia.keep(this, id, bytes, () => _remove(id));
+    while (_kept.length > 20) {
+      final oldest = _kept.keys.first;
+      retainedMedia.remove(this, oldest);
+      _remove(oldest);
     }
+  }
+
+  void _remove(String id) {
+    _keptBytes -= _kept.remove(id)?.length ?? 0;
   }
 
   /// Made the first time a voice message plays. It's left with its default sound settings: on Android, changing
@@ -193,6 +213,7 @@ class VoicePlayer extends ChangeNotifier {
     try {
       await player.stop();
       if (stale()) return;
+      unawaited(_release?.call());
       final bytes = _kept[voice.id] ?? await api.attachment(voice.id, chatId: voice.chatId, enc: voice.enc);
       if (stale()) return;
       if (bytes == null) throw ApiException(404, 'That voice message is gone.');
@@ -206,6 +227,7 @@ class VoicePlayer extends ChangeNotifier {
     } catch (e) {
       if (stale()) return;
       current = null;
+      unawaited(_release?.call());
       rethrow;
     } finally {
       if (request == _request) {
@@ -227,7 +249,7 @@ class VoicePlayer extends ChangeNotifier {
   /// Stops whatever is playing (e.g. when you start recording one yourself).
   Future<void> stop() async {
     if (current == null) return;
-    _request++;
+    final request = ++_request;
     current = null;
     playing = false;
     loading = false;
@@ -235,6 +257,7 @@ class VoicePlayer extends ChangeNotifier {
     position = Duration.zero;
     notifyListeners();
     await _player?.stop();
+    if (request == _request) unawaited(_release?.call());
   }
 }
 

@@ -4,14 +4,14 @@ import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:web/web.dart' as web;
 
-// The page's blobs of the voice messages played lately, by id.
-final _urls = <String, String>{};
+// There is only one voice player. Its current source survives pause and
+// resume. Replay bytes are already managed by the shared download cache.
+String? _playing;
 
 Future<void> clearPlaybackVoice() async {
-  for (final url in _urls.values) {
-    web.URL.revokeObjectURL(url);
-  }
-  _urls.clear();
+  final url = _playing;
+  _playing = null;
+  if (url != null) web.URL.revokeObjectURL(url);
 }
 
 /// The website records into a blob of its own (see VoiceRecorder): there's no file to name.
@@ -38,14 +38,10 @@ Future<void> dropRecording(String? path) async {
 
 /// Something the player can play voice message [id] from: a blob in the page, made from its [bytes].
 Future<Source> voiceSource(String id, Uint8List bytes) async {
-  var url = _urls[id];
-  if (url == null) {
-    final type = bytes.length >= 4 && String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' ? 'audio/wav' : 'audio/mp4';
-    url = web.URL.createObjectURL(web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: type)));
-    _urls[id] = url;
-    while (_urls.length > 10) {
-      web.URL.revokeObjectURL(_urls.remove(_urls.keys.first)!);
-    }
-  }
+  final type = bytes.length >= 4 && String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' ? 'audio/wav' : 'audio/mp4';
+  final url = web.URL.createObjectURL(web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: type)));
+  final old = _playing;
+  _playing = url;
+  if (old != null) web.URL.revokeObjectURL(old);
   return UrlSource(url);
 }
