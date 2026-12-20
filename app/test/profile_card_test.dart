@@ -17,6 +17,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Api extends Api {
   _Api() : super('http://test', token: 'first');
+  late Group Function(String, String, List<String>) saveRoles;
+  @override
+  Future<Group> setMemberRoles(String groupId, String userId, List<String> roleIds) async =>
+      saveRoles(groupId, userId, roleIds);
+
   final viewerRequests = <String>[];
   @override
   Future<List<String>> storyViewers(String id) async {
@@ -112,6 +117,65 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('Manage roles saves from the profile and preserves automatic roles', (tester) async {
+    mockDevices(tester);
+    final me = User('me', 'me#0001');
+    Group server(List<String> ids) => Group(
+      id: 'server',
+      name: 'Test',
+      ownerId: me.id,
+      isOwner: true,
+      inviteCode: '',
+      rooms: [],
+      members: [me, User(friend.id, friend.username, roleIds: ids)],
+      roles: [
+        Role('old', 'Old role', 1),
+        Role('new', 'New role', 2),
+        Role('phone', 'Android', 3, platform: 'android'),
+      ],
+    );
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..group = server(['old', 'phone'])
+      ..friends = Friends([friend], [], []);
+    addTearDown(state.dispose);
+    final saves = <(String, String, List<String>)>[];
+    api.saveRoles = (groupId, userId, ids) {
+      saves.add((groupId, userId, ids));
+      return server(ids);
+    };
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    final context = tester.element(find.text('open'));
+    unawaited(showProfile(context, state, friend, server: state.group));
+    await tester.pump();
+    api.requests.single.complete(card('Profile ready'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage roles'));
+    await tester.pumpAndSettle();
+    final tiles = find.byType(CheckboxListTile);
+    expect(tester.widget<CheckboxListTile>(tiles.at(2)).onChanged, isNull);
+    await tester.tap(tiles.first);
+    await tester.pump();
+    await tester.tap(tiles.at(1));
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(saves.single.$1, 'server');
+    expect(saves.single.$2, friend.id);
+    expect(saves.single.$3, ['new', 'phone']);
+    expect(find.byTooltip('More'), findsOneWidget);
+    expect(find.text('New role'), findsOneWidget);
+    expect(find.text('Old role'), findsNothing);
+    Navigator.pop(tester.element(find.byTooltip('More')));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
     mockDevices(tester);
@@ -511,6 +575,7 @@ void main() {
       await tester.tap(find.byTooltip('More'));
       await tester.pumpAndSettle();
       expect(find.text('Block'), findsOneWidget);
+      expect(find.text('Manage roles'), findsNothing);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.text('Block'), findsNothing);

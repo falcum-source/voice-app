@@ -32,7 +32,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'link_card.dart' show LinkPicture;
 import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
-import 'server_settings.dart' show RoleChip;
+import 'server_settings.dart' show RoleChip, canPickMemberRoles, pickMemberRoles;
 import 'small_picture.dart';
 import 'theme.dart';
 import 'stories.dart';
@@ -781,7 +781,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                       ),
                     ),
                   ),
-                  if (!isMe && p != null) Positioned(right: 8, top: bannerHeight + 6, child: _moreMenu(p)),
+                  if (!isMe && p != null) Positioned(right: 8, top: bannerHeight + 6, child: _moreMenu(p, server)),
                 ],
               ),
             );
@@ -1558,8 +1558,7 @@ class _ProfileCardState extends State<_ProfileCard> {
     );
   }
 
-  Widget _moreMenu(Profile p) {
-    final server = widget.server;
+  Widget _moreMenu(Profile p, Group? server) {
     final chat = widget.groupChat;
     final me = state.user?.id ?? '';
     final ownsChat = chat != null && chat.isOwner && chat.members.any((m) => m.id == widget.person.id);
@@ -1578,7 +1577,13 @@ class _ProfileCardState extends State<_ProfileCard> {
       popUpAnimationStyle: popupMotion(context),
       tooltip: 'More',
       icon: Icon(Icons.more_horiz, color: _ink),
-      onSelected: (action) => Navigator.pop(context, _Action(action)),
+      onSelected: (action) async {
+        if (action == 'roles' && server != null) {
+          await pickMemberRoles(context, state, server, widget.person.id);
+          return;
+        }
+        Navigator.pop(context, _Action(action));
+      },
       itemBuilder: (_) => [
         if (!p.blocked && p.user.id != me)
           if (p.restricted)
@@ -1588,6 +1593,8 @@ class _ProfileCardState extends State<_ProfileCard> {
         if (p.blocked) item('unblock', Icons.volume_up_outlined, 'Unblock') else item('block', Icons.block, 'Block', red: true),
         item('report', Icons.flag_outlined, 'Report', red: true),
         if (ownsChat) item('removeFromChat', Icons.person_remove_outlined, 'Remove from group chat', red: true),
+        if (server != null && canPickMemberRoles(server, me, widget.person.id))
+          item('roles', Icons.sell_outlined, 'Manage roles'),
         if (server != null)
           for (final a in memberActions(server, me, widget.person.id)) item(a.action, a.icon, a.label, red: a.red),
       ],
